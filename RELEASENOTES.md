@@ -152,6 +152,12 @@
         and throw `ParserException` instead of `StringIndexOutOfBoundsException`
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
+    *   Fix the start time of refreshed live media playlists that no longer
+        contain the segment with the `EXT-X-PROGRAM-DATE-TIME`, for example
+        with delta updates. Segments were placed too early by the duration of
+        the removed segments, which made audio and video renditions drift
+        apart and the playback position jump
+        ([#3067](https://github.com/androidx/media/issues/3067)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
