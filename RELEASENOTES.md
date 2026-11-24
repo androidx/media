@@ -78,6 +78,10 @@
         default (with unknown duration unless ID3 `TLEN` is present), and fall
         back to `FLAG_ENABLE_INDEX_SEEKING` or
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
+    *   Matroska: Set `Format.maxInputSize` for FLAC tracks from the maximum
+        frame size in the `STREAMINFO` block, so that decoders are configured
+        with an input buffer large enough for large frames, such as those of
+        multichannel 24-bit audio.
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
