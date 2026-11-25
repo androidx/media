@@ -201,6 +201,40 @@ public final class LegacyConversionsTest {
   }
 
   @Test
+  public void convertToMediaDescriptionCompat_keepsIs19PlusExtra() {
+    Bundle extras = new Bundle();
+    extras.putLong(
+        MediaConstants.EXTRAS_KEY_IS_19_PLUS, MediaConstants.EXTRAS_VALUE_ATTRIBUTE_PRESENT);
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaId("testId")
+            .setMediaMetadata(new MediaMetadata.Builder().setExtras(extras).build())
+            .build();
+
+    MediaDescriptionCompat descriptionCompat =
+        LegacyConversions.convertToMediaDescriptionCompat(mediaItem, /* artworkBitmap= */ null);
+
+    assertThat(descriptionCompat.getExtras().getLong(MediaConstants.EXTRAS_KEY_IS_19_PLUS))
+        .isEqualTo(MediaConstants.EXTRAS_VALUE_ATTRIBUTE_PRESENT);
+  }
+
+  @Test
+  public void convertToMediaMetadata_fromMediaMetadataCompat_keepsIs19PlusExtra() {
+    MediaMetadataCompat metadataCompat =
+        new MediaMetadataCompat.Builder()
+            .putLong(
+                MediaConstants.EXTRAS_KEY_IS_19_PLUS, MediaConstants.EXTRAS_VALUE_ATTRIBUTE_PRESENT)
+            .build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(metadataCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.extras).isNotNull();
+    assertThat(mediaMetadata.extras.getLong(MediaConstants.EXTRAS_KEY_IS_19_PLUS))
+        .isEqualTo(MediaConstants.EXTRAS_VALUE_ATTRIBUTE_PRESENT);
+  }
+
+  @Test
   public void convertToMediaDescriptionCompat_displayTitleAndTitleHandledCorrectly() {
     MediaMetadata metadataWithTitleOnly =
         new MediaMetadata.Builder()

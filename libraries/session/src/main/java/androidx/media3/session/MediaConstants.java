@@ -362,6 +362,30 @@ public final class MediaConstants {
 
   /**
    * {@link Bundle} key used in {@link MediaMetadata#extras} to indicate that the corresponding
+   * {@link MediaItem} is restricted to users aged 19 or older, and that a "19+" indicator should be
+   * shown next to it.
+   *
+   * <p>This is needed in regions where age-restricted content must carry a visible age mark, for
+   * example content rated as harmful to minors under the South Korean Youth Protection Act.
+   *
+   * <p>The app that provides the item sets this key only when the rating applies to the current
+   * user. It decides from the user's account settings, such as the account country, and not from
+   * the device's location. Hosts show the indicator whenever the key is present and do not check
+   * the region themselves.
+   *
+   * <p>This key is independent of {@link #EXTRAS_KEY_IS_EXPLICIT}. An item can set either one,
+   * both, or neither. When both are set, hosts should show the "19+" indicator instead of the
+   * explicit indicator.
+   *
+   * <p>TYPE: long (to enable, use value {@link #EXTRAS_VALUE_ATTRIBUTE_PRESENT})
+   *
+   * @see MediaMetadata.Builder#setExtras(Bundle)
+   * @see MediaMetadata#extras
+   */
+  @UnstableApi public static final String EXTRAS_KEY_IS_19_PLUS = "android.media.IS_19_PLUS";
+
+  /**
+   * {@link Bundle} key used in {@link MediaMetadata#extras} to indicate that the corresponding
    * {@link MediaItem} is an advertisement.
    *
    * <p>TYPE: long (to enable, use value {@link #EXTRAS_VALUE_ATTRIBUTE_PRESENT})
