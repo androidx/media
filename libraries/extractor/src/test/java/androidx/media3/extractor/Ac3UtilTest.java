@@ -64,14 +64,16 @@ public final class Ac3UtilTest {
   public void parseAc3AccessUnitAudioSampleCount_ac3Syncframe() {
     ByteBuffer buffer = ByteBuffer.wrap(createSyncframe(AC3_HEADER));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(1536);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(1536);
   }
 
   @Test
   public void parseAc3AccessUnitAudioSampleCount_singleEac3Syncframe() {
     ByteBuffer buffer = ByteBuffer.wrap(createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(768);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(768);
   }
 
   @Test
@@ -82,7 +84,8 @@ public final class Ac3UtilTest {
                 createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
                 createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER)));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(1536);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(1536);
   }
 
   @Test
@@ -94,7 +97,8 @@ public final class Ac3UtilTest {
                 createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER)));
     buffer.position(EAC3_SYNCFRAME_SIZE);
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(768);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(768);
     assertThat(buffer.position()).isEqualTo(EAC3_SYNCFRAME_SIZE);
   }
 
@@ -107,7 +111,8 @@ public final class Ac3UtilTest {
     ByteBuffer buffer =
         ByteBuffer.wrap(Bytes.concat(independentAndDependent, independentAndDependent));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(1536);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(1536);
   }
 
   @Test
@@ -118,18 +123,21 @@ public final class Ac3UtilTest {
                 createSyncframe(EAC3_INDEPENDENT_6_BLOCKS_HEADER),
                 createSyncframe(EAC3_DEPENDENT_3_BLOCKS_HEADER)));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(1536);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(1536);
   }
 
   @Test
-  public void parseAc3AccessUnitAudioSampleCount_trailingBytesAreNotSyncframe() {
+  public void parseAc3AccessUnitAudioSampleCount_trailingBytesWithoutSyncword() {
+    // The trailing bytes differ from a whole 3-block syncframe only in the syncword.
     ByteBuffer buffer =
         ByteBuffer.wrap(
             Bytes.concat(
                 createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
-                Util.getBytesFromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")));
+                createSyncframe(Util.getBytesFromHexString("0B7800072F80"))));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(768);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(768);
   }
 
   @Test
@@ -141,7 +149,8 @@ public final class Ac3UtilTest {
                 createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
                 Arrays.copyOf(secondSyncframe, EAC3_SYNCFRAME_SIZE - 1)));
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(768);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(768);
   }
 
   @Test
@@ -151,7 +160,68 @@ public final class Ac3UtilTest {
     // Each syncframe in the file is 4000 bytes and contains one audio block.
     ByteBuffer buffer = ByteBuffer.wrap(data, /* offset= */ 0, /* length= */ 6 * 4000);
 
-    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer)).isEqualTo(1536);
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(1536);
+  }
+
+  @Test
+  public void parseAc3AccessUnitAudioSampleCount_trailingSyncframeSmallerThanItsHeader() {
+    // A frmsiz of 0 declares a syncframe of 2 bytes, which cannot hold the header declaring it.
+    ByteBuffer buffer =
+        ByteBuffer.wrap(
+            Bytes.concat(
+                createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
+                Util.getBytesFromHexString("0B7700002F80")));
+
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(768);
+  }
+
+  @Test
+  public void parseAc3AccessUnitAudioSampleCount_firstSyncframeSmallerThanItsHeader() {
+    // A frmsiz of 1 declares a syncframe of 4 bytes, which cannot hold the header declaring it. The
+    // bytes that follow read as the rest of that header (one audio block) and as a whole syncframe.
+    ByteBuffer buffer =
+        ByteBuffer.wrap(
+            Bytes.concat(
+                Util.getBytesFromHexString("0B770001"),
+                createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER)));
+
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 1))
+        .isEqualTo(256);
+  }
+
+  @Test
+  public void parseAc3AccessUnitAudioSampleCount_twoEac3AccessUnits_returnsCountOfOne() {
+    byte[] accessUnit =
+        Bytes.concat(
+            createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
+            createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER));
+    ByteBuffer buffer = ByteBuffer.wrap(Bytes.concat(accessUnit, accessUnit));
+
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 2))
+        .isEqualTo(1536);
+  }
+
+  @Test
+  public void parseAc3AccessUnitAudioSampleCount_twoSingleSyncframeEac3AccessUnits() {
+    ByteBuffer buffer =
+        ByteBuffer.wrap(
+            Bytes.concat(
+                createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER),
+                createSyncframe(EAC3_INDEPENDENT_3_BLOCKS_HEADER)));
+
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 2))
+        .isEqualTo(768);
+  }
+
+  @Test
+  public void parseAc3AccessUnitAudioSampleCount_twoAc3AccessUnits_returnsCountOfOne() {
+    ByteBuffer buffer =
+        ByteBuffer.wrap(Bytes.concat(createSyncframe(AC3_HEADER), createSyncframe(AC3_HEADER)));
+
+    assertThat(Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, /* accessUnitCount= */ 2))
+        .isEqualTo(1536);
   }
 
   private static byte[] createSyncframe(byte[] header) {

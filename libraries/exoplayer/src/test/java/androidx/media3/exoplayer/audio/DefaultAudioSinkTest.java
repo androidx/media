@@ -3035,6 +3035,51 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated builder methods.
+  public void handleBuffer_eac3PassthroughWithSeveralSamplesPerBuffer_reportsNoDiscontinuity()
+      throws Exception {
+    ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_E_AC3);
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    defaultAudioSink =
+        new DefaultAudioSink.Builder()
+            .setAudioCapabilities(
+                new AudioCapabilities(
+                    new int[] {C.ENCODING_E_AC3}, /* maxChannelCount= */ DEFAULT_MAX_CHANNEL_COUNT))
+            .build();
+    defaultAudioSink.setListener(mockListener);
+    defaultAudioSink.configure(
+        new AudioSink.AudioSinkConfig.Builder(
+                new Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_E_AC3)
+                    .setChannelCount(CHANNEL_COUNT_STEREO)
+                    .setSampleRate(48_000)
+                    .build())
+            .build());
+    // Two 3-block syncframes, each 16 bytes long, form a sample of 1536 frames (32 ms). Each buffer
+    // holds two samples.
+    byte[] syncframe = Arrays.copyOf(Util.getBytesFromHexString("0B7700072F80"), 16);
+    ByteBuffer samples = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
+
+    // With every syncframe in the buffer counted as part of each sample, the expected presentation
+    // time drifts by 64 ms for each buffer and exceeds the 200 ms discontinuity threshold at the
+    // 5th buffer.
+    for (int i = 0; i < 20; i++) {
+      samples.clear();
+      for (int j = 0; j < 4; j++) {
+        samples.put(syncframe, 0, 16);
+      }
+      samples.flip();
+      long presentationTimeUs = i * 64_000L;
+      retryUntilTrue(() ->
+          defaultAudioSink.handleBuffer(
+              samples, presentationTimeUs, /* encodedAccessUnitCount= */ 2));
+    }
+
+    verify(mockListener, never()).onAudioSinkError(any());
+    verify(mockListener, never()).onPositionDiscontinuity();
+  }
+
+  @Test
   public void
       handleBuffer_passthroughAudioOutputInitializationErrorUnknownBitrate_retryDownToFallbackSize()
           throws Exception {

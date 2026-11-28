@@ -15,6 +15,7 @@
  */
 package androidx.media3.extractor;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
@@ -134,6 +135,9 @@ public final class Ac3Util {
 
   /** The number of new samples per (E-)AC-3 audio block. */
   private static final int AUDIO_SAMPLES_PER_AUDIO_BLOCK = 256;
+
+  /** The number of bytes at the start of an E-AC-3 syncframe that hold the fields parsed here. */
+  private static final int EAC3_SYNCFRAME_PARSED_HEADER_SIZE = 6;
 
   /** Each syncframe has 6 blocks that provide 256 new audio samples. See subsection 4.1. */
   private static final int AC3_SYNCFRAME_AUDIO_SAMPLE_COUNT = 6 * AUDIO_SAMPLES_PER_AUDIO_BLOCK;
@@ -538,33 +542,37 @@ public final class Ac3Util {
   }
 
   /**
-   * Reads the number of audio samples represented by the given (E-)AC-3 access unit, which may
-   * contain several syncframes. For E-AC-3, this is the sum over the syncframes that have the same
-   * stream type and substream ID as the first syncframe. Parsing stops at the first position that
+   * Reads the number of audio samples represented by each of the (E-)AC-3 access units in the given
+   * buffer. An E-AC-3 access unit may contain several syncframes, so for E-AC-3 the count is the
+   * sum over the syncframes in the buffer that have the same stream type and substream ID as the
+   * first syncframe, divided by {@code accessUnitCount}. Summing stops at the first position that
    * is not a complete E-AC-3 syncframe. The buffer's position is not modified.
    *
-   * @param buffer The {@link ByteBuffer} from which to read the access unit.
-   * @return The number of audio samples represented by the access unit.
+   * @param buffer The {@link ByteBuffer} from which to read the access units.
+   * @param accessUnitCount The number of access units in the buffer, which must each represent the
+   *     same number of audio samples.
+   * @return The number of audio samples represented by each access unit.
    */
-  public static int parseAc3AccessUnitAudioSampleCount(ByteBuffer buffer) {
+  public static int parseAc3AccessUnitAudioSampleCount(ByteBuffer buffer, int accessUnitCount) {
+    checkArgument(accessUnitCount > 0);
     int position = buffer.position();
-    int sampleCount = parseAc3SyncframeAudioSampleCount(buffer);
+    int sampleCount = parseAc3SyncframeAudioSampleCount(buffer, position);
     if (!isEac3Syncframe(buffer, position)) {
+      // An AC-3 access unit is a single syncframe.
       return sampleCount;
     }
     int streamTypeAndSubstreamId = buffer.get(position + 2) & 0xF8;
-    int offset = position + getEac3SyncframeSize(buffer, position);
-    while (offset + 6 <= buffer.limit() && isEac3Syncframe(buffer, offset)) {
-      int syncframeSize = getEac3SyncframeSize(buffer, offset);
-      if (offset + syncframeSize > buffer.limit()) {
-        break;
-      }
-      if ((buffer.get(offset + 2) & 0xF8) == streamTypeAndSubstreamId) {
+    int offset = position;
+    int syncframeSize = getCompleteEac3SyncframeSize(buffer, offset);
+    while (syncframeSize != C.LENGTH_UNSET) {
+      offset += syncframeSize;
+      syncframeSize = getCompleteEac3SyncframeSize(buffer, offset);
+      if (syncframeSize != C.LENGTH_UNSET
+          && (buffer.get(offset + 2) & 0xF8) == streamTypeAndSubstreamId) {
         sampleCount += parseAc3SyncframeAudioSampleCount(buffer, offset);
       }
-      offset += syncframeSize;
     }
-    return sampleCount;
+    return sampleCount / accessUnitCount;
   }
 
   /**
@@ -641,9 +649,21 @@ public final class Ac3Util {
         && ((buffer.get(index + 5) & 0xF8) >> 3) > 10;
   }
 
-  private static int getEac3SyncframeSize(ByteBuffer buffer, int index) {
+  /**
+   * Returns the size in bytes of the E-AC-3 syncframe at {@code index}, or {@link C#LENGTH_UNSET}
+   * if the buffer does not hold a whole E-AC-3 syncframe there.
+   */
+  private static int getCompleteEac3SyncframeSize(ByteBuffer buffer, int index) {
+    if (index + EAC3_SYNCFRAME_PARSED_HEADER_SIZE > buffer.limit()
+        || !isEac3Syncframe(buffer, index)) {
+      return C.LENGTH_UNSET;
+    }
     int frmsiz = ((buffer.get(index + 2) & 0x07) << 8) | (buffer.get(index + 3) & 0xFF);
-    return (frmsiz + 1) * 2; // See frmsiz in subsection E.1.3.1.3.
+    int syncframeSize = (frmsiz + 1) * 2; // See frmsiz in subsection E.1.3.1.3.
+    return syncframeSize >= EAC3_SYNCFRAME_PARSED_HEADER_SIZE
+            && index + syncframeSize <= buffer.limit()
+        ? syncframeSize
+        : C.LENGTH_UNSET;
   }
 
   private static int getAc3SyncframeSize(int fscod, int frmsizecod) {
