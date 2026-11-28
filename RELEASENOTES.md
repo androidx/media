@@ -38,6 +38,10 @@
         metadata, and ignore malformed non-integer or non-positive `TLEN` values
         instead of throwing `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
+    *   Matroska: Fix `MatroskaExtractor` requesting the same seek forever, or
+        failing to prepare, when the `Cues` position named by a `SeekHead`
+        holds another element or lies at or beyond the known end of the input.
+        Such files now play, and are reported as unseekable.
 *   Inspector:
 *   Inspector Frame:
 *   Audio:
