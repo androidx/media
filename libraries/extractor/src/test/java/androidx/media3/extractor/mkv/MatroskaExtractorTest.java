@@ -59,6 +59,19 @@ public final class MatroskaExtractorTest {
   }
 
   @Test
+  public void mkvSampleWithChainedSeekHeads() throws Exception {
+    // The file holds the media of sample.mkv and names its Cues through a chain of three SeekHeads,
+    // so the output is expected to be the same.
+    ExtractorAsserts.assertBehavior(
+        getExtractorFactory(subtitlesParsedDuringExtraction),
+        "media/mkv/sample_with_chained_seek_heads.mkv",
+        new ExtractorAsserts.AssertionConfig.Builder()
+            .setDumpFilesPrefix("extractordumps/mkv/sample.mkv")
+            .build(),
+        simulationConfig);
+  }
+
+  @Test
   public void mkvSampleWithMultipleKeyFrames() throws Exception {
     ExtractorAsserts.assertBehavior(
         getExtractorFactory(subtitlesParsedDuringExtraction),
