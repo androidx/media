@@ -37,7 +37,9 @@ import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.Iterables;
+import java.io.EOFException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -536,6 +538,46 @@ public class MatroskaExtractorNonParameterizedTest {
     List<Long> seeks = readToEndAndRecordSeeks(extractor, input);
 
     assertThat(seeks).containsExactly(secondarySeekHeadPos, CLUSTER_CONTENT_POSITION).inOrder();
+    assertThat(output.seekMap).isNotNull();
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.trackOutputs.get(1).getSampleCount()).isGreaterThan(0);
+    assertThat(output.trackOutputs.get(1).getSampleTimeUs(0)).isEqualTo(67_000);
+  }
+
+  @Test
+  public void read_withSecondarySeekHeadTruncatedInsideSeekPosition_seeksBackAndOutputsSamples()
+      throws Exception {
+    byte[] baseData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/mkv/sample.mkv");
+    long secondarySeekHeadPos = baseData.length;
+    byte[] secondarySeekHead = buildSeekHead(ID_CUES_BYTES, CUES_FILE_POSITION);
+    byte[] truncatedSeekHead = Arrays.copyOf(secondarySeekHead, secondarySeekHead.length - 2);
+    updatePrimarySeekHeadTarget(baseData, ID_SEEK_HEAD_BYTES, secondarySeekHeadPos);
+    byte[] testData = concat(baseData, truncatedSeekHead);
+    updateSegmentSize(testData, secondarySeekHeadPos + secondarySeekHead.length);
+
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    extractor.init(output);
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(testData).build();
+    List<Long> seeks = new ArrayList<>();
+    PositionHolder positionHolder = new PositionHolder();
+    boolean reachedTruncatedTail = false;
+    try {
+      int readResult = Extractor.RESULT_CONTINUE;
+      while (readResult != Extractor.RESULT_END_OF_INPUT) {
+        readResult = extractor.read(input, positionHolder);
+        if (readResult == Extractor.RESULT_SEEK) {
+          seeks.add(positionHolder.position);
+          input.setPosition((int) positionHolder.position);
+        }
+      }
+    } catch (EOFException e) {
+      reachedTruncatedTail = true;
+    }
+
+    assertThat(seeks).containsExactly(secondarySeekHeadPos, CLUSTER_CONTENT_POSITION).inOrder();
+    assertThat(reachedTruncatedTail).isTrue();
     assertThat(output.seekMap).isNotNull();
     assertThat(output.seekMap.isSeekable()).isFalse();
     assertThat(output.trackOutputs.get(1).getSampleCount()).isGreaterThan(0);

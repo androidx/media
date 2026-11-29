@@ -67,6 +67,7 @@ import androidx.media3.extractor.metadata.ThumbnailMetadata;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.collect.ImmutableList;
+import java.io.EOFException;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -679,7 +680,15 @@ public class MatroskaExtractor implements Extractor {
     haveOutputSample = false;
     boolean continueReading = true;
     while (continueReading && !haveOutputSample) {
-      continueReading = reader.read(input);
+      try {
+        continueReading = reader.read(input);
+      } catch (EOFException e) {
+        if (seekPositionAfterBuildingCues == C.INDEX_UNSET) {
+          throw e;
+        }
+        seekBackAfterAbandoningIndexResolution(seekPosition);
+        return Extractor.RESULT_SEEK;
+      }
       if (continueReading
           && (maybeSeekForTracks(seekPosition, input.getPosition())
               || maybeSeekForSecondarySeekHead(seekPosition, input)
@@ -689,10 +698,7 @@ public class MatroskaExtractor implements Extractor {
     }
     if (!continueReading) {
       if (seekPositionAfterBuildingCues != C.INDEX_UNSET) {
-        abandonIndexResolution();
-        reader.reset();
-        seekPosition.position = seekPositionAfterBuildingCues;
-        seekPositionAfterBuildingCues = C.INDEX_UNSET;
+        seekBackAfterAbandoningIndexResolution(seekPosition);
         return Extractor.RESULT_SEEK;
       }
       if (!sentSeekMap) {
@@ -2289,6 +2295,14 @@ public class MatroskaExtractor implements Extractor {
       outputTrackFormats();
       maybeEndTracks();
     }
+  }
+
+  private void seekBackAfterAbandoningIndexResolution(PositionHolder seekPosition) {
+    inCuesElement = false;
+    abandonIndexResolution();
+    reader.reset();
+    seekPosition.position = seekPositionAfterBuildingCues;
+    seekPositionAfterBuildingCues = C.INDEX_UNSET;
   }
 
   private long removePendingSeekHeadPosition() {
