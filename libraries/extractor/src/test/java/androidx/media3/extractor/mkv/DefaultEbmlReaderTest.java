@@ -16,12 +16,17 @@
 package androidx.media3.extractor.mkv;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
+import androidx.media3.common.C;
+import androidx.media3.common.ParserException;
+import androidx.media3.extractor.DefaultExtractorInput;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.test.utils.FakeExtractorInput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -129,6 +134,37 @@ public class DefaultEbmlReaderTest {
         8,
         createTestInput(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08));
     assertEvents(input, expected.events);
+  }
+
+  @Test
+  public void read_binaryElementLargerThanInt_throwsParserException() {
+    assertOversizedElementRejected(TestProcessor.ID_SIMPLE_BLOCK);
+  }
+
+  @Test
+  public void read_voidElementLargerThanInt_throwsParserException() {
+    assertOversizedElementRejected(0xEC);
+  }
+
+  private static void assertOversizedElementRejected(int elementId) {
+    long contentSize = (long) Integer.MAX_VALUE + 1;
+    byte[] header =
+        ByteBuffer.allocate(1 + Long.BYTES)
+            .put((byte) elementId)
+            .putLong((1L << 56) | contentSize)
+            .array();
+    ExtractorInput input =
+        new DefaultExtractorInput(
+            new FakeExtractorInput.Builder().setData(header).build(),
+            /* position= */ 0,
+            /* streamLength= */ C.LENGTH_UNSET);
+    DefaultEbmlReader reader = new DefaultEbmlReader();
+    TestProcessor processor = new TestProcessor();
+    reader.init(processor);
+
+    assertThrows(ParserException.class, () -> reader.read(input));
+    assertThat(input.getPosition()).isEqualTo(header.length);
+    assertThat(processor.events).isEmpty();
   }
 
   private static void assertEvents(ExtractorInput input, List<String> expectedEvents)
