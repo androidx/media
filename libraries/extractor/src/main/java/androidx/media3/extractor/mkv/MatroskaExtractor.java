@@ -329,6 +329,9 @@ public class MatroskaExtractor implements Extractor {
   private static final int LACING_EBML = 3;
 
   private static final String FOURCC_COMPRESSION_DIVX = "divx";
+  private static final String FOURCC_COMPRESSION_DX50 = "dx50";
+  private static final String FOURCC_COMPRESSION_XVID = "xvid";
+  private static final String FOURCC_COMPRESSION_FMP4 = "fmp4";
   private static final String FOURCC_COMPRESSION_H263 = "h263";
   private static final String FOURCC_COMPRESSION_VC1 = "wvc1";
 
@@ -3074,6 +3077,20 @@ public class MatroskaExtractor implements Extractor {
       switch (compression) {
         case FOURCC_COMPRESSION_DIVX:
           return new Pair<>(MimeTypes.VIDEO_DIVX, null);
+        case FOURCC_COMPRESSION_DX50:
+        case FOURCC_COMPRESSION_XVID:
+        case FOURCC_COMPRESSION_FMP4:
+          {
+            // The MPEG-4 Visual decoder configuration follows the BITMAPINFOHEADER.
+            int initializationDataOffset = buffer.getPosition() + 20;
+            @Nullable List<byte[]> initializationData =
+                initializationDataOffset < buffer.limit()
+                    ? ImmutableList.of(
+                        Arrays.copyOfRange(
+                            buffer.getData(), initializationDataOffset, buffer.limit()))
+                    : null;
+            return new Pair<>(MimeTypes.VIDEO_MP4V, initializationData);
+          }
         case FOURCC_COMPRESSION_H263:
           return new Pair<>(MimeTypes.VIDEO_H263, null);
         case FOURCC_COMPRESSION_VC1:

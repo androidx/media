@@ -17,6 +17,7 @@ package androidx.media3.extractor.mkv;
 
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -45,6 +46,9 @@ import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -55,6 +59,48 @@ import org.robolectric.RobolectricTestParameterInjector;
 /** Unit tests for {@link MatroskaExtractor}. */
 @RunWith(RobolectricTestParameterInjector.class)
 public class MatroskaExtractorTest {
+
+  @Test
+  public void initializeFormat_mpeg4FourCcAliases_setsMpeg4VisualMimeType() throws Exception {
+    for (String fourCc : new String[] {"DX50", "XVID", "xvid", "FMP4"}) {
+      MatroskaExtractor.Track track = new MatroskaExtractor.Track();
+      track.codecId = "V_MS/VFW/FOURCC";
+      // The compression FourCC starts at byte 16 of the 40-byte BITMAPINFOHEADER.
+      track.codecPrivate = new byte[40];
+      System.arraycopy(fourCc.getBytes(StandardCharsets.US_ASCII), 0, track.codecPrivate, 16, 4);
+
+      track.initializeFormat(/* trackId= */ 1);
+
+      assertThat(checkNotNull(track.format).sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    }
+  }
+
+  @Test
+  public void initializeFormat_mpeg4FourCcWithCodecPrivate_preservesDecoderInitializationData()
+      throws Exception {
+    byte[] initializationData = {0, 0, 1, (byte) 0xB0, 1, 0, 0, 1, 0x20, 0x00};
+    for (String fourCc : new String[] {"DX50", "XVID", "xvid", "FMP4"}) {
+      MatroskaExtractor.Track track = new MatroskaExtractor.Track();
+      track.codecId = "V_MS/VFW/FOURCC";
+      track.width = 320;
+      track.height = 240;
+      ByteBuffer bitmapInfoHeader =
+          ByteBuffer.allocate(40 + initializationData.length).order(ByteOrder.LITTLE_ENDIAN);
+      bitmapInfoHeader.putInt(40).putInt(track.width).putInt(track.height);
+      bitmapInfoHeader.position(16);
+      bitmapInfoHeader.put(fourCc.getBytes(StandardCharsets.US_ASCII));
+      bitmapInfoHeader.position(40);
+      bitmapInfoHeader.put(initializationData);
+      track.codecPrivate = bitmapInfoHeader.array();
+
+      track.initializeFormat(/* trackId= */ 1);
+
+      Format format = checkNotNull(track.format);
+      assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+      assertThat(format.initializationData).hasSize(1);
+      assertThat(format.initializationData.get(0)).isEqualTo(initializationData);
+    }
+  }
 
   @Test
   public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
