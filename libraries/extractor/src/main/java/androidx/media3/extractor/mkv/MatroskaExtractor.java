@@ -192,9 +192,9 @@ public class MatroskaExtractor implements Extractor {
   private static final int OPUS_MAX_INPUT_SIZE = 5760;
   private static final int ENCRYPTION_IV_SIZE = 8;
 
-  private static final int ID_EBML = 0x1A45DFA3;
+  /* package */ static final int ID_EBML = 0x1A45DFA3;
   private static final int ID_EBML_READ_VERSION = 0x42F7;
-  private static final int ID_DOC_TYPE = 0x4282;
+  /* package */ static final int ID_DOC_TYPE = 0x4282;
   private static final int ID_DOC_TYPE_READ_VERSION = 0x4285;
   private static final int ID_SEGMENT = 0x18538067;
   private static final int ID_SEGMENT_INFO = 0x1549A966;
@@ -474,6 +474,7 @@ public class MatroskaExtractor implements Extractor {
   private final ParsableByteArray supplementalData;
   private @MonotonicNonNull ByteBuffer encryptionSubsampleDataBuffer;
 
+  private long ebmlHeaderPosition = C.INDEX_UNSET;
   private long segmentContentSize;
   private long segmentContentPosition = C.INDEX_UNSET;
   private long timecodeScale = C.TIME_UNSET;
@@ -613,7 +614,8 @@ public class MatroskaExtractor implements Extractor {
 
   @Override
   public final boolean sniff(ExtractorInput input) throws IOException {
-    return new Sniffer().sniff(input);
+    ebmlHeaderPosition = new Sniffer().findHeaderPosition(input);
+    return ebmlHeaderPosition != C.INDEX_UNSET;
   }
 
   @Override
@@ -662,6 +664,20 @@ public class MatroskaExtractor implements Extractor {
 
   @Override
   public final int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
+    long position = input.getPosition();
+    if (ebmlHeaderPosition == C.INDEX_UNSET) {
+      // The caller can select the extractor without sniffing.
+      try {
+        if (!sniff(input)) {
+          ebmlHeaderPosition = position;
+        }
+      } finally {
+        input.resetPeekPosition();
+      }
+    }
+    if (position < ebmlHeaderPosition) {
+      input.skipFully((int) (ebmlHeaderPosition - position));
+    }
     haveOutputSample = false;
     boolean continueReading = true;
     while (continueReading && !haveOutputSample) {
