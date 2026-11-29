@@ -26,6 +26,7 @@ import android.text.Spanned;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.TextAnnotation;
 import androidx.media3.common.util.ColorParser;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.TestUtil;
@@ -197,6 +198,25 @@ public class WebvttParserTest {
     assertThat(allCues.get(1).endTimeUs).isEqualTo(3_456_000L);
     Cue secondCue = Iterables.getOnlyElement(allCues.get(1).cues);
     assertThat(secondCue.text.toString()).isEqualTo("This is the second subtitle.");
+  }
+
+  @Test
+  public void parse_blockHeadingsAsIdentifiers_outputsCues() {
+    byte[] data =
+        Util.getUtf8Bytes(
+            "WEBVTT\n\n"
+                + "NOTE-cue0\n00:00.000 --> 00:01.000\nFirst\n\n"
+                + "NOTE\titem\n00:01.000 --> 00:02.000\nSecond\n\n"
+                + "STYLE\n00:02.000 --> 00:03.000\nThird");
+    ImmutableList.Builder<CuesWithTiming> result = ImmutableList.builder();
+
+    new WebvttParser().parse(data, SubtitleParser.OutputOptions.allCues(), result::add);
+
+    ImmutableList<CuesWithTiming> cues = result.build();
+    assertThat(cues).hasSize(3);
+    assertThat(Iterables.getOnlyElement(cues.get(0).cues).text.toString()).isEqualTo("First");
+    assertThat(Iterables.getOnlyElement(cues.get(1).cues).text.toString()).isEqualTo("Second");
+    assertThat(Iterables.getOnlyElement(cues.get(2).cues).text.toString()).isEqualTo("Third");
   }
 
   @Test
