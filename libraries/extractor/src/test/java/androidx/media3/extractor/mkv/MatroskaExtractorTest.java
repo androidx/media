@@ -59,6 +59,18 @@ public final class MatroskaExtractorTest {
   }
 
   @Test
+  public void mkvSample_withLinkedSeekHeads() throws Exception {
+    // The sample adds two SeekHeads between the original SeekHead and Cues references.
+    ExtractorAsserts.assertBehavior(
+        getExtractorFactory(subtitlesParsedDuringExtraction),
+        "media/mkv/sample_with_linked_seek_heads.mkv",
+        new ExtractorAsserts.AssertionConfig.Builder()
+            .setDumpFilesPrefix("extractordumps/mkv/sample.mkv")
+            .build(),
+        simulationConfig);
+  }
+
+  @Test
   public void mkvSampleWithMultipleKeyFrames() throws Exception {
     ExtractorAsserts.assertBehavior(
         getExtractorFactory(subtitlesParsedDuringExtraction),

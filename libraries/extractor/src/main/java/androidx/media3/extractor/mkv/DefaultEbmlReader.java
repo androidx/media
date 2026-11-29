@@ -79,6 +79,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     varintReader.reset();
   }
 
+  /** Returns whether the current element's size VINT is the unknown-size sentinel. */
+  /* package */ boolean isCurrentElementSizeUnknown() {
+    return elementContentSize == (1L << (7 * varintReader.getLastLength())) - 1;
+  }
+
   @Override
   public boolean read(ExtractorInput input) throws IOException {
     checkNotNull(processor);
