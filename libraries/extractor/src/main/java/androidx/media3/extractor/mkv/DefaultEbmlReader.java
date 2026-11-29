@@ -79,6 +79,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     varintReader.reset();
   }
 
+  /** Returns whether the current element's size VINT is the unknown-size sentinel. */
+  /* package */ boolean isCurrentElementSizeUnknown() {
+    return elementContentSize == (1L << (7 * varintReader.getLastLength())) - 1;
+  }
+
   @Override
   public boolean read(ExtractorInput input) throws IOException {
     checkNotNull(processor);
@@ -108,6 +113,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       }
 
       @EbmlProcessor.ElementType int type = processor.getElementType(elementId);
+      if (elementContentSize > Integer.MAX_VALUE
+          && (type == EbmlProcessor.ELEMENT_TYPE_BINARY
+              || type == EbmlProcessor.ELEMENT_TYPE_UNKNOWN)) {
+        throw ParserException.createForUnsupportedContainerFeature(
+            "EBML element size exceeds the supported range: " + elementContentSize);
+      }
       switch (type) {
         case EbmlProcessor.ELEMENT_TYPE_MASTER:
           long elementContentPosition = input.getPosition();

@@ -34,6 +34,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.net.HttpHeaders;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.Test;
@@ -78,6 +80,42 @@ public final class HttpProgressivePlaybackTest {
     assertThat(secondRequest.getHeader(HttpHeaders.RANGE)).isEqualTo("bytes=107445-");
     assertThat(secondRequest.getHeader(HttpHeaders.IF_RANGE)).isEqualTo("\"foo\"");
     mockWebServer.close();
+  }
+
+  @Test
+  public void rangeRequest_linkedSeekHeadBeyondResponseBody_playsToEndWithoutRangeRequest()
+      throws Exception {
+    // Keep the complete Cluster. The Segment declares an index beyond the available HTTP body.
+    byte[] data = Arrays.copyOf(loadAsset("asset:///media/mkv/sample.mkv"), 107_445);
+    // Replace the Cues entry with a link to a SeekHead at the trailing Tags position.
+    ByteBuffer.wrap(data).putInt(93, 0x114D9B74);
+    System.arraycopy(data, 116, data, 100, 3);
+    for (boolean unknownLength : new boolean[] {false, true}) {
+      try (MockWebServer server = new MockWebServer()) {
+        WebServerDispatcher.Resource resource =
+            new WebServerDispatcher.Resource.Builder()
+                .setPath("sample.mkv")
+                .setData(data)
+                .supportsRangeRequests(true)
+                .resolvesToUnknownLength(unknownLength)
+                .build();
+        server.setDispatcher(WebServerDispatcher.forResources(ImmutableList.of(resource)));
+        ExoPlayer player =
+            new ExoPlayer.Builder(ApplicationProvider.getApplicationContext())
+                .setClock(new FakeClock(/* isAutoAdvancing= */ true))
+                .build();
+        try {
+          player.setMediaItem(MediaItem.fromUri(server.url("sample.mkv").toString()));
+          player.prepare();
+          player.play();
+          advance(player).untilState(Player.STATE_ENDED);
+          assertThat(player.getCurrentPosition()).isGreaterThan(0);
+          assertThat(server.getRequestCount()).isEqualTo(1);
+        } finally {
+          player.release();
+        }
+      }
+    }
   }
 
   @Test
