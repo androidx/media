@@ -344,9 +344,27 @@ public final class MatroskaExtractorZlibTrackTest {
     assertThrows(ParserException.class, () -> extract(data, SubtitleParser.Factory.UNSUPPORTED));
   }
 
+  @Test
+  public void read_zlibWebmWebVtt_outputsTimedCue() throws Exception {
+    FakeExtractorOutput output =
+        extract(
+            matroska(
+                "webm",
+                subtitleTrack(
+                    "D_WEBVTT/SUBTITLES", /* explicitAlgorithm= */ true, /* settings= */ null),
+                subtitleBlock(/* timecode= */ 250, deflate(utf8("\n\n" + CUE_TEXT)))),
+            new DefaultSubtitleParserFactory());
+
+    assertCue(output, /* timeUs= */ 250_000);
+  }
+
   private static byte[] matroska(byte[] tracks, byte[]... blocks) {
+    return matroska("matroska", tracks, blocks);
+  }
+
+  private static byte[] matroska(String docType, byte[] tracks, byte[]... blocks) {
     return Bytes.concat(
-        element(ID_EBML, element(ID_DOC_TYPE, utf8("matroska"))),
+        element(ID_EBML, element(ID_DOC_TYPE, utf8(docType))),
         element(
             ID_SEGMENT,
             element(ID_INFO),

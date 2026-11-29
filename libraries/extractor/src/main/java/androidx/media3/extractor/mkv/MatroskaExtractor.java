@@ -189,12 +189,20 @@ public class MatroskaExtractor implements Extractor {
   private static final String CODEC_ID_ASS = "S_TEXT/ASS";
   private static final String CODEC_ID_SSA = "S_TEXT/SSA";
   private static final String CODEC_ID_VTT = "S_TEXT/WEBVTT";
+  private static final String CODEC_ID_WEBM_VTT_SUBTITLES = "D_WEBVTT/SUBTITLES";
+  private static final String CODEC_ID_WEBM_VTT_CAPTIONS = "D_WEBVTT/CAPTIONS";
   private static final String CODEC_ID_VOBSUB = "S_VOBSUB";
   private static final String CODEC_ID_PGS = "S_HDMV/PGS";
   private static final String CODEC_ID_DVBSUB = "S_DVBSUB";
 
   private static final ImmutableSet<String> TEXT_SUBTITLE_CODECS =
-      ImmutableSet.of(CODEC_ID_SUBRIP, CODEC_ID_ASS, CODEC_ID_SSA, CODEC_ID_VTT);
+      ImmutableSet.of(
+          CODEC_ID_SUBRIP,
+          CODEC_ID_ASS,
+          CODEC_ID_SSA,
+          CODEC_ID_VTT,
+          CODEC_ID_WEBM_VTT_SUBTITLES,
+          CODEC_ID_WEBM_VTT_CAPTIONS);
 
   private static final int VORBIS_MAX_INPUT_SIZE = 8192;
   private static final int OPUS_MAX_INPUT_SIZE = 5760;
@@ -1769,10 +1777,13 @@ public class MatroskaExtractor implements Extractor {
     } else {
       String codecId = checkNotNull(track.codecId);
       if (TEXT_SUBTITLE_CODECS.contains(codecId)) {
+        boolean webmWebVtt = isWebmWebVtt(codecId);
         if (blockSampleCount > 1) {
           Log.w(TAG, "Skipping subtitle sample in laced block.");
         } else if (blockDurationUs == C.TIME_UNSET) {
           Log.w(TAG, "Skipping subtitle sample with no duration.");
+        } else if (webmWebVtt && !formatWebmWebVttSample(blockDurationUs)) {
+          Log.w(TAG, "Skipping malformed WebM WebVTT sample.");
         } else {
           // The Matroska spec doesn't clearly define whether subtitle samples are null-terminated
           // or the sample should instead be sized precisely. We truncate the sample at a null-byte
@@ -1783,16 +1794,19 @@ public class MatroskaExtractor implements Extractor {
               break;
             }
           }
-          // The display time is passed separately as timeUs to TrackOutput#sampleMetadata, so
-          // format the header with start timecode 0 and end timecode blockDurationUs.
-          ParsableByteArray subtitleHeader = formatSubtitleHeader(codecId, blockDurationUs);
+          if (!webmWebVtt) {
+            // The display time is passed separately as timeUs to TrackOutput#sampleMetadata, so
+            // format the header with start timecode 0 and end timecode blockDurationUs.
+            ParsableByteArray subtitleHeader = formatSubtitleHeader(codecId, blockDurationUs);
+            int headerSize = subtitleHeader.bytesLeft();
+            track.output.sampleData(subtitleHeader, headerSize);
+            size += headerSize;
+          }
           // Note: If we ever want to support DRM protected subtitles then we'll need to output the
           // appropriate encryption data here.
-          int headerSize = subtitleHeader.bytesLeft();
           int payloadSize = subtitleSample.bytesLeft();
-          track.output.sampleData(subtitleHeader, headerSize);
           track.output.sampleData(subtitleSample, payloadSize);
-          size += headerSize + payloadSize;
+          size += payloadSize;
         }
       }
 
@@ -2090,6 +2104,33 @@ public class MatroskaExtractor implements Extractor {
     return Util.inflate(scratch, subtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
   }
 
+  /** Reconstructs a WebVTT cue from the identifier, settings and text in a WebM Block. */
+  private boolean formatWebmWebVttSample(long durationUs) {
+    @Nullable String identifier = subtitleSample.readLine();
+    @Nullable String settings = subtitleSample.readLine();
+    if (identifier == null || settings == null) {
+      return false;
+    }
+    byte settingsTerminator = subtitleSample.getData()[subtitleSample.getPosition() - 1];
+    if (settingsTerminator != '\n' && settingsTerminator != '\r') {
+      return false;
+    }
+    StringBuilder cue = new StringBuilder("WEBVTT\n\n");
+    if (!identifier.isEmpty()) {
+      cue.append(identifier).append('\n');
+    }
+    cue.append("00:00:00.000 --> ")
+        .append(
+            formatSubtitleTimecode(
+                durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR));
+    if (!settings.isEmpty()) {
+      cue.append(' ').append(settings);
+    }
+    cue.append('\n').append(subtitleSample.readString(subtitleSample.bytesLeft()));
+    subtitleSample.reset(Util.getUtf8Bytes(cue.toString()));
+    return true;
+  }
+
   /**
    * Formats the subtitle sample header for {@code codecId} with a start timecode of zero and an end
    * timecode of {@code durationUs}.
@@ -2222,6 +2263,10 @@ public class MatroskaExtractor implements Extractor {
     return Util.scaleLargeTimestamp(unscaledTimecode, timecodeScale, 1000);
   }
 
+  private static boolean isWebmWebVtt(String codecId) {
+    return CODEC_ID_WEBM_VTT_SUBTITLES.equals(codecId)
+        || CODEC_ID_WEBM_VTT_CAPTIONS.equals(codecId);
+  }
   private static boolean isCodecSupported(String codecId) {
     switch (codecId) {
       case CODEC_ID_VP8:
@@ -2256,6 +2301,8 @@ public class MatroskaExtractor implements Extractor {
       case CODEC_ID_ASS:
       case CODEC_ID_SSA:
       case CODEC_ID_VTT:
+      case CODEC_ID_WEBM_VTT_SUBTITLES:
+      case CODEC_ID_WEBM_VTT_CAPTIONS:
       case CODEC_ID_VOBSUB:
       case CODEC_ID_PGS:
       case CODEC_ID_DVBSUB:
@@ -2694,6 +2741,8 @@ public class MatroskaExtractor implements Extractor {
           initializationData = ImmutableList.of(SSA_DIALOGUE_FORMAT, getCodecPrivate(codecId));
           break;
         case CODEC_ID_VTT:
+        case CODEC_ID_WEBM_VTT_SUBTITLES:
+        case CODEC_ID_WEBM_VTT_CAPTIONS:
           mimeType = MimeTypes.TEXT_VTT;
           break;
         case CODEC_ID_VOBSUB:
@@ -2835,6 +2884,7 @@ public class MatroskaExtractor implements Extractor {
               .setMaxInputSize(maxInputSize)
               .setLanguage(language)
               .setSelectionFlags(selectionFlags)
+              .setRoleFlags(CODEC_ID_WEBM_VTT_CAPTIONS.equals(codecId) ? C.ROLE_FLAG_CAPTION : 0)
               .setInitializationData(initializationData)
               .setCodecs(codecs)
               .setDrmInitData(drmInitData)
