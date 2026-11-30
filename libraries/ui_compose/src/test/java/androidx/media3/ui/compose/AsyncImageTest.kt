@@ -16,11 +16,14 @@
 
 package androidx.media3.ui.compose
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.FixedScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -35,16 +41,22 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.test.utils.FakeBitmapLoader
+import androidx.media3.test.utils.TestUtil
 import androidx.media3.test.utils.UriOnlyBitmapLoader
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.SettableFuture
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.namedTestValues
+import com.google.testing.junit.testparameterinjector.TestParameter
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -58,11 +70,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestParameterInjector
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowBitmapFactory
 
 /** Unit tests for [AsyncImage]. */
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestParameterInjector::class)
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class AsyncImageTest {
 
@@ -235,6 +248,407 @@ class AsyncImageTest {
   }
 
   @Test
+  fun asyncImage_withBoundedSize_downsamplesImage(
+    @TestParameter
+    createSource: () -> ImageSource =
+      namedTestValues(
+        "bytes" to
+          {
+            ImageSource.Bytes(
+              TestUtil.getByteArray(
+                ApplicationProvider.getApplicationContext(),
+                "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+              )
+            )
+          },
+        "uri" to
+          {
+            ImageSource.Uri("asset:///media/jpeg/non-motion-photo-shortened-no-exif.jpg".toUri())
+          },
+      )
+  ) = runComposeUiTest {
+    val source = createSource()
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source = source,
+        // Constrain max dimension to 240px; 4032x3024 is downsampled by 16x to 252x189 (keeping
+        // the larger dimension >= 240px), and ContentScale.Fit scales it to 240x180.
+        modifier =
+          Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(widthPx = 240, heightPx = 180)
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  @Test
+  fun asyncImage_boundedSizeAndWidthLimitingScale_downsamplesToWidth(
+    @TestParameter
+    contentScale: ContentScale =
+      namedTestValues(
+        "Crop" to ContentScale.Crop,
+        "FillWidth" to ContentScale.FillWidth,
+        "FillBounds" to ContentScale.FillBounds,
+      )
+  ) = runComposeUiTest {
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source =
+          ImageSource.Uri("asset:///media/jpeg/non-motion-photo-shortened-no-exif.jpg".toUri()),
+        // For 4032x3024 in 300x120, Crop, FillWidth and FillBounds all need the width to stay >=
+        // 300px, so they downsample by 8x to 504x378 and fill the 300x120 bounds.
+        modifier =
+          Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 120.dp)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        contentScale = contentScale,
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(widthPx = 300, heightPx = 120)
+    assertThat(intrinsicSize).isEqualTo(IntSize(504, 378))
+  }
+
+  @Test
+  fun asyncImage_boundedSizeAndHeightLimitingScale_downsamplesToHeight(
+    @TestParameter
+    contentScale: ContentScale =
+      namedTestValues(
+        "Fit" to ContentScale.Fit,
+        "FillHeight" to ContentScale.FillHeight,
+        "Inside" to ContentScale.Inside,
+      )
+  ) = runComposeUiTest {
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source =
+          ImageSource.Uri("asset:///media/jpeg/non-motion-photo-shortened-no-exif.jpg".toUri()),
+        // For 4032x3024 in 300x120, Fit, FillHeight and Inside are all limited by the height, so
+        // they downsample by 16x to 252x189 and scale to 160x120.
+        modifier =
+          Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 120.dp)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        contentScale = contentScale,
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(widthPx = 160, heightPx = 120)
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  @Test
+  fun asyncImage_withBoundedWidthOnly_downsamplesBasedOnBoundedWidth() = runComposeUiTest {
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source =
+          ImageSource.Uri("asset:///media/jpeg/non-motion-photo-shortened-no-exif.jpg".toUri()),
+        // Only width is bounded (max 200px) while height is unbounded. inSampleSize is calculated
+        // against the bounded width (4032 -> 16x -> 252 >= 200) rather than the unbounded height,
+        // producing a 252x189 bitmap that ContentScale.Fit scales to 200x150.
+        modifier =
+          Modifier.wrapContentSize(unbounded = true)
+            .widthIn(max = 200.dp)
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(widthPx = 200, heightPx = 150)
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  data class ScalingCase(
+    val contentScale: ContentScale,
+    val maxWidth: Dp = Dp.Unspecified,
+    val maxHeight: Dp = Dp.Unspecified,
+    val expectedDisplayedSize: IntSize,
+  )
+
+  @Test
+  fun asyncImage_nonDownsamplingCase_opensUriOnceAndDoesNotDownsample(
+    @TestParameter
+    testCase: ScalingCase =
+      namedTestValues(
+        "contentScaleNone" to
+          ScalingCase(
+            contentScale = ContentScale.None,
+            maxWidth = 240.dp,
+            maxHeight = 240.dp,
+            expectedDisplayedSize = IntSize(240, 240),
+          ),
+        "unboundedConstraints" to
+          ScalingCase(contentScale = ContentScale.Fit, expectedDisplayedSize = IntSize(4032, 3024)),
+        "cropUnboundedHeight" to
+          ScalingCase(
+            contentScale = ContentScale.Crop,
+            maxWidth = 200.dp,
+            expectedDisplayedSize = IntSize(200, 3024),
+          ),
+        "fillBoundsUnboundedHeight" to
+          ScalingCase(
+            contentScale = ContentScale.FillBounds,
+            maxWidth = 200.dp,
+            expectedDisplayedSize = IntSize(200, 3024),
+          ),
+        "fillWidthUnboundedWidth" to
+          ScalingCase(
+            contentScale = ContentScale.FillWidth,
+            maxHeight = 120.dp,
+            expectedDisplayedSize = IntSize(4032, 120),
+          ),
+        "fillHeightUnboundedHeight" to
+          ScalingCase(
+            contentScale = ContentScale.FillHeight,
+            maxWidth = 300.dp,
+            expectedDisplayedSize = IntSize(300, 3024),
+          ),
+      )
+  ) = runComposeUiTest {
+    val imageBytes =
+      TestUtil.getByteArray(
+        ApplicationProvider.getApplicationContext(),
+        "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+      )
+    val uri = "content://androidx.media3.ui.compose.test/non_downsampling.jpg".toUri()
+    var openCount = 0
+    registerImage(uri, imageBytes) { openCount++ }
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source = ImageSource.Uri(uri),
+        modifier =
+          Modifier.wrapContentSize(unbounded = true)
+            .sizeIn(maxWidth = testCase.maxWidth, maxHeight = testCase.maxHeight)
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        contentScale = testCase.contentScale,
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(
+      widthPx = testCase.expectedDisplayedSize.width,
+      heightPx = testCase.expectedDisplayedSize.height,
+    )
+    assertThat(intrinsicSize).isEqualTo(IntSize(4032, 3024))
+    assertThat(openCount).isEqualTo(1)
+  }
+
+  @Test
+  fun asyncImage_withBoundedSizeAndFixedScale_opensUriOnceAndDoesNotDownsample() =
+    runComposeUiTest {
+      val imageBytes =
+        TestUtil.getByteArray(
+          ApplicationProvider.getApplicationContext(),
+          "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+        )
+      val uri = "content://androidx.media3.ui.compose.test/fixed_scale.jpg".toUri()
+      var openCount = 0
+      registerImage(uri, imageBytes) { openCount++ }
+      var intrinsicSize = IntSize.Zero
+
+      setContent {
+        AsyncImage(
+          source = ImageSource.Uri(uri),
+          // FixedScale(0.5f) draws the image at half its decoded size (2016x1512 for the full-size
+          // image, clipped to 240x240), so downsampling it would shrink it on screen.
+          modifier =
+            Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)
+              .wrapContentSize()
+              .recordIntrinsicSize { intrinsicSize = it }
+              .testTag(TAG),
+          contentScale = FixedScale(0.5f),
+          loadingContext = UnconfinedTestDispatcher(),
+        )
+      }
+
+      assertDisplayedSizePx(widthPx = 240, heightPx = 240)
+      // The intrinsic size includes the content scale.
+      assertThat(intrinsicSize).isEqualTo(IntSize(2016, 1512))
+      assertThat(openCount).isEqualTo(1)
+    }
+
+  @Test
+  fun asyncImage_withZeroMaxConstraintThenExpanded_waitsForNonZeroSizeBeforeDecoding() =
+    runComposeUiTest {
+      val imageBytes =
+        TestUtil.getByteArray(
+          ApplicationProvider.getApplicationContext(),
+          "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+        )
+      val uri = "content://androidx.media3.ui.compose.test/zero_then_expanded.jpg".toUri()
+      var openCount = 0
+      registerImage(uri, imageBytes) { openCount++ }
+      var maxSize by mutableStateOf(0.dp)
+      var intrinsicSize = IntSize.Zero
+
+      setContent {
+        AsyncImage(
+          source = ImageSource.Uri(uri),
+          modifier =
+            Modifier.sizeIn(maxWidth = maxSize, maxHeight = maxSize)
+              .wrapContentSize()
+              .recordIntrinsicSize { intrinsicSize = it }
+              .testTag(TAG),
+          loadingContext = UnconfinedTestDispatcher(),
+        )
+      }
+      waitForIdle()
+      val openCountWhileZero = openCount
+
+      maxSize = 240.dp
+      waitForIdle()
+
+      assertThat(openCountWhileZero).isEqualTo(0)
+      // Once to read the image's dimensions and once to decode it.
+      assertThat(openCount).isEqualTo(2)
+      assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+    }
+
+  @Test
+  fun asyncImage_sourceChangesWhileWaitingForNonZeroSize_onlyLoadsNewSource() = runComposeUiTest {
+    val imageBytes =
+      TestUtil.getByteArray(
+        ApplicationProvider.getApplicationContext(),
+        "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+      )
+    val firstUri = "content://androidx.media3.ui.compose.test/first.jpg".toUri()
+    val secondUri = "content://androidx.media3.ui.compose.test/second.jpg".toUri()
+    var firstOpenCount = 0
+    var secondOpenCount = 0
+    registerImage(firstUri, imageBytes) { firstOpenCount++ }
+    registerImage(secondUri, imageBytes) { secondOpenCount++ }
+    var source by mutableStateOf(ImageSource.Uri(firstUri))
+    var maxSize by mutableStateOf(0.dp)
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source = source,
+        modifier =
+          Modifier.sizeIn(maxWidth = maxSize, maxHeight = maxSize)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+    waitForIdle()
+    source = ImageSource.Uri(secondUri)
+    waitForIdle()
+    maxSize = 240.dp
+    waitForIdle()
+
+    // The first load was cancelled while it waited for a non-zero size, so it never opened its URI.
+    assertThat(firstOpenCount).isEqualTo(0)
+    assertThat(secondOpenCount).isGreaterThan(0)
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  @Test
+  fun asyncImage_whenConstraintsShrinkOrExpand_doesNotReloadImage() = runComposeUiTest {
+    val imageBytes =
+      TestUtil.getByteArray(
+        ApplicationProvider.getApplicationContext(),
+        "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+      )
+    val uri = "content://androidx.media3.ui.compose.test/resizable.jpg".toUri()
+    var openCount = 0
+    registerImage(uri, imageBytes) { openCount++ }
+    var maxSize by mutableStateOf(200.dp)
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source = ImageSource.Uri(uri),
+        modifier =
+          Modifier.sizeIn(maxWidth = maxSize, maxHeight = maxSize)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+    waitForIdle()
+    val openCountAt200 = openCount
+    val sizeAt200 = intrinsicSize
+
+    maxSize = 100.dp
+    waitForIdle()
+    val sizeAfterShrinkTo100 = intrinsicSize
+
+    maxSize = 300.dp
+    waitForIdle()
+
+    assertThat(openCount).isEqualTo(openCountAt200)
+    assertThat(sizeAt200).isEqualTo(IntSize(252, 189))
+    assertThat(sizeAfterShrinkTo100).isEqualTo(IntSize(252, 189))
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  @Test
+  fun asyncImage_whenContentScaleChanges_doesNotReloadImage() = runComposeUiTest {
+    val imageBytes =
+      TestUtil.getByteArray(
+        ApplicationProvider.getApplicationContext(),
+        "media/jpeg/non-motion-photo-shortened-no-exif.jpg",
+      )
+    val uri = "content://androidx.media3.ui.compose.test/content_scale.jpg".toUri()
+    var openCount = 0
+    registerImage(uri, imageBytes) { openCount++ }
+    var contentScale by mutableStateOf(ContentScale.Fit)
+    var intrinsicSize = IntSize.Zero
+
+    setContent {
+      AsyncImage(
+        source = ImageSource.Uri(uri),
+        modifier =
+          Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 120.dp)
+            .wrapContentSize()
+            .recordIntrinsicSize { intrinsicSize = it }
+            .testTag(TAG),
+        contentScale = contentScale,
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+    waitForIdle()
+    val openCountAtFit = openCount
+    val sizeAtFit = intrinsicSize
+
+    contentScale = ContentScale.Crop
+    waitForIdle()
+    val sizeAfterCrop = intrinsicSize
+
+    contentScale = ContentScale.None
+    waitForIdle()
+
+    assertThat(openCount).isEqualTo(openCountAtFit)
+    assertThat(sizeAtFit).isEqualTo(IntSize(252, 189))
+    assertThat(sizeAfterCrop).isEqualTo(IntSize(252, 189))
+    assertThat(intrinsicSize).isEqualTo(IntSize(252, 189))
+  }
+
+  @Test
   fun asyncImage_withNullSource_showsFallbackPainterOnFirstFrame() = runComposeUiTest {
     mainClock.autoAdvance = false
 
@@ -305,6 +719,32 @@ class AsyncImageTest {
     }
 
     assertDisplayedSizePx(ERROR_SIZE_PX)
+  }
+
+  @Test
+  fun asyncImage_withUndecodableUri_showsErrorPainterAndOpensUriOnce() = runComposeUiTest {
+    // By default on API < 26, Robolectric's BitmapFactory returns a placeholder bitmap for invalid
+    // data. Make it return null like on a device.
+    if (Build.VERSION.SDK_INT < 26) {
+      ShadowBitmapFactory.setAllowInvalidImageData(false)
+    }
+    val uri = "content://androidx.media3.ui.compose.test/undecodable.jpg".toUri()
+    var openCount = 0
+    registerImage(uri, byteArrayOf(1, 2, 3)) { openCount++ }
+
+    setContent {
+      AsyncImage(
+        source = ImageSource.Uri(uri),
+        modifier = Modifier.wrapContentSize().testTag(TAG),
+        placeholder = placeholder,
+        error = error,
+        fallback = fallback,
+        loadingContext = UnconfinedTestDispatcher(),
+      )
+    }
+
+    assertDisplayedSizePx(ERROR_SIZE_PX)
+    assertThat(openCount).isEqualTo(1)
   }
 
   @Test
@@ -712,9 +1152,24 @@ class AsyncImageTest {
     }
   }
 
-  private fun registerImage(uri: Uri, imageBytes: ByteArray) {
-    shadowOf(ApplicationProvider.getApplicationContext<android.content.Context>().contentResolver)
-      .registerInputStreamSupplier(uri) { ByteArrayInputStream(imageBytes) }
+  private fun Modifier.recordIntrinsicSize(onSize: (IntSize) -> Unit): Modifier =
+    layout { measurable, constraints ->
+      onSize(
+        IntSize(
+          measurable.maxIntrinsicWidth(Constraints.Infinity),
+          measurable.maxIntrinsicHeight(Constraints.Infinity),
+        )
+      )
+      val placeable = measurable.measure(constraints)
+      layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+    }
+
+  private fun registerImage(uri: Uri, imageBytes: ByteArray, onOpen: () -> Unit = {}) {
+    shadowOf(ApplicationProvider.getApplicationContext<Context>().contentResolver)
+      .registerInputStreamSupplier(uri) {
+        onOpen()
+        ByteArrayInputStream(imageBytes)
+      }
   }
 
   private fun createTestImageBytes(): ByteArray {
