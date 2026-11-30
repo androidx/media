@@ -12,6 +12,10 @@
         `ExternallyLoadedMediaSource` (for example an image loaded via
         `ExternalLoader`) is combined with other sources in a
         `MergingMediaSource` while the external load is pending or has failed.
+    *   Fix an issue where skipping the current ad while
+        `setEnforceAdPlaybackOnTimelineRefresh(false)` is set skips all
+        remaining ads in the same ad group
+        ([#3603](https://github.com/androidx/media/issues/3603)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`

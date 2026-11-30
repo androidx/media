@@ -2309,6 +2309,137 @@ public final class MediaPeriodQueueTest {
   }
 
   @Test
+  public void
+      resolveMediaPeriodIdForAdsAfterPeriodPositionChange_fromSkippedAdWithoutEnforceAdPlayback_advancesToNextAdInSameGroup() {
+    setupAdTimeline(/* adGroupTimesUs...= */ 0);
+    adPlaybackState =
+        adPlaybackState
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withAvailableAdMediaItem(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, AD_MEDIA_ITEM)
+            .withAvailableAdMediaItem(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, AD_MEDIA_ITEM)
+            .withAdDurationsUs(new long[][] {{AD_DURATION_US, AD_DURATION_US}});
+    updateAdTimeline(/* mediaSourceIndex= */ 0);
+    MediaPeriodId firstAdPeriodId =
+        new MediaPeriodId(
+            firstPeriodUid,
+            /* adGroupIndex= */ 0,
+            /* adIndexInAdGroup= */ 0,
+            /* windowSequenceNumber= */ 0);
+    playbackInfo =
+        playbackInfo.copyWithNewPosition(
+            firstAdPeriodId,
+            /* positionUs= */ 0,
+            /* requestedContentPositionUs= */ 0,
+            /* discontinuityStartPositionUs= */ 0,
+            /* totalBufferedDurationUs= */ 0,
+            SystemClock.elapsedRealtime(),
+            /* trackGroups= */ null,
+            /* trackSelectorResult= */ null,
+            /* staticMetadata= */ ImmutableList.of());
+    adPlaybackState = adPlaybackState.withSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    updateAdTimeline(/* mediaSourceIndex= */ 0);
+
+    MediaPeriodId mediaPeriodId =
+        mediaPeriodQueue.resolveMediaPeriodIdForAdsAfterPeriodPositionChange(
+            playbackInfo,
+            playbackInfo.timeline,
+            firstPeriodUid,
+            /* positionUs= */ 0,
+            /* enforceAdPlayback= */ false,
+            /* transitionsFromPlaceholderPeriod= */ false);
+
+    assertThat(mediaPeriodId)
+        .isEqualTo(
+            new MediaPeriodId(
+                firstPeriodUid,
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 1,
+                /* windowSequenceNumber= */ 0));
+  }
+
+  @Test
+  public void
+      resolveMediaPeriodIdForAdsAfterPeriodPositionChange_allAdsInGroupSkippedWithoutEnforceAdPlayback_returnsContent() {
+    setupAdTimeline(/* adGroupTimesUs...= */ 0, 10_000_000L);
+    setAdGroupLoaded(/* adGroupIndex= */ 0);
+    setAdGroupLoaded(/* adGroupIndex= */ 1);
+    MediaPeriodId secondGroupAdPeriodId =
+        new MediaPeriodId(
+            firstPeriodUid,
+            /* adGroupIndex= */ 1,
+            /* adIndexInAdGroup= */ 0,
+            /* windowSequenceNumber= */ 0);
+    playbackInfo =
+        playbackInfo.copyWithNewPosition(
+            secondGroupAdPeriodId,
+            /* positionUs= */ 0,
+            /* requestedContentPositionUs= */ 10_000_000L,
+            /* discontinuityStartPositionUs= */ 0,
+            /* totalBufferedDurationUs= */ 0,
+            SystemClock.elapsedRealtime(),
+            /* trackGroups= */ null,
+            /* trackSelectorResult= */ null,
+            /* staticMetadata= */ ImmutableList.of());
+    adPlaybackState = adPlaybackState.withSkippedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0);
+    updateAdTimeline(/* mediaSourceIndex= */ 0);
+
+    MediaPeriodId mediaPeriodId =
+        mediaPeriodQueue.resolveMediaPeriodIdForAdsAfterPeriodPositionChange(
+            playbackInfo,
+            playbackInfo.timeline,
+            firstPeriodUid,
+            /* positionUs= */ 10_000_000L,
+            /* enforceAdPlayback= */ false,
+            /* transitionsFromPlaceholderPeriod= */ false);
+
+    assertThat(mediaPeriodId.isAd()).isFalse();
+    assertThat(mediaPeriodId.periodUid).isEqualTo(firstPeriodUid);
+    assertThat(mediaPeriodId.nextAdGroupIndex).isEqualTo(C.INDEX_UNSET);
+  }
+
+  @Test
+  public void
+      resolveMediaPeriodIdForAdsAfterPeriodPositionChange_earlierAdAvailableInSameGroupWithoutEnforceAdPlayback_doesNotRewind() {
+    setupAdTimeline(/* adGroupTimesUs...= */ 0);
+    adPlaybackState =
+        adPlaybackState
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withAvailableAdMediaItem(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, AD_MEDIA_ITEM)
+            .withAvailableAdMediaItem(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, AD_MEDIA_ITEM)
+            .withAdDurationsUs(new long[][] {{AD_DURATION_US, AD_DURATION_US}});
+    updateAdTimeline(/* mediaSourceIndex= */ 0);
+    MediaPeriodId secondAdPeriodId =
+        new MediaPeriodId(
+            firstPeriodUid,
+            /* adGroupIndex= */ 0,
+            /* adIndexInAdGroup= */ 1,
+            /* windowSequenceNumber= */ 0);
+    playbackInfo =
+        playbackInfo.copyWithNewPosition(
+            secondAdPeriodId,
+            /* positionUs= */ 0,
+            /* requestedContentPositionUs= */ 0,
+            /* discontinuityStartPositionUs= */ 0,
+            /* totalBufferedDurationUs= */ 0,
+            SystemClock.elapsedRealtime(),
+            /* trackGroups= */ null,
+            /* trackSelectorResult= */ null,
+            /* staticMetadata= */ ImmutableList.of());
+
+    MediaPeriodId mediaPeriodId =
+        mediaPeriodQueue.resolveMediaPeriodIdForAdsAfterPeriodPositionChange(
+            playbackInfo,
+            playbackInfo.timeline,
+            firstPeriodUid,
+            /* positionUs= */ 0,
+            /* enforceAdPlayback= */ false,
+            /* transitionsFromPlaceholderPeriod= */ false);
+
+    assertThat(mediaPeriodId.isAd()).isFalse();
+    assertThat(mediaPeriodId.periodUid).isEqualTo(firstPeriodUid);
+  }
+
+  @Test
   public void invalidatePreloadPool_withThreeWindowsPreloadEnabled_preloadHoldersCreated() {
     setupTimelines(new FakeTimeline(), new FakeTimeline(), new FakeTimeline());
     mediaPeriodQueue.updatePreloadConfiguration(
