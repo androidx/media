@@ -133,7 +133,7 @@ public class SlidingPercentileBandwidthStatistic implements BandwidthStatistic {
     private final long bitrate;
     private final double weight;
 
-    public Sample(long id, long bitrate, double weight) {
+    private Sample(long id, long bitrate, double weight) {
       this.id = id;
       this.bitrate = bitrate;
       this.weight = weight;
