@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package androidx.media3.demo.compose.motionphoto
+package androidx.media3.demo.motionphoto.layout
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -73,7 +73,7 @@ private val INDICATOR_EMPTY_MARKER_BORDER_WIDTH = 1.5.dp
  * controls stay put as video metadata arrives.
  *
  * @param player The [Player] providing the video duration, container [MotionPhotoMetadata], and
- *   playback error state.
+ *   playback error state, or `null` while detached.
  * @param config The current [MotionPhotoConfig] entered in the UI.
  * @param modifier The [Modifier] to be applied to the indicator.
  * @param containerColor The surface color behind the indicator, used to carve a contrast gap around
@@ -83,7 +83,7 @@ private val INDICATOR_EMPTY_MARKER_BORDER_WIDTH = 1.5.dp
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun PlaybackRangeIndicator(
-  player: Player,
+  player: Player?,
   config: MotionPhotoConfig,
   modifier: Modifier = Modifier,
   containerColor: Color = BottomSheetDefaults.ContainerColor,
@@ -92,7 +92,7 @@ internal fun PlaybackRangeIndicator(
   var videoInfo by remember(player) { mutableStateOf(readPlayerVideoInfo(player)) }
   LaunchedEffect(player) {
     videoInfo = readPlayerVideoInfo(player)
-    player.listenTo(
+    player?.listenTo(
       Player.EVENT_TIMELINE_CHANGED,
       Player.EVENT_MEDIA_ITEM_TRANSITION,
       Player.EVENT_TRACKS_CHANGED,
@@ -358,7 +358,14 @@ private data class PlaybackRange(
 )
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun readPlayerVideoInfo(player: Player): PlayerVideoInfo {
+private fun readPlayerVideoInfo(player: Player?): PlayerVideoInfo {
+  if (player == null) {
+    return PlayerVideoInfo(
+      videoDurationUs = C.TIME_UNSET,
+      photoPresentationTimestampUs = C.TIME_UNSET,
+      isPhotoFrameResolved = false,
+    )
+  }
   val timeline =
     if (player.isCommandAvailable(Player.COMMAND_GET_TIMELINE)) player.currentTimeline
     else Timeline.EMPTY

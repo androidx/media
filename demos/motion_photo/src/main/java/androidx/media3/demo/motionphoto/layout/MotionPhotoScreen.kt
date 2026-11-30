@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-package androidx.media3.demo.compose.layout
+package androidx.media3.demo.motionphoto.layout
 
+import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -25,9 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -47,7 +47,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,17 +55,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
-import androidx.media3.demo.compose.motionphoto.PlaybackRangeIndicator
+import androidx.media3.demo.motionphoto.R as DemoR
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.util.EventLogger
@@ -99,67 +97,91 @@ private enum class ConfigMode {
 }
 
 /**
- * Screen for displaying and interacting with a Motion Photo in the Compose demo.
+ * Screen for displaying and interacting with a Motion Photo.
  *
  * @param mediaItem The [MediaItem] representing the Motion Photo.
  * @param modifier The [Modifier] to be applied to the layout.
+ * @param onBackClick Optional callback invoked when the top-left back button is pressed.
  */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
-internal fun MotionPhotoScreen(mediaItem: MediaItem, modifier: Modifier = Modifier) {
-  val context = LocalContext.current
-  @OptIn(ExperimentalApi::class)
-  val player =
-    remember(context) {
-      ExoPlayer.Builder(context)
-        .setMediaSourceFactory(
-          DefaultMediaSourceFactory(context)
-            .setEnableClippingInMediaPeriod(true)
-            .setAlwaysWrapInClippingMediaSource(true)
-        )
-        .build()
-        .apply { addAnalyticsListener(EventLogger()) }
-    }
-  DisposableEffect(player) { onDispose { player.release() } }
-
-  val appContext = context.applicationContext
+internal fun MotionPhotoScreen(
+  mediaItem: MediaItem,
+  modifier: Modifier = Modifier,
+  onBackClick: (() -> Unit)? = null,
+) {
+  val appContext = LocalContext.current.applicationContext
   val bitmapLoader = remember(appContext) { DataSourceBitmapLoader.Builder(appContext).build() }
+  var player by remember { mutableStateOf<ExoPlayer?>(null) }
   val motionPhotoState = rememberMotionPhotoState(player = player, mediaItem = mediaItem)
 
-  val lifecycleOwner = LocalLifecycleOwner.current
-  DisposableEffect(lifecycleOwner, motionPhotoState, player) {
-    val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_START) {
-        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
-          player.prepare()
-        }
-      } else if (event == Lifecycle.Event.ON_STOP) {
-        motionPhotoState.showStillPhoto()
-        player.stop()
-      }
+  LifecycleStartEffect(appContext, motionPhotoState) {
+    val startedPlayer = createMotionPhotoPlayer(appContext)
+    player = startedPlayer
+    onStopOrDispose {
+      motionPhotoState.showStillPhoto()
+      // TODO(b/544627271): Detach player synchronously on MotionPhotoState before releasing once
+      // supported, so deferred rewinds cancel immediately when WindowRecomposer pauses on ON_STOP.
+      player = null
+      startedPlayer.release()
     }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   var configMode by remember(motionPhotoState) { mutableStateOf<ConfigMode?>(null) }
   var showCustomSheet by remember(motionPhotoState) { mutableStateOf(false) }
+  val toggleClickLabel =
+    stringResource(
+      if (motionPhotoState.visualState.isPhotoVisible) {
+        DemoR.string.play_motion
+      } else {
+        DemoR.string.pause_motion
+      }
+    )
 
   Box(
     modifier =
-      modifier
-        .fillMaxSize()
-        .background(MaterialTheme.colorScheme.background)
-        .statusBarsPadding()
-        .navigationBarsPadding()
+      modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()
   ) {
     MotionPhoto(
       state = motionPhotoState,
       contentDescription = mediaItem.mediaMetadata.title?.toString(),
-      modifier = Modifier.fillMaxSize().noRippleClickable(motionPhotoState::toggle),
+      modifier =
+        Modifier.fillMaxSize()
+          .noRippleClickable(onClickLabel = toggleClickLabel, onClick = motionPhotoState::toggle),
       bitmapLoader = bitmapLoader,
     )
+
+    if (onBackClick != null) {
+      Row(
+        modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilledTonalIconButton(onClick = onBackClick) {
+          Icon(
+            painter = painterResource(DemoR.drawable.ic_arrow_back),
+            contentDescription = stringResource(DemoR.string.back),
+          )
+        }
+        val title = mediaItem.mediaMetadata.title?.toString()
+        if (!title.isNullOrEmpty()) {
+          Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+              Modifier.background(
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                  shape = MaterialTheme.shapes.large,
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+          )
+        }
+      }
+    }
 
     val chipColors =
       FilterChipDefaults.filterChipColors(
@@ -382,3 +404,14 @@ private fun boundaryLabel(origin: MotionPhotoConfig.Boundary): String =
 
 private fun formatOffsetMs(offsetMs: Long): String =
   if (offsetMs > 0L) "+${offsetMs}ms" else "${offsetMs}ms"
+
+@OptIn(UnstableApi::class, ExperimentalApi::class)
+private fun createMotionPhotoPlayer(context: Context): ExoPlayer =
+  ExoPlayer.Builder(context)
+    .setMediaSourceFactory(
+      DefaultMediaSourceFactory(context)
+        .setEnableClippingInMediaPeriod(true)
+        .setAlwaysWrapInClippingMediaSource(true)
+    )
+    .build()
+    .apply { addAnalyticsListener(EventLogger()) }
