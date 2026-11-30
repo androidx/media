@@ -32,6 +32,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.UnsignedBytes;
+import com.google.common.primitives.UnsignedInts;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1012,11 +1013,38 @@ public final class CodecSpecificDataUtil {
       Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
       return null;
     }
-    @Nullable String profileString = matcher.group(1);
+    String profileString = checkNotNull(matcher.group(1));
+    int generalProfileIdc;
+    try {
+      generalProfileIdc = Integer.parseInt(profileString);
+    } catch (NumberFormatException e) {
+      Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
+      return null;
+    }
+    if (generalProfileIdc != 1 && generalProfileIdc != 2) {
+      // ITU-T H.265 Annex A.3.2 & A.3.3 define profile conformance via either general_profile_idc
+      // or general_profile_compatibility_flag[j]. Per ISO/IEC 14496-15 Annex E.3, parts[2] encodes
+      // general_profile_compatibility_flags in reverse bit order in hex, so bit j (1 << j)
+      // corresponds to general_profile_compatibility_flag[j].
+      int profileCompatibilityFlags;
+      try {
+        profileCompatibilityFlags = UnsignedInts.parseUnsignedInt(parts[2], /* radix= */ 16);
+      } catch (NumberFormatException e) {
+        Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
+        return null;
+      }
+      // Check Main (flag[1]) before Main 10 (flag[2]) because Main-profile bitstreams typically
+      // also set flag[2] (ITU-T H.265 Annex A.3.2).
+      if ((profileCompatibilityFlags & (1 << 1)) != 0) {
+        generalProfileIdc = 1;
+      } else if ((profileCompatibilityFlags & (1 << 2)) != 0) {
+        generalProfileIdc = 2;
+      }
+    }
     int profile;
-    if ("1".equals(profileString)) {
+    if (generalProfileIdc == 1) {
       profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
-    } else if ("2".equals(profileString)) {
+    } else if (generalProfileIdc == 2) {
       if (colorInfo != null && colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084) {
         profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10;
       } else {
@@ -1027,7 +1055,9 @@ public final class CodecSpecificDataUtil {
         profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
       }
     } else {
-      Log.w(TAG, "Unknown HEVC profile string: " + profileString);
+      Log.w(
+          TAG,
+          "Unknown HEVC profile string: " + profileString + ", compatibility flags: " + parts[2]);
       return MediaCodecProfileAndLevel.UNSUPPORTABLE;
     }
     @Nullable String levelString = parts[3];
