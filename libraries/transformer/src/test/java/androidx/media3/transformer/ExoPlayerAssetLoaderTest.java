@@ -29,6 +29,7 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.video.Frame;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
+import androidx.media3.test.utils.TestSpeedProvider;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.transformer.AssetLoader.CompositionSettings;
 import androidx.media3.transformer.TestUtil.MetadataRecordingAssetLoaderListener;
@@ -230,14 +231,75 @@ public class ExoPlayerAssetLoaderTest {
     }
   }
 
+  @Test
+  public void exoPlayerAssetLoader_withHalfThen2xSpeedAt30Fps_dropsFramesAfterSpeedIncrease()
+      throws Exception {
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(IT35_MP4_ASSET.uri))
+            .setSpeed(
+                TestSpeedProvider.createWithStartTimes(
+                    new long[] {0, 500_000}, new float[] {0.5f, 2.0f}))
+            .setFrameRate(30)
+            .build();
+    MetadataRecordingAssetLoaderListener listener = new MetadataRecordingAssetLoaderListener();
+    AssetLoader assetLoader =
+        getAssetLoader(listener, Clock.DEFAULT, editedMediaItem, /* trackSelectorFactory= */ null);
+
+    assetLoader.start();
+    runLooperUntil(
+        Looper.myLooper(),
+        () -> {
+          ShadowSystemClock.advanceBy(Duration.ofMillis(10));
+          return listener.videoInputEnded.get() || listener.exception.get() != null;
+        });
+
+    assertThat(listener.exception.get()).isNull();
+    // The 0.5x part is output at 15fps, so all of its frames are kept. The 2x part would be output
+    // at 60fps, so every other frame is dropped to keep it at 30fps.
+    assertThat(ImmutableList.sortedCopyOf(listener.metadataByFrameTimeUs.keySet()))
+        .containsExactly(
+            0L,
+            66_852L,
+            133_704L,
+            200_556L,
+            267_408L,
+            334_260L,
+            401_114L,
+            467_966L,
+            534_818L,
+            601_670L,
+            668_522L,
+            735_376L,
+            802_228L,
+            869_080L,
+            935_932L,
+            1_000_696L,
+            1_034_123L,
+            1_067_549L,
+            1_100_975L,
+            1_134_401L,
+            1_167_827L,
+            1_201_253L,
+            1_234_680L)
+        .inOrder();
+  }
+
   private static AssetLoader getAssetLoader(
       AssetLoader.Listener listener,
       Clock clock,
       MediaItem mediaItem,
       TrackSelector.@Nullable Factory trackSelectorFactory) {
+    return getAssetLoader(
+        listener, clock, new EditedMediaItem.Builder(mediaItem).build(), trackSelectorFactory);
+  }
+
+  private static AssetLoader getAssetLoader(
+      AssetLoader.Listener listener,
+      Clock clock,
+      EditedMediaItem editedMediaItem,
+      TrackSelector.@Nullable Factory trackSelectorFactory) {
     Context context = ApplicationProvider.getApplicationContext();
     Codec.DecoderFactory decoderFactory = new DefaultDecoderFactory.Builder(context).build();
-    EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
     return new ExoPlayerAssetLoader.Factory(
             context,
             decoderFactory,

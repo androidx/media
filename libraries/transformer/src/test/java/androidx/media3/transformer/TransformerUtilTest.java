@@ -389,6 +389,42 @@ public final class TransformerUtilTest {
     assertThat(TransformerUtil.getHagcPayload(buffer)).isNull();
   }
 
+  @Test
+  public void getNextExpectedFrameTimestampUs_firstFrame_returnsOneStepAfterFrame() {
+    assertThat(
+            TransformerUtil.getNextExpectedFrameTimestampUs(
+                /* nextExpectedTimestampUs= */ C.TIME_UNSET,
+                /* presentationTimeUs= */ 10_000,
+                /* expectedTimestampDeltaUs= */ 33_333))
+        .isEqualTo(43_333);
+  }
+
+  @Test
+  public void getNextExpectedFrameTimestampUs_frameBeforeNextStep_advancesByOneStep() {
+    assertThat(
+            TransformerUtil.getNextExpectedFrameTimestampUs(
+                /* nextExpectedTimestampUs= */ 33_333,
+                /* presentationTimeUs= */ 50_000,
+                /* expectedTimestampDeltaUs= */ 33_333))
+        .isEqualTo(66_666);
+  }
+
+  @Test
+  public void getNextExpectedFrameTimestampUs_frameAtOrAfterNextStep_skipsToFirstStepAfterFrame() {
+    assertThat(
+            TransformerUtil.getNextExpectedFrameTimestampUs(
+                /* nextExpectedTimestampUs= */ 33_333,
+                /* presentationTimeUs= */ 66_666,
+                /* expectedTimestampDeltaUs= */ 33_333))
+        .isEqualTo(99_999);
+    assertThat(
+            TransformerUtil.getNextExpectedFrameTimestampUs(
+                /* nextExpectedTimestampUs= */ 33_333,
+                /* presentationTimeUs= */ 200_000,
+                /* expectedTimestampDeltaUs= */ 33_333))
+        .isEqualTo(233_331);
+  }
+
   private static DecoderInputBuffer createBufferWithSupplementalData(byte[] supplementalData) {
     DecoderInputBuffer buffer =
         new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
