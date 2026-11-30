@@ -91,7 +91,7 @@
             "name": "Audio and Resource URI Artwork",
             "artist": "Jingle Punks",
             "uri": "https://storage.googleapis.com/exoplayer-test-media-1/mp3/On_the_Bach.mp3",
-            "artwork_uri": "android.resource://androidx.media3.demo.compose/mipmap/ic_launcher"
+            "artwork_uri": "android.resource://androidx.media3.demo.compose/drawable/sample_artwork"
           },
           {
             "name": "Audio and WebP Artwork",
