@@ -143,6 +143,8 @@
 *   Test Utilities:
 *   Demo app:
 *   Remove deprecated symbols:
+    *   Remove `AnalyticsListener.onLoadingChanged(EventTime, boolean)`. Use
+        `AnalyticsListener.onIsLoadingChanged(EventTime, boolean)` instead.
     *   Remove `androidx.media3.exoplayer.SimpleExoPlayer` and
         `androidx.media3.exoplayer.SimpleExoPlayer.Builder`. Use
         `androidx.media3.exoplayer.ExoPlayer` and
