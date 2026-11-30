@@ -118,8 +118,9 @@
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
 *   DASH extension:
-    *   Fix off-by-one millisecond errors when parsing `xs:duration`
-        attributes with fractional seconds (such as `Period@start`).
+    *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
+        with fractional seconds (such as `Period@start`)
+        ([#3538](https://github.com/androidx/media/pull/3538)).
 *   Smooth Streaming extension:
 *   RTSP extension:
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
