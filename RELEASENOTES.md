@@ -42,6 +42,10 @@
         its placeholder period is already active. This is guarded by
         `Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET`, which is enabled
         in canary mode.
+    *   Fix an issue where skipping the current ad while
+        `setEnforceAdPlaybackOnTimelineRefresh(false)` is set skips all
+        remaining ads in the same ad group
+        ([#3603](https://github.com/androidx/media/issues/3603)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
