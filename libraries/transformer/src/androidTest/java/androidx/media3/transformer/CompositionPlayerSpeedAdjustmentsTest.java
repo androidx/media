@@ -402,6 +402,86 @@ public class CompositionPlayerSpeedAdjustmentsTest {
             3_466_666L);
   }
 
+  @Test
+  public void setSpeed_withSlowThenFastSpeedAndTargetFrameRate_outputFrameTimestampsAreCorrect()
+      throws Exception {
+    EditedMediaItem video =
+        new EditedMediaItem.Builder(
+                MediaItem.fromUri(MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.uri))
+            .setSpeed(
+                TestSpeedProvider.createWithStartTimes(
+                    new long[] {0, 500_000L}, new float[] {0.25f, 5f}))
+            .setFrameRate(30)
+            .setDurationUs(5_019_000L)
+            .build();
+
+    ImmutableList<Long> timestampsFromCompositionPlayer = getTimestampsFromCompositionPlayer(video);
+
+    // (0.5 sec at 0.25X = 2 sec at 15fps, so no frames are dropped) + (4.5 sec at 5X = 0.9 sec,
+    // dropped to 30fps) = 2.9 sec = ~57 frames
+    assertThat(timestampsFromCompositionPlayer)
+        .containsExactly(
+            0L,
+            66_664L,
+            133_332L,
+            200_000L,
+            266_664L,
+            333_332L,
+            400_000L,
+            466_664L,
+            533_332L,
+            600_000L,
+            666_664L,
+            733_332L,
+            800_000L,
+            866_664L,
+            933_332L,
+            1_000_000L,
+            1_066_664L,
+            1_133_332L,
+            1_200_000L,
+            1_266_664L,
+            1_333_332L,
+            1_400_000L,
+            1_466_664L,
+            1_533_332L,
+            1_600_000L,
+            1_666_664L,
+            1_733_332L,
+            1_800_000L,
+            1_866_664L,
+            1_933_332L,
+            2_000_000L,
+            2_033_333L,
+            2_066_667L,
+            2_100_000L,
+            2_133_333L,
+            2_166_667L,
+            2_200_000L,
+            2_233_333L,
+            2_266_667L,
+            2_300_000L,
+            2_333_333L,
+            2_366_667L,
+            2_400_000L,
+            2_433_333L,
+            2_466_667L,
+            2_500_000L,
+            2_533_333L,
+            2_566_667L,
+            2_600_000L,
+            2_633_333L,
+            2_666_667L,
+            2_700_000L,
+            2_733_333L,
+            2_766_667L,
+            2_800_000L,
+            2_833_333L,
+            2_866_667L,
+            2_896_667L)
+        .inOrder();
+  }
+
   private ImmutableList<Long> getTimestampsFromCompositionPlayer(EditedMediaItem item)
       throws Exception {
     InputTimestampRecordingShaderProgram timestampRecordingShaderProgram =
