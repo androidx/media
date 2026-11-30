@@ -644,9 +644,7 @@ import org.jspecify.annotations.Nullable;
   /** Sets the {@link LogSessionId} for MediaExtractorCompat. */
   @RequiresApi(31)
   /* package */ void setLogSessionId(LogSessionId logSessionId) {
-    if (!logSessionId.equals(LogSessionId.LOG_SESSION_ID_NONE)) {
-      this.logSessionId = logSessionId;
-    }
+    this.logSessionId = checkNotNull(logSessionId);
   }
 
   /** Returns the {@link LogSessionId} for MediaExtractorCompat. */

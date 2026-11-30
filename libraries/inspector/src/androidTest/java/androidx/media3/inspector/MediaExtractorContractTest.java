@@ -329,6 +329,18 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void setLogSessionId_none_clearsPreviouslySetSessionId() {
+    MediaMetricsManager mediaMetricsManager = context.getSystemService(MediaMetricsManager.class);
+    PlaybackSession playbackSession = mediaMetricsManager.createPlaybackSession();
+    mediaExtractorProxy.setLogSessionId(playbackSession.getSessionId());
+
+    mediaExtractorProxy.setLogSessionId(LogSessionId.LOG_SESSION_ID_NONE);
+
+    assertThat(mediaExtractorProxy.getLogSessionId()).isEqualTo(LogSessionId.LOG_SESSION_ID_NONE);
+  }
+
+  @Test
   @SdkSuppress(minSdkVersion = 30)
   public void getDrmInitData_forPsshV0EncryptedFile_returnsCorrectWidevineSchemeData()
       throws IOException {
