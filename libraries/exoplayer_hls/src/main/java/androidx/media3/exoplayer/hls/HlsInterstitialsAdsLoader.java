@@ -560,11 +560,15 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
   private final Map<Object, AdPlaybackState> resumptionStates;
   private final List<Listener> listeners;
   private final Handler handler;
+  private final Window scratchWindow;
+  private final Period scratchPeriod;
 
   private @Nullable ExoPlayer player;
   private @Nullable Loader loader;
+  private @Nullable HlsAdSession loadingSession;
   private boolean isReleased;
   private @Nullable PlayerMessage pendingAssetListResolutionMessage;
+  private @Nullable Object pendingAssetListResolutionAdsId;
 
   /**
    * Creates an instance with a {@link DefaultDataSource.Factory} to read HLS X-ASSET-LIST JSON
@@ -588,6 +592,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     resumptionStates = new HashMap<>();
     listeners = new ArrayList<>();
     handler = new Handler(checkNotNull(Looper.myLooper()));
+    scratchWindow = new Window();
+    scratchPeriod = new Period();
   }
 
   /** Adds a {@link Listener}. */
@@ -619,8 +625,11 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       return;
     }
     @Nullable Player localPlayer = this.player;
-    if (localPlayer != null && !adsMediaSourceSessionManager.isIdle()) {
-      localPlayer.removeListener(playerListener);
+    if (localPlayer != null) {
+      if (!adsMediaSourceSessionManager.isIdle()) {
+        localPlayer.removeListener(playerListener);
+      }
+      cancelPendingAssetListResolutionMessage();
     }
     // Check that the ads loader was created on the app looper of the player.
     checkState(player == null || player.getApplicationLooper() == handler.getLooper());
@@ -661,7 +670,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       boolean isLiveStream = adPlaybackState.endsWithLivePostrollPlaceHolder();
       if (!isLiveStream && adPlaybackState.adsId instanceof String) {
         resumptionStatesBuilder.add(
-            new AdsResumptionState((String) adPlaybackState.adsId, adPlaybackState.copy()));
+            new AdsResumptionState((String) adPlaybackState.adsId, adPlaybackState));
       } else {
         Log.i(
             TAG,
@@ -711,7 +720,11 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
   public void addAdResumptionState(Object adsId, AdPlaybackState adPlaybackState) {
     checkArgument(!adPlaybackState.endsWithLivePostrollPlaceHolder());
     if (!adsMediaSourceSessionManager.isStartedContentMediaSource(adsId)) {
-      resumptionStates.put(adsId, adPlaybackState.copy().withAdsId(adsId));
+      resumptionStates.put(
+          adsId,
+          Objects.equals(adPlaybackState.adsId, adsId)
+              ? adPlaybackState
+              : adPlaybackState.withAdsId(adsId));
     } else {
       Log.w(
           TAG,
@@ -899,13 +912,13 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    * When the asset list is resolved, the ad group is re-populated according to the asset list
    * content.
    *
-   * <p>If no ad playback state for the given ads ID is found or the ad group index points to an ad
-   * group that corresponds to an interstitials without an asset list URI, then calling this method
-   * is a no-op and returns false.
+   * <p>If {@link #release()} has been called, no ad playback state for the given ads ID is found,
+   * or the ad group index points to an ad group that corresponds to an interstitials without an
+   * asset list URI, then calling this method is a no-op and returns {@code false}.
    *
    * <p>All ads in the ad group must be either in state {@link AdPlaybackState#AD_STATE_PLAYED},
    * {@link AdPlaybackState#AD_STATE_SKIPPED} or {@link AdPlaybackState#AD_STATE_ERROR} or calling
-   * this method is a no-op and returns false.
+   * this method is a no-op and returns {@code false}.
    *
    * @param adsId The ads ID of the content source.
    * @param adGroupIndex The ad group index.
@@ -913,6 +926,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    */
   @CanIgnoreReturnValue
   public boolean setWithAssetListReset(Object adsId, int adGroupIndex) {
+    if (isReleased) {
+      return false;
+    }
     HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
     if (session == null
         || session.adPlaybackState.equals(AdPlaybackState.NONE)
@@ -956,7 +972,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
         /* adIndexInAdGroup= */ 0,
         adGroup.timeUs,
         checkNotNull(lastProcessedPlaylist).targetDurationUs);
-    session.removeAssetListDurations(interstitial.id);
+    session.removePendingSnapInResolution(adGroupIndex, interstitial);
     putAndNotifyAdPlaybackStateUpdate(session.adsId, adPlaybackState);
 
     AdsConfiguration currentAdsConfiguration =
@@ -965,12 +981,14 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
         && Objects.equals(session.adsId, currentAdsConfiguration.adsId)) {
       // If the reset ad group is part of the current content it may be immediately scheduled.
       Timeline currentTimeline = player.getCurrentTimeline();
-      Window window = currentTimeline.getWindow(player.getCurrentMediaItemIndex(), new Window());
+      int currentMediaItemIndex = player.getCurrentMediaItemIndex();
+      long positionInFirstPeriodUs =
+          currentTimeline.getWindow(currentMediaItemIndex, scratchWindow).positionInFirstPeriodUs;
       maybeExecuteOrSetNextAssetListResolutionMessage(
           session.adsId,
           currentTimeline,
-          player.getCurrentMediaItemIndex(),
-          window.positionInFirstPeriodUs,
+          currentMediaItemIndex,
+          positionInFirstPeriodUs,
           msToUs(player.getContentPosition()));
     }
     return true;
@@ -988,6 +1006,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    */
   @CanIgnoreReturnValue
   public boolean setWithAssetListReset(Object adsId, String interstitialsId) {
+    if (isReleased) {
+      return false;
+    }
     HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
     if (session == null || session.adPlaybackState.equals(AdPlaybackState.NONE)) {
       Log.w(TAG, "no ad playback state found for ads ID " + adsId);
@@ -1129,11 +1150,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       return null;
     }
     int periodIndex = player.getCurrentPeriodIndex();
-    Period period = timeline.getPeriod(periodIndex, new Period());
-    HlsAdSession session =
-        period.adPlaybackState.adsId != null
-            ? adsMediaSourceSessionManager.getSession(period.adPlaybackState.adsId)
-            : null;
+    @Nullable Object adsId = timeline.getPeriod(periodIndex, scratchPeriod).adPlaybackState.adsId;
+    HlsAdSession session = adsId != null ? adsMediaSourceSessionManager.getSession(adsId) : null;
     return session != null ? session.adPlaybackState : null;
   }
 
@@ -1214,50 +1232,65 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       }
     }
 
-    Window window = timeline.getWindow(0, new Window());
-    if (window.manifest instanceof HlsManifest) {
-      HlsMediaPlaylist mediaPlaylist = ((HlsManifest) window.manifest).mediaPlaylist;
+    timeline.getWindow(/* windowIndex= */ 0, scratchWindow);
+    if (scratchWindow.manifest instanceof HlsManifest) {
+      HlsMediaPlaylist mediaPlaylist = ((HlsManifest) scratchWindow.manifest).mediaPlaylist;
       session.lastProcessedPlaylist = mediaPlaylist;
+      session.lastContentTimeline = timeline;
+      boolean isLive = scratchWindow.isLive();
+      long windowPositionInFirstPeriodUs = scratchWindow.positionInFirstPeriodUs;
+      long windowDefaultPositionUs = scratchWindow.defaultPositionUs;
+      long windowDurationUs = scratchWindow.durationUs;
+      MediaItem windowMediaItem = scratchWindow.mediaItem;
       int assetListCount = session.unresolvedAssetLists.size();
       adPlaybackState =
-          window.isLive()
+          isLive
               ? mapInterstitialsForLive(
                   mediaPlaylist,
                   adPlaybackState,
                   session,
-                  window.positionInFirstPeriodUs,
-                  window.defaultPositionUs)
+                  windowPositionInFirstPeriodUs,
+                  windowDefaultPositionUs)
               : mapInterstitialsForVod(
                   mediaPlaylist,
                   adPlaybackState,
                   session,
-                  window.durationUs,
-                  window.positionInFirstPeriodUs,
-                  window.defaultPositionUs);
+                  windowDurationUs,
+                  windowPositionInFirstPeriodUs,
+                  windowDefaultPositionUs);
+      boolean hasNewAssetLists = assetListCount != session.unresolvedAssetLists.size();
+      if (isLive
+          && !session.unresolvedAssetLists.isEmpty()
+          && session.unresolvedAssetLists.firstKey() < windowPositionInFirstPeriodUs) {
+        adPlaybackState =
+            session.pruneUnresolvedAssetListsBefore(
+                getMinReachableLiveAdGroupTimeUs(
+                    adsId, adPlaybackState, windowPositionInFirstPeriodUs),
+                adPlaybackState);
+      }
       Player player = this.player;
-      if (assetListCount != session.unresolvedAssetLists.size()
+      if (hasNewAssetLists
           && player != null
-          && Objects.equals(window.mediaItem, player.getCurrentMediaItem())) {
+          && Objects.equals(windowMediaItem, player.getCurrentMediaItem())) {
         // Check whether an asset list needs to be loaded.
         int currentPublicPeriodIndex = player.getCurrentPeriodIndex();
         long contentPositionUs = msToUs(player.getContentPosition());
-        Period publicPeriod =
-            player.getCurrentTimeline().getPeriod(currentPublicPeriodIndex, new Period());
-        long publicPositionInFirstPeriod = -publicPeriod.positionInWindowUs;
-        if (publicPeriod.isPlaceholder) {
-          if (contentPositionUs >= window.durationUs) {
-            contentPositionUs = window.durationUs - 1;
+        player.getCurrentTimeline().getPeriod(currentPublicPeriodIndex, scratchPeriod);
+        long publicPositionInFirstPeriod = -scratchPeriod.positionInWindowUs;
+        if (scratchPeriod.isPlaceholder) {
+          if (contentPositionUs >= windowDurationUs) {
+            contentPositionUs = windowDurationUs - 1;
           }
-          long startPositionUs = window.isLive() ? window.defaultPositionUs : contentPositionUs;
+          long startPositionUs = isLive ? windowDefaultPositionUs : contentPositionUs;
           int adGroupIndex =
               adPlaybackState.getAdGroupIndexForPositionUs(
-                  startPositionUs, window.isLive() ? C.TIME_UNSET : window.durationUs);
+                  startPositionUs, isLive ? C.TIME_UNSET : windowDurationUs);
           // If there is an ad before or at the start position, the player starts playing the ad.
           contentPositionUs =
               adGroupIndex != C.INDEX_UNSET
                   ? adPlaybackState.getAdGroup(adGroupIndex).timeUs
                   : startPositionUs;
-          publicPositionInFirstPeriod = window.positionInFirstPeriodUs;
+          publicPositionInFirstPeriod = windowPositionInFirstPeriodUs;
         }
         maybeExecuteOrSetNextAssetListResolutionMessage(
             adsId, timeline, /* windowIndex= */ 0, publicPositionInFirstPeriod, contentPositionUs);
@@ -1307,13 +1340,29 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(isStarted || isReleased);
     boolean wasUnsupportedSource =
         adsMediaSourceSessionManager.isUnsupportedContentMediaSource(adsId);
+    @Nullable HlsAdSession stoppedSession = adsMediaSourceSessionManager.getSession(adsId);
+    boolean wasLoadingSession = stoppedSession != null && stoppedSession == loadingSession;
     @Nullable AdPlaybackState adPlaybackState =
         adsMediaSourceSessionManager.stopContentSource(adsId);
     @Nullable Player player = this.player;
-    if (player != null && adsMediaSourceSessionManager.isIdle()) {
-      player.removeListener(playerListener);
-      if (isReleased) {
-        this.player = null;
+    if (adsMediaSourceSessionManager.isIdle()) {
+      if (player != null) {
+        player.removeListener(playerListener);
+        if (isReleased) {
+          this.player = null;
+        }
+      }
+      cancelPendingAssetListResolutionMessage();
+      releaseLoader();
+    } else {
+      if (adsId.equals(pendingAssetListResolutionAdsId)) {
+        cancelPendingAssetListResolutionMessage();
+      }
+      if (wasLoadingSession
+          || (loader != null
+              && !loader.isLoading()
+              && !adsMediaSourceSessionManager.hasUnresolvedAssetLists())) {
+        releaseLoader();
       }
     }
     if (!isReleased && !wasUnsupportedSource) {
@@ -1329,28 +1378,27 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
               adsMediaSource.getAdsId(),
               checkNotNull(adPlaybackState)));
     }
-    if (pendingAssetListResolutionMessage != null
-        && adsMediaSource
-            .getMediaItem()
-            .equals(castNonNull(pendingAssetListResolutionMessage).getPayload())) {
-      cancelPendingAssetListResolutionMessage();
+    if (!isReleased
+        && pendingAssetListResolutionMessage == null
+        && (loader == null || !loader.isLoading())
+        && adsMediaSourceSessionManager.hasUnresolvedAssetLists()) {
+      maybeContinueAssetResolution();
     }
+    resetTimelineScratchObjects();
   }
 
   @Override
   public void release() {
     // Note: Do not clear active resources as media sources still may have references to the loader
     // and we need to ensure sources can complete playback.
+    isReleased = true;
     if (adsMediaSourceSessionManager.isIdle()) {
       player = null;
     }
     clearAllAdResumptionStates();
     cancelPendingAssetListResolutionMessage();
-    if (loader != null) {
-      loader.release();
-      loader = null;
-    }
-    isReleased = true;
+    releaseLoader();
+    resetTimelineScratchObjects();
   }
 
   /**
@@ -1364,8 +1412,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
 
   // private methods
 
-  private void startLoadingAssetList(AssetListData assetListData) {
+  private void startLoadingAssetList(HlsAdSession session, AssetListData assetListData) {
     cancelPendingAssetListResolutionMessage();
+    loadingSession = session;
     getLoader()
         .startLoading(
             new ParsingLoadable.Builder<>(
@@ -1374,7 +1423,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
                     C.DATA_TYPE_AD,
                     new AssetListParser())
                 .build(),
-            new LoaderCallback(assetListData),
+            new LoaderCallback(session, assetListData),
             /* defaultMinRetryCount= */ 1);
     notifyListeners(listener ->
         listener.onAssetListLoadStarted(
@@ -1384,17 +1433,85 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
             assetListData.adIndexInAdGroup));
   }
 
+  private void maybeContinueAssetResolution() {
+    @Nullable ExoPlayer player = this.player;
+    if (isReleased || player == null || player.getPlaybackState() == STATE_IDLE) {
+      return;
+    }
+    Timeline currentTimeline = player.getCurrentTimeline();
+    if (currentTimeline.isEmpty()) {
+      return;
+    }
+    int currentMediaItemIndex = player.getCurrentMediaItemIndex();
+    currentTimeline.getWindow(currentMediaItemIndex, scratchWindow);
+    currentTimeline.getPeriod(scratchWindow.firstPeriodIndex, scratchPeriod);
+    @Nullable HlsAdSession currentSession =
+        scratchPeriod.adPlaybackState.adsId != null
+            ? adsMediaSourceSessionManager.getSession(scratchPeriod.adPlaybackState.adsId)
+            : scratchPeriod.isPlaceholder
+                ? adsMediaSourceSessionManager.getSessionForMediaItem(scratchWindow.mediaItem)
+                : null;
+    if (currentSession == null) {
+      return;
+    }
+    Timeline resolutionTimeline = currentTimeline;
+    int resolutionWindowIndex = currentMediaItemIndex;
+    boolean wasPlaceholder = scratchPeriod.isPlaceholder;
+    if (wasPlaceholder) {
+      @Nullable Timeline lastContentTimeline = currentSession.lastContentTimeline;
+      if (lastContentTimeline == null) {
+        return;
+      }
+      resolutionTimeline = lastContentTimeline;
+      resolutionWindowIndex = 0;
+      lastContentTimeline.getWindow(/* windowIndex= */ 0, scratchWindow);
+      lastContentTimeline.getPeriod(scratchWindow.firstPeriodIndex, scratchPeriod);
+    }
+    long positionInFirstPeriodUs = scratchWindow.positionInFirstPeriodUs;
+    boolean isLive = scratchWindow.isLive();
+    long periodDurationUs = isLive ? C.TIME_UNSET : scratchPeriod.durationUs;
+    long contentPositionUs = msToUs(player.getContentPosition());
+    if (wasPlaceholder) {
+      if (isLive) {
+        contentPositionUs = scratchWindow.defaultPositionUs;
+      } else {
+        contentPositionUs =
+            Util.constrainValue(
+                contentPositionUs, /* min= */ 0L, /* max= */ max(0L, scratchWindow.durationUs - 1));
+      }
+    }
+    long currentPeriodPositionUs = positionInFirstPeriodUs + contentPositionUs;
+    int activeAdGroupIndex =
+        currentSession.adPlaybackState.getAdGroupIndexForPositionUs(
+            currentPeriodPositionUs, periodDurationUs);
+    if (activeAdGroupIndex != C.INDEX_UNSET) {
+      long adGroupTimeUs = currentSession.adPlaybackState.getAdGroup(activeAdGroupIndex).timeUs;
+      if (currentSession.unresolvedAssetLists.containsKey(adGroupTimeUs)) {
+        contentPositionUs = adGroupTimeUs - positionInFirstPeriodUs;
+      }
+    }
+    maybeExecuteOrSetNextAssetListResolutionMessage(
+        currentSession.adsId,
+        resolutionTimeline,
+        resolutionWindowIndex,
+        positionInFirstPeriodUs,
+        contentPositionUs);
+  }
+
   private void maybeExecuteOrSetNextAssetListResolutionMessage(
       Object adsId,
       Timeline contentTimeline,
       int windowIndex,
       long positionInFirstPeriodUs,
       long windowPositionUs) {
-    if (loader != null && loader.isLoading()) {
+    if (isReleased || (loader != null && loader.isLoading())) {
       return;
     }
     cancelPendingAssetListResolutionMessage();
-    Window window = contentTimeline.getWindow(windowIndex, new Window());
+    contentTimeline.getWindow(windowIndex, scratchWindow);
+    long windowDurationUs = scratchWindow.durationUs;
+    int firstPeriodIndex = scratchWindow.firstPeriodIndex;
+    MediaItem windowMediaItem = scratchWindow.mediaItem;
     long currentPeriodPositionUs = positionInFirstPeriodUs + windowPositionUs;
     RunnableAtPosition nextAssetResolution = getNextAssetResolution(adsId, currentPeriodPositionUs);
     if (nextAssetResolution == null) {
@@ -1404,7 +1521,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     long resolutionStartTimeUs =
         nextAssetResolution.adStartTimeUs != Long.MAX_VALUE
             ? nextAssetResolution.adStartTimeUs
-            : window.durationUs;
+            : positionInFirstPeriodUs + windowDurationUs;
     // Load 3 times the target duration before the ad starts.
     resolutionStartTimeUs =
         max(
@@ -1416,11 +1533,11 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       nextAssetResolution.run();
     } else {
       long messagePositionUs = resolutionStartTimeUs - positionInFirstPeriodUs;
-      HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
-      AdPlaybackState adPlaybackState = checkNotNull(session).adPlaybackState;
-      Period period = contentTimeline.getPeriod(/* periodIndex= */ 0, new Period());
+      HlsAdSession session = checkNotNull(adsMediaSourceSessionManager.getSession(adsId));
+      AdPlaybackState adPlaybackState = session.adPlaybackState;
+      long periodDurationUs = contentTimeline.getPeriod(firstPeriodIndex, scratchPeriod).durationUs;
       int adGroupIndexForResolutionStartTime =
-          adPlaybackState.getAdGroupIndexForPositionUs(resolutionStartTimeUs, period.durationUs);
+          adPlaybackState.getAdGroupIndexForPositionUs(resolutionStartTimeUs, periodDurationUs);
       if (adGroupIndexForResolutionStartTime != C.INDEX_UNSET) {
         AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndexForResolutionStartTime);
         long resumePositionOfPreviousAd = adGroup.timeUs + adGroup.contentResumeOffsetUs;
@@ -1428,10 +1545,15 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
         messagePositionUs =
             max(messagePositionUs, resumePositionOfPreviousAd - positionInFirstPeriodUs);
       }
+      pendingAssetListResolutionAdsId = adsId;
       pendingAssetListResolutionMessage =
           checkNotNull(player)
-              .createMessage((messageType, message) -> nextAssetResolution.run())
-              .setPayload(window.mediaItem)
+              .createMessage((messageType, message) -> {
+                pendingAssetListResolutionMessage = null;
+                pendingAssetListResolutionAdsId = null;
+                nextAssetResolution.run();
+              })
+              .setPayload(windowMediaItem)
               .setLooper(checkNotNull(Looper.myLooper()))
               .setPosition(max(usToMs(messagePositionUs), 0));
       pendingAssetListResolutionMessage.send();
@@ -1452,7 +1574,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
             AssetListData resolvedAssetListData =
                 session.removeUnresolvedAssetList(assetListData.adGroupTimeUs);
             if (resolvedAssetListData != null) {
-              startLoadingAssetList(assetListData);
+              startLoadingAssetList(session, assetListData);
+            } else {
+              maybeContinueAssetResolution();
             }
           });
     }
@@ -1464,13 +1588,15 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       pendingAssetListResolutionMessage.cancel();
       pendingAssetListResolutionMessage = null;
     }
+    pendingAssetListResolutionAdsId = null;
   }
 
   private long getUnresolvedAssetListWindowPositionForContentPositionUs(
       long contentPositionUs, Timeline timeline, int periodIndex) {
-    Period period = timeline.getPeriod(periodIndex, new Period());
-    long periodPositionUs = contentPositionUs - period.positionInWindowUs;
-    AdPlaybackState adPlaybackState = period.adPlaybackState;
+    timeline.getPeriod(periodIndex, scratchPeriod);
+    long periodPositionUs = contentPositionUs - scratchPeriod.positionInWindowUs;
+    AdPlaybackState adPlaybackState = scratchPeriod.adPlaybackState;
+    int periodWindowIndex = scratchPeriod.windowIndex;
     if (adPlaybackState.adsId == null) {
       return C.TIME_UNSET;
     }
@@ -1480,8 +1606,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       AdPlaybackState.AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
       HlsAdSession session = adsMediaSourceSessionManager.getSession(adPlaybackState.adsId);
       if (session != null && session.unresolvedAssetLists.containsKey(adGroup.timeUs)) {
-        Window window = timeline.getWindow(period.windowIndex, new Window());
-        return adGroup.timeUs - window.positionInFirstPeriodUs;
+        return adGroup.timeUs
+            - timeline.getWindow(periodWindowIndex, scratchWindow).positionInFirstPeriodUs;
       }
     }
     return C.TIME_UNSET;
@@ -1498,6 +1624,102 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       loader = new Loader("HLS-interstitials");
     }
     return loader;
+  }
+
+  private void releaseLoader() {
+    loadingSession = null;
+    @Nullable Loader loader = this.loader;
+    if (loader != null) {
+      this.loader = null;
+      loader.release();
+    }
+  }
+
+  private long getMinReachableLiveAdGroupTimeUs(
+      Object adsId, AdPlaybackState adPlaybackState, long windowPositionInFirstPeriodUs) {
+    @Nullable Player currentPlayer = this.player;
+    if (currentPlayer == null) {
+      return Long.MIN_VALUE;
+    }
+    Timeline currentTimeline = currentPlayer.getCurrentTimeline();
+    if (currentTimeline.isEmpty()) {
+      return Long.MIN_VALUE;
+    }
+    currentTimeline.getPeriod(currentPlayer.getCurrentPeriodIndex(), scratchPeriod);
+    if (!adsId.equals(scratchPeriod.adPlaybackState.adsId)) {
+      return Long.MIN_VALUE;
+    }
+    long minReachablePositionUs = windowPositionInFirstPeriodUs;
+    if (currentPlayer.isPlayingAd()) {
+      AdGroup playingAdGroup = adPlaybackState.getAdGroup(currentPlayer.getCurrentAdGroupIndex());
+      long playingAdReachableTimeUs =
+          Util.addWithOverflowDefault(
+              playingAdGroup.timeUs,
+              min(0L, playingAdGroup.contentResumeOffsetUs),
+              /* overflowResult= */ Long.MIN_VALUE);
+      minReachablePositionUs = min(minReachablePositionUs, playingAdReachableTimeUs);
+    } else {
+      long contentPositionMs = currentPlayer.getContentPosition();
+      long currentPeriodPositionUs = msToUs(contentPositionMs) - scratchPeriod.positionInWindowUs;
+      if (contentPositionMs <= 0) {
+        // Account for sub-millisecond truncation toward zero in getContentPosition().
+        currentPeriodPositionUs -= msToUs(1) - 1;
+      }
+      minReachablePositionUs = min(minReachablePositionUs, currentPeriodPositionUs);
+    }
+    for (int i = adPlaybackState.adGroupCount - 2; i >= adPlaybackState.removedAdGroupCount; i--) {
+      AdGroup adGroup = adPlaybackState.getAdGroup(i);
+      if (adGroup.timeUs > minReachablePositionUs) {
+        if (adGroup.hasUnplayedAds() && adGroup.contentResumeOffsetUs < 0) {
+          minReachablePositionUs =
+              min(
+                  minReachablePositionUs,
+                  Util.addWithOverflowDefault(
+                      adGroup.timeUs,
+                      adGroup.contentResumeOffsetUs,
+                      /* overflowResult= */ Long.MIN_VALUE));
+        }
+      } else {
+        if (adGroup.hasUnplayedAds()) {
+          minReachablePositionUs =
+              Util.addWithOverflowDefault(
+                  adGroup.timeUs,
+                  min(0L, adGroup.contentResumeOffsetUs),
+                  /* overflowResult= */ Long.MIN_VALUE);
+        }
+        if (!adGroup.hasUnplayedAds() || adGroup.contentResumeOffsetUs >= 0) {
+          break;
+        }
+      }
+    }
+    return minReachablePositionUs;
+  }
+
+  private void resetTimelineScratchObjects() {
+    scratchWindow.set(
+        Window.SINGLE_WINDOW_UID,
+        /* mediaItem= */ null,
+        /* manifest= */ null,
+        /* presentationStartTimeMs= */ C.TIME_UNSET,
+        /* windowStartTimeMs= */ C.TIME_UNSET,
+        /* elapsedRealtimeEpochOffsetMs= */ C.TIME_UNSET,
+        /* isSeekable= */ false,
+        /* isDynamic= */ false,
+        /* liveConfiguration= */ null,
+        /* defaultPositionUs= */ 0,
+        /* durationUs= */ C.TIME_UNSET,
+        /* firstPeriodIndex= */ 0,
+        /* lastPeriodIndex= */ 0,
+        /* positionInFirstPeriodUs= */ 0);
+    scratchPeriod.set(
+        /* id= */ null,
+        /* uid= */ null,
+        /* windowIndex= */ 0,
+        /* durationUs= */ C.TIME_UNSET,
+        /* positionInWindowUs= */ 0,
+        AdPlaybackState.NONE,
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
   }
 
   private boolean putAndNotifyAdPlaybackStateUpdate(Object adsId, AdPlaybackState adPlaybackState) {
@@ -1517,22 +1739,21 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     return false;
   }
 
-  private void notifyAssetResolutionFailed(Object adsId, int adGroupIndex, int adIndexInAdGroup) {
-    HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
-    if (session != null) {
-      AdPlaybackState adPlaybackState =
-          session.adPlaybackState.withAdLoadError(adGroupIndex, adIndexInAdGroup);
-      putAndNotifyAdPlaybackStateUpdate(adsId, adPlaybackState);
+  private void notifyAssetResolutionFailed(
+      HlsAdSession session, int adGroupIndex, int adIndexInAdGroup) {
+    AdPlaybackState adPlaybackState = session.adPlaybackState;
+    if (adPlaybackState.getAdGroup(adGroupIndex).states[adIndexInAdGroup] == AD_STATE_UNAVAILABLE) {
+      putAndNotifyAdPlaybackStateUpdate(
+          session.adsId, adPlaybackState.withAdLoadError(adGroupIndex, adIndexInAdGroup));
     }
   }
 
-  private static boolean isLiveMediaItem(MediaItem mediaItem, Timeline timeline) {
+  private boolean isLiveMediaItem(MediaItem mediaItem, Timeline timeline) {
     int windowIndex = timeline.getFirstWindowIndex(/* shuffleModeEnabled= */ false);
-    Window window = new Window();
     while (windowIndex != C.INDEX_UNSET) {
-      timeline.getWindow(windowIndex, window);
-      if (window.mediaItem.equals(mediaItem)) {
-        return window.isLive();
+      timeline.getWindow(windowIndex, scratchWindow);
+      if (scratchWindow.mediaItem.equals(mediaItem)) {
+        return scratchWindow.isLive();
       }
       windowIndex =
           timeline.getNextWindowIndex(
@@ -1635,11 +1856,11 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       Interstitial interstitial =
           getInterstitialById(mediaPlaylist, pendingSnapInResolution.interstitialId);
       if (interstitial != null) {
-        // Once the asset list durations are set, we use these instead of what's in the playlist.
-        long adDurationsUs = session.getSumOfAssetListDurationsUs(interstitial.id);
-        if (adDurationsUs == C.TIME_UNSET) {
-          adDurationsUs = resolveInterstitialDurationUs(interstitial, /* defaultDurationUs= */ 0);
-        }
+        // Once the asset list duration is set, use it instead of what's in the playlist.
+        long adDurationsUs =
+            pendingSnapInResolution.assetListDurationUs != C.TIME_UNSET
+                ? pendingSnapInResolution.assetListDurationUs
+                : resolveInterstitialDurationUs(interstitial, /* defaultDurationUs= */ 0);
         // Resolve the resume offset according to the snap position of the segment start.
         long resolvedResumeOffsetUs =
             resolveInterstitialResumeOffsetUs(
@@ -1785,7 +2006,12 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     adDurations[adDurations.length - 1] = interstitial.playoutLimitUs;
     long resumeOffsetIncrementUs =
         getResumeOffsetUsOrDeferSnapInResolution(
-            interstitial, interstitialDurationUs, adGroupIndex, mediaPlaylist, session);
+            interstitial,
+            interstitialDurationUs,
+            /* isAssetListDuration= */ false,
+            adGroupIndex,
+            mediaPlaylist,
+            session);
     long resumeOffsetUs = max(adGroup.contentResumeOffsetUs, 0) + resumeOffsetIncrementUs;
     adPlaybackState =
         adPlaybackState
@@ -1834,6 +2060,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    * @param interstitial The {@link Interstitial}.
    * @param interstitialDurationUs The resolved duration of the interstitial or {@link C#TIME_UNSET}
    *     if unknown.
+   * @param isAssetListDuration Whether {@code interstitialDurationUs} was resolved from an asset
+   *     list.
    * @param adGroupIndex The index of the ad group.
    * @param mediaPlaylist The current {@link HlsMediaPlaylist}.
    * @param session The {@link HlsAdSession}.
@@ -1842,6 +2070,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
   private long getResumeOffsetUsOrDeferSnapInResolution(
       Interstitial interstitial,
       long interstitialDurationUs,
+      boolean isAssetListDuration,
       int adGroupIndex,
       HlsMediaPlaylist mediaPlaylist,
       HlsAdSession session) {
@@ -1857,7 +2086,11 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
             resolveInterstitialResumeOffsetUs(interstitial, interstitialDurationUs, mediaPlaylist);
       } else {
         // The segment at which to resume is not yet in the playlist. Deferring offset calculation.
-        session.addPendingSnapInResolution(resumeTimeUs, adGroupIndex, interstitial);
+        session.addPendingSnapInResolution(
+            resumeTimeUs,
+            adGroupIndex,
+            interstitial,
+            /* assetListDurationUs= */ isAssetListDuration ? interstitialDurationUs : C.TIME_UNSET);
       }
     }
     return resumeOffsetUs;
@@ -2011,8 +2244,6 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
 
   private class PlayerListener implements Player.Listener {
 
-    private final Period period = new Period();
-
     @Override
     public void onMetadata(Metadata metadata) {
       postOrRun(handler, () -> handleMetadataInternal(metadata));
@@ -2023,8 +2254,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       if (player == null || !player.isPlayingAd()) {
         return;
       }
-      player.getCurrentTimeline().getPeriod(player.getCurrentPeriodIndex(), period);
-      @Nullable Object adsId = period.adPlaybackState.adsId;
+      player.getCurrentTimeline().getPeriod(player.getCurrentPeriodIndex(), scratchPeriod);
+      @Nullable Object adsId = scratchPeriod.adPlaybackState.adsId;
       if (adsId == null) {
         return;
       }
@@ -2069,8 +2300,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
               return;
             }
             Timeline currentTimeline = player.getCurrentTimeline();
-            currentTimeline.getPeriod(newPosition.periodIndex, period);
-            AdPlaybackState adPlaybackState = period.adPlaybackState;
+            currentTimeline.getPeriod(newPosition.periodIndex, scratchPeriod);
+            AdPlaybackState adPlaybackState = scratchPeriod.adPlaybackState;
             @Nullable Object adsId = adPlaybackState.adsId;
             if (adsId == null) {
               cancelPendingAssetListResolutionMessage();
@@ -2104,6 +2335,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
               }
             } else if (reason == DISCONTINUITY_REASON_SEEK
                 || reason == DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+              long positionInFirstPeriodUs = -scratchPeriod.positionInWindowUs;
               long windowPositionUs = msToUs(newPosition.contentPositionMs);
               long assetListWindowPositionUs =
                   getUnresolvedAssetListWindowPositionForContentPositionUs(
@@ -2112,7 +2344,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
                   adsId,
                   currentTimeline,
                   newPosition.mediaItemIndex,
-                  /* positionInFirstPeriodUs= */ -period.positionInWindowUs,
+                  positionInFirstPeriodUs,
                   assetListWindowPositionUs != C.TIME_UNSET
                       ? assetListWindowPositionUs
                       : windowPositionUs);
@@ -2147,8 +2379,8 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
             if (playbackState != Player.STATE_READY || player == null || !player.isPlayingAd()) {
               return;
             }
-            player.getCurrentTimeline().getPeriod(player.getCurrentPeriodIndex(), period);
-            @Nullable Object adsId = period.adPlaybackState.adsId;
+            player.getCurrentTimeline().getPeriod(player.getCurrentPeriodIndex(), scratchPeriod);
+            @Nullable Object adsId = scratchPeriod.adPlaybackState.adsId;
             if (adsId != null) {
               HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
               if (session != null && session.awaitingFirstAdToStart) {
@@ -2192,10 +2424,10 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     private final Set<String> insertedInterstitialIds;
     private final MediaItem contentMediaItem;
     private final @Nullable EventListener eventListener;
-    private final Map<String, long[]> assetListDurations = new HashMap<>();
 
     private AdPlaybackState adPlaybackState;
     private @Nullable HlsMediaPlaylist lastProcessedPlaylist;
+    private @Nullable Timeline lastContentTimeline;
     private boolean awaitingFirstAdToStart;
 
     /* package */ HlsAdSession(
@@ -2242,50 +2474,27 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       return unresolvedAssetLists.remove(adGroupInsertionTimeUs);
     }
 
-    /**
-     * Sets the durations that resulted from fetching the asset list.
-     *
-     * <p>Available asset list durations take precedence over the durations that were reported by
-     * the HLS playlist.
-     *
-     * @param interstitialId The {@linkplain Interstitial#id ID of the interstitital}.
-     * @param durations The durations of the interstitial as declared by the asset list.
-     */
-    private void setAssetListDurations(String interstitialId, long[] durations) {
-      assetListDurations.put(interstitialId, durations);
-    }
-
-    /**
-     * Removes the durations set for a given interstitial ID.
-     *
-     * <p>This is called if an asset list of a given interstitial is {@link
-     * #setWithAssetListReset(Object, String) reset by the user}.
-     *
-     * @param interstitialId The {@linkplain Interstitial#id ID of the interstitital}.
-     */
-    private void removeAssetListDurations(String interstitialId) {
-      assetListDurations.remove(interstitialId);
-    }
-
-    /**
-     * Returns the sum of the durations that were declared in the asset list after resolving the
-     * asset, or {link C#TIME_UNSET} if no durations are available. If available, asset list
-     * durations take precedence over the durations that were reported in the HLS playlist.
-     *
-     * @param interstitialId The ID of the interstitial.
-     * @return The sum of the durations or {@link C#TIME_UNSET} if the asset list has not yet been
-     *     resolved, or the given interstitial is not an asset list interstitial.
-     */
-    private long getSumOfAssetListDurationsUs(String interstitialId) {
-      long totalDurationUs = 0;
-      long[] durations = assetListDurations.get(interstitialId);
-      if (durations == null) {
-        return C.TIME_UNSET;
+    private AdPlaybackState pruneUnresolvedAssetListsBefore(
+        long minPeriodPositionUs, AdPlaybackState adPlaybackState) {
+      if (unresolvedAssetLists.firstKey() >= minPeriodPositionUs) {
+        return adPlaybackState;
       }
-      for (long durationUs : durations) {
-        totalDurationUs += durationUs;
+      NavigableMap<Long, AssetListData> toPrune =
+          unresolvedAssetLists.headMap(minPeriodPositionUs, /* inclusive= */ false);
+      for (AssetListData assetListData : toPrune.values()) {
+        int adGroupIndex = assetListData.adGroupIndex;
+        while (adPlaybackState.getAdGroup(adGroupIndex).timeUs != assetListData.adGroupTimeUs) {
+          adGroupIndex++;
+        }
+        AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
+        for (int adIndex = 0; adIndex < adGroup.states.length; adIndex++) {
+          if (adGroup.states[adIndex] == AD_STATE_UNAVAILABLE) {
+            adPlaybackState = adPlaybackState.withSkippedAd(adGroupIndex, adIndex);
+          }
+        }
       }
-      return totalDurationUs;
+      toPrune.clear();
+      return adPlaybackState;
     }
 
     /**
@@ -2301,25 +2510,27 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
      *     to the corresponding nearest segment boundary.
      * @param adGroupIndex The index of the ad group.
      * @param interstitial The interstitial.
+     * @param assetListDurationUs The sum of resolved asset list durations, or {@link C#TIME_UNSET}
+     *     if not yet resolved.
      */
     @VisibleForTesting
     /* package */ void addPendingSnapInResolution(
-        long resumeTimeUs, int adGroupIndex, Interstitial interstitial) {
+        long resumeTimeUs, int adGroupIndex, Interstitial interstitial, long assetListDurationUs) {
       removePendingSnapInResolution(adGroupIndex, interstitial);
       pendingSnapInResolutions.put(
-          resumeTimeUs, new PendingSnapInResolution(adGroupIndex, interstitial.id));
+          resumeTimeUs,
+          new PendingSnapInResolution(adGroupIndex, interstitial.id, assetListDurationUs));
     }
 
     @CanIgnoreReturnValue
     private boolean removePendingSnapInResolution(int adGroupIndex, Interstitial interstitial) {
-      PendingSnapInResolution pendingSnapInResolution =
-          new PendingSnapInResolution(adGroupIndex, interstitial.id);
       // Linear iteration is fine to search for duplicates as we expect very few items in the map.
       Iterator<Map.Entry<Long, PendingSnapInResolution>> iterator =
           pendingSnapInResolutions.entrySet().iterator();
       while (iterator.hasNext()) {
-        Map.Entry<Long, PendingSnapInResolution> entry = iterator.next();
-        if (pendingSnapInResolution.equals(entry.getValue())) {
+        PendingSnapInResolution entry = iterator.next().getValue();
+        if (entry.adGroupIndex == adGroupIndex
+            && Objects.equals(entry.interstitialId, interstitial.id)) {
           iterator.remove();
           return true;
         }
@@ -2344,6 +2555,19 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       return activeSessions.get(adsId);
     }
 
+    public @Nullable HlsAdSession getSessionForMediaItem(MediaItem mediaItem) {
+      @Nullable HlsAdSession matchingSession = null;
+      for (HlsAdSession session : activeSessions.values()) {
+        if (session.contentMediaItem.equals(mediaItem)) {
+          if (matchingSession != null) {
+            return null;
+          }
+          matchingSession = session;
+        }
+      }
+      return matchingSession;
+    }
+
     public Collection<HlsAdSession> getSessions() {
       return activeSessions.values();
     }
@@ -2351,6 +2575,16 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     /** Returns whether the holder is idle with no {@link EventListener} registered. */
     public boolean isIdle() {
       return activeSessions.isEmpty();
+    }
+
+    /** Returns whether any active session still has unresolved asset lists. */
+    public boolean hasUnresolvedAssetLists() {
+      for (HlsAdSession session : activeSessions.values()) {
+        if (!session.unresolvedAssetLists.isEmpty()) {
+          return true;
+        }
+      }
+      return false;
     }
 
     /** Start a content source for the given ads ID. */
@@ -2396,13 +2630,13 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
   private class LoaderCallback
       implements Loader.Callback<ParsingLoadable<Pair<AssetList, JSONObject>>> {
 
+    private final HlsAdSession session;
     private final AssetListData assetListData;
-    private final Window window;
 
     /** Creates an instance. */
-    public LoaderCallback(AssetListData assetListData) {
+    public LoaderCallback(HlsAdSession session, AssetListData assetListData) {
+      this.session = session;
       this.assetListData = assetListData;
-      window = new Window();
     }
 
     @Override
@@ -2413,20 +2647,16 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       postOrRun(
           handler,
           () -> {
+            loadingSession = null;
+            AdPlaybackState adPlaybackState = session.adPlaybackState;
+            // Validate there was no manual change to the ad since we started loading.
+            boolean isAdUnavailable =
+                adPlaybackState.getAdGroup(assetListData.adGroupIndex)
+                        .states[assetListData.adIndexInAdGroup]
+                    == AD_STATE_UNAVAILABLE;
             Pair<AssetList, JSONObject> result = checkNotNull(loadable.getResult());
             @Nullable AssetList assetList = result.first;
-            HlsAdSession session = adsMediaSourceSessionManager.getSession(assetListData.adsId);
-            if (session == null) {
-              // Stale asset list load finished after session was removed.
-              return;
-            }
-            AdPlaybackState adPlaybackState = session.adPlaybackState;
-            // Get the state of the ad to validate there was no manual change since we started
-            // loading.
-            int assetListAdState =
-                adPlaybackState.getAdGroup(assetListData.adGroupIndex)
-                    .states[assetListData.adIndexInAdGroup];
-            if (assetListAdState != AD_STATE_UNAVAILABLE) {
+            if (!isAdUnavailable) {
               // The ad was manipulated manually since the asset loading was started. Ignore asset
               // list and make sure the next asset list is scheduled for loading (if any).
               maybeContinueAssetResolution();
@@ -2458,7 +2688,6 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
               adGroup = adPlaybackState.getAdGroup(assetListData.adGroupIndex);
             }
             int adIndex = assetListData.adIndexInAdGroup;
-            long[] assetDurations = new long[assetList.assets.size()];
             long[] newDurationsUs = adGroup.durationsUs.clone();
             long remainingPlayoutLimitUs = assetListData.interstitial.playoutLimitUs;
             for (int i = 0; i < assetList.assets.size(); i++) {
@@ -2474,7 +2703,6 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
                 remainingPlayoutLimitUs = max(0L, remainingPlayoutLimitUs - adDurationUs);
               }
               newDurationsUs[adIndex] = adDurationUs;
-              assetDurations[i] = asset.durationUs;
               sumOfAssetListAdDurationUs += asset.durationUs;
               MediaItem mediaItem =
                   new MediaItem.Builder()
@@ -2496,7 +2724,6 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
                         assetListData.adGroupIndex, adIndex, assetList.skipInfo);
               }
             }
-            session.setAssetListDurations(assetListData.interstitial.id, assetDurations);
             adPlaybackState =
                 adPlaybackState.withAdDurationsUs(assetListData.adGroupIndex, newDurationsUs);
             HlsMediaPlaylist lastProcessedPlaylist = checkNotNull(session.lastProcessedPlaylist);
@@ -2524,6 +2751,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
                 getResumeOffsetUsOrDeferSnapInResolution(
                     assetListData.interstitial,
                     sumOfAssetListAdDurationUs,
+                    /* isAssetListDuration= */ true,
                     assetListData.adGroupIndex,
                     lastProcessedPlaylist,
                     session);
@@ -2568,35 +2796,23 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     }
 
     private void handleAssetResolutionFailed(@Nullable IOException error, boolean cancelled) {
-      notifyAssetResolutionFailed(
-          assetListData.adsId, assetListData.adGroupIndex, assetListData.adIndexInAdGroup);
-      notifyListeners(listener ->
-          listener.onAssetListLoadFailed(
-              assetListData.mediaItem,
-              assetListData.adsId,
-              assetListData.adGroupIndex,
-              assetListData.adIndexInAdGroup,
-              error,
-              cancelled));
-      maybeContinueAssetResolution();
-    }
-
-    private void maybeContinueAssetResolution() {
-      ExoPlayer player = HlsInterstitialsAdsLoader.this.player;
-      if (player == null
-          || player.getPlaybackState() == STATE_IDLE
-          || !assetListData.mediaItem.equals(player.getCurrentMediaItem())) {
+      loadingSession = null;
+      if (adsMediaSourceSessionManager.getSession(assetListData.adsId) != session) {
         return;
       }
-      long contentPositionUs = msToUs(player.getContentPosition());
-      Timeline currentTimeline = player.getCurrentTimeline();
-      int currentMediaItemIndex = player.getCurrentMediaItemIndex();
-      maybeExecuteOrSetNextAssetListResolutionMessage(
-          assetListData.adsId,
-          currentTimeline,
-          currentMediaItemIndex,
-          currentTimeline.getWindow(currentMediaItemIndex, window).positionInFirstPeriodUs,
-          contentPositionUs);
+      notifyAssetResolutionFailed(
+          session, assetListData.adGroupIndex, assetListData.adIndexInAdGroup);
+      if (!isReleased) {
+        notifyListeners(listener ->
+            listener.onAssetListLoadFailed(
+                assetListData.mediaItem,
+                assetListData.adsId,
+                assetListData.adGroupIndex,
+                assetListData.adIndexInAdGroup,
+                error,
+                cancelled));
+        maybeContinueAssetResolution();
+      }
     }
   }
 
@@ -2679,30 +2895,13 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
 
     private final int adGroupIndex;
     private final String interstitialId;
+    private final long assetListDurationUs;
 
-    /* package */ PendingSnapInResolution(int adGroupIndex, String interstitialId) {
+    /* package */ PendingSnapInResolution(
+        int adGroupIndex, String interstitialId, long assetListDurationUs) {
       this.adGroupIndex = adGroupIndex;
       this.interstitialId = interstitialId;
-    }
-
-    @Override
-    public boolean equals(@Nullable Object o) {
-      if (this == o) {
-        return true;
-      }
-      if (!(o instanceof PendingSnapInResolution)) {
-        return false;
-      }
-      PendingSnapInResolution that = (PendingSnapInResolution) o;
-      return adGroupIndex == that.adGroupIndex
-          && Objects.equals(interstitialId, that.interstitialId);
-    }
-
-    @Override
-    public int hashCode() {
-      int result = interstitialId.hashCode();
-      result = 31 * result + adGroupIndex;
-      return result;
+      this.assetListDurationUs = assetListDurationUs;
     }
   }
 }
