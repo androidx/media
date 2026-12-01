@@ -46,6 +46,10 @@
         `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
         which is enabled in canary mode.
 *   Track Selection:
+    *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
+        (such as LL-HLS preload hints) caused bandwidth allocation to select the
+        lowest quality when a time-to-first-byte estimate is available
+        ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
         auxiliary tracks (`Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS`).
