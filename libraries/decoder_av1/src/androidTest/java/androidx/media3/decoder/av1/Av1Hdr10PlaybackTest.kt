@@ -73,9 +73,10 @@ class Av1Hdr10PlaybackTest {
     runPlayback(surface = null)
   }
 
-  // P010 (10-bit surface rendering) requires API 31+.
+  // P010 (10-bit surface rendering) requires API 31+, but pre-API-33 emulator EGL_emulation
+  // does not support HAL_PIXEL_FORMAT_YCBCR_P010 (0x36) and aborts surfaceflinger.
   @Test
-  @SdkSuppress(minSdkVersion = 31)
+  @SdkSuppress(minSdkVersion = 33)
   fun play_withSurface_completesSuccessfully() {
     runPlaybackOnHostSurface()
   }
