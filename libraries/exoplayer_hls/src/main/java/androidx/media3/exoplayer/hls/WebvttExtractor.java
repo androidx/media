@@ -176,9 +176,14 @@ public final class WebvttExtractor implements Extractor {
     long tsTimestampUs = 0;
 
     // Parse the remainder of the header looking for X-TIMESTAMP-MAP.
+    int lineStartPosition = webvttData.getPosition();
     for (String line = webvttData.readLine();
         !TextUtils.isEmpty(line);
-        line = webvttData.readLine()) {
+        lineStartPosition = webvttData.getPosition(), line = webvttData.readLine()) {
+      if (line.contains("-->")) {
+        webvttData.setPosition(lineStartPosition);
+        break;
+      }
       if (line.startsWith("X-TIMESTAMP-MAP")) {
         Matcher localTimestampMatcher = LOCAL_TIMESTAMP.matcher(line);
         if (!localTimestampMatcher.find()) {

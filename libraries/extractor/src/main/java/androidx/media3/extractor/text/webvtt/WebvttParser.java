@@ -83,7 +83,16 @@ public final class WebvttParser implements SubtitleParser {
     } catch (ParserException e) {
       throw new IllegalArgumentException(e);
     }
-    while (!TextUtils.isEmpty(parsableWebvttData.readLine())) {}
+    int lineStartPosition = parsableWebvttData.getPosition();
+    @Nullable String line = parsableWebvttData.readLine();
+    while (!TextUtils.isEmpty(line)) {
+      if (line.contains("-->")) {
+        parsableWebvttData.setPosition(lineStartPosition);
+        break;
+      }
+      lineStartPosition = parsableWebvttData.getPosition();
+      line = parsableWebvttData.readLine();
+    }
 
     int event;
     List<WebvttCueInfo> cueInfos = new ArrayList<>();

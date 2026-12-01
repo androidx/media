@@ -29,6 +29,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.EOFException;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
@@ -125,6 +126,23 @@ public class WebvttExtractorTest {
         ApplicationProvider.getApplicationContext(),
         output,
         "extractordumps/webvtt/with_x-timestamp-map_header_parsed_during_extraction.dump");
+  }
+
+  @Test
+  public void read_headerEndingWithWhitespaceLine_extractsSample() throws Exception {
+    byte[] data =
+        "WEBVTT\n \n00:00:00.000 --> 00:00:01.000\ntext\n".getBytes(StandardCharsets.UTF_8);
+    WebvttExtractor extractor =
+        new WebvttExtractor(
+            /* language= */ null,
+            new TimestampAdjuster(/* firstSampleTimestampUs= */ 0),
+            SubtitleParser.Factory.UNSUPPORTED,
+            /* parseSubtitlesDuringExtraction= */ false);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    assertThat(output.numberOfTracks).isEqualTo(1);
+    assertThat(output.trackOutputs.get(0).getSampleCount()).isEqualTo(1);
   }
 
   private static boolean sniffData(byte[] data) throws IOException {

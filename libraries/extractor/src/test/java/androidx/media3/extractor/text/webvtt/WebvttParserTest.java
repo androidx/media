@@ -35,6 +35,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.truth.Expect;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
@@ -687,6 +688,69 @@ public class WebvttParserTest {
     assertThat(secondCueText)
         .hasHorizontalTextInVerticalContextSpanBetween(
             "Combine ".length(), "Combine 0004".length());
+  }
+
+  @Test
+  public void parseHeaderEndingWithWhitespaceLine() {
+    String[] inputs = {
+      "WEBVTT\n \n00:00:00.000 --> 00:00:01.000\ntext\n",
+      "WEBVTT\n\t\n00:00:00.000 --> 00:00:01.000\ntext\n",
+    };
+
+    for (String input : inputs) {
+      ImmutableList<CuesWithTiming> allCues = getCuesForString(input);
+      assertThat(allCues).hasSize(1);
+      assertThat(allCues.get(0).startTimeUs).isEqualTo(0L);
+      assertThat(allCues.get(0).endTimeUs).isEqualTo(1_000_000L);
+      Cue cue = Iterables.getOnlyElement(allCues.get(0).cues);
+      assertThat(cue.text.toString()).isEqualTo("text");
+    }
+  }
+
+  @Test
+  public void parseTimingLineImmediatelyAfterSignature() {
+    ImmutableList<CuesWithTiming> allCues =
+        getCuesForString("WEBVTT\n00:00:00.000 --> 00:00:01.000\ntext\n");
+
+    assertThat(allCues).hasSize(1);
+    assertThat(allCues.get(0).startTimeUs).isEqualTo(0L);
+    assertThat(allCues.get(0).endTimeUs).isEqualTo(1_000_000L);
+    Cue cue = Iterables.getOnlyElement(allCues.get(0).cues);
+    assertThat(cue.text.toString()).isEqualTo("text");
+  }
+
+  @Test
+  public void parseHeaderWithMetadataAndTimingLineWithoutBlankLine() {
+    ImmutableList<CuesWithTiming> allCues =
+        getCuesForString("WEBVTT\nKind: captions\n00:00:00.000 --> 00:00:01.000\ntext\n");
+
+    assertThat(allCues).hasSize(1);
+    assertThat(allCues.get(0).startTimeUs).isEqualTo(0L);
+    assertThat(allCues.get(0).endTimeUs).isEqualTo(1_000_000L);
+    Cue cue = Iterables.getOnlyElement(allCues.get(0).cues);
+    assertThat(cue.text.toString()).isEqualTo("text");
+  }
+
+  @Test
+  public void parseHeaderWithWhitespaceLineBeforeStyleBlock() {
+    ImmutableList<CuesWithTiming> allCues =
+        getCuesForString(
+            "WEBVTT\n \nSTYLE\n::cue { color: red; }\n\n00:00:00.000 --> 00:00:01.000\ntext\n");
+
+    assertThat(allCues).hasSize(1);
+    Spanned cueText = getUniqueSpanTextAt(allCues.get(0));
+    assertThat(cueText.toString()).isEqualTo("text");
+    assertThat(cueText).hasNoForegroundColorSpanBetween(0, cueText.length());
+  }
+
+  private ImmutableList<CuesWithTiming> getCuesForString(String data) {
+    WebvttParser parser = new WebvttParser();
+    ImmutableList.Builder<CuesWithTiming> result = ImmutableList.builder();
+    parser.parse(
+        data.getBytes(StandardCharsets.UTF_8),
+        SubtitleParser.OutputOptions.allCues(),
+        /* output= */ result::add);
+    return result.build();
   }
 
   private ImmutableList<CuesWithTiming> getCuesForTestAsset(String asset) throws IOException {
