@@ -31,16 +31,21 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.media.Image;
 import android.opengl.GLES20;
 import android.opengl.GLES30;
 import android.os.Build;
+import android.text.TextPaint;
+import android.text.style.MetricAffectingSpan;
 import android.util.Half;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -76,6 +81,10 @@ public class BitmapPixelTestUtil {
   }
 
   private static final String TAG = "BitmapPixelTestUtil";
+  private static final String ROBOTO_FONT_ASSET_PATH = "media/fonts/Roboto-Regular.ttf";
+  private static final Supplier<Typeface> ROBOTO_TYPEFACE =
+      Suppliers.memoize(() ->
+          Typeface.createFromAsset(getApplicationContext().getAssets(), ROBOTO_FONT_ASSET_PATH));
 
   /**
    * Maximum allowed average pixel difference between bitmaps generated using devices.
@@ -139,6 +148,25 @@ public class BitmapPixelTestUtil {
    * @see #MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE
    */
   public static final float MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_LUMA = 8.0f;
+
+  /**
+   * Returns a {@link MetricAffectingSpan} applying the bundled Roboto Regular typeface so text
+   * rendering in pixel tests is deterministic across OS versions and devices.
+   */
+  public static MetricAffectingSpan createRobotoTypefaceSpan() {
+    Typeface typeface = ROBOTO_TYPEFACE.get();
+    return new MetricAffectingSpan() {
+      @Override
+      public void updateDrawState(TextPaint textPaint) {
+        textPaint.setTypeface(typeface);
+      }
+
+      @Override
+      public void updateMeasureState(TextPaint textPaint) {
+        textPaint.setTypeface(typeface);
+      }
+    };
+  }
 
   /**
    * Reads a bitmap from the specified asset location.
