@@ -14,7 +14,7 @@
      limitations under the License.
 -->
 <resources>
-  <string name="app_name">Media3 Motion Photos</string>
+  <string name="app_name">M3 Motion Photos</string>
   <string name="motion_photos_title">Motion Photos</string>
   <string name="back">Back</string>
   <string name="play_motion">Play motion</string>
