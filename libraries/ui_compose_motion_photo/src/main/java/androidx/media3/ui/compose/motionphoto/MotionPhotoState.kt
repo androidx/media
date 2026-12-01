@@ -62,8 +62,11 @@ import kotlinx.coroutines.launch
  * the `MediaSource` chain, even when no clipping is requested. If using
  * `DefaultMediaSourceFactory`, this can be done using
  * `DefaultMediaSourceFactory.setEnableClippingInMediaPeriod` and
- * `DefaultMediaSourceFactory.setAlwaysWrapInClippingMediaSource`. The provided [player] must be a
- * direct in-process instance such as `ExoPlayer`; `MediaController` is not supported.
+ * `DefaultMediaSourceFactory.setAlwaysWrapInClippingMediaSource`.
+ *
+ * A `MediaController` is supported if its `MediaSession` is in the same process and the session's
+ * player meets the same requirement. Cross-process `MediaController` instances are not currently
+ * supported, because they receive neither [MediaItem.localConfiguration] nor `Format.metadata`.
  *
  * This state holder also owns [Player.playWhenReady] and [Player.repeatMode] while bound:
  * [Player.playWhenReady] is driven by the motion/still-photo state (callers should pause via
@@ -1533,9 +1536,8 @@ class MotionPhotoConfig(
        * `Boundary.PHOTO_FRAME.minusMs(300L)` with an end of `Boundary.PHOTO_FRAME.plusMs(300L)`
        * degrades to the last 300ms of the video, and a start at the photo frame itself leaves
        * nothing to play. The timestamp is read from the track metadata the extractor exposes via
-       * `Format.metadata` on a direct in-process [Player] such as `ExoPlayer` (`MediaController` is
-       * not supported); a [Player] implementation or source that does not expose `Format` metadata
-       * triggers the fallback.
+       * `Format.metadata`; a [Player] implementation or source that does not expose `Format`
+       * metadata triggers the fallback.
        */
       @JvmField val PHOTO_FRAME = Boundary(TYPE_PHOTO_FRAME, offsetMs = 0L)
 
