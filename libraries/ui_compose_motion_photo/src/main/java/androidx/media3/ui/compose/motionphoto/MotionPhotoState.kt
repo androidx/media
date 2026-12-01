@@ -969,8 +969,11 @@ internal constructor(
     }
     val timeline = currentPlayer.currentTimeline
     val window = timeline.getWindow(currentPlayer.currentMediaItemIndex, Timeline.Window())
-    val durationMs =
-      timeline.getPeriod(window.firstPeriodIndex, Timeline.Period()).originalDurationMs
+    val period = timeline.getPeriod(window.firstPeriodIndex, Timeline.Period())
+    val durationMs = period.originalDurationMs
+    if (period.isPlaceholder && durationMs == C.TIME_UNSET) {
+      return false
+    }
     videoDurationUs = if (durationMs != C.TIME_UNSET) Util.msToUs(durationMs) else C.TIME_UNSET
     return videoDurationUs != previousVideoDurationUs
   }
