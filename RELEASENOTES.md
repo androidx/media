@@ -111,6 +111,9 @@
         ([#2237](https://github.com/androidx/media/issues/2237)). This is
         guarded by `Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES`, which is
         enabled in canary mode.
+    *   Fix overlapping text cues with unset or line-number positioning in the
+        subtitles of the `Player` composable in `media3-ui-compose-material3`
+        ([#2237](https://github.com/androidx/media/issues/2237)).
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
