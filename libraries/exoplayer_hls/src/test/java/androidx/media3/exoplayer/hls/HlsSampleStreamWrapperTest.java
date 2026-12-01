@@ -37,6 +37,8 @@ import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.decoder.DecoderInputBuffer;
+import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
@@ -48,7 +50,10 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.SampleStream;
 import androidx.media3.exoplayer.source.chunk.Chunk;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.exoplayer.trackselection.FixedTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.Loader;
@@ -67,6 +72,7 @@ import com.google.common.primitives.Bytes;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
@@ -1791,5 +1797,149 @@ public final class HlsSampleStreamWrapperTest {
 
     assertThat(trackOutput.buffer.length).isAtMost(16384);
     fakeTrackOutput.assertSampleCount(0);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_beforeBindSampleQueue_returnsFalse() {
+    HlsSampleStreamWrapper sampleStreamWrapper = createVideoAndId3SampleStreamWrapper();
+    SampleStream id3SampleStream = selectAllTracks(sampleStreamWrapper)[1];
+    AtomicInteger callbackCount = new AtomicInteger();
+
+    boolean registeredWhileUnbound =
+        id3SampleStream.requestSampleAvailableNotification(callbackCount::incrementAndGet);
+
+    assertThat(registeredWhileUnbound).isFalse();
+    assertThat(callbackCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_afterBindSampleQueue_notifiesOnSampleWrite() {
+    HlsSampleStreamWrapper sampleStreamWrapper = createVideoAndId3SampleStreamWrapper();
+    SampleStream id3SampleStream = selectAllTracks(sampleStreamWrapper)[1];
+    AtomicReference<TrackOutput> id3TrackOutputRef = new AtomicReference<>();
+    loadFirstChunkAndReadId3Format(sampleStreamWrapper, id3SampleStream, id3TrackOutputRef);
+    AtomicInteger callbackCount = new AtomicInteger();
+
+    boolean registeredBeforeSample =
+        id3SampleStream.requestSampleAvailableNotification(callbackCount::incrementAndGet);
+    id3TrackOutputRef.get().sampleData(new ParsableByteArray(new byte[] {1, 2}), /* length= */ 2);
+    id3TrackOutputRef
+        .get()
+        .sampleMetadata(
+            /* timeUs= */ 500_000L,
+            C.BUFFER_FLAG_KEY_FRAME,
+            /* size= */ 2,
+            /* offset= */ 0,
+            /* cryptoData= */ null);
+    boolean registeredAfterSample = id3SampleStream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registeredBeforeSample).isTrue();
+    assertThat(callbackCount.get()).isEqualTo(1);
+    assertThat(registeredAfterSample).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinished_returnsFalse() {
+    HlsSampleStreamWrapper sampleStreamWrapper = createVideoAndId3SampleStreamWrapper();
+    SampleStream id3SampleStream = selectAllTracks(sampleStreamWrapper)[1];
+    loadFirstChunkAndReadId3Format(sampleStreamWrapper, id3SampleStream, new AtomicReference<>());
+    boolean registeredBeforeEos = id3SampleStream.requestSampleAvailableNotification(() -> {});
+    doAnswer(
+            invocation -> {
+              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+              chunkHolder.endOfStream = true;
+              return null;
+            })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
+
+    sampleStreamWrapper.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    boolean registeredAfterEos = id3SampleStream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registeredBeforeEos).isTrue();
+    assertThat(registeredAfterEos).isFalse();
+  }
+
+  private HlsSampleStreamWrapper createVideoAndId3SampleStreamWrapper() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    TrackGroup id3Group =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ID3).build());
+    HlsSampleStreamWrapper sampleStreamWrapper =
+        new HlsSampleStreamWrapper(
+            /* uid= */ "uid",
+            C.TRACK_TYPE_VIDEO,
+            mock(HlsSampleStreamWrapper.Callback.class),
+            mockChunkSource,
+            /* overridingDrmInitData= */ ImmutableMap.of(),
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* positionUs= */ 0L,
+            /* muxedAudioFormat= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, new MediaSource.MediaPeriodId(new Object())),
+            /* metadataType= */ HlsMediaSource.METADATA_TYPE_ID3,
+            /* downloadExecutor= */ ReleasableExecutor.from(directExecutor(), e -> {}));
+    when(mockChunkSource.getTrackGroup()).thenReturn(videoGroup);
+    sampleStreamWrapper.prepareWithMultivariantPlaylistInfo(
+        new TrackGroup[] {videoGroup, id3Group}, /* primaryTrackGroupIndex= */ 0);
+    return sampleStreamWrapper;
+  }
+
+  private static @Nullable SampleStream[] selectAllTracks(
+      HlsSampleStreamWrapper sampleStreamWrapper) {
+    int trackGroupCount = sampleStreamWrapper.getTrackGroups().length;
+    ExoTrackSelection[] selections = new ExoTrackSelection[trackGroupCount];
+    for (int i = 0; i < trackGroupCount; i++) {
+      selections[i] =
+          new FixedTrackSelection(sampleStreamWrapper.getTrackGroups().get(i), /* track= */ 0);
+    }
+    @Nullable SampleStream[] streams = new SampleStream[trackGroupCount];
+    boolean unusedSeekRequired =
+        sampleStreamWrapper.selectTracks(
+            selections,
+            new boolean[trackGroupCount],
+            streams,
+            new boolean[trackGroupCount],
+            /* positionUs= */ 0L,
+            /* forceReset= */ false);
+    return streams;
+  }
+
+  private void loadFirstChunkAndReadId3Format(
+      HlsSampleStreamWrapper sampleStreamWrapper,
+      SampleStream id3SampleStream,
+      AtomicReference<TrackOutput> id3TrackOutputRef) {
+    Format videoFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
+    Format id3Format = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ID3).build();
+    doAnswer(
+            invocation -> {
+              ExtractorOutput extractorOutput = invocation.getArgument(0);
+              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
+              TrackOutput id3Output = extractorOutput.track(/* id= */ 1, C.TRACK_TYPE_METADATA);
+              id3Output.format(id3Format);
+              id3TrackOutputRef.set(id3Output);
+              extractorOutput.endTracks();
+              return null;
+            })
+        .when(mockExtractor)
+        .init(any());
+    HlsMediaChunk chunk = createMediaChunk(/* startTimeUs= */ 0L, /* durationUs= */ 1_000_000L);
+    doAnswer(
+            invocation -> {
+              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+              chunkHolder.chunk = chunk;
+              return null;
+            })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
+    sampleStreamWrapper.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    shadowOf(Looper.getMainLooper()).idle();
+    id3SampleStream.readData(
+        new FormatHolder(),
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL),
+        /* readFlags= */ 0);
   }
 }
