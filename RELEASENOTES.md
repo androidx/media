@@ -183,6 +183,8 @@
         instead.
     *   Remove `HttpDataSourceTestEnv.getNonexistentUrl()`. Use
         `HttpDataSourceTestEnv.getNotFoundResources()` instead.
+    *   Remove `LoadControl.getBackBufferDurationUs()`. Use
+        `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
     *   Remove
