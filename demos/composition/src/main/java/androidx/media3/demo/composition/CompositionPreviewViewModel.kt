@@ -99,9 +99,34 @@ import org.json.JSONException
 @OptIn(ExperimentalApi::class)
 class CompositionPreviewViewModel(application: Application) : AndroidViewModel(application) {
 
+  private val effectOptions: Map<String, Effect> = buildMap {
+    put(
+      application.resources.getString(R.string.effect_name_grayscale),
+      RgbFilter.createGrayscaleFilter(),
+    )
+    put(application.resources.getString(R.string.effect_name_dizzy_crop), createDizzyCropEffect())
+  }
+
+  private val presetItems: List<Media> = buildList {
+    // Load media items
+    val titles = application.resources.getStringArray(/* id= */ R.array.preset_descriptions)
+    val uris = application.resources.getStringArray(/* id= */ R.array.preset_uris)
+    val durations = application.resources.getIntArray(/* id= */ R.array.preset_durations)
+    for (i in titles.indices) {
+      add(Media(durationUs = durations[i].toLong(), title = titles[i], uri = uris[i]))
+    }
+    add(
+      Media(
+        durationUs = 59_000_000L,
+        title = application.resources.getString(R.string.background_audio_track),
+        uri = AUDIO_URI,
+      )
+    )
+  }
   val compositionLayouts: List<Preset> = listOf(Preset.SEQUENCE, Preset.GRID, Preset.PIP)
 
-  private val _uiState = MutableStateFlow(createInitialState())
+  private val _uiState =
+    MutableStateFlow(createInitialState(presetItems, effectOptions.keys.toList()))
   val uiState: StateFlow<CompositionPreviewState> = _uiState.asStateFlow()
 
   var compositionPlayer: CompositionPlayer by mutableStateOf(createCompositionPlayer())
@@ -132,20 +157,18 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
       }
     )
 
-  private val effectOptions: Map<String, Effect> by lazy {
-    buildMap {
-      put(
-        application.resources.getString(R.string.effect_name_grayscale),
-        RgbFilter.createGrayscaleFilter(),
-      )
-      put(application.resources.getString(R.string.effect_name_dizzy_crop), createDizzyCropEffect())
-    }
-  }
-
-  private fun createInitialState(): CompositionPreviewState {
+  private fun createInitialState(
+    initialItems: List<Media>,
+    initialEffects: List<String>,
+  ): CompositionPreviewState {
     return CompositionPreviewState(
       sequenceTrackTypes = listOf(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)),
-      mediaState = MediaState(selectedItemsBySequence = listOf(emptyList())),
+      mediaState =
+        MediaState(
+          availableItems = initialItems,
+          selectedItemsBySequence = listOf(List(4) { initialItems.first().copy() }),
+          availableEffects = initialEffects,
+        ),
       outputSettingsState =
         OutputSettingsState(
           resolutionHeight = SAME_AS_INPUT_OPTION,
@@ -159,45 +182,6 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
       selectedPreset = Preset.SEQUENCE,
       selectedSequenceIndex = 0,
     )
-  }
-
-  init {
-    // Load media items
-    val initialMediaItems = mutableListOf<Media>()
-    val titles = application.resources.getStringArray(/* id= */ R.array.preset_descriptions)
-    val uris = application.resources.getStringArray(/* id= */ R.array.preset_uris)
-    val durations = application.resources.getIntArray(/* id= */ R.array.preset_durations)
-    for (i in titles.indices) {
-      initialMediaItems.add(
-        Media(
-          durationUs = durations[i].toLong(),
-          title = titles[i],
-          uri = uris[i],
-          selectedEffects = emptySet(),
-        )
-      )
-    }
-    initialMediaItems.add(
-      Media(
-        durationUs = 59_000_000L,
-        title = application.resources.getString(R.string.background_audio_track),
-        uri = AUDIO_URI,
-        selectedEffects = emptySet(),
-      )
-    )
-
-    _uiState.update { currentState ->
-      val numSequences = 1
-      val firstItem = initialMediaItems.firstOrNull()
-      currentState.copy(
-        mediaState =
-          currentState.mediaState.copy(
-            availableItems = initialMediaItems,
-            selectedItemsBySequence = List(numSequences) { List(4) { firstItem!!.copy() } },
-            availableEffects = effectOptions.keys.toList(),
-          )
-      )
-    }
   }
 
   override fun onCleared() {
@@ -224,20 +208,12 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
           if (i < currentTrackTypes.size) currentTrackTypes[i]
           else setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
         }
-      val firstItem = currentState.mediaState.availableItems.firstOrNull()?.copy()
+      val firstItem = presetItems.first()
       val newItemsBySequence: List<List<Item>> =
         when (preset) {
-          Preset.GRID -> {
-            List(4) { if (firstItem != null) listOf(firstItem.copy()) else emptyList() }
-          }
-          Preset.PIP -> {
-            List(2) {
-              if (firstItem != null) listOf(firstItem.copy(), firstItem.copy()) else emptyList()
-            }
-          }
-          Preset.SEQUENCE -> {
-            List(1) { if (firstItem != null) List(4) { firstItem.copy() } else emptyList() }
-          }
+          Preset.GRID -> List(4) { listOf(firstItem.copy()) }
+          Preset.PIP -> List(2) { listOf(firstItem.copy(), firstItem.copy()) }
+          Preset.SEQUENCE -> listOf(List(4) { firstItem.copy() })
           Preset.CUSTOM -> {
             val currentItemsBySequence = currentState.mediaState.selectedItemsBySequence
             List(numSequences) { i -> currentItemsBySequence[i] }
@@ -272,10 +248,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     _uiState.update { currentState ->
       val newTrackTypes =
         currentState.sequenceTrackTypes + listOf(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-      val firstAvailableItem = currentState.mediaState.availableItems.firstOrNull()
-      val newSequenceItems =
-        if (firstAvailableItem is Media) listOf(firstAvailableItem.copy())
-        else if (firstAvailableItem != null) listOf(firstAvailableItem) else emptyList()
+      val newSequenceItems = listOf(presetItems.first().copy())
       val newItemsBySequence =
         currentState.mediaState.selectedItemsBySequence + listOf(newSequenceItems)
       currentState.copy(
@@ -459,12 +432,10 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
 
   fun addItem(sequenceIndex: Int, itemIndex: Int) {
     _uiState.update { currentState ->
-      val item = currentState.mediaState.availableItems[itemIndex]
-      val itemToAdd = item.copy()
       val currentItemsBySequence = currentState.mediaState.selectedItemsBySequence.toMutableList()
       if (sequenceIndex < currentItemsBySequence.size) {
         val updatedItems = currentItemsBySequence[sequenceIndex].toMutableList()
-        updatedItems.add(itemToAdd)
+        updatedItems.add(presetItems[itemIndex].copy())
         currentItemsBySequence[sequenceIndex] = updatedItems
       }
       currentState.copy(
