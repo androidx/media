@@ -39,6 +39,9 @@
         instead of throwing `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
 *   Inspector:
+    *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
+        `setDataSource(MediaDataSource)` on `release()` or when setting the data
+        source fails, matching the platform `MediaExtractor`.
 *   Inspector Frame:
 *   Audio:
     *   Add `RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED` to advertise PCM

@@ -119,6 +119,7 @@ import org.jspecify.annotations.Nullable;
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
   private @Nullable DataSource currentDataSource;
+  private @Nullable MediaDataSource currentMediaDataSource;
   private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
   private boolean hasReachedEndOfInput;
@@ -319,6 +320,9 @@ import org.jspecify.annotations.Nullable;
   /**
    * Sets the data source using the media stream obtained from the given {@link MediaDataSource}.
    *
+   * <p>Note: This extractor is responsible for closing the {@link MediaDataSource} when {@link
+   * #release()} is called, or if setting the data source fails.
+   *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
@@ -326,6 +330,8 @@ import org.jspecify.annotations.Nullable;
    * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
+    checkState(!hasBeenPrepared);
+    currentMediaDataSource = mediaDataSource;
     // MediaDataSourceAdapter is created privately here, so TransferListeners cannot be registered.
     // Therefore, the isNetwork parameter is hardcoded to false as it has no effect.
     MediaDataSourceAdapter mediaDataSourceAdapter =
@@ -406,6 +412,8 @@ import org.jspecify.annotations.Nullable;
     httpRequestHeaders = null;
     DataSourceUtil.closeQuietly(currentDataSource);
     currentDataSource = null;
+    Util.closeQuietly(currentMediaDataSource);
+    currentMediaDataSource = null;
     if (duplicatedFileDescriptor != null) {
       try {
         Os.close(duplicatedFileDescriptor);
