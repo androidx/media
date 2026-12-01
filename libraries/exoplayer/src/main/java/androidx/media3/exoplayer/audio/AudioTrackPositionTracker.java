@@ -196,7 +196,7 @@ import java.lang.reflect.Method;
     playheadOffsets = new long[MAX_PLAYHEAD_OFFSET_COUNT];
     lastSystemTimeUs = C.TIME_UNSET;
     lastPositionUs = C.TIME_UNSET;
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     outputSampleRate = audioTrack.getSampleRate();
     isOutputPcm = Util.isEncodingLinearPcm(outputEncoding);
     bufferSizeUs =
@@ -360,7 +360,7 @@ import java.lang.reflect.Method;
   /** Resets the position tracker. Should be called when the audio track is flushed. */
   public void reset() {
     resetSyncParams();
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     rawPlaybackHeadPosition = 0;
     rawPlaybackHeadWrapCount = 0;
     expectRawPlaybackHeadReset = false;
