@@ -55,6 +55,10 @@
         cause audible fluttering when time-stretching or pitch-shifting loud
         16-bit PCM audio
         ([#3565](https://github.com/androidx/media/issues/3565)).
+    *   Fix an issue during consecutive offloaded audio playback where
+        `AudioTrack` timestamps could continue polling at 10-second intervals
+        across a track transition, losing up to 10 seconds from the reported
+        playback position.
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),
