@@ -166,6 +166,8 @@
         `androidx.media3.common.util.BitmapLoader` instead.
     *   Remove `BaseMediaSource.createEventDispatcher(MediaPeriodId, long)`. Use
         `BaseMediaSource.createEventDispatcher(MediaPeriodId)` instead.
+    *   Remove `CommandButton.fromBundle(Bundle)`. Use
+        `CommandButton.fromBundle(Bundle, int)` instead.
     *   Remove `Cue.toBundle()`. Use `Cue.toSerializableBundle()` or
         `Cue.toBinderBasedBundle()` instead.
     *   Remove `DefaultDrmSessionManagerProvider.setDrmUserAgent(String)`. Pass

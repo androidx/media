@@ -1745,15 +1745,6 @@ public final class CommandButton {
     return bundle;
   }
 
-  /**
-   * @deprecated Use {@link #fromBundle(Bundle, int)} instead.
-   */
-  @Deprecated
-  @UnstableApi
-  public static CommandButton fromBundle(Bundle bundle) {
-    return fromBundle(bundle, MediaLibraryInfo.INTERFACE_VERSION);
-  }
-
   /** Restores a {@code CommandButton} from a {@link Bundle}. */
   @UnstableApi
   public static CommandButton fromBundle(Bundle bundle, int interfaceVersion) {
