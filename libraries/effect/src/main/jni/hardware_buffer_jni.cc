@@ -33,6 +33,7 @@ static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES =
 static PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR = nullptr;
 static PFNEGLCREATESYNCKHRPROC eglCreateSyncKHR = nullptr;
 static PFNEGLCLIENTWAITSYNCKHRPROC eglClientWaitSyncKHR = nullptr;
+static PFNEGLWAITSYNCKHRPROC eglWaitSyncKHR = nullptr;
 static PFNEGLDESTROYSYNCKHRPROC eglDestroySyncKHR = nullptr;
 
 static AHardwareBuffer* (*s_AHardwareBuffer_fromHardwareBuffer)(
@@ -535,6 +536,23 @@ jboolean nativeClientWaitEglSync(JNIEnv* /* env */, jobject /* this */,
   return result == EGL_CONDITION_SATISFIED_KHR ? JNI_TRUE : JNI_FALSE;
 }
 
+jboolean nativeWaitEglSync(JNIEnv* /* env */, jobject /* this */,
+                           jlong displayHandle, jlong eglSyncHandle) {
+  EGLDisplay display =
+      reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(displayHandle));
+  if (!eglWaitSyncKHR || display == EGL_NO_DISPLAY || eglSyncHandle == 0) {
+    return JNI_FALSE;
+  }
+  if (eglWaitSyncKHR(
+          display,
+          reinterpret_cast<EGLSyncKHR>(static_cast<uintptr_t>(eglSyncHandle)),
+          /* flags= */ 0) != EGL_TRUE) {
+    LOGE("eglWaitSyncKHR failed: 0x%x", eglGetError());
+    return JNI_FALSE;
+  }
+  return JNI_TRUE;
+}
+
 void nativeDestroyEglSync(JNIEnv* /* env */, jobject /* this */,
                           jlong displayHandle, jlong eglSyncHandle) {
   EGLDisplay display =
@@ -574,6 +592,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
       (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
   eglClientWaitSyncKHR =
       (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+  eglWaitSyncKHR = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
   eglDestroySyncKHR =
       (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
 
@@ -606,6 +625,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
        reinterpret_cast<void*>(nativeCreateEglSyncFence)},
       {"nativeClientWaitEglSync", "(JJJ)Z",
        reinterpret_cast<void*>(nativeClientWaitEglSync)},
+      {"nativeWaitEglSync", "(JJ)Z",
+       reinterpret_cast<void*>(nativeWaitEglSync)},
       {"nativeDestroyEglSync", "(JJ)V",
        reinterpret_cast<void*>(nativeDestroyEglSync)},
   };

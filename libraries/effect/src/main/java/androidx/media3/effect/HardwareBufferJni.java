@@ -122,6 +122,9 @@ public final class HardwareBufferJni implements HardwareBufferJniWrapper {
       long displayHandle, long eglSyncHandle, long timeoutNs);
 
   @Override
+  public native boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle);
+
+  @Override
   public native void nativeDestroyEglSync(long displayHandle, long eglSyncHandle);
 
   // TODO(b/531653682): Remove LIBRARY_GROUP restriction when ImagePlanesFrame is published.

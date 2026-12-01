@@ -666,6 +666,36 @@ public final class GlUtil {
   }
 
   /**
+   * Inserts a GPU-side wait for {@code eglSyncHandle} into the current OpenGL context without
+   * blocking the CPU.
+   *
+   * @param eglDisplayHandle The native {@code EGLDisplay} handle that owns {@code eglSyncHandle}.
+   * @param eglSyncHandle The native {@code EGLSyncKHR} handle.
+   * @param nativeHelpers The {@link HardwareBufferNativeHelpers} used to invoke {@code
+   *     eglWaitSyncKHR}.
+   * @return {@code true} if the GPU-side wait was enqueued, or {@code false} if no matching EGL
+   *     display/context is current, {@code EGL_KHR_wait_sync} is unsupported, or the wait failed.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static boolean awaitEglSync(
+      long eglDisplayHandle, long eglSyncHandle, HardwareBufferNativeHelpers nativeHelpers) {
+    EGLDisplay currentDisplay = EGL14.eglGetCurrentDisplay();
+    EGLContext currentContext = EGL14.eglGetCurrentContext();
+    if (currentDisplay == null
+        || Objects.equals(currentDisplay, EGL14.EGL_NO_DISPLAY)
+        || currentContext == null
+        || Objects.equals(currentContext, EGL14.EGL_NO_CONTEXT)
+        || currentDisplay.getNativeHandle() != eglDisplayHandle) {
+      return false;
+    }
+    String extensions = EGL14.eglQueryString(currentDisplay, EGL14.EGL_EXTENSIONS);
+    if (extensions == null || !extensions.contains("EGL_KHR_wait_sync")) {
+      return false;
+    }
+    return nativeHelpers.nativeWaitEglSync(eglDisplayHandle, eglSyncHandle);
+  }
+
+  /**
    * Ensures that following commands on the current OpenGL context will not be executed until the
    * sync point has been reached. If {@code syncObject} equals {@code #GL_FENCE_SYNC_UNSET}, this is
    * a no-op. This method does not block the CPU.

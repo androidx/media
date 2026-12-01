@@ -685,6 +685,11 @@ public final class SurfaceHolderFrameWriterAndroidTest {
           }
 
           @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+          }
+
+          @Override
           public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
             events.add("destroy");
             HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
@@ -765,6 +770,11 @@ public final class SurfaceHolderFrameWriterAndroidTest {
                     displayHandle, eglSyncHandle, timeoutNs);
             events.add("wait");
             return false;
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
           }
 
           @Override

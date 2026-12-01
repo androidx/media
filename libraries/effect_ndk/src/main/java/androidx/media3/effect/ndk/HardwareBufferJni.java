@@ -181,6 +181,23 @@ public final class HardwareBufferJni implements HardwareBufferJniWrapper {
   /**
    * {@inheritDoc}
    *
+   * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeWaitEglSync(long, long)}
+   *     instead.
+   */
+  @InlineMe(
+      replacement =
+          "androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle,"
+              + " eglSyncHandle)")
+  @Deprecated
+  @Override
+  public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+    return androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeWaitEglSync(
+        displayHandle, eglSyncHandle);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
    * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeDestroyEglSync(long,
    *     long)} instead.
    */

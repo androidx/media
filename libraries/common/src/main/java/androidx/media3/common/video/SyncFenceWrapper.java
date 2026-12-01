@@ -23,14 +23,16 @@ import android.hardware.SyncFence;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.common.util.GlUtil;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A wrapper for {@link SyncFence} or a native {@code EGLSyncKHR} that exists on all API levels.
  *
- * <p>Wait methods ({@link #await}, {@link #awaitMs}, {@link #awaitForever}) and {@link #close()}
- * must not be called concurrently from different threads.
+ * <p>Wait methods ({@link #await}, {@link #awaitMs}, {@link #awaitForever}, {@link
+ * #awaitEglSyncOrCpuMs}) and {@link #close()} must not be called concurrently from different
+ * threads.
  */
 @ExperimentalApi // TODO: b/498176910 Remove once SyncFenceWrapper is production ready.
 public abstract class SyncFenceWrapper {
@@ -89,10 +91,32 @@ public abstract class SyncFenceWrapper {
   public abstract void awaitForever();
 
   /**
+   * Inserts a GPU-side wait for the fence into the current OpenGL context without blocking the CPU,
+   * falling back to {@link #awaitMs(long)} if GPU-side waiting is unavailable.
+   *
+   * <p>GPU-side waiting requires an {@code EGLSyncKHR}-backed fence, a current {@code EGLContext}
+   * bound to the same {@code EGLDisplay} that created the fence, and {@code EGL_KHR_wait_sync}
+   * support. {@link SyncFence}-backed instances on API 33+ always fall back to {@link
+   * #awaitMs(long)}.
+   *
+   * <p>Callers that read or write the associated buffer on the CPU (for example, CPU-copying
+   * consumers) must use {@link #awaitMs(long)} instead, even when called on a GL thread.
+   *
+   * @param timeoutMs The fallback CPU wait timeout in milliseconds if GPU-side waiting is
+   *     unavailable. If negative, waits forever.
+   * @return {@code true} if the fence is already closed, the GPU-side wait was enqueued, or the
+   *     fallback CPU wait signaled before {@code timeoutMs}.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public boolean awaitEglSyncOrCpuMs(long timeoutMs) {
+    return awaitMs(timeoutMs);
+  }
+
+  /**
    * Closes the fence.
    *
-   * <p>Must not be called concurrently with {@link #await}, {@link #awaitMs}, or {@link
-   * #awaitForever}.
+   * <p>Must not be called concurrently with {@link #await}, {@link #awaitMs}, {@link
+   * #awaitForever}, or {@link #awaitEglSyncOrCpuMs}.
    */
   public abstract void close();
 
@@ -166,6 +190,17 @@ public abstract class SyncFenceWrapper {
     @Override
     public void awaitForever() {
       boolean unused = awaitNativeEglSync(/* timeoutNs= */ -1L);
+    }
+
+    @Override
+    public boolean awaitEglSyncOrCpuMs(long timeoutMs) {
+      if (isClosed.get()) {
+        return true;
+      }
+      if (GlUtil.awaitEglSync(eglDisplayHandle, eglSyncHandle, nativeHelpers)) {
+        return true;
+      }
+      return awaitMs(timeoutMs);
     }
 
     @Override

@@ -155,9 +155,28 @@ public final class SyncFenceWrapperTest {
     wrapper.close();
     assertThat(wrapper.awaitMs(/* timeoutMs= */ 100)).isTrue();
     assertThat(wrapper.await(Duration.ofMillis(100))).isTrue();
+    assertThat(wrapper.awaitEglSyncOrCpuMs(/* timeoutMs= */ 100)).isTrue();
     wrapper.awaitForever();
 
     assertThat(destroyedHandles).containsExactly(EGL_SYNC_HANDLE);
     assertThat(waitCalls).isEmpty();
+  }
+
+  @Test
+  public void awaitEglSyncOrCpuMs_withoutCurrentEglContext_fallsBackToAwaitMs() {
+    List<Long> waitTimeoutsNs = new ArrayList<>();
+    HardwareBufferNativeHelpers helpers =
+        new FakeHardwareBufferNativeHelpers() {
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            waitTimeoutsNs.add(timeoutNs);
+            return false;
+          }
+        };
+    SyncFenceWrapper wrapper = SyncFenceWrapper.of(EGL_DISPLAY_HANDLE, EGL_SYNC_HANDLE, helpers);
+
+    assertThat(wrapper.awaitEglSyncOrCpuMs(/* timeoutMs= */ 100)).isFalse();
+    assertThat(waitTimeoutsNs).containsExactly(100_000_000L);
   }
 }

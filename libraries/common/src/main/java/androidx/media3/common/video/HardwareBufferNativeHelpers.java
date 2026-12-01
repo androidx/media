@@ -84,10 +84,26 @@ public interface HardwareBufferNativeHelpers {
   boolean nativeClientWaitEglSync(long displayHandle, long eglSyncHandle, long timeoutNs);
 
   /**
+   * Inserts a GPU-side wait for {@code eglSyncHandle} into the current EGL context without blocking
+   * the CPU.
+   *
+   * <p>Must be called on a thread with a current EGL context bound to {@code displayHandle}. Must
+   * not be called concurrently with {@link #nativeDestroyEglSync} for the same {@code
+   * eglSyncHandle}.
+   *
+   * @param displayHandle The native {@code EGLDisplay} handle.
+   * @param eglSyncHandle The native {@code EGLSyncKHR} handle.
+   * @return {@code true} if the GPU-side wait was enqueued, or {@code false} if unsupported or
+   *     failed.
+   */
+  boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle);
+
+  /**
    * Destroys {@code eglSyncHandle} on {@code displayHandle}.
    *
    * <p>Does not require a current EGL context on the calling thread. Must not be called
-   * concurrently with {@link #nativeClientWaitEglSync} for the same {@code eglSyncHandle}.
+   * concurrently with {@link #nativeClientWaitEglSync} or {@link #nativeWaitEglSync} for the same
+   * {@code eglSyncHandle}.
    *
    * @param displayHandle The native {@code EGLDisplay} handle.
    * @param eglSyncHandle The native {@code EGLSyncKHR} handle.

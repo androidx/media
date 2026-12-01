@@ -876,6 +876,82 @@ public final class HardwareBufferJniTest {
     }
   }
 
+  @Test
+  public void nativeWaitEglSync_crossContext_returnsTrue() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    EGLContext producerContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface producerSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(producerContext, eglDisplay);
+    EGLContext consumerContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface consumerSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(consumerContext, eglDisplay);
+    long displayHandle = eglDisplay.getNativeHandle();
+    long eglSyncHandle = 0L;
+    try {
+      String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+      assumeTrue(extensions != null && extensions.contains("EGL_KHR_wait_sync"));
+
+      GlUtil.focusEglSurface(
+          eglDisplay, producerContext, producerSurface, /* width= */ 1, /* height= */ 1);
+      eglSyncHandle = HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+      assertThat(eglSyncHandle).isNotEqualTo(0L);
+      GLES20.glFlush();
+      GlUtil.checkGlError();
+
+      GlUtil.focusEglSurface(
+          eglDisplay, consumerContext, consumerSurface, /* width= */ 1, /* height= */ 1);
+      assertThat(HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle))
+          .isTrue();
+      assertThat(EGL14.eglGetError()).isEqualTo(EGL14.EGL_SUCCESS);
+      // Destroy before glFinish() to match callers that close the fence right after enqueueing the
+      // non-blocking GPU wait.
+      HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+      eglSyncHandle = 0L;
+      GLES20.glFinish();
+      GlUtil.checkGlError();
+    } finally {
+      if (eglSyncHandle != 0L) {
+        HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+      }
+      GlUtil.destroyEglSurface(eglDisplay, consumerSurface);
+      GlUtil.destroyEglContext(eglDisplay, consumerContext);
+      GlUtil.destroyEglSurface(eglDisplay, producerSurface);
+      GlUtil.destroyEglContext(eglDisplay, producerContext);
+    }
+  }
+
+  @Test
+  public void nativeWaitEglSync_withoutCurrentContext_returnsFalse() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface placeholderSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    long displayHandle = eglDisplay.getNativeHandle();
+    long eglSyncHandle = 0L;
+    try {
+      String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+      assumeTrue(extensions != null && extensions.contains("EGL_KHR_wait_sync"));
+
+      eglSyncHandle = HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+      assertThat(eglSyncHandle).isNotEqualTo(0L);
+      GLES20.glFlush();
+      GlUtil.checkGlError();
+
+      EGL14.eglMakeCurrent(
+          eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+      GlUtil.checkEglException("Error clearing current context");
+
+      assertThat(HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle))
+          .isFalse();
+    } finally {
+      if (eglSyncHandle != 0L) {
+        HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+      }
+      GlUtil.destroyEglSurface(eglDisplay, placeholderSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
+  }
+
   private static byte[] createYuy2Macropixel(int y0, int u, int y1, int v) {
     return new byte[] {(byte) y0, (byte) u, (byte) y1, (byte) v};
   }

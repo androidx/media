@@ -56,5 +56,10 @@ public class FakeHardwareBufferNativeHelpers implements HardwareBufferNativeHelp
   }
 
   @Override
+  public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+    return shouldSucceed;
+  }
+
+  @Override
   public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {}
 }

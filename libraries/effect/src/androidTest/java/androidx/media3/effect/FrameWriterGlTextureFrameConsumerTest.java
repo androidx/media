@@ -1210,6 +1210,11 @@ public final class FrameWriterGlTextureFrameConsumerTest {
     }
 
     @Override
+    public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+      return delegate.nativeWaitEglSync(displayHandle, eglSyncHandle);
+    }
+
+    @Override
     public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
       delegate.nativeDestroyEglSync(displayHandle, eglSyncHandle);
     }
