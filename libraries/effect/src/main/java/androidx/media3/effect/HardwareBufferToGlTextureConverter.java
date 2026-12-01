@@ -247,7 +247,9 @@ import org.jspecify.annotations.Nullable;
                   },
                   () -> {
                     @Nullable SyncFenceWrapper syncFence =
-                        getFirst(GlUtil.createSyncFences(1), null);
+                        getFirst(
+                            GlUtil.createSyncFences(/* count= */ 1, hardwareBufferJniWrapper),
+                            null);
                     if (syncFence != null) {
                       glReadFence.set(syncFence);
                     } else {

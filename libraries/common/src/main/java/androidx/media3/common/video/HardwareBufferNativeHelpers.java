@@ -58,4 +58,39 @@ public interface HardwareBufferNativeHelpers {
    */
   @RequiresApi(26)
   boolean nativeCopyHardwareBufferToHardwareBuffer(HardwareBuffer srcHb, HardwareBuffer dstHb);
+
+  /**
+   * Creates an {@code EGLSyncKHR} fence on the current EGL context for {@code displayHandle}.
+   *
+   * <p>Must be called on a thread with a current EGL context bound to {@code displayHandle}.
+   *
+   * @param displayHandle The native {@code EGLDisplay} handle.
+   * @return The native {@code EGLSyncKHR} handle, or {@code 0} if creation failed or is
+   *     unsupported.
+   */
+  long nativeCreateEglSyncFence(long displayHandle);
+
+  /**
+   * Waits for {@code eglSyncHandle} to signal up to {@code timeoutNs}.
+   *
+   * <p>Does not require a current EGL context on the calling thread. Must not be called
+   * concurrently with {@link #nativeDestroyEglSync} for the same {@code eglSyncHandle}.
+   *
+   * @param displayHandle The native {@code EGLDisplay} handle.
+   * @param eglSyncHandle The native {@code EGLSyncKHR} handle.
+   * @param timeoutNs The timeout in nanoseconds; pass in negative values to wait forever.
+   * @return {@code true} if the sync condition was satisfied, or {@code false} on timeout or error.
+   */
+  boolean nativeClientWaitEglSync(long displayHandle, long eglSyncHandle, long timeoutNs);
+
+  /**
+   * Destroys {@code eglSyncHandle} on {@code displayHandle}.
+   *
+   * <p>Does not require a current EGL context on the calling thread. Must not be called
+   * concurrently with {@link #nativeClientWaitEglSync} for the same {@code eglSyncHandle}.
+   *
+   * @param displayHandle The native {@code EGLDisplay} handle.
+   * @param eglSyncHandle The native {@code EGLSyncKHR} handle.
+   */
+  void nativeDestroyEglSync(long displayHandle, long eglSyncHandle);
 }

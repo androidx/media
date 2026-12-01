@@ -1198,6 +1198,21 @@ public final class FrameWriterGlTextureFrameConsumerTest {
         HardwareBuffer srcHb, HardwareBuffer dstHb) {
       return delegate.nativeCopyHardwareBufferToHardwareBuffer(srcHb, dstHb);
     }
+
+    @Override
+    public long nativeCreateEglSyncFence(long displayHandle) {
+      return delegate.nativeCreateEglSyncFence(displayHandle);
+    }
+
+    @Override
+    public boolean nativeClientWaitEglSync(long displayHandle, long eglSyncHandle, long timeoutNs) {
+      return delegate.nativeClientWaitEglSync(displayHandle, eglSyncHandle, timeoutNs);
+    }
+
+    @Override
+    public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+      delegate.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+    }
   }
 
   /**

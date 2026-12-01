@@ -77,6 +77,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
   private static final String TAG = "SHFrameWriter";
 
   private static final int CAPACITY = 2;
+  private static final long FENCE_WAIT_TIMEOUT_MS = 500;
 
   private final Object lock;
 
@@ -405,6 +406,23 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     ImageWriter imageWriterFromFrame = internalImage.imageWriter;
     long releaseTimeNs;
 
+    if (writeCompleteFence != null && SDK_INT < 33) {
+      boolean fenceSignaled;
+      try {
+        fenceSignaled = writeCompleteFence.awaitMs(FENCE_WAIT_TIMEOUT_MS);
+      } finally {
+        writeCompleteFence.close();
+      }
+      writeCompleteFence = null;
+      if (!fenceSignaled) {
+        Log.w(TAG, "Failed to wait for fence; dropping frame.");
+        synchronized (lock) {
+          releaseFrameResources(frame);
+        }
+        return;
+      }
+    }
+
     synchronized (lock) {
       if (this.imageWriter != imageWriterFromFrame) {
         // The ImageWriter has changed since this frame was dequeued. The previous writer was
@@ -424,7 +442,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
           releaseFrameResources(frame);
           return;
         } finally {
-          // The image holds its own duplicate of the fence file descriptor.
+          // On API 33+, the image holds its own duplicate of the fence file descriptor.
           writeCompleteFence.close();
         }
       }

@@ -114,6 +114,16 @@ public final class HardwareBufferJni implements HardwareBufferJniWrapper {
   @Override
   public native boolean nativeIsNv21(ByteBuffer uBuffer, ByteBuffer vBuffer);
 
+  @Override
+  public native long nativeCreateEglSyncFence(long displayHandle);
+
+  @Override
+  public native boolean nativeClientWaitEglSync(
+      long displayHandle, long eglSyncHandle, long timeoutNs);
+
+  @Override
+  public native void nativeDestroyEglSync(long displayHandle, long eglSyncHandle);
+
   // TODO(b/531653682): Remove LIBRARY_GROUP restriction when ImagePlanesFrame is published.
   @RestrictTo(LIBRARY_GROUP)
   @Override

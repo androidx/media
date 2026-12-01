@@ -50,5 +50,6 @@ dependencies {
   testImplementation(project(":test-utils"))
 
   androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(project(":lib-effect"))
   androidTestImplementation(project(":test-utils"))
 }
