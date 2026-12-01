@@ -59,6 +59,10 @@
         `AudioTrack` timestamps could continue polling at 10-second intervals
         across a track transition, losing up to 10 seconds from the reported
         playback position.
+    *   Move initial PCM volume ramp-up from `DefaultAudioSink` to
+        `AudioTrackAudioOutput` so custom `AudioOutput` implementations receive
+        unmodified PCM samples after startup and flushes
+        ([#3394](https://github.com/androidx/media/issues/3394)).
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),

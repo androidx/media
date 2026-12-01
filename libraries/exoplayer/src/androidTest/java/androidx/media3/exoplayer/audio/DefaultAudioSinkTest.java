@@ -274,18 +274,27 @@ public class DefaultAudioSinkTest {
 
             // Prime AudioTrack with buffer larger than start threshold. Otherwise, AudioTrack
             // won't start playing.
-            sink.handleBuffer(
-                bigBuffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1);
+            boolean handledBigBuffer =
+                sink.handleBuffer(
+                    bigBuffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1);
             sink.play();
+            while (!handledBigBuffer) {
+              Thread.sleep(10);
+              handledBigBuffer =
+                  sink.handleBuffer(
+                      bigBuffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1);
+            }
             // Sleep until AudioTrack starts running out of queued samples.
             Thread.sleep(usToMs(bigBufferDurationUs));
             for (int i = 0; i < 5; i++) {
               smallBuffer.rewind();
               // Queue small buffer so that sink buffer is never filled up.
-              sink.handleBuffer(
-                  smallBuffer,
-                  /* presentationTimeUs= */ bigBufferDurationUs + smallBufferDurationUs * i,
-                  /* encodedAccessUnitCount= */ 1);
+              assertThat(
+                      sink.handleBuffer(
+                          smallBuffer,
+                          /* presentationTimeUs= */ bigBufferDurationUs + smallBufferDurationUs * i,
+                          /* encodedAccessUnitCount= */ 1))
+                  .isTrue();
               // Add additional latency so loop can never fill up sink buffer quickly enough.
               Thread.sleep(20);
             }
