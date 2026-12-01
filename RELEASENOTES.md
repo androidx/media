@@ -13,6 +13,10 @@
         `ExternalLoader`) is combined with other sources in a
         `MergingMediaSource` while the external load is pending or has failed.
 *   CompositionPlayer:
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
         when clamping an unsupported width to a device encoder's supported range
@@ -23,6 +27,10 @@
         the application thread. Exceptions thrown by `AssetLoader.Factory` are
         now reported to `Transformer.Listener.onError` instead of being thrown
         from `Transformer.start`.
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Track Selection:
 *   Extractors:
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
