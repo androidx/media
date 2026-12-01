@@ -91,6 +91,13 @@ private val BOUNDARIES =
     MotionPhotoConfig.Boundary.END_OF_VIDEO,
   )
 
+private val LOOP_MODES =
+  listOf(
+    MotionPhotoConfig.LOOP_MODE_OFF to "Off",
+    MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START to "From start",
+    MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME to "From photo",
+  )
+
 private enum class ConfigMode {
   PRESETS,
   CUSTOM,
@@ -280,21 +287,15 @@ internal fun MotionPhotoScreen(
             },
           )
           HorizontalDivider()
-          ConfigSwitchRow(
-            label = "Loop motion",
-            checked = config.loopMode != MotionPhotoConfig.LOOP_MODE_OFF,
-            onCheckedChange = { isLooping ->
-              motionPhotoState.config =
-                motionPhotoState.config.copy(
-                  loopMode =
-                    if (isLooping) MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START
-                    else MotionPhotoConfig.LOOP_MODE_OFF
-                )
+          LoopModeControl(
+            loopMode = config.loopMode,
+            onChange = { loopMode ->
+              motionPhotoState.config = motionPhotoState.config.copy(loopMode = loopMode)
             },
           )
           ConfigSwitchRow(
             label = "Resume from paused motion",
-            supportingText = "Rewinds to start when off",
+            supportingText = "Rewinds when off",
             checked = config.resumeVideoFromPreviousPosition,
             onCheckedChange = { resume ->
               motionPhotoState.config =
@@ -355,6 +356,28 @@ private fun BoundaryControl(
         )
       }
       Text(offsetDescription(boundary), style = MaterialTheme.typography.bodySmall)
+    }
+  }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LoopModeControl(
+  loopMode: @MotionPhotoConfig.LoopMode Int,
+  onChange: (@MotionPhotoConfig.LoopMode Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text("Loop mode", style = MaterialTheme.typography.labelLarge)
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+      LOOP_MODES.forEachIndexed { index, (option, label) ->
+        SegmentedButton(
+          selected = option == loopMode,
+          onClick = { onChange(option) },
+          shape = SegmentedButtonDefaults.itemShape(index = index, count = LOOP_MODES.size),
+          label = { Text(label, maxLines = 1) },
+        )
+      }
     }
   }
 }
