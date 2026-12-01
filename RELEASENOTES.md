@@ -62,6 +62,9 @@
         recognized as supported
         ([#3568](https://github.com/androidx/media/issues/3568)).
 *   Text:
+    *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
+        line breaks so the first line aligns with the specified viewport line,
+        matching the WebVTT specification.
 *   Metadata:
     *   Fix issue in `Id3Decoder` where a malformed sub-frame with an invalid
         declared size could cause the enclosing `CHAP` or `CTOC` frame to be
