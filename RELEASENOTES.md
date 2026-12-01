@@ -114,6 +114,10 @@
     *   Fix overlapping text cues with unset or line-number positioning in the
         subtitles of the `Player` composable in `media3-ui-compose-material3`
         ([#2237](https://github.com/androidx/media/issues/2237)).
+    *   Add `thumb` and `track` parameters to `ProgressSlider`. The defaults,
+        `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
+        the seek position above the thumb while seeking and the buffered
+        position on the track, which no longer has a gap around the thumb.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
