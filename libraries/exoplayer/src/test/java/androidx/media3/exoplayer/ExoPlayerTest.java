@@ -8741,6 +8741,52 @@ public final class ExoPlayerTest {
   }
 
   @Test
+  public void pauseAtEndOfMediaItems_withShortLastPeriod_doesNotReadIntoNextItemBeforePausing()
+      throws Exception {
+    FakeRenderer renderer = new FakeRenderer(C.TRACK_TYPE_VIDEO);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(new TestExoPlayerBuilder(context).setRenderers(renderer))
+            .build();
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(
+        ImmutableList.of(
+            createMediaSourceWithTenShortPeriods(), createMediaSourceWithTenShortPeriods()));
+    player.prepare();
+
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+    assertThat(renderer.sampleBufferReadCount).isEqualTo(10);
+
+    player.release();
+  }
+
+  @Test
+  public void pauseAtEndOfMediaItems_withShortLastPeriod_playsNextItemAfterResuming()
+      throws Exception {
+    FakeRenderer renderer = new FakeRenderer(C.TRACK_TYPE_VIDEO);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(new TestExoPlayerBuilder(context).setRenderers(renderer))
+            .build();
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(
+        ImmutableList.of(
+            createMediaSourceWithTenShortPeriods(), createMediaSourceWithTenShortPeriods()));
+    player.prepare();
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(renderer.sampleBufferReadCount).isEqualTo(20);
+
+    player.release();
+  }
+
+  @Test
   public void loading_withLargeAllocationCausingOom_playsRemainingMediaAndThenThrows() {
     Loader.Loadable loadable =
         new Loader.Loadable() {
@@ -17291,6 +17337,16 @@ public final class ExoPlayerTest {
   private static FakeMediaSource createFakeMediaSource(Object id) {
     return new FakeMediaSource(
         new FakeTimeline(new TimelineWindowDefinition.Builder().setUid(id).build()));
+  }
+
+  private static FakeMediaSource createMediaSourceWithTenShortPeriods() {
+    return new FakeMediaSource(
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setPeriodCount(10)
+                .setDurationUs(1_000_000)
+                .build()),
+        ExoPlayerTestRunner.VIDEO_FORMAT);
   }
 
   private static void deliverBroadcast(Intent intent) {
