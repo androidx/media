@@ -649,6 +649,8 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   private static final class SharedMediaPeriod implements MediaPeriod.Callback {
 
+    private static final SampleStream.Listener NO_OP_LISTENER = () -> {};
+
     private final MediaPeriod actualMediaPeriod;
     private final List<MediaPeriodImpl> mediaPeriods;
     private final Map<Long, Pair<LoadEventInfo, MediaLoadData>> activeLoads;
@@ -907,6 +909,19 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
         }
       }
       return positionUs;
+    }
+
+    private boolean requestSampleAvailableNotification(
+        MediaPeriodImpl mediaPeriod, int streamIndex, SampleStream.Listener listener) {
+      @Nullable SampleStream childStream = sampleStreams[streamIndex];
+      if (childStream == null) {
+        return false;
+      }
+      if (getBufferedPositionUs(mediaPeriod) == C.TIME_END_OF_SOURCE) {
+        boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
+        return false;
+      }
+      return childStream.requestSampleAvailableNotification(listener);
     }
 
     public @SampleStream.ReadDataResult int readData(
@@ -1314,6 +1329,12 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       this.mediaPeriod = mediaPeriod;
       this.streamIndex = streamIndex;
       this.isReusedStream = isReusedStream;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return mediaPeriod.sharedPeriod.requestSampleAvailableNotification(
+          mediaPeriod, streamIndex, listener);
     }
 
     @Override

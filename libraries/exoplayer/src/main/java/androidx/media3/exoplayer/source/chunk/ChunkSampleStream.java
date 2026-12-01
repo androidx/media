@@ -446,6 +446,11 @@ public class ChunkSampleStream<T extends ChunkSource>
   // SampleStream implementation.
 
   @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return primarySampleQueue.requestSampleAvailableNotification(listener, loadingFinished);
+  }
+
+  @Override
   public boolean isReady() {
     return !isPendingReset() && primarySampleQueue.isReady(loadingFinished);
   }
@@ -1037,6 +1042,11 @@ public class ChunkSampleStream<T extends ChunkSource>
       this.parent = parent;
       this.sampleQueue = sampleQueue;
       this.index = index;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return sampleQueue.requestSampleAvailableNotification(listener, loadingFinished);
     }
 
     @Override

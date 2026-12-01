@@ -22,6 +22,8 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.net.Uri;
@@ -86,6 +88,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
@@ -1172,6 +1175,93 @@ public final class ProgressiveMediaPeriodTest {
     // Sync audio discards samples before start time and never delivers preroll.
     assertThat(streams[1].getFlags()).isEqualTo(0);
     mediaPeriod.release();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_emptyQueue_notifiesOnWrite() throws Exception {
+    AtomicReference<TrackOutput> trackOutputRef = new AtomicReference<>();
+    ProgressiveMediaPeriod mediaPeriod =
+        createMediaPeriod(
+            createMetadataTrackExtractor(trackOutputRef),
+            /* imageDurationUs= */ C.TIME_UNSET,
+            /* executor= */ null,
+            /* executorReleased= */ null);
+    SampleStream stream = selectFirstTrackAndReadFormat(mediaPeriod);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = stream.requestSampleAvailableNotification(listener);
+    trackOutputRef.get().sampleData(new ParsableByteArray(new byte[] {1}), /* length= */ 1);
+    trackOutputRef
+        .get()
+        .sampleMetadata(
+            /* timeUs= */ 100_000L,
+            C.BUFFER_FLAG_KEY_FRAME,
+            /* size= */ 1,
+            /* offset= */ 0,
+            /* cryptoData= */ null);
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+    mediaPeriod.release();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinished_returnsFalse() throws Exception {
+    ProgressiveMediaPeriod mediaPeriod =
+        createMediaPeriod(
+            createMetadataTrackExtractor(/* trackOutputRef= */ null),
+            /* imageDurationUs= */ C.TIME_UNSET,
+            /* executor= */ null,
+            /* executorReleased= */ null);
+    SampleStream stream = selectFirstTrackAndReadFormat(mediaPeriod);
+    boolean unusedContinue =
+        mediaPeriod.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    runMainLooperUntil(() -> mediaPeriod.getBufferedPositionUs() == C.TIME_END_OF_SOURCE);
+
+    boolean registered = stream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+    mediaPeriod.release();
+  }
+
+  private static ProgressiveMediaExtractor createMetadataTrackExtractor(
+      @Nullable AtomicReference<TrackOutput> trackOutputRef) {
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ID3).build();
+    return new FakeProgressiveMediaExtractor() {
+      @Override
+      public void init(
+          DataReader dataReader,
+          Uri uri,
+          Map<String, List<String>> responseHeaders,
+          long position,
+          long length,
+          ExtractorOutput output) {
+        TrackOutput trackOutput = output.track(/* id= */ 0, C.TRACK_TYPE_METADATA);
+        trackOutput.format(format);
+        if (trackOutputRef != null) {
+          trackOutputRef.set(trackOutput);
+        }
+        output.endTracks();
+        output.seekMap(new SeekMap.Unseekable(C.TIME_UNSET));
+      }
+    };
+  }
+
+  private static SampleStream selectFirstTrackAndReadFormat(ProgressiveMediaPeriod mediaPeriod) {
+    TrackGroupArray trackGroups = mediaPeriod.getTrackGroups();
+    @Nullable ExoTrackSelection[] selections =
+        new ExoTrackSelection[] {
+          new FakeTrackSelection(trackGroups.get(0), /* selectedIndex= */ 0)
+        };
+    @Nullable SampleStream[] streams = new SampleStream[1];
+    long unused =
+        mediaPeriod.selectTracks(
+            selections, new boolean[1], streams, new boolean[1], /* positionUs= */ 0);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    int unusedFormatResult = streams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    return streams[0];
   }
 
   @Test
