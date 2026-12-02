@@ -16,6 +16,7 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.transformer.TransformerUtil.getDecoderOutputColor;
+import static androidx.media3.transformer.TransformerUtil.getNextExpectedFrameTimestampUs;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.graphics.ImageFormat;
@@ -276,9 +277,8 @@ import org.jspecify.annotations.Nullable;
     decoder.releaseOutputBuffer(presentationTimeUs);
     if (shouldMaintainTargetFrameRate()) {
       nextDecoderOutputExpectedTimestampUs =
-          (nextDecoderOutputExpectedTimestampUs == C.TIME_UNSET)
-              ? (presentationTimeUs + expectedTimestampDeltaUs)
-              : (nextDecoderOutputExpectedTimestampUs + expectedTimestampDeltaUs);
+          getNextExpectedFrameTimestampUs(
+              nextDecoderOutputExpectedTimestampUs, presentationTimeUs, expectedTimestampDeltaUs);
     }
     return true;
   }

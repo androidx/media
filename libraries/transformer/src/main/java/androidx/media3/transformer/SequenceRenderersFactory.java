@@ -27,6 +27,7 @@ import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_STARTED;
 import static androidx.media3.transformer.TransformerUtil.getEditedMediaItem;
 import static androidx.media3.transformer.TransformerUtil.getEditedMediaItemIndex;
+import static androidx.media3.transformer.TransformerUtil.getNextExpectedFrameTimestampUs;
 import static androidx.media3.transformer.TransformerUtil.getOffsetToCompositionTimeUs;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -1359,9 +1360,8 @@ import org.jspecify.annotations.Nullable;
     private void onOutputFrameRendered(long presentationTimeUs) {
       if (shouldMaintainTargetFrameRate()) {
         nextDecoderOutputExpectedTimestampUs =
-            (nextDecoderOutputExpectedTimestampUs == C.TIME_UNSET)
-                ? (presentationTimeUs + expectedTimestampDeltaUs)
-                : (nextDecoderOutputExpectedTimestampUs + expectedTimestampDeltaUs);
+            getNextExpectedFrameTimestampUs(
+                nextDecoderOutputExpectedTimestampUs, presentationTimeUs, expectedTimestampDeltaUs);
       }
     }
 

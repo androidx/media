@@ -670,6 +670,34 @@ public final class TransformerUtil {
     return info;
   }
 
+  /**
+   * Returns the earliest timestamp of the next video frame to keep when maintaining a target frame
+   * rate, after a frame at {@code presentationTimeUs} has been kept.
+   *
+   * <p>The expected timestamps are spaced by {@code expectedTimestampDeltaUs}, starting from the
+   * first kept frame. If the kept frame is at or after the next expected timestamp, for example
+   * because the frames before it were further apart than {@code expectedTimestampDeltaUs}, the
+   * expected timestamp skips forward to the first one after the kept frame. Otherwise the expected
+   * timestamps would fall behind, and later frames would not be dropped until they caught up.
+   *
+   * @param nextExpectedTimestampUs The value returned for the previous kept frame, or {@link
+   *     C#TIME_UNSET} if no frame has been kept yet.
+   * @param presentationTimeUs The timestamp of the kept frame, in microseconds.
+   * @param expectedTimestampDeltaUs The minimum duration between kept frames, in microseconds.
+   */
+  /* package */ static long getNextExpectedFrameTimestampUs(
+      long nextExpectedTimestampUs, long presentationTimeUs, long expectedTimestampDeltaUs) {
+    if (nextExpectedTimestampUs == C.TIME_UNSET) {
+      return presentationTimeUs + expectedTimestampDeltaUs;
+    }
+    long nextTimestampUs = nextExpectedTimestampUs + expectedTimestampDeltaUs;
+    if (nextTimestampUs <= presentationTimeUs) {
+      long stepCount = (presentationTimeUs - nextTimestampUs) / expectedTimestampDeltaUs + 1;
+      nextTimestampUs += stepCount * expectedTimestampDeltaUs;
+    }
+    return nextTimestampUs;
+  }
+
   /** Utility for setting LogSessionId on MediaFormat (API 35+). */
   @RequiresApi(35)
   public static final class Api35 {
