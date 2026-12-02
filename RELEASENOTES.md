@@ -91,6 +91,10 @@
         skipped.
 *   Image:
 *   DataSource:
+    *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
+        `FileDescriptorDataSource`, fixing data corruption when multiple
+        `MediaExtractorCompat` instances read interleaved from a shared
+        `FileDescriptor`.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
