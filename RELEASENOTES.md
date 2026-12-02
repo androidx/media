@@ -3,6 +3,10 @@
 ### Unreleased changes
 
 *   Common Library:
+    *   Validate RFC 3986 URI scheme syntax in `UriUtil.isAbsolute()` and
+        `UriUtil.resolve()`, so relative references with colons that do not
+        start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
+        longer misclassified as absolute URIs.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
