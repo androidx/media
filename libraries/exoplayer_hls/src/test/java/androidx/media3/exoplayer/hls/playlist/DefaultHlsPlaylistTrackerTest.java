@@ -341,6 +341,7 @@ public class DefaultHlsPlaylistTrackerTest {
     assertRequestUrlsCalled(httpUrls);
     HlsMediaPlaylist initialPlaylist = mediaPlaylists.get(0);
     HlsMediaPlaylist refreshedPlaylist = mediaPlaylists.get(1);
+    assertThat(refreshedPlaylist.hasProgramDateTime).isTrue();
     assertThat(refreshedPlaylist.startTimeUs).isEqualTo(initialPlaylist.getEndTimeUs());
   }
 

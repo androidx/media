@@ -1570,17 +1570,24 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       // An EXT-X-PROGRAM-DATE-TIME can be removed from the new playlist if the segment it belonged
       // to was removed. Make sure we propagate the start time from the previous playlist in such a
       // case, from the segment that is now first.
-      int firstSegmentIndexInPreviousPlaylist =
-          (int) (mediaSequence - previousMediaPlaylist.mediaSequence);
-      if (firstSegmentIndexInPreviousPlaylist == 0) {
-        // The previous playlist may only have parts of this segment.
-        playlistStartTimeUs = previousMediaPlaylist.startTimeUs;
-      } else if (firstSegmentIndexInPreviousPlaylist > 0
-          && firstSegmentIndexInPreviousPlaylist < previousMediaPlaylist.segments.size()) {
+      List<Segment> previousSegments = previousMediaPlaylist.segments;
+      long firstSegmentIndexInPreviousPlaylist =
+          mediaSequence - previousMediaPlaylist.mediaSequence;
+      if (firstSegmentIndexInPreviousPlaylist >= 0
+          && firstSegmentIndexInPreviousPlaylist < previousSegments.size()) {
         playlistStartTimeUs =
             previousMediaPlaylist.startTimeUs
-                + previousMediaPlaylist.segments.get(firstSegmentIndexInPreviousPlaylist)
+                + previousSegments.get((int) firstSegmentIndexInPreviousPlaylist)
                     .relativeStartTimeUs;
+      } else if (firstSegmentIndexInPreviousPlaylist == previousSegments.size()) {
+        // The previous playlist may only have parts of this segment.
+        long previousSegmentsDurationUs = 0;
+        if (!previousSegments.isEmpty()) {
+          Segment lastPreviousSegment = Iterables.getLast(previousSegments);
+          previousSegmentsDurationUs =
+              lastPreviousSegment.relativeStartTimeUs + lastPreviousSegment.durationUs;
+        }
+        playlistStartTimeUs = previousMediaPlaylist.startTimeUs + previousSegmentsDurationUs;
       }
     }
     return new HlsMediaPlaylist(

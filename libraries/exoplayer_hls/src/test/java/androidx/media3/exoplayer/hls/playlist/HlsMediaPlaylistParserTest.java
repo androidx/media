@@ -720,6 +720,48 @@ public class HlsMediaPlaylistParserTest {
 
   @Test
   public void
+      parseMediaPlaylist_startsAtSegmentWithOnlyPartsInPreviousPlaylist_startsAfterPreviousSegments()
+          throws IOException {
+    Uri playlistUri = Uri.parse("https://example.com/test.m3u8");
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=1.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:100\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T20:00:00.000Z\n"
+            + "#EXTINF:4.0,\n"
+            + "segment100.mp4\n"
+            + "#EXT-X-PART:DURATION=1.0,URI=\"part101.0.mp4\"\n"
+            + "#EXT-X-PART:DURATION=1.0,URI=\"part101.1.mp4\"\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=1.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:101\n"
+            + "#EXTINF:4.0,\n"
+            + "segment101.mp4\n";
+    HlsMediaPlaylist previousPlaylist =
+        (HlsMediaPlaylist)
+            new HlsPlaylistParser()
+                .parse(
+                    playlistUri,
+                    new ByteArrayInputStream(Util.getUtf8Bytes(previousPlaylistString)));
+
+    HlsMediaPlaylist playlist =
+        (HlsMediaPlaylist)
+            new HlsPlaylistParser(HlsMultivariantPlaylist.EMPTY, previousPlaylist)
+                .parse(playlistUri, new ByteArrayInputStream(Util.getUtf8Bytes(playlistString)));
+
+    assertThat(previousPlaylist.trailingParts).hasSize(2);
+    assertThat(playlist.hasProgramDateTime).isTrue();
+    // One 4s segment was removed.
+    assertThat(playlist.startTimeUs).isEqualTo(1_577_995_200_000_000L + 4_000_000L);
+  }
+
+  @Test
+  public void
       parseMediaPlaylist_withSkippedSegmentsWithoutProgramStartDateTime_startTimeUsNotPreserved()
           throws IOException {
     Uri playlistUri = Uri.parse("https://example.com/test.m3u8");
