@@ -38,9 +38,9 @@ dependencies {
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.navigation.compose)
+  implementation(libs.coil.compose)
   implementation(libs.material)
 
-  implementation(project(":lib-datasource"))
   implementation(project(":lib-exoplayer"))
   implementation(project(":lib-ui-compose-material3"))
   implementation(project(":lib-ui-compose-motion-photo"))

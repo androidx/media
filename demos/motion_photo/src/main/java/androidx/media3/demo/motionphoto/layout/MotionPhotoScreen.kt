@@ -36,6 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -45,13 +48,13 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.demo.motionphoto.R
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.util.EventLogger
 import androidx.media3.ui.compose.motionphoto.MotionPhoto
 import androidx.media3.ui.compose.motionphoto.rememberMotionPhotoState
+import coil.compose.AsyncImage
 
 /**
  * Screen for displaying and interacting with a Motion Photo.
@@ -68,7 +71,6 @@ internal fun MotionPhotoScreen(
   onBackClick: (() -> Unit)? = null,
 ) {
   val appContext = LocalContext.current.applicationContext
-  val bitmapLoader = remember(appContext) { DataSourceBitmapLoader.Builder(appContext).build() }
   var player by remember { mutableStateOf<ExoPlayer?>(null) }
   val motionPhotoState = rememberMotionPhotoState(player = player, mediaItem = mediaItem)
 
@@ -84,6 +86,7 @@ internal fun MotionPhotoScreen(
     }
   }
 
+  val placeholderPainter = remember { ColorPainter(Color.Black) }
   val toggleClickLabel =
     stringResource(
       if (motionPhotoState.visualState.isPhotoVisible) {
@@ -99,12 +102,20 @@ internal fun MotionPhotoScreen(
   ) {
     MotionPhoto(
       state = motionPhotoState,
-      contentDescription = mediaItem.mediaMetadata.title?.toString(),
       modifier =
         Modifier.fillMaxSize()
           .noRippleClickable(onClickLabel = toggleClickLabel, onClick = motionPhotoState::toggle),
-      bitmapLoader = bitmapLoader,
-    )
+      contentScale = ContentScale.Fit,
+    ) {
+      AsyncImage(
+        model = mediaItem.localConfiguration?.uri,
+        contentDescription = mediaItem.mediaMetadata.title?.toString(),
+        placeholder = placeholderPainter,
+        error = placeholderPainter,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
 
     if (onBackClick != null) {
       Row(
