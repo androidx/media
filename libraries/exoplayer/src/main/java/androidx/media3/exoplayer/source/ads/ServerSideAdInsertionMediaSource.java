@@ -28,7 +28,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.os.Handler;
 import android.util.Pair;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
@@ -37,7 +36,6 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.TransferListener;
@@ -72,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link MediaSource} for server-side inserted ad breaks.
@@ -112,14 +111,13 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   private final ListMultimap<Pair<Long, Object>, SharedMediaPeriod> mediaPeriods;
   private final MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcherWithoutId;
   private final DrmSessionEventListener.EventDispatcher drmEventDispatcherWithoutId;
-  @Nullable private final AdPlaybackStateUpdater adPlaybackStateUpdater;
+  private final @Nullable AdPlaybackStateUpdater adPlaybackStateUpdater;
   private final Timeline.Period period;
 
   @GuardedBy("this")
-  @Nullable
-  private Handler playbackHandler;
+  private @Nullable Handler playbackHandler;
 
-  @Nullable private SharedMediaPeriod lastUsedMediaPeriod;
+  private @Nullable SharedMediaPeriod lastUsedMediaPeriod;
   private ImmutableMap<Object, AdPlaybackState> adPlaybackStates;
   private Timeline sourceTimeline;
   private Timeline splitTimeline;
@@ -219,8 +217,8 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
             }
           }
           if (lastUsedMediaPeriod != null) {
-            @Nullable
-            AdPlaybackState adPlaybackState = adPlaybackStates.get(lastUsedMediaPeriod.periodUid);
+            @Nullable AdPlaybackState adPlaybackState =
+                adPlaybackStates.get(lastUsedMediaPeriod.periodUid);
             if (adPlaybackState != null) {
               lastUsedMediaPeriod.updateAdPlaybackState(splitTimeline, adPlaybackState, period);
             }
@@ -308,8 +306,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       lastUsedMediaPeriod = null;
     }
     if (sharedPeriod == null) {
-      @Nullable
-      SharedMediaPeriod lastExistingPeriod =
+      @Nullable SharedMediaPeriod lastExistingPeriod =
           Iterables.getLast(mediaPeriods.get(sharedMediaPeriodKey), /* defaultValue= */ null);
       if (lastExistingPeriod != null
           && lastExistingPeriod.canReuseMediaPeriod(id, startPositionUs)) {
@@ -353,8 +350,9 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
               mediaPeriodImpl.mediaPeriodId.windowSequenceNumber,
               mediaPeriodImpl.mediaPeriodId.periodUid),
           mediaPeriodImpl.sharedPeriod);
-      if (mediaPeriods.isEmpty()) {
-        // Keep until disabled.
+      if (mediaPeriods.isEmpty() && mediaPeriodImpl.sharedPeriod.isPrepared) {
+        // Keep until disabled. Unprepared periods are released immediately so that the next period
+        // can prepare the wrapped source at its own start position.
         lastUsedMediaPeriod = mediaPeriodImpl.sharedPeriod;
       } else {
         mediaPeriodImpl.sharedPeriod.release(mediaSource);
@@ -365,8 +363,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onDrmSessionAcquired(
       int windowIndex, @Nullable MediaPeriodId mediaPeriodId, @DrmSession.State int state) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ true);
     if (mediaPeriod == null) {
@@ -379,8 +376,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onDrmKeysLoaded(
       int windowIndex, @Nullable MediaPeriodId mediaPeriodId, KeyRequestInfo keyRequestInfo) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
@@ -393,8 +389,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onDrmSessionManagerError(
       int windowIndex, @Nullable MediaPeriodId mediaPeriodId, Exception error) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
@@ -406,8 +401,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   @Override
   public void onDrmKeysRestored(int windowIndex, @Nullable MediaPeriodId mediaPeriodId) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
@@ -419,8 +413,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   @Override
   public void onDrmKeysRemoved(int windowIndex, @Nullable MediaPeriodId mediaPeriodId) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
@@ -432,8 +425,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   @Override
   public void onDrmSessionReleased(int windowIndex, @Nullable MediaPeriodId mediaPeriodId) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(
             mediaPeriodId, /* mediaLoadData= */ null, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
@@ -452,8 +444,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       int retryCount) {
     // TODO: b/375408535 - Update this to support non-zero retry counts.
     if (retryCount == 0) {
-      @Nullable
-      MediaPeriodImpl mediaPeriod =
+      @Nullable MediaPeriodImpl mediaPeriod =
           getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ true);
       if (mediaPeriod == null) {
         mediaSourceEventDispatcherWithoutId.loadStarted(
@@ -477,8 +468,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       @Nullable MediaPeriodId mediaPeriodId,
       LoadEventInfo loadEventInfo,
       MediaLoadData mediaLoadData) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ true);
     if (mediaPeriod == null) {
       mediaSourceEventDispatcherWithoutId.loadCompleted(loadEventInfo, mediaLoadData);
@@ -499,8 +489,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       @Nullable MediaPeriodId mediaPeriodId,
       LoadEventInfo loadEventInfo,
       MediaLoadData mediaLoadData) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ true);
     if (mediaPeriod == null) {
       mediaSourceEventDispatcherWithoutId.loadCanceled(loadEventInfo, mediaLoadData);
@@ -523,8 +512,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       MediaLoadData mediaLoadData,
       IOException error,
       boolean wasCanceled) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ true);
     if (mediaPeriod == null) {
       mediaSourceEventDispatcherWithoutId.loadError(
@@ -547,8 +535,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onUpstreamDiscarded(
       int windowIndex, MediaPeriodId mediaPeriodId, MediaLoadData mediaLoadData) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
       mediaSourceEventDispatcherWithoutId.upstreamDiscarded(mediaLoadData);
@@ -564,8 +551,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onDownstreamFormatChanged(
       int windowIndex, @Nullable MediaPeriodId mediaPeriodId, MediaLoadData mediaLoadData) {
-    @Nullable
-    MediaPeriodImpl mediaPeriod =
+    @Nullable MediaPeriodImpl mediaPeriod =
         getMediaPeriodForEvent(mediaPeriodId, mediaLoadData, /* useLoadingPeriod= */ false);
     if (mediaPeriod == null) {
       mediaSourceEventDispatcherWithoutId.downstreamFormatChanged(mediaLoadData);
@@ -586,8 +572,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
     }
   }
 
-  @Nullable
-  private MediaPeriodImpl getMediaPeriodForEvent(
+  private @Nullable MediaPeriodImpl getMediaPeriodForEvent(
       @Nullable MediaPeriodId mediaPeriodId,
       @Nullable MediaLoadData mediaLoadData,
       boolean useLoadingPeriod) {
@@ -664,18 +649,20 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   private static final class SharedMediaPeriod implements MediaPeriod.Callback {
 
+    private static final SampleStream.Listener NO_OP_LISTENER = () -> {};
+
     private final MediaPeriod actualMediaPeriod;
     private final List<MediaPeriodImpl> mediaPeriods;
     private final Map<Long, Pair<LoadEventInfo, MediaLoadData>> activeLoads;
     private final Object periodUid;
 
     private AdPlaybackState adPlaybackState;
-    @Nullable private MediaPeriodImpl loadingPeriod;
+    private @Nullable MediaPeriodImpl loadingPeriod;
     private boolean hasStartedPreparing;
     private boolean isPrepared;
-    public @NullableType ExoTrackSelection[] trackSelections;
-    public @NullableType SampleStream[] sampleStreams;
-    public @NullableType MediaLoadData[] lastDownstreamFormatChangeData;
+    public @Nullable ExoTrackSelection[] trackSelections;
+    public @Nullable SampleStream[] sampleStreams;
+    public @Nullable MediaLoadData[] lastDownstreamFormatChangeData;
 
     public SharedMediaPeriod(
         MediaPeriod actualMediaPeriod, Object periodUid, AdPlaybackState adPlaybackState) {
@@ -734,8 +721,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       return startPositionUs == previousEndPositionUs;
     }
 
-    @Nullable
-    public MediaPeriodImpl getMediaPeriodForEvent(@Nullable MediaLoadData mediaLoadData) {
+    public @Nullable MediaPeriodImpl getMediaPeriodForEvent(@Nullable MediaLoadData mediaLoadData) {
       if (mediaLoadData != null && mediaLoadData.mediaStartTimeMs != C.TIME_UNSET) {
         for (int i = 0; i < mediaPeriods.size(); i++) {
           MediaPeriodImpl mediaPeriod = mediaPeriods.get(i);
@@ -859,19 +845,19 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
     public long selectTracks(
         MediaPeriodImpl mediaPeriod,
-        @NullableType ExoTrackSelection[] selections,
+        @Nullable ExoTrackSelection[] selections,
         boolean[] mayRetainStreamFlags,
-        @NullableType SampleStream[] streams,
+        @Nullable SampleStream[] streams,
         boolean[] streamResetFlags,
         long positionUs) {
       mediaPeriod.lastStartPositionUs = positionUs;
       if (mediaPeriod.equals(mediaPeriods.get(0))) {
         // Do the real selection for the current first period in the list.
+        @Nullable ExoTrackSelection[] oldTrackSelections = trackSelections;
         trackSelections = Arrays.copyOf(selections, selections.length);
         long requestedPositionUs =
             getStreamPositionUs(positionUs, mediaPeriod.mediaPeriodId, adPlaybackState);
-        @NullableType
-        SampleStream[] realStreams =
+        @Nullable SampleStream[] realStreams =
             sampleStreams.length == 0
                 ? new SampleStream[selections.length]
                 : Arrays.copyOf(sampleStreams, sampleStreams.length);
@@ -890,8 +876,16 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
             streams[i] = null;
             lastDownstreamFormatChangeData[i] = null;
           } else if (streams[i] == null || streamResetFlags[i]) {
-            streams[i] = new SampleStreamImpl(mediaPeriod, /* streamIndex= */ i);
-            lastDownstreamFormatChangeData[i] = null;
+            streams[i] =
+                new SampleStreamImpl(
+                    mediaPeriod, /* streamIndex= */ i, /* isReusedStream= */ false);
+            // Clear the last known downstream format only when the selection changed, because the
+            // wrapped source may not report it again if a stream is recreated for the same
+            // selection (e.g. after a seek into another period of the same wrapped media period).
+            if (i >= oldTrackSelections.length
+                || !Objects.equals(oldTrackSelections[i], selections[i])) {
+              lastDownstreamFormatChangeData[i] = null;
+            }
           }
         }
         return getMediaPeriodPositionUs(
@@ -905,7 +899,8 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
           if (streamResetFlags[i]) {
             streams[i] =
                 Objects.equals(trackSelections[i], selections[i])
-                    ? new SampleStreamImpl(mediaPeriod, /* streamIndex= */ i)
+                    ? new SampleStreamImpl(
+                        mediaPeriod, /* streamIndex= */ i, /* isReusedStream= */ true)
                     : new EmptySampleStream();
           }
         } else {
@@ -914,6 +909,19 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
         }
       }
       return positionUs;
+    }
+
+    private boolean requestSampleAvailableNotification(
+        MediaPeriodImpl mediaPeriod, int streamIndex, SampleStream.Listener listener) {
+      @Nullable SampleStream childStream = sampleStreams[streamIndex];
+      if (childStream == null) {
+        return false;
+      }
+      if (getBufferedPositionUs(mediaPeriod) == C.TIME_END_OF_SOURCE) {
+        boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
+        return false;
+      }
+      return childStream.requestSampleAvailableNotification(listener);
     }
 
     public @SampleStream.ReadDataResult int readData(
@@ -996,6 +1004,10 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
     private void setUsesStreamPrerollFlags() {
       actualMediaPeriod.setUsesStreamPrerollFlags();
+    }
+
+    private boolean supportsStreamPrerollFlags() {
+      return actualMediaPeriod.supportsStreamPrerollFlags();
     }
 
     private long getStreamPositionUsWithNotYetStartedHandling(
@@ -1124,6 +1136,12 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
             getMediaPeriodPositionUsForContent(
                 durationUs, /* nextAdGroupIndex= */ C.INDEX_UNSET, adPlaybackState);
       }
+      long originalDurationUs = period.originalDurationUs;
+      if (originalDurationUs != C.TIME_UNSET) {
+        originalDurationUs =
+            getMediaPeriodPositionUsForContent(
+                originalDurationUs, /* nextAdGroupIndex= */ C.INDEX_UNSET, adPlaybackState);
+      }
       long positionInWindowUs = 0;
       Period innerPeriod = new Period();
       for (int i = 0; i < periodIndex + 1; i++) {
@@ -1151,7 +1169,8 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
           durationUs,
           positionInWindowUs,
           adPlaybackState,
-          period.isPlaceholder);
+          period.isPlaceholder,
+          originalDurationUs);
       return period;
     }
   }
@@ -1220,9 +1239,9 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
     @Override
     public long selectTracks(
-        @NullableType ExoTrackSelection[] selections,
+        @Nullable ExoTrackSelection[] selections,
         boolean[] mayRetainStreamFlags,
-        @NullableType SampleStream[] streams,
+        @Nullable SampleStream[] streams,
         boolean[] streamResetFlags,
         long positionUs) {
       if (hasNotifiedDownstreamFormatChange.length == 0) {
@@ -1245,6 +1264,11 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
     @Override
     public void setUsesStreamPrerollFlags() {
       sharedPeriod.setUsesStreamPrerollFlags();
+    }
+
+    @Override
+    public boolean supportsStreamPrerollFlags() {
+      return sharedPeriod.supportsStreamPrerollFlags();
     }
 
     @Override
@@ -1299,10 +1323,18 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
     private final MediaPeriodImpl mediaPeriod;
     private final int streamIndex;
+    private final boolean isReusedStream;
 
-    public SampleStreamImpl(MediaPeriodImpl mediaPeriod, int streamIndex) {
+    private SampleStreamImpl(MediaPeriodImpl mediaPeriod, int streamIndex, boolean isReusedStream) {
       this.mediaPeriod = mediaPeriod;
       this.streamIndex = streamIndex;
+      this.isReusedStream = isReusedStream;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return mediaPeriod.sharedPeriod.requestSampleAvailableNotification(
+          mediaPeriod, streamIndex, listener);
     }
 
     @Override
@@ -1331,16 +1363,23 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
     public @SampleStream.Flags int getFlags() {
       @Nullable SampleStream childStream = mediaPeriod.sharedPeriod.sampleStreams[streamIndex];
       @SampleStream.Flags int childFlags = childStream == null ? 0 : childStream.getFlags();
-      // The strict duration flag should only be applied to the very last stream of the content,
-      // not for in-stream transitions (e.g. ad to content or content to ad).
-      boolean isAtEndOfSourceStream =
-          mediaPeriod.mediaPeriodId.nextAdGroupIndex == C.INDEX_UNSET
-              && !mediaPeriod.mediaPeriodId.isAd();
-      if (isAtEndOfSourceStream) {
-        return childFlags;
-      } else {
-        return childFlags & ~SampleStream.FLAG_STRICT_DURATION;
+      // The preroll flag should only be applied to the first stream of the wrapped period, not to
+      // reused streams across in-stream transitions (e.g. ad to content or content to ad). The
+      // strict duration flag should only be applied to the very last stream of the content.
+      if (isReusedStream) {
+        childFlags &= ~(SampleStream.FLAG_HAS_PREROLL | SampleStream.FLAG_MAYBE_HAS_PREROLL);
       }
+      if (!isAtEndOfSourceStream(mediaPeriod.mediaPeriodId)) {
+        childFlags &= ~SampleStream.FLAG_STRICT_DURATION;
+      }
+      return childFlags;
     }
+  }
+
+  private static boolean isAtEndOfSourceStream(MediaPeriodId mediaPeriodId) {
+    if (mediaPeriodId.isAd()) {
+      return false;
+    }
+    return mediaPeriodId.nextAdGroupIndex == C.INDEX_UNSET;
   }
 }

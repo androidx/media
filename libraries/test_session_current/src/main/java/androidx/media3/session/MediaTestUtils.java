@@ -36,7 +36,6 @@ import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.util.ArrayMap;
-import androidx.annotation.Nullable;
 import androidx.media.MediaBrowserServiceCompat.BrowserRoot;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -58,6 +57,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import org.jspecify.annotations.Nullable;
 
 /** Utilities for tests. */
 public final class MediaTestUtils {
@@ -473,39 +473,37 @@ public final class MediaTestUtils {
     Bundle bundle = new Bundle();
     CountDownLatch waitForThreadCreation = new CountDownLatch(2);
     Thread thread1 =
-        new Thread(
-            () -> {
-              waitForThreadCreation.countDown();
-              try {
-                waitForThreadCreation.await();
-              } catch (InterruptedException e) {
-                // Ignore.
-              }
-              for (int i = 0; i < 10; i++) {
-                try {
-                  bundle.putInt("key" + i, 1);
-                } catch (RuntimeException e) {
-                  // Attempt was detected.
-                }
-              }
-            });
+        new Thread(() -> {
+          waitForThreadCreation.countDown();
+          try {
+            waitForThreadCreation.await();
+          } catch (InterruptedException e) {
+            // Ignore.
+          }
+          for (int i = 0; i < 10; i++) {
+            try {
+              bundle.putInt("key" + i, 1);
+            } catch (RuntimeException e) {
+              // Attempt was detected.
+            }
+          }
+        });
     Thread thread2 =
-        new Thread(
-            () -> {
-              waitForThreadCreation.countDown();
-              try {
-                waitForThreadCreation.await();
-              } catch (InterruptedException e) {
-                // Ignore.
-              }
-              for (int i = 0; i < 10; i++) {
-                try {
-                  bundle.putInt("key" + i, 1);
-                } catch (RuntimeException e) {
-                  // Attempt was detected.
-                }
-              }
-            });
+        new Thread(() -> {
+          waitForThreadCreation.countDown();
+          try {
+            waitForThreadCreation.await();
+          } catch (InterruptedException e) {
+            // Ignore.
+          }
+          for (int i = 0; i < 10; i++) {
+            try {
+              bundle.putInt("key" + i, 1);
+            } catch (RuntimeException e) {
+              // Attempt was detected.
+            }
+          }
+        });
     thread1.start();
     thread2.start();
     try {

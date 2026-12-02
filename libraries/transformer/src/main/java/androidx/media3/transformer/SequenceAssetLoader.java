@@ -15,6 +15,7 @@
  */
 package androidx.media3.transformer;
 
+import static androidx.media3.common.util.Util.getPcmFormat;
 import static androidx.media3.common.util.Util.percentInt;
 import static androidx.media3.effect.DebugTraceUtil.COMPONENT_ASSET_LOADER;
 import static androidx.media3.effect.DebugTraceUtil.EVENT_INPUT_FORMAT;
@@ -30,7 +31,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Looper;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -53,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An {@link AssetLoader} that is composed of a {@linkplain EditedMediaItemSequence sequence} of
@@ -60,12 +61,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  */
 /* package */ final class SequenceAssetLoader implements AssetLoader, AssetLoader.Listener {
 
-  private static final Format FORCE_AUDIO_TRACK_FORMAT =
+  private static final Format FORCE_ENCODED_AUDIO_TRACK_FORMAT =
       new Format.Builder()
           .setSampleMimeType(MimeTypes.AUDIO_AAC)
           .setSampleRate(44100)
           .setChannelCount(2)
           .build();
+  private static final Format FORCE_RAW_AUDIO_TRACK_FORMAT =
+      getPcmFormat(C.ENCODING_PCM_16BIT, /* channels= */ 2, /* sampleRate= */ 44100);
 
   // TODO: b/502556636 - Extract blank image constants to a shared location.
   private static final int BLANK_IMAGE_BITMAP_WIDTH = 16;
@@ -298,7 +301,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     if (shouldAddAudioGap) {
       sequenceAssetLoaderListener.onTrackAdded(
-          FORCE_AUDIO_TRACK_FORMAT, SUPPORTED_OUTPUT_TYPE_DECODED);
+          FORCE_ENCODED_AUDIO_TRACK_FORMAT, SUPPORTED_OUTPUT_TYPE_DECODED);
       decodeAudio = true;
     }
     if (shouldAddVideoGap) {
@@ -310,9 +313,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     return decodeOutput;
   }
 
-  @Nullable
   @Override
-  public SampleConsumerWrapper onOutputFormat(Format format) throws ExportException {
+  public @Nullable SampleConsumer onOutputFormat(Format format) throws ExportException {
     @C.TrackType int trackType = getProcessedTrackType(format.sampleMimeType);
     DebugTraceUtil.logEvent(
         COMPONENT_ASSET_LOADER,
@@ -322,7 +324,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         Util.getTrackTypeString(trackType),
         format);
 
-    SampleConsumerWrapper sampleConsumer;
+    @Nullable SampleConsumerWrapper sampleConsumer;
     if (isCurrentAssetFirstAsset) {
       // TODO: b/445884217 - Remove logic that relies on the first item for gap generation.
       if (trackType == C.TRACK_TYPE_VIDEO) {
@@ -330,34 +332,45 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       } else {
         sequenceHasAudio = true;
       }
-      @Nullable
-      SampleConsumer wrappedSampleConsumer = sequenceAssetLoaderListener.onOutputFormat(format);
-      if (wrappedSampleConsumer == null) {
-        return null;
+      // onOutputFormat() might return early if not all output formats are registered. If a matching
+      // sample consumer was created in a previous onOutputFormat() call, reuse it here.
+      sampleConsumer = sampleConsumersByTrackType.get(trackType);
+      if (sampleConsumer == null) {
+        @Nullable SampleConsumer wrappedSampleConsumer =
+            sequenceAssetLoaderListener.onOutputFormat(format);
+        if (wrappedSampleConsumer == null) {
+          return null;
+        }
+        sampleConsumer = new SampleConsumerWrapper(wrappedSampleConsumer, trackType);
+        sampleConsumersByTrackType.put(trackType, sampleConsumer);
       }
-      sampleConsumer = new SampleConsumerWrapper(wrappedSampleConsumer, trackType);
-      sampleConsumersByTrackType.put(trackType, sampleConsumer);
 
+      // Asset does not contain one type of track (audio or video). Force creation of a sample
+      // consumer of that type if the overall sequence is expected to support that type of track.
       if (reportedTrackCount.get() == 1) {
         if (sequenceTrackTypes.contains(C.TRACK_TYPE_AUDIO) && trackType == C.TRACK_TYPE_VIDEO) {
-          SampleConsumer wrappedAudioSampleConsumer =
-              checkNotNull(
-                  sequenceAssetLoaderListener.onOutputFormat(
-                      FORCE_AUDIO_TRACK_FORMAT
-                          .buildUpon()
-                          .setSampleMimeType(MimeTypes.AUDIO_RAW)
-                          .setPcmEncoding(C.ENCODING_PCM_16BIT)
-                          .build()));
+          @Nullable SampleConsumer forcedAudioSampleConsumer =
+              sequenceAssetLoaderListener.onOutputFormat(FORCE_RAW_AUDIO_TRACK_FORMAT);
+          // Might be null if the primary sequence has registered a VideoSampleExporter, but hasn't
+          // yet registered an AudioSampleExporter. Try again on the next onOutputFormat() call.
+          if (forcedAudioSampleConsumer == null) {
+            return null;
+          }
           sampleConsumersByTrackType.put(
               C.TRACK_TYPE_AUDIO,
-              new SampleConsumerWrapper(wrappedAudioSampleConsumer, C.TRACK_TYPE_AUDIO));
+              new SampleConsumerWrapper(forcedAudioSampleConsumer, C.TRACK_TYPE_AUDIO));
         } else if (sequenceTrackTypes.contains(C.TRACK_TYPE_VIDEO)
             && trackType == C.TRACK_TYPE_AUDIO) {
-          SampleConsumer wrappedVideoSampleConsumer =
-              checkNotNull(sequenceAssetLoaderListener.onOutputFormat(BLANK_IMAGE_BITMAP_FORMAT));
+          @Nullable SampleConsumer forcedVideoSampleConsumer =
+              sequenceAssetLoaderListener.onOutputFormat(BLANK_IMAGE_BITMAP_FORMAT);
+          // Might be null if the primary sequence has registered an AudioSampleExporter, but hasn't
+          // yet registered a VideoSampleExporter. Try again on the next onOutputFormat() call.
+          if (forcedVideoSampleConsumer == null) {
+            return null;
+          }
           sampleConsumersByTrackType.put(
               C.TRACK_TYPE_VIDEO,
-              new SampleConsumerWrapper(wrappedVideoSampleConsumer, C.TRACK_TYPE_VIDEO));
+              new SampleConsumerWrapper(forcedVideoSampleConsumer, C.TRACK_TYPE_VIDEO));
         }
       }
     } else {
@@ -366,14 +379,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           trackType == C.TRACK_TYPE_AUDIO
               ? "The preceding MediaItem does not contain any audio track. If the sequence starts"
                   + " with an item without audio track (like images), followed by items with"
-                  + " audio tracks, then"
-                  + " EditedMediaItemSequence.Builder.experimentalSetForceAudioTrack() needs to"
-                  + " be set to true."
+                  + " audio tracks, then sequence track types need to include C.TRACK_TYPE_AUDIO."
               : "The preceding MediaItem does not contain any video track. If the sequence starts"
                   + " with an item without video track (audio only), followed by items with video"
-                  + " tracks, then"
-                  + " EditedMediaItemSequence.Builder.experimentalSetForceVideoTrack() needs to"
-                  + " be set to true.";
+                  + " tracks, then sequence track types need to include C.TRACK_TYPE_VIDEO.";
       sampleConsumer = checkNotNull(sampleConsumersByTrackType.get(trackType), missingTrackMessage);
     }
     onMediaItemChanged(trackType, format);
@@ -439,8 +448,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private void onMediaItemChanged(int trackType, @Nullable Format outputFormat) {
-    @Nullable
-    OnMediaItemChangedListener onMediaItemChangedListener =
+    @Nullable OnMediaItemChangedListener onMediaItemChangedListener =
         mediaItemChangedListenersByTrackType.get(trackType);
     if (onMediaItemChangedListener == null) {
       return;
@@ -517,32 +525,32 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private final @C.TrackType int trackType;
 
     private long totalDurationUs;
-    private boolean audioLoopingEnded;
-    private boolean videoLoopingEnded;
+    private boolean isLoopingEnded;
 
     public SampleConsumerWrapper(SampleConsumer sampleConsumer, @C.TrackType int trackType) {
       this.sampleConsumer = sampleConsumer;
       this.trackType = trackType;
     }
 
-    @Nullable
     @Override
-    public DecoderInputBuffer getInputBuffer() {
+    public @Nullable DecoderInputBuffer getInputBuffer() {
+      checkState(trackType == C.TRACK_TYPE_AUDIO || !decodeVideo);
       return sampleConsumer.getInputBuffer();
     }
 
     @Override
     public boolean queueInputBuffer() {
+      checkState(trackType == C.TRACK_TYPE_AUDIO || !decodeVideo);
       DecoderInputBuffer inputBuffer = checkNotNull(sampleConsumer.getInputBuffer());
       long globalTimestampUs = totalDurationUs + inputBuffer.timeUs;
-      if (isLooping && (globalTimestampUs >= maxSequenceDurationUs || audioLoopingEnded)) {
-        if (isMaxSequenceDurationUsFinal && !audioLoopingEnded) {
+      if (isLooping && (globalTimestampUs >= maxSequenceDurationUs || isLoopingEnded)) {
+        if (isMaxSequenceDurationUsFinal && !isLoopingEnded) {
           checkNotNull(inputBuffer.data).limit(0);
           inputBuffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);
           // We know that queueInputBuffer() will always return true for the underlying
           // SampleConsumer so there is no need to handle the case where the sample wasn't queued.
           checkState(sampleConsumer.queueInputBuffer());
-          audioLoopingEnded = true;
+          isLoopingEnded = true;
           nonEndedTrackCount.decrementAndGet();
         }
         return false;
@@ -574,6 +582,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     @Override
     public @InputResult int queueInputBitmap(
         Bitmap inputBitmap, TimestampIterator timestampIterator) {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       if (isLooping) {
         long lastOffsetUs = C.TIME_UNSET;
         while (timestampIterator.hasNext()) {
@@ -583,15 +592,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               return INPUT_RESULT_TRY_AGAIN_LATER;
             }
             if (lastOffsetUs == C.TIME_UNSET) {
-              if (!videoLoopingEnded) {
-                videoLoopingEnded = true;
+              if (!isLoopingEnded) {
+                isLoopingEnded = true;
                 signalEndOfVideoInput();
                 return INPUT_RESULT_END_OF_STREAM;
               }
               return INPUT_RESULT_TRY_AGAIN_LATER;
             }
             timestampIterator = new ClippingIterator(timestampIterator.copyOf(), lastOffsetUs);
-            videoLoopingEnded = true;
+            isLoopingEnded = true;
             break;
           }
           lastOffsetUs = offsetUs;
@@ -602,20 +611,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     @Override
     public void setOnInputFrameProcessedListener(OnInputFrameProcessedListener listener) {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       sampleConsumer.setOnInputFrameProcessedListener(listener);
     }
 
     @Override
     public void setOnInputSurfaceReadyListener(Runnable runnable) {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       sampleConsumer.setOnInputSurfaceReadyListener(runnable);
     }
 
     @Override
     public @InputResult int queueInputTexture(int texId, long presentationTimeUs) {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       long globalTimestampUs = totalDurationUs + presentationTimeUs;
       if (isLooping && globalTimestampUs >= maxSequenceDurationUs) {
-        if (isMaxSequenceDurationUsFinal && !videoLoopingEnded) {
-          videoLoopingEnded = true;
+        if (isMaxSequenceDurationUsFinal && !isLoopingEnded) {
+          isLoopingEnded = true;
           signalEndOfVideoInput();
           return INPUT_RESULT_END_OF_STREAM;
         }
@@ -626,32 +638,42 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     @Override
     public Surface getInputSurface() {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       return sampleConsumer.getInputSurface();
     }
 
     @Override
     public int getPendingVideoFrameCount() {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       return sampleConsumer.getPendingVideoFrameCount();
     }
 
     @Override
     public boolean registerVideoFrame(long presentationTimeUs) {
+      return registerVideoFrame(presentationTimeUs, /* additionalMetadata= */ ImmutableMap.of());
+    }
+
+    @Override
+    public boolean registerVideoFrame(
+        long presentationTimeUs, ImmutableMap<String, Object> additionalMetadata) {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       long globalTimestampUs = totalDurationUs + presentationTimeUs;
       if (isLooping && globalTimestampUs >= maxSequenceDurationUs) {
-        if (isMaxSequenceDurationUsFinal && !videoLoopingEnded) {
-          videoLoopingEnded = true;
+        if (isMaxSequenceDurationUsFinal && !isLoopingEnded) {
+          isLoopingEnded = true;
           signalEndOfVideoInput();
         }
         return false;
       }
 
-      return sampleConsumer.registerVideoFrame(presentationTimeUs);
+      return sampleConsumer.registerVideoFrame(presentationTimeUs, additionalMetadata);
     }
 
     @Override
     public void signalEndOfVideoInput() {
+      checkState(trackType == C.TRACK_TYPE_VIDEO && decodeVideo);
       nonEndedTrackCount.decrementAndGet();
-      boolean videoEnded = isLooping ? videoLoopingEnded : isLastMediaItemInSequence();
+      boolean videoEnded = isLooping ? isLoopingEnded : isLastMediaItemInSequence();
       if (videoEnded) {
         sampleConsumer.signalEndOfVideoInput();
       } else if (nonEndedTrackCount.get() == 0) {
@@ -659,7 +681,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
     }
 
+    @Override
+    public boolean setWakeupListener(@Nullable Runnable wakeupListener) {
+      return sampleConsumer.setWakeupListener(wakeupListener);
+    }
+
     private void onAudioGapSignalled() {
+      checkState(trackType == C.TRACK_TYPE_AUDIO);
       int nonEndedTracks = nonEndedTrackCount.decrementAndGet();
       if (nonEndedTracks == 0 && !isLastMediaItemInSequence()) {
         switchAssetLoader();
@@ -667,34 +695,32 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
 
     private void switchAssetLoader() {
-      handler.post(
-          () -> {
-            try {
-              if (released) {
-                return;
-              }
-              addCurrentProcessedInput();
-              totalDurationUs += currentAssetDurationAfterEffectsAppliedUs;
-              currentAssetLoader.release();
-              isCurrentAssetFirstAsset = false;
-              currentMediaItemIndex++;
-              if (currentMediaItemIndex == editedMediaItems.size()) {
-                currentMediaItemIndex = 0;
-                sequenceLoopCount++;
-              }
-              EditedMediaItem editedMediaItem = editedMediaItems.get(currentMediaItemIndex);
-              currentAssetLoader =
-                  assetLoaderFactory.createAssetLoader(
-                      editedMediaItem,
-                      checkNotNull(Looper.myLooper()),
-                      /* listener= */ SequenceAssetLoader.this,
-                      compositionSettings);
-              currentAssetLoader.start();
-            } catch (RuntimeException e) {
-              onError(
-                  ExportException.createForAssetLoader(e, ExportException.ERROR_CODE_UNSPECIFIED));
-            }
-          });
+      handler.post(() -> {
+        try {
+          if (released) {
+            return;
+          }
+          addCurrentProcessedInput();
+          totalDurationUs += currentAssetDurationAfterEffectsAppliedUs;
+          currentAssetLoader.release();
+          isCurrentAssetFirstAsset = false;
+          currentMediaItemIndex++;
+          if (currentMediaItemIndex == editedMediaItems.size()) {
+            currentMediaItemIndex = 0;
+            sequenceLoopCount++;
+          }
+          EditedMediaItem editedMediaItem = editedMediaItems.get(currentMediaItemIndex);
+          currentAssetLoader =
+              assetLoaderFactory.createAssetLoader(
+                  editedMediaItem,
+                  checkNotNull(Looper.myLooper()),
+                  /* listener= */ SequenceAssetLoader.this,
+                  compositionSettings);
+          currentAssetLoader.start();
+        } catch (RuntimeException e) {
+          onError(ExportException.createForAssetLoader(e, ExportException.ERROR_CODE_UNSPECIFIED));
+        }
+      });
     }
   }
 
@@ -811,19 +837,17 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       try {
         boolean shouldRetry = false;
         if (audioPending) {
-          @Nullable
-          SampleConsumerWrapper sampleConsumerWrapper = onOutputFormat(audioTrackDecodedFormat);
-          if (sampleConsumerWrapper == null) {
+          @Nullable SampleConsumer sampleConsumer = onOutputFormat(audioTrackDecodedFormat);
+          if (sampleConsumer == null) {
             shouldRetry = true;
           } else {
-            sampleConsumerWrapper.onAudioGapSignalled();
+            ((SampleConsumerWrapper) sampleConsumer).onAudioGapSignalled();
             producedAudio = true;
           }
         }
         if (videoPending) {
-          @Nullable
-          SampleConsumerWrapper sampleConsumerWrapper = onOutputFormat(BLANK_IMAGE_BITMAP_FORMAT);
-          if (sampleConsumerWrapper == null) {
+          @Nullable SampleConsumer sampleConsumer = onOutputFormat(BLANK_IMAGE_BITMAP_FORMAT);
+          if (sampleConsumer == null) {
             shouldRetry = true;
           } else {
             insertBlankFrames(getBlankImageBitmap());

@@ -28,12 +28,12 @@ import android.content.Context;
 import android.media.metrics.LogSessionId;
 import android.os.Looper;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
@@ -52,12 +52,11 @@ import androidx.media3.common.util.Util;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.effect.DebugTraceUtil;
 import androidx.media3.effect.DefaultVideoFrameProcessor;
-import androidx.media3.effect.HardwareBufferFrame;
-import androidx.media3.effect.HardwareBufferFrameQueue;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.media3.effect.HardwareBufferJniWrapper;
-import androidx.media3.effect.RenderingPacketConsumer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.muxer.Muxer;
+import androidx.media3.transformer.Codec.EncoderFactory;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -67,8 +66,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A transformer to export media inputs.
@@ -127,12 +128,8 @@ public final class Transformer {
     private EditingMetricsCollector.MetricsReporter.@MonotonicNonNull Factory
         metricsReporterFactory;
 
-    @Nullable
-    private RenderingPacketConsumer<ImmutableList<HardwareBufferFrame>, HardwareBufferFrameQueue>
-        packetProcessor;
-
-    @Nullable private HardwareBufferJniWrapper hardwareBufferJniWrapper;
-    @Nullable private FrameProcessor.Factory frameProcessorFactory;
+    private @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
+    private FrameProcessor.@Nullable Factory frameProcessorFactory;
 
     /**
      * Creates a builder with default values.
@@ -188,7 +185,6 @@ public final class Transformer {
       this.debugViewProvider = transformer.debugViewProvider;
       this.clock = transformer.clock;
       this.metricsReporterFactory = transformer.metricsReporterFactory;
-      this.packetProcessor = transformer.packetProcessor;
       this.hardwareBufferJniWrapper = transformer.hardwareBufferJniWrapper;
       this.frameProcessorFactory = transformer.frameProcessorFactory;
     }
@@ -205,6 +201,7 @@ public final class Transformer {
      *   <li>{@link MimeTypes#AUDIO_AAC}
      *   <li>{@link MimeTypes#AUDIO_AMR_NB}
      *   <li>{@link MimeTypes#AUDIO_AMR_WB}
+     *   <li>{@link MimeTypes#AUDIO_RAW}
      * </ul>
      *
      * If the MIME type is not supported, {@link Transformer} will fallback to a supported MIME type
@@ -235,7 +232,7 @@ public final class Transformer {
      * <ul>
      *   <li>{@link MimeTypes#VIDEO_H263}
      *   <li>{@link MimeTypes#VIDEO_H264}
-     *   <li>{@link MimeTypes#VIDEO_H265} from API level 24
+     *   <li>{@link MimeTypes#VIDEO_H265}
      *   <li>{@link MimeTypes#VIDEO_MP4V}
      * </ul>
      *
@@ -344,9 +341,11 @@ public final class Transformer {
     /**
      * Sets the {@link HardwareBufferJniWrapper} used to provide native helpers.
      *
+     * <p>The default value is {@link HardwareBufferJni#INSTANCE}.
+     *
      * <p>This method is experimental and will be renamed or removed in a future release.
      *
-     * <p>This will only be used if {@link #setHardwareBufferEffectsPipeline} is set.
+     * <p>This will only be used if {@link #setFrameProcessorFactory} is set.
      *
      * @param hardwareBufferJniWrapper The {@link HardwareBufferJniWrapper} to provide native
      *     helpers.
@@ -361,35 +360,11 @@ public final class Transformer {
     }
 
     /**
-     * Sets the {@link RenderingPacketConsumer} used to process {@link HardwareBufferFrame}s.
-     *
-     * <p>Setting this parameter forces video transcoding. It has no effect on audio processing.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     *
-     * <p>If using this method, do not {@linkplain #setVideoFrameProcessorFactory set} a {@link
-     * VideoFrameProcessor.Factory}.
-     *
-     * <p>For multi-sequence compositions, the index of a frame in the aggregated {@link
-     * HardwareBufferFrame} list is not guaranteed to correspond to its originating sequence's
-     * index. An input sequence that has finished outputting frames will no longer contribute to the
-     * aggregated packet.
-     *
-     * @param packetProcessor The {@link RenderingPacketConsumer} to process frames.
-     * @return This builder.
-     */
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/449956776 - Remove once FrameConsumer API is finalized.
-    public Builder setHardwareBufferEffectsPipeline(
-        RenderingPacketConsumer<ImmutableList<HardwareBufferFrame>, HardwareBufferFrameQueue>
-            packetProcessor) {
-      this.packetProcessor = packetProcessor;
-      return this;
-    }
-
-    /**
      * Sets the {@link FrameProcessor.Factory} to be used to create {@link FrameProcessor}
      * instances.
+     *
+     * <p>{@link Composition#HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC} is not supported when a
+     * {@link FrameProcessor.Factory} is set.
      *
      * @param frameProcessorFactory The {@link FrameProcessor.Factory}.
      * @return This builder.
@@ -708,9 +683,10 @@ public final class Transformer {
           !mp4EditListTrimEnabled || muxerFactory.supportsWritingNegativeTimestampsInEditList(),
           "Muxer.Factory %s does not support writing negative timestamps to an edit list.",
           muxerFactory);
-      if (packetProcessor != null) {
-        checkState(hardwareBufferJniWrapper != null || SDK_INT >= 33);
-      }
+      @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper =
+          frameProcessorFactory != null && this.hardwareBufferJniWrapper == null
+              ? HardwareBufferJni.INSTANCE
+              : this.hardwareBufferJniWrapper;
       return new Transformer(
           context,
           transformationRequest,
@@ -735,7 +711,6 @@ public final class Transformer {
           debugViewProvider,
           clock,
           metricsReporterFactory,
-          packetProcessor,
           hardwareBufferJniWrapper,
           frameProcessorFactory);
     }
@@ -849,7 +824,7 @@ public final class Transformer {
   private final int maxFramesInEncoder;
 
   private final ListenerSet<Transformer.Listener> listeners;
-  @Nullable private final AssetLoader.Factory assetLoaderFactory;
+  private final AssetLoader.@Nullable Factory assetLoaderFactory;
   private final AudioMixer.Factory audioMixerFactory;
   private final VideoFrameProcessor.Factory videoFrameProcessorFactory;
   private final Codec.EncoderFactory encoderFactory;
@@ -859,24 +834,20 @@ public final class Transformer {
   private final Clock clock;
   private final HandlerWrapper applicationHandler;
   private final ExportOperationListener exportOperationListener;
-  @Nullable private final EditingMetricsCollector.MetricsReporter.Factory metricsReporterFactory;
+  private final EditingMetricsCollector.MetricsReporter.@Nullable Factory metricsReporterFactory;
 
-  @Nullable
-  private final RenderingPacketConsumer<
-          ImmutableList<HardwareBufferFrame>, HardwareBufferFrameQueue>
-      packetProcessor;
+  private final @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
+  private final FrameProcessor.@Nullable Factory frameProcessorFactory;
 
-  @Nullable private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
-  @Nullable private final FrameProcessor.Factory frameProcessorFactory;
-
-  @Nullable private ExportOperation currentExportOperation;
+  private @Nullable ExportOperation currentExportOperation;
   private boolean exportResumed;
   private @MonotonicNonNull Composition composition;
   private @MonotonicNonNull Composition originalComposition;
-  private @MonotonicNonNull String outputFilePath;
+  private @MonotonicNonNull TransformerOutput transformerOutput;
   private @MonotonicNonNull String oldFilePath;
   private @MonotonicNonNull EditingMetricsCollector editingMetricsCollector;
-  @Nullable private WatchdogTimer exportWatchdogTimer;
+  // Written on the application thread, read on the export operation's internal thread.
+  private volatile @Nullable WatchdogTimer exportWatchdogTimer;
 
   private Transformer(
       Context context,
@@ -893,7 +864,7 @@ public final class Transformer {
       long maxDelayBetweenMuxerSamplesMs,
       int maxFramesInEncoder,
       ListenerSet<Listener> listeners,
-      @Nullable AssetLoader.Factory assetLoaderFactory,
+      AssetLoader.@Nullable Factory assetLoaderFactory,
       AudioMixer.Factory audioMixerFactory,
       VideoFrameProcessor.Factory videoFrameProcessorFactory,
       Codec.EncoderFactory encoderFactory,
@@ -901,12 +872,9 @@ public final class Transformer {
       Looper looper,
       DebugViewProvider debugViewProvider,
       Clock clock,
-      @Nullable EditingMetricsCollector.MetricsReporter.Factory metricsReporterFactory,
-      @Nullable
-          RenderingPacketConsumer<ImmutableList<HardwareBufferFrame>, HardwareBufferFrameQueue>
-              packetProcessor,
+      EditingMetricsCollector.MetricsReporter.@Nullable Factory metricsReporterFactory,
       @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper,
-      @Nullable FrameProcessor.Factory frameProcessorFactory) {
+      FrameProcessor.@Nullable Factory frameProcessorFactory) {
     checkState(!removeAudio || !removeVideo, "Audio and video cannot both be removed.");
     this.context = context;
     this.transformationRequest = transformationRequest;
@@ -925,12 +893,11 @@ public final class Transformer {
     this.assetLoaderFactory = assetLoaderFactory;
     this.audioMixerFactory = audioMixerFactory;
     this.videoFrameProcessorFactory = videoFrameProcessorFactory;
-    this.encoderFactory = encoderFactory;
+    this.encoderFactory = new TransformerEncoderFactory(encoderFactory);
     this.muxerFactory = muxerFactory;
     this.looper = looper;
     this.debugViewProvider = debugViewProvider;
     this.clock = clock;
-    this.packetProcessor = packetProcessor;
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
     this.frameProcessorFactory = frameProcessorFactory;
     this.metricsReporterFactory = metricsReporterFactory;
@@ -1038,9 +1005,39 @@ public final class Transformer {
    * @throws IllegalStateException If an export is already in progress.
    */
   public void start(Composition composition, String path) {
+    start(composition, TransformerOutput.create(path));
+  }
+
+  /**
+   * Starts an asynchronous operation to export the given {@link Composition} to a {@link
+   * TransformerOutput}.
+   *
+   * <p>The export state is notified through the {@linkplain Builder#addListener(Listener)
+   * listener}.
+   *
+   * <p>Concurrent exports on the same Transformer object are not allowed.
+   *
+   * <p>If no custom {@link Transformer.Builder#setMuxerFactory(Muxer.Factory) Muxer.Factory} is
+   * specified, the output is an MP4 file.
+   *
+   * <p>The output can contain at most one video track and one audio track. Other track types are
+   * ignored. For adaptive bitrate inputs, if no custom {@link
+   * Transformer.Builder#setAssetLoaderFactory(AssetLoader.Factory) AssetLoader.Factory} is
+   * specified, the highest bitrate video and audio streams are selected.
+   *
+   * <p>If exporting the video track entails transcoding, the output frames' dimensions will be
+   * swapped if the output video's height is larger than the width. This is to improve compatibility
+   * among different device encoders.
+   *
+   * @param composition The {@link Composition} to export.
+   * @param output The {@link TransformerOutput} destination.
+   * @throws IllegalStateException If this method is called from the wrong thread.
+   * @throws IllegalStateException If an export is already in progress.
+   */
+  public void start(Composition composition, TransformerOutput output) {
     verifyApplicationThread();
     checkState(currentExportOperation == null, "There is already an export in progress.");
-    initialize(composition, path);
+    initialize(composition, output);
     startExportOperation();
   }
 
@@ -1169,7 +1166,8 @@ public final class Transformer {
         if (editingMetricsCollector == null) {
           LogSessionId unused = setUpMetricsCollection();
         }
-        checkNotNull(editingMetricsCollector).onExportCancelled(progressPercentage);
+        checkNotNull(editingMetricsCollector)
+            .onExportCancelled(checkNotNull(composition), progressPercentage);
       }
 
       currentExportOperation = null;
@@ -1199,14 +1197,15 @@ public final class Transformer {
    * @param composition The {@link Composition} to resume export.
    * @param outputFilePath The path to the output file. This must be different from the output path
    *     of the cancelled export.
-   * @param oldFilePath The output path of the the cancelled export.
+   * @param oldFilePath The output path of the cancelled export. This file must be writable and may
+   *     be overwritten while the export is resumed.
    */
   // TODO: b/450253391 - Add support for resumption with #setSpeed().
   public void resume(Composition composition, String outputFilePath, String oldFilePath) {
     verifyApplicationThread();
     checkState(currentExportOperation == null, "There is already an export in progress.");
     checkArgument(!compositionContainsSpeedChangingEffects(composition));
-    initialize(composition, outputFilePath);
+    initialize(composition, TransformerOutput.create(outputFilePath));
     this.oldFilePath = oldFilePath;
     exportResumed = true;
     startExportOperation();
@@ -1291,7 +1290,7 @@ public final class Transformer {
     if (maxDelayBetweenMuxerSamplesMs == C.TIME_UNSET) {
       return;
     }
-    exportWatchdogTimer =
+    WatchdogTimer exportWatchdogTimer =
         new WatchdogTimer(
             maxDelayBetweenMuxerSamplesMs,
             () -> {
@@ -1304,30 +1303,44 @@ public final class Transformer {
                               maxDelayBetweenMuxerSamplesMs,
                               DebugTraceUtil.generateTraceSummary())),
                       ExportException.ERROR_CODE_MUXING_TIMEOUT);
-              if (currentExportOperation != null) {
-                currentExportOperation.endWithException(exportException);
-              } else {
-                // Fallback if the timeout hits before the operation is even created
-                exportOperationListener.onError(
-                    new ExportResult.Builder().build(), exportException);
-              }
+              applicationHandler.post(() -> {
+                if (this.exportWatchdogTimer == null) {
+                  // The export has already ended or been cancelled.
+                  return;
+                }
+                if (currentExportOperation != null) {
+                  currentExportOperation.endWithException(exportException);
+                } else {
+                  // Fallback if the timeout hits before the operation is even created
+                  exportOperationListener.onError(
+                      new ExportResult.Builder().build(), exportException);
+                }
+              });
             });
     exportWatchdogTimer.start();
+    // Only publish a started timer, as it is read on the export operation's internal thread.
+    this.exportWatchdogTimer = exportWatchdogTimer;
   }
 
   private void maybeStopExportWatchdogTimer() {
+    @Nullable WatchdogTimer exportWatchdogTimer = this.exportWatchdogTimer;
     if (exportWatchdogTimer != null) {
       exportWatchdogTimer.stop();
-      exportWatchdogTimer = null;
+      this.exportWatchdogTimer = null;
     }
   }
 
-  @EnsuresNonNull({"this.composition", "this.outputFilePath", "this.originalComposition"})
-  private void initialize(Composition composition, String outputFilePath) {
+  @EnsuresNonNull({"this.composition", "this.originalComposition", "this.transformerOutput"})
+  private void initialize(Composition composition, TransformerOutput transformerOutput) {
+    checkState(
+        frameProcessorFactory == null
+            || composition.hdrMode != Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
+        "HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC is not supported with"
+            + " FrameProcessor.Factory.");
     maybeInitializeExportWatchdogTimer();
     this.originalComposition = composition;
     this.composition = applyPreProcessingEffects(composition);
-    this.outputFilePath = outputFilePath;
+    this.transformerOutput = transformerOutput;
   }
 
   private boolean isMultiAsset() {
@@ -1360,6 +1373,7 @@ public final class Transformer {
             transformationRequest);
     AssetLoader.Factory assetLoaderFactory = this.assetLoaderFactory;
     DebugTraceUtil.reset();
+    TransformerOutput transformerOutput = checkNotNull(this.transformerOutput);
     if (exportResumed) {
       currentExportOperation =
           new ResumedExportOperation(
@@ -1377,12 +1391,12 @@ public final class Transformer {
               applicationHandler,
               debugViewProvider,
               clock,
-              getFrameProcessorFactory(),
+              frameProcessorFactory,
               hardwareBufferJniWrapper,
               logSessionId,
               shouldApplyMp4EditListTrim(),
               muxerFactory,
-              checkNotNull(outputFilePath),
+              checkNotNull(transformerOutput.path),
               checkNotNull(oldFilePath));
     } else if (trimOptimizationEnabled && isSingleAssetTrimming()) {
       currentExportOperation =
@@ -1401,12 +1415,12 @@ public final class Transformer {
               applicationHandler,
               debugViewProvider,
               clock,
-              getFrameProcessorFactory(),
+              frameProcessorFactory,
               hardwareBufferJniWrapper,
               logSessionId,
               shouldApplyMp4EditListTrim(),
               muxerFactory,
-              checkNotNull(outputFilePath));
+              transformerOutput);
     } else {
       currentExportOperation =
           new DefaultExportOperation(
@@ -1424,19 +1438,18 @@ public final class Transformer {
               applicationHandler,
               debugViewProvider,
               clock,
-              getFrameProcessorFactory(),
+              frameProcessorFactory,
               hardwareBufferJniWrapper,
               logSessionId,
               shouldApplyMp4EditListTrim(),
               muxerFactory,
-              checkNotNull(outputFilePath),
+              transformerOutput,
               fileStartsOnVideoFrameEnabled);
     }
     currentExportOperation.start();
   }
 
-  @Nullable
-  private LogSessionId setUpMetricsCollection() {
+  private @Nullable LogSessionId setUpMetricsCollection() {
     LogSessionId logSessionId = null;
     if (canCollectEditingMetrics()) {
       EditingMetricsCollector.MetricsReporter metricsReporter =
@@ -1490,6 +1503,33 @@ public final class Transformer {
         compositionHasVideoEffects);
   }
 
+  /**
+   * An {@link EncoderFactory} implementation that wraps another {@link EncoderFactory} instance and
+   * adds workarounds for existing issues.
+   *
+   * <p>{@link DefaultEncoderFactory} returns {@link DefaultCodec} instances, which does not allow
+   * other implementations of {@link Codec}.
+   */
+  // TODO(b/550318509): Consolidate this logic in a real EncoderFactory once the "default" encoder
+  //  factory can return non-MediaCodec encoders.
+  /* package */ static final class TransformerEncoderFactory extends ForwardingEncoderFactory {
+
+    public TransformerEncoderFactory(EncoderFactory factory) {
+      super(factory);
+    }
+
+    @Override
+    public Codec createForAudioEncoding(Format format, @Nullable LogSessionId logSessionId)
+        throws ExportException {
+      if (Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW)
+          && !super.audioNeedsEncoding()) {
+        return new PassthroughAudioCodec(format);
+      }
+
+      return super.createForAudioEncoding(format, logSessionId);
+    }
+  }
+
   private final class ExportOperationListener implements ExportOperation.Listener {
     @Override
     public void onCompleted(ExportResult exportResult) {
@@ -1497,7 +1537,8 @@ public final class Transformer {
       listeners.sendEvent(
           listener -> listener.onCompleted(checkNotNull(composition), exportResult));
       if (canCollectEditingMetrics()) {
-        checkNotNull(editingMetricsCollector).onExportSuccess(exportResult, exportResumed);
+        checkNotNull(editingMetricsCollector)
+            .onExportSuccess(checkNotNull(composition), exportResult, exportResumed);
       }
       currentExportOperation = null;
       exportResumed = false;
@@ -1519,7 +1560,12 @@ public final class Transformer {
           LogSessionId unused = setUpMetricsCollection();
         }
         checkNotNull(editingMetricsCollector)
-            .onExportError(progressPercentage, exportException, exportResult, exportResumed);
+            .onExportError(
+                checkNotNull(composition),
+                progressPercentage,
+                exportException,
+                exportResult,
+                exportResumed);
       }
       currentExportOperation = null;
       exportResumed = false;
@@ -1527,33 +1573,13 @@ public final class Transformer {
 
     @Override
     public void onSampleWrittenOrDropped() {
+      // Called on the export operation's internal thread.
+      @Nullable WatchdogTimer exportWatchdogTimer = Transformer.this.exportWatchdogTimer;
       if (exportWatchdogTimer != null) {
         exportWatchdogTimer.reset();
-      } else {
-        checkState(maxDelayBetweenMuxerSamplesMs == C.TIME_UNSET);
       }
+      // If exportWatchdogTimer is null, the export has either no watchdog configured or has
+      // already ended (completed, failed or cancelled), so late muxer events are ignored.
     }
-  }
-
-  @Nullable
-  private FrameProcessor.Factory getFrameProcessorFactory() {
-    FrameProcessor.Factory factory = frameProcessorFactory;
-    RenderingPacketConsumer<ImmutableList<HardwareBufferFrame>, HardwareBufferFrameQueue>
-        localPacketProcessor = packetProcessor;
-    if (factory == null && localPacketProcessor != null) {
-      if (SDK_INT >= 26) {
-        factory =
-            (output, listenerExecutor, listener) -> {
-              HardwareBufferFrameQueue adaptedQueue =
-                  new FrameWriterToHardwareBufferFrameQueueAdapter(output);
-              localPacketProcessor.setRenderOutput(adaptedQueue);
-              return new PacketConsumerToFrameProcessorAdapter(
-                  localPacketProcessor, listenerExecutor, listener);
-            };
-      } else {
-        throw new IllegalStateException("API 26+ required to use PacketProcessor in Transformer");
-      }
-    }
-    return factory;
   }
 }

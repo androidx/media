@@ -22,12 +22,12 @@ import android.companion.virtual.VirtualDevice;
 import android.media.AudioDeviceInfo;
 import android.media.AudioTrack;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
@@ -45,6 +45,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A sink that consumes audio data.
@@ -198,7 +199,7 @@ public interface AudioSink {
      * output channel {@code i} when preprocessing input buffers. After the map is applied the audio
      * data will have {@code outputChannels.length} channels.
      */
-    @Nullable public final ImmutableIntArray outputChannelMapping;
+    public final @Nullable ImmutableIntArray outputChannelMapping;
 
     /**
      * The {@link Timeline} of the playback this audio sink is configured for, or {@link
@@ -216,7 +217,13 @@ public interface AudioSink {
      * <p>Can be used together with the {@link Timeline} to identify the concrete item in the
      * playlist.
      */
-    @Nullable public final MediaPeriodId mediaPeriodId;
+    public final @Nullable MediaPeriodId mediaPeriodId;
+
+    /**
+     * The original MIME type of the audio data before it was decoded to PCM, or {@code null} if not
+     * applicable.
+     */
+    public final @Nullable String originalMimeType;
 
     private AudioSinkConfig(Builder builder) {
       format = builder.format;
@@ -224,6 +231,7 @@ public interface AudioSink {
       outputChannelMapping = builder.outputChannelMapping;
       timeline = builder.timeline;
       mediaPeriodId = builder.mediaPeriodId;
+      originalMimeType = builder.originalMimeType;
     }
 
     /** Creates a {@link Builder} from the current values. */
@@ -244,7 +252,8 @@ public interface AudioSink {
           && format.equals(that.format)
           && Objects.equals(outputChannelMapping, that.outputChannelMapping)
           && timeline.equals(that.timeline)
-          && Objects.equals(mediaPeriodId, that.mediaPeriodId);
+          && Objects.equals(mediaPeriodId, that.mediaPeriodId)
+          && Objects.equals(originalMimeType, that.originalMimeType);
     }
 
     @Override
@@ -254,6 +263,7 @@ public interface AudioSink {
       result = 31 * result + (outputChannelMapping == null ? 0 : outputChannelMapping.hashCode());
       result = 31 * result + timeline.hashCode();
       result = 31 * result + (mediaPeriodId == null ? 0 : mediaPeriodId.hashCode());
+      result = 31 * result + (originalMimeType == null ? 0 : originalMimeType.hashCode());
       return result;
     }
 
@@ -261,9 +271,10 @@ public interface AudioSink {
     public static final class Builder {
       private final Format format;
       private int preferredBufferSizeOverride;
-      @Nullable private ImmutableIntArray outputChannelMapping;
+      private @Nullable ImmutableIntArray outputChannelMapping;
       private Timeline timeline;
-      @Nullable private MediaPeriodId mediaPeriodId;
+      private @Nullable MediaPeriodId mediaPeriodId;
+      private @Nullable String originalMimeType;
 
       /**
        * Creates a new builder.
@@ -276,6 +287,7 @@ public interface AudioSink {
         this.outputChannelMapping = null;
         this.timeline = Timeline.EMPTY;
         this.mediaPeriodId = null;
+        this.originalMimeType = null;
       }
 
       @SuppressWarnings("deprecation") // Copying deprecated value.
@@ -285,6 +297,7 @@ public interface AudioSink {
         this.outputChannelMapping = audioSinkConfig.outputChannelMapping;
         this.timeline = audioSinkConfig.timeline;
         this.mediaPeriodId = audioSinkConfig.mediaPeriodId;
+        this.originalMimeType = audioSinkConfig.originalMimeType;
       }
 
       /**
@@ -353,6 +366,18 @@ public interface AudioSink {
       @CanIgnoreReturnValue
       public Builder setMediaPeriodId(@Nullable MediaPeriodId mediaPeriodId) {
         this.mediaPeriodId = mediaPeriodId;
+        return this;
+      }
+
+      /**
+       * Sets the original MIME type of the audio data before it was decoded to PCM.
+       *
+       * @param originalMimeType The original MIME type, or {@code null} if not applicable.
+       * @return This builder.
+       */
+      @CanIgnoreReturnValue
+      public Builder setOriginalMimeType(@Nullable String originalMimeType) {
+        this.originalMimeType = MimeTypes.normalizeMimeType(originalMimeType);
         return this;
       }
 
@@ -620,7 +645,7 @@ public interface AudioSink {
 
   /**
    * The audio sink will prefer offload playback except in the case where both the track is gapless
-   * and the device does support gapless offload playback.
+   * and the device does not support gapless offload playback.
    *
    * <p>Use this option to prioritize uninterrupted playback of consecutive audio tracks over power
    * savings.
@@ -698,7 +723,7 @@ public interface AudioSink {
    */
   @Deprecated
   default void configure(
-      Format inputFormat, int specifiedBufferSize, @Nullable int[] outputChannels)
+      Format inputFormat, int specifiedBufferSize, int @Nullable [] outputChannels)
       throws ConfigurationException {
     configure(
         new AudioSinkConfig.Builder(inputFormat)
@@ -800,12 +825,10 @@ public interface AudioSink {
    * Returns the audio attributes used for audio playback, or {@code null} if the sink does not use
    * audio attributes.
    */
-  @Nullable
-  AudioAttributes getAudioAttributes();
+  @Nullable AudioAttributes getAudioAttributes();
 
   /** Returns the AudioCapabilities of the sink, if supported by the sink implementation. */
-  @Nullable
-  default AudioCapabilities getAudioCapabilities() {
+  default @Nullable AudioCapabilities getAudioCapabilities() {
     return null;
   }
 
@@ -850,10 +873,7 @@ public interface AudioSink {
 
   /**
    * Enables tunneling, if possible. The sink is reset if tunneling was previously disabled.
-   * Enabling tunneling is only possible if the sink is based on a platform {@link AudioTrack}, and
-   * requires platform API version 21 onwards.
-   *
-   * @throws IllegalStateException Thrown if enabling tunneling on platform API version &lt; 21.
+   * Enabling tunneling is only possible if the sink is based on a platform {@link AudioTrack}.
    */
   void enableTunnelingV21();
 
@@ -871,12 +891,32 @@ public interface AudioSink {
   default void setOffloadMode(@OffloadMode int offloadMode) {}
 
   /**
-   * Sets offload delay padding on the {@link AudioTrack}, if possible. Setting the offload delay
-   * padding is only possible if the sink is based on a platform {@link AudioTrack} in offload mode.
-   * Also requires platform API version 29 onwards.
+   * Sets offload delay and padding on the {@link AudioTrack}, if possible.
+   *
+   * <p>Setting the offload delay and padding is only possible if the sink is based on a platform
+   * {@link AudioTrack} in offload mode, and requires platform API version 29 onwards.
+   *
+   * <p>Applies to the most recently {@linkplain #configure(AudioSinkConfig) configured} input if it
+   * is not PCM, and overrides any delay and padding configured via the {@link Format}. Reset to the
+   * configured values on {@link #flush()}.
+   *
+   * @param delayInFrames The number of audio frames to trim from the start of audio.
+   * @param paddingInFrames The number of audio frames to trim from the end of audio.
    */
   @RequiresApi(29)
   default void setOffloadDelayPadding(int delayInFrames, int paddingInFrames) {}
+
+  /**
+   * Sets the number of audio frames to trim from the end of PCM audio passed to this sink.
+   *
+   * <p>Applies to the most recently {@linkplain #configure(AudioSinkConfig) configured} input if it
+   * is PCM, and overrides any padding configured via the {@link Format}. Reset to the configured
+   * value on {@link #flush()}.
+   *
+   * @param paddingInFrames The number of audio frames to trim from the end of audio. Must be
+   *     non-negative.
+   */
+  default void setEncoderPadding(int paddingInFrames) {}
 
   /** Sets the {@link AudioOutputProvider} to use as the output path. */
   default void setAudioOutputProvider(AudioOutputProvider audioOutputProvider) {

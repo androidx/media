@@ -16,11 +16,17 @@
 
 package androidx.media3.ui.compose.material3
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -32,24 +38,26 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.compose.Artwork
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SurfaceType
 import androidx.media3.ui.compose.material3.PlayerTokens.ErrorVerticalOffsetFromControls
+import androidx.media3.ui.compose.material3.text.Subtitles
 
 /**
- * A composable that provides a basic player UI layout with default controls and a shutter.
+ * A composable that provides a basic player UI layout with a shutter and hidden default controls.
  *
  * This composable consists of a [ContentFrame] that handles the rendering of the player's video,
- * overlaid with default button controls, progress slider, and a shutter.
- *
- * This component uses the standard Material3 layouts provided by [PlayerDefaults]. This includes
- * [PlayerDefaults.TopControls], [PlayerDefaults.CenterControls], and
+ * overlaid with a shutter and the standard Material3 layouts provided by [PlayerDefaults]. This
+ * includes [PlayerDefaults.TopControls], [PlayerDefaults.CenterControls], and
  * [PlayerDefaults.BottomControls].
  *
- * To customize the UI components, use the overload that accepts these as parameters.
+ * The controls are always hidden, because showing them permanently would occlude the video. To show
+ * and hide them, for example when the user taps the player, use the overload that accepts
+ * `showControls`. That overload also allows customizing the UI components.
  *
- * @param player The [Player] instance to be controlled and whose content is displayed.
+ * @param player The [Player] instance whose content is displayed.
  * @param modifier The [Modifier] to be applied to the outer [Box].
  */
 @UnstableApi
@@ -61,6 +69,9 @@ fun Player(player: Player?, modifier: Modifier = Modifier) {
 /**
  * A composable that provides a basic player UI layout, combining a [ContentFrame] for displaying
  * player content with customizable controls and a shutter.
+ *
+ * ![Slots of the Player
+ * composable](https://developer.android.com/images/reference/androidx/media3/ui/compose/material3/player-layout-front.svg)
  *
  * This composable is designed to be a flexible container for building player interfaces. It
  * consists of a [ContentFrame] that handles the rendering of the player's video, overlaid with
@@ -82,16 +93,22 @@ fun Player(player: Player?, modifier: Modifier = Modifier) {
  * @param modifier The [Modifier] to be applied to the outer [Box].
  * @param surfaceType The type of surface to use for video rendering. See [SurfaceType].
  * @param contentScale The scaling mode to apply to the content within the [ContentFrame].
+ * @param alignment The alignment of the scaled content within the [ContentFrame]. If the scaled
+ *   content overflows the [ContentFrame], for example with [ContentScale.Crop], the alignment
+ *   determines which part of the content is visible.
  * @param keepContentOnReset Whether to keep the content visible when the player is reset.
+ * @param subtitles A composable for rendering subtitles, drawn on top of the [shutter] and the
+ *   [artwork]. Note that the default implementation does not currently support
+ *   [androidx.media3.common.text.RubySpan] or [androidx.media3.common.text.TextEmphasisSpan].
  * @param shutter A composable to be displayed as a shutter over the content. The default shutter is
  *   a black [Box].
- * @param showControls Whether the controls should be visible. False by default.
- * @param topControls A composable aligned with [Alignment.TopCenter], receiving the [player] and
- *   [showControls].
- * @param centerControls A composable aligned with [Alignment.Center], receiving the [player] and
- *   [showControls].
- * @param bottomControls A composable aligned with [Alignment.BottomCenter], receiving the [player]
- *   and [showControls].
+ * @param artwork Optional composable slot to render artwork for the current media item.
+ * @param showControls Whether [topControls], [centerControls] and [bottomControls], including
+ *   custom ones, should be visible. False by default, so that the video isn't occluded. Toggle it,
+ *   for example, when the user taps the player.
+ * @param topControls A composable aligned with [Alignment.TopCenter].
+ * @param centerControls A composable aligned with [Alignment.Center].
+ * @param bottomControls A composable aligned with [Alignment.BottomCenter].
  * @param errorOverlay Slot for the error message overlay. Defaults to
  *   [PlayerDefaults.ErrorOverlay].
  */
@@ -102,27 +119,38 @@ fun Player(
   modifier: Modifier = Modifier,
   surfaceType: @SurfaceType Int = SURFACE_TYPE_SURFACE_VIEW,
   contentScale: ContentScale = ContentScale.Fit,
+  alignment: Alignment = Alignment.Center,
   keepContentOnReset: Boolean = false,
+  subtitles: @Composable () -> Unit = { Subtitles(player) },
   shutter: @Composable () -> Unit = PlayerDefaults::Shutter,
+  artwork: (@Composable () -> Unit)? = {
+    Artwork(
+      player,
+      modifier = Modifier.fillMaxSize(),
+      alignment = alignment,
+      contentScale = contentScale,
+    )
+  },
   showControls: Boolean = false,
-  topControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.TopControls(player, showControls, Modifier.fillMaxWidth())
+  topControls: (@Composable BoxScope.() -> Unit)? = {
+    PlayerDefaults.TopControls(player, Modifier.fillMaxWidth())
   },
-  centerControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.CenterControls(player, showControls, Modifier.fillMaxWidth())
+  centerControls: (@Composable BoxScope.() -> Unit)? = {
+    PlayerDefaults.CenterControls(player, Modifier.fillMaxWidth())
   },
-  bottomControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.BottomControls(player, showControls)
-  },
-  errorOverlay: (@Composable BoxScope.(Player?) -> Unit)? = { PlayerDefaults.ErrorOverlay(it) },
+  bottomControls: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.BottomControls(player) },
+  errorOverlay: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.ErrorOverlay(player) },
 ) {
   PlayerImpl(
     player,
     modifier,
     surfaceType,
     contentScale,
+    alignment,
     keepContentOnReset,
+    subtitles,
     shutter,
+    artwork,
     showControls,
     topControls,
     centerControls,
@@ -137,30 +165,45 @@ private fun PlayerImpl(
   modifier: Modifier = Modifier,
   surfaceType: @SurfaceType Int = SURFACE_TYPE_SURFACE_VIEW,
   contentScale: ContentScale = ContentScale.Fit,
+  alignment: Alignment = Alignment.Center,
   keepContentOnReset: Boolean = false,
+  subtitles: @Composable () -> Unit = { Subtitles(player) },
   shutter: @Composable () -> Unit = PlayerDefaults::Shutter,
+  artwork: (@Composable () -> Unit)? = {
+    Artwork(
+      player,
+      modifier = Modifier.fillMaxSize(),
+      alignment = alignment,
+      contentScale = contentScale,
+    )
+  },
   showControls: Boolean = false,
-  topControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.TopControls(player, showControls, Modifier.fillMaxWidth())
+  topControls: (@Composable BoxScope.() -> Unit)? = {
+    PlayerDefaults.TopControls(player, Modifier.fillMaxWidth())
   },
-  centerControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.CenterControls(player, showControls, Modifier.fillMaxWidth())
+  centerControls: (@Composable BoxScope.() -> Unit)? = {
+    PlayerDefaults.CenterControls(player, Modifier.fillMaxWidth())
   },
-  bottomControls: (@Composable BoxScope.(Player?, Boolean) -> Unit)? = { player, showControls ->
-    PlayerDefaults.BottomControls(player, showControls)
-  },
-  errorOverlay: (@Composable BoxScope.(Player?) -> Unit)? = { PlayerDefaults.ErrorOverlay(it) },
+  bottomControls: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.BottomControls(player) },
+  errorOverlay: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.ErrorOverlay(player) },
 ) {
   val topControlsFocus = remember { FocusRequester() }
   val centerControlsFocus = remember { FocusRequester() }
   val bottomControlsFocus = remember { FocusRequester() }
+  val controlsTransition = updateTransition(showControls, label = "PlayerControls")
+  val isVisible = { visible: Boolean -> visible }
+  val enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec())
+  val exit = fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec())
 
   Box(modifier) {
     ContentFrame(
       player = player,
       surfaceType = surfaceType,
       contentScale = contentScale,
+      alignment = alignment,
       keepContentOnReset = keepContentOnReset,
+      artwork = artwork,
+      subtitles = subtitles,
       shutter = shutter,
     )
 
@@ -169,36 +212,53 @@ private fun PlayerImpl(
       Modifier.align(Alignment.Center).offset(y = ErrorVerticalOffsetFromControls).fillMaxWidth(),
       contentAlignment = Alignment.Center,
     ) {
-      errorOverlay?.invoke(this, player)
+      errorOverlay?.invoke(this)
     }
 
-    // this = BoxScope of a container-Box
-    Box(
-      Modifier.align(Alignment.TopCenter)
-        .focusRequester(topControlsFocus)
-        .focusProperties { next = centerControlsFocus }
-        .focusGroup()
+    controlsTransition.AnimatedVisibility(
+      visible = isVisible,
+      modifier = Modifier.align(Alignment.TopCenter),
+      enter = enter,
+      exit = exit,
     ) {
-      topControls?.invoke(this, player, showControls)
+      Box(
+        Modifier.focusRequester(topControlsFocus)
+          .focusProperties { next = centerControlsFocus }
+          .focusGroup()
+      ) {
+        topControls?.invoke(this)
+      }
     }
-    Box(
-      Modifier.align(Alignment.Center)
-        .focusRequester(centerControlsFocus)
-        .focusProperties {
-          previous = topControlsFocus // Enables 'Shift + Tab' traversal
-          next = bottomControlsFocus
-        }
-        .focusGroup()
+    controlsTransition.AnimatedVisibility(
+      visible = isVisible,
+      modifier = Modifier.align(Alignment.Center),
+      enter = enter,
+      exit = exit,
     ) {
-      centerControls?.invoke(this, player, showControls)
+      Box(
+        Modifier.focusRequester(centerControlsFocus)
+          .focusProperties {
+            previous = topControlsFocus // Enables 'Shift + Tab' traversal
+            next = bottomControlsFocus
+          }
+          .focusGroup()
+      ) {
+        centerControls?.invoke(this)
+      }
     }
-    Box(
-      Modifier.align(Alignment.BottomCenter)
-        .focusRequester(bottomControlsFocus)
-        .focusProperties { previous = centerControlsFocus }
-        .focusGroup()
+    controlsTransition.AnimatedVisibility(
+      visible = isVisible,
+      modifier = Modifier.align(Alignment.BottomCenter),
+      enter = enter,
+      exit = exit,
     ) {
-      bottomControls?.invoke(this, player, showControls)
+      Box(
+        Modifier.focusRequester(bottomControlsFocus)
+          .focusProperties { previous = centerControlsFocus }
+          .focusGroup()
+      ) {
+        bottomControls?.invoke(this)
+      }
     }
   }
 }

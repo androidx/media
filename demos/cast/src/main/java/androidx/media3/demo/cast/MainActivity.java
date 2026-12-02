@@ -29,10 +29,12 @@ import android.widget.ArrayAdapter;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.ColorUtils;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.cast.MediaRouteButtonFactory;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -43,6 +45,7 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.ViewHolder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An activity that plays video using {@link ExoPlayer} and supports casting using ExoPlayer's Cast
@@ -62,6 +65,15 @@ public class MainActivity extends AppCompatActivity
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.main_activity);
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.root),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          return WindowInsetsCompat.CONSUMED;
+        });
 
     playerView = findViewById(R.id.player_view);
     playerView.requestFocus();
@@ -149,11 +161,10 @@ public class MainActivity extends AppCompatActivity
     View dialogList = getLayoutInflater().inflate(R.layout.sample_list, null);
     ListView sampleList = dialogList.findViewById(R.id.sample_list);
     sampleList.setAdapter(new SampleListAdapter(this));
-    sampleList.setOnItemClickListener(
-        (parent, view, position, id) -> {
-          playerManager.addItem(DemoUtil.SAMPLES.get(position));
-          mediaQueueListAdapter.notifyItemInserted(playerManager.getMediaQueueSize() - 1);
-        });
+    sampleList.setOnItemClickListener((parent, view, position, id) -> {
+      playerManager.addItem(DemoUtil.SAMPLES.get(position));
+      mediaQueueListAdapter.notifyItemInserted(playerManager.getMediaQueueSize() - 1);
+    });
     return dialogList;
   }
 

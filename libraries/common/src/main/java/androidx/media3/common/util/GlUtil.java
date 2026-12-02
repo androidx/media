@@ -25,11 +25,15 @@ import static com.google.common.base.Preconditions.checkState;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.hardware.SyncFence;
 import android.opengl.EGL14;
+import android.opengl.EGL15;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
 import android.opengl.EGLSurface;
+import android.opengl.EGLSync;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.GLES30;
@@ -37,10 +41,10 @@ import android.opengl.GLUtils;
 import android.opengl.Matrix;
 import android.os.Build;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
+import androidx.media3.common.video.HardwareBufferNativeHelpers;
+import androidx.media3.common.video.SyncFenceWrapper;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -49,6 +53,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import javax.microedition.khronos.egl.EGL10;
+import org.jspecify.annotations.Nullable;
 
 /** OpenGL ES utilities. */
 @SuppressWarnings("InlinedApi") // GLES constants are used safely based on the API version.
@@ -197,9 +202,6 @@ public final class GlUtil {
    * <p>If {@code true}, the device supports a protected output path for DRM content when using GL.
    */
   public static boolean isProtectedContentExtensionSupported(Context context) throws GlException {
-    if (SDK_INT < 24) {
-      return false;
-    }
     if (SDK_INT < 26 && ("samsung".equals(Build.MANUFACTURER) || "XT1650".equals(Build.MODEL))) {
       // Samsung devices running Nougat are known to be broken. See
       // https://github.com/google/ExoPlayer/issues/3373 and [Internal: b/37197802].
@@ -355,7 +357,8 @@ public final class GlUtil {
    * @param surface The surface to wrap; must be a surface, surface texture or surface holder.
    * @param colorTransfer The {@linkplain C.ColorTransfer color transfer characteristics} to which
    *     the {@code surface} is configured. The only accepted values are {@link
-   *     C#COLOR_TRANSFER_SDR}, {@link C#COLOR_TRANSFER_HLG}, and {@link C#COLOR_TRANSFER_ST2084}.
+   *     C#COLOR_TRANSFER_SDR}, {@link C#COLOR_TRANSFER_GAMMA_2_2}, {@link C#COLOR_TRANSFER_SRGB},
+   *     {@link C#COLOR_TRANSFER_HLG}, and {@link C#COLOR_TRANSFER_ST2084}.
    * @param isEncoderInputSurface Whether the {@code surface} is the input surface of an encoder.
    */
   public static EGLSurface createEglSurface(
@@ -366,7 +369,9 @@ public final class GlUtil {
       throws GlException {
     int[] configAttributes;
     int[] windowAttributes;
-    if (colorTransfer == C.COLOR_TRANSFER_SDR || colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2) {
+    if (colorTransfer == C.COLOR_TRANSFER_SDR
+        || colorTransfer == C.COLOR_TRANSFER_GAMMA_2_2
+        || colorTransfer == C.COLOR_TRANSFER_SRGB) {
       configAttributes = EGL_CONFIG_ATTRIBUTES_RGBA_8888;
       windowAttributes = EGL_WINDOW_SURFACE_ATTRIBUTES_NONE;
     } else if (colorTransfer == C.COLOR_TRANSFER_HLG || colorTransfer == C.COLOR_TRANSFER_ST2084) {
@@ -464,9 +469,13 @@ public final class GlUtil {
    * is focused}.
    */
   public static long getContextMajorVersion() throws GlException {
+    EGLDisplay eglDisplay = EGL14.eglGetCurrentDisplay();
+    if (Objects.equals(eglDisplay, EGL14.EGL_NO_DISPLAY)) {
+      return 0;
+    }
     int[] currentEglContextVersion = new int[1];
     EGL14.eglQueryContext(
-        EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY),
+        eglDisplay,
         EGL14.eglGetCurrentContext(),
         EGL_CONTEXT_CLIENT_VERSION,
         currentEglContextVersion,
@@ -514,6 +523,176 @@ public final class GlUtil {
       return;
     }
     GLES30.glDeleteSync(syncObject);
+  }
+
+  /**
+   * Creates the requested number of native sync fences from the current OpenGL context.
+   *
+   * <p>Inserts a sync fence command into the GL command stream. The returned sync fences will
+   * signal when the GPU reaches the fence command in the stream - meaning all OpenGL operations
+   * enqueued on the current context before this call have completed execution on the GPU.
+   *
+   * <p>Must be called on the thread that owns the current OpenGL context.
+   *
+   * @param count The number of fences to generate.
+   * @param nativeHelpers The {@link HardwareBufferNativeHelpers} used on API &lt; 33 to create
+   *     native {@code EGLSyncKHR} fences when {@code EGL_KHR_fence_sync} is supported.
+   * @return A list of {@link SyncFenceWrapper} instances, or an empty list if native sync fences
+   *     are unsupported or cannot be created on API &lt; 33. If an empty list is returned, {@code
+   *     glFinish()} is called to ensure synchronization.
+   * @throws GlException If creating or duplicating the sync fence fails on API 33+, or if an OpenGL
+   *     error occurs when flushing or finishing commands.
+   */
+  public static ImmutableList<SyncFenceWrapper> createSyncFences(
+      int count, HardwareBufferNativeHelpers nativeHelpers) throws GlException {
+    checkArgument(count > 0);
+    EGLDisplay eglDisplay = EGL14.eglGetCurrentDisplay();
+    if (Objects.equals(eglDisplay, EGL14.EGL_NO_DISPLAY)) {
+      GLES20.glFinish();
+      checkGlError();
+      return ImmutableList.of();
+    }
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    if (SDK_INT < 33) {
+      ImmutableList<SyncFenceWrapper> fences =
+          createEglSyncKhrFences(eglDisplay, extensions, count, nativeHelpers);
+      if (fences.isEmpty()) {
+        GLES20.glFinish();
+        checkGlError();
+      }
+      return fences;
+    }
+    if (extensions == null || !extensions.contains("EGL_ANDROID_native_fence_sync")) {
+      GLES20.glFinish();
+      checkGlError();
+      return ImmutableList.of();
+    }
+    EGLSync eglSync =
+        EGL15.eglCreateSync(
+            eglDisplay,
+            EGLExt.EGL_SYNC_NATIVE_FENCE_ANDROID,
+            /* attrib_list= */ new long[] {EGL14.EGL_NONE},
+            /* offset= */ 0);
+    checkEglException("eglCreateSync failed");
+    if (Objects.equals(eglSync, EGL15.EGL_NO_SYNC)) {
+      GLES20.glFinish();
+      checkGlError();
+      return ImmutableList.of();
+    }
+    ImmutableList.Builder<SyncFenceWrapper> fences = ImmutableList.builderWithExpectedSize(count);
+    @Nullable Throwable pendingException = null;
+    try {
+      SyncFence syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
+      checkEglException("eglDupNativeFenceFDANDROID failed");
+      if (!syncFence.isValid()) {
+        // Calling eglDupNativeFenceAndroid may produce an invalid fence the first time it
+        // is called. See b/18052459.
+        GLES20.glFlush();
+        syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
+        checkEglException("eglDupNativeFenceFDANDROID failed after glFlush");
+      }
+      if (!syncFence.isValid()) {
+        GLES20.glFinish();
+        checkGlError();
+        return ImmutableList.of();
+      }
+      fences.add(SyncFenceWrapper.of(syncFence));
+      for (int i = 0; i < count - 1; i++) {
+        SyncFence duplicatedFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
+        checkEglException("eglDupNativeFenceFDANDROID failed");
+        checkState(duplicatedFence.isValid());
+        fences.add(SyncFenceWrapper.of(duplicatedFence));
+      }
+      return fences.build();
+    } catch (Throwable t) {
+      pendingException = t;
+      for (SyncFenceWrapper fence : fences.build()) {
+        try {
+          fence.close();
+        } catch (Throwable closeException) {
+          pendingException.addSuppressed(closeException);
+        }
+      }
+      throw t;
+    } finally {
+      EGL15.eglDestroySync(eglDisplay, eglSync);
+      try {
+        checkEglException("eglDestroySync failed");
+      } catch (GlException e) {
+        if (pendingException != null) {
+          pendingException.addSuppressed(e);
+        } else {
+          throw e;
+        }
+      }
+    }
+  }
+
+  private static ImmutableList<SyncFenceWrapper> createEglSyncKhrFences(
+      EGLDisplay eglDisplay,
+      @Nullable String extensions,
+      int count,
+      HardwareBufferNativeHelpers nativeHelpers)
+      throws GlException {
+    long displayHandle = eglDisplay.getNativeHandle();
+    if (extensions == null || !extensions.contains("EGL_KHR_fence_sync") || displayHandle == 0) {
+      return ImmutableList.of();
+    }
+    ImmutableList.Builder<SyncFenceWrapper> fencesBuilder =
+        ImmutableList.builderWithExpectedSize(count);
+    for (int i = 0; i < count; i++) {
+      long eglSyncHandle = nativeHelpers.nativeCreateEglSyncFence(displayHandle);
+      if (eglSyncHandle == 0) {
+        ImmutableList<SyncFenceWrapper> createdFences = fencesBuilder.build();
+        for (int j = 0; j < createdFences.size(); j++) {
+          createdFences.get(j).close();
+        }
+        return ImmutableList.of();
+      }
+      fencesBuilder.add(SyncFenceWrapper.of(displayHandle, eglSyncHandle, nativeHelpers));
+    }
+    ImmutableList<SyncFenceWrapper> fences = fencesBuilder.build();
+    try {
+      // Flush so other threads waiting on these fences don't block on unsubmitted GL commands.
+      GLES20.glFlush();
+      checkGlError();
+    } catch (GlException e) {
+      for (int i = 0; i < fences.size(); i++) {
+        fences.get(i).close();
+      }
+      throw e;
+    }
+    return fences;
+  }
+
+  /**
+   * Inserts a GPU-side wait for {@code eglSyncHandle} into the current OpenGL context without
+   * blocking the CPU.
+   *
+   * @param eglDisplayHandle The native {@code EGLDisplay} handle that owns {@code eglSyncHandle}.
+   * @param eglSyncHandle The native {@code EGLSyncKHR} handle.
+   * @param nativeHelpers The {@link HardwareBufferNativeHelpers} used to invoke {@code
+   *     eglWaitSyncKHR}.
+   * @return {@code true} if the GPU-side wait was enqueued, or {@code false} if no matching EGL
+   *     display/context is current, {@code EGL_KHR_wait_sync} is unsupported, or the wait failed.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static boolean awaitEglSync(
+      long eglDisplayHandle, long eglSyncHandle, HardwareBufferNativeHelpers nativeHelpers) {
+    EGLDisplay currentDisplay = EGL14.eglGetCurrentDisplay();
+    EGLContext currentContext = EGL14.eglGetCurrentContext();
+    if (currentDisplay == null
+        || Objects.equals(currentDisplay, EGL14.EGL_NO_DISPLAY)
+        || currentContext == null
+        || Objects.equals(currentContext, EGL14.EGL_NO_CONTEXT)
+        || currentDisplay.getNativeHandle() != eglDisplayHandle) {
+      return false;
+    }
+    String extensions = EGL14.eglQueryString(currentDisplay, EGL14.EGL_EXTENSIONS);
+    if (extensions == null || !extensions.contains("EGL_KHR_wait_sync")) {
+      return false;
+    }
+    return nativeHelpers.nativeWaitEglSync(eglDisplayHandle, eglSyncHandle);
   }
 
   /**
@@ -615,10 +794,18 @@ public final class GlUtil {
    * #createFocusedPlaceholderEglSurface}.
    */
   public static void clearFocusedBuffers() throws GlException {
-    GLES20.glClearColor(/* red= */ 0, /* green= */ 0, /* blue= */ 0, /* alpha= */ 0);
-    GLES20.glClearDepthf(1.0f);
-    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
-    GlUtil.checkGlError();
+    clearFocusedBuffersInternal(/* r= */ 0, /* g= */ 0, /* b= */ 0, /* a= */ 0);
+  }
+
+  /**
+   * Fills the pixels in the current output render target buffers with (r=0, g=0, b=0, a=1).
+   *
+   * <p>Buffers can be focused using {@link #focusEglSurface} and {@link
+   * #focusFramebufferUsingCurrentContext}, {@link #focusFramebuffer}, and {@link
+   * #createFocusedPlaceholderEglSurface}.
+   */
+  public static void clearFocusedBuffersOpaque() throws GlException {
+    clearFocusedBuffersInternal(/* r= */ 0, /* g= */ 0, /* b= */ 0, /* a= */ 1);
   }
 
   /**
@@ -684,7 +871,7 @@ public final class GlUtil {
    * @param capacity The new buffer's capacity, in floats.
    */
   private static FloatBuffer createBuffer(int capacity) {
-    ByteBuffer byteBuffer = ByteBuffer.allocateDirect(capacity * C.BYTES_PER_FLOAT);
+    ByteBuffer byteBuffer = ByteBuffer.allocateDirect(capacity * Float.BYTES);
     return byteBuffer.order(ByteOrder.nativeOrder()).asFloatBuffer();
   }
 
@@ -992,10 +1179,6 @@ public final class GlUtil {
    *
    * <p>This a non-blocking call which reads the data asynchronously.
    *
-   * <p>Requires API 24: This method must call the version of {@link GLES30#glReadPixels(int, int,
-   * int, int, int, int, int)} which accepts an integer offset as the last parameter. This version
-   * of glReadPixels is not available in the Java {@link GLES30} wrapper until API 24.
-   *
    * <p>HDR support is not yet implemented.
    *
    * @param readFboId The framebuffer that holds pixel data.
@@ -1003,7 +1186,6 @@ public final class GlUtil {
    * @param height The image height.
    * @param bufferId The pixel buffer object to read into.
    */
-  @RequiresApi(24)
   public static void schedulePixelBufferRead(int readFboId, int width, int height, int bufferId)
       throws GlException {
     focusFramebufferUsingCurrentContext(readFboId, width, height);
@@ -1040,13 +1222,10 @@ public final class GlUtil {
    * <p>This call blocks until the pixel buffer data from the last {@link #schedulePixelBufferRead}
    * call is available.
    *
-   * <p>Requires API 24: see {@link #schedulePixelBufferRead}.
-   *
    * @param bufferId The pixel buffer object.
    * @param size The size of the pixel buffer object's data store to be mapped.
    * @return The {@link ByteBuffer} that holds pixel data.
    */
-  @RequiresApi(24)
   public static ByteBuffer mapPixelBufferObject(int bufferId, int size) throws GlException {
     GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, bufferId);
     checkGlError();
@@ -1074,11 +1253,8 @@ public final class GlUtil {
    * <p>When this method returns, the pixel buffer object {@code bufferId} can be reused by {@link
    * #schedulePixelBufferRead}.
    *
-   * <p>Requires API 24: see {@link #schedulePixelBufferRead}.
-   *
    * @param bufferId The pixel buffer object.
    */
-  @RequiresApi(24)
   public static void unmapPixelBufferObject(int bufferId) throws GlException {
     GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, bufferId);
     GlUtil.checkGlError();
@@ -1150,5 +1326,13 @@ public final class GlUtil {
       GLES30.glReadBuffer(GLES30.GL_BACK);
       checkGlError();
     }
+  }
+
+  private static void clearFocusedBuffersInternal(float r, float g, float b, float a)
+      throws GlException {
+    GLES20.glClearColor(r, g, b, a);
+    GLES20.glClearDepthf(1.0f);
+    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+    GlUtil.checkGlError();
   }
 }

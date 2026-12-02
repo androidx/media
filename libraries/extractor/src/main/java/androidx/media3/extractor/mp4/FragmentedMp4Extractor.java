@@ -15,6 +15,8 @@
  */
 package androidx.media3.extractor.mp4;
 
+import static androidx.media3.common.Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION;
+import static androidx.media3.common.Flags.isEnabled;
 import static androidx.media3.common.util.Util.castNonNull;
 import static androidx.media3.common.util.Util.nullSafeArrayCopy;
 import static androidx.media3.extractor.mp4.BoxParser.parseTraks;
@@ -27,7 +29,6 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.DrmInitData.SchemeData;
@@ -35,6 +36,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.TimestampAdjuster;
@@ -71,6 +73,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -78,6 +81,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts data from the FMP4 container format. */
 @SuppressWarnings("ConstantField")
@@ -96,9 +100,9 @@ public class FragmentedMp4Extractor implements Extractor {
    * Flags controlling the behavior of the extractor. Possible flag values are {@link
    * #FLAG_WORKAROUND_EVERY_VIDEO_FRAME_IS_SYNC_FRAME}, {@link #FLAG_WORKAROUND_IGNORE_TFDT_BOX},
    * {@link #FLAG_ENABLE_EMSG_TRACK}, {@link #FLAG_WORKAROUND_IGNORE_EDIT_LISTS}, {@link
-   * #FLAG_EMIT_RAW_SUBTITLE_DATA}, {@link #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}, {@link
-   * #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265}, {@link #FLAG_MERGE_FRAGMENTED_SIDX} and {@link
-   * #FLAG_READ_MFRA_FOR_SEEK_MAP}.
+   * #FLAG_EMIT_RAW_SUBTITLE_DATA}, {@link #FLAG_MERGE_FRAGMENTED_SIDX}, {@link
+   * #FLAG_READ_MFRA_FOR_SEEK_MAP}, {@link #FLAG_DISABLE_ARTWORK_METADATA}, {@link
+   * #FLAG_DISABLE_HAGC_METADATA}, and {@link #FLAG_EMIT_RAW_MEBX_DATA}.
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
@@ -111,11 +115,11 @@ public class FragmentedMp4Extractor implements Extractor {
         FLAG_ENABLE_EMSG_TRACK,
         FLAG_WORKAROUND_IGNORE_EDIT_LISTS,
         FLAG_EMIT_RAW_SUBTITLE_DATA,
-        FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES,
-        FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265,
         FLAG_MERGE_FRAGMENTED_SIDX,
         FLAG_READ_MFRA_FOR_SEEK_MAP,
-        FLAG_DISABLE_ARTWORK_METADATA
+        FLAG_DISABLE_ARTWORK_METADATA,
+        FLAG_DISABLE_HAGC_METADATA,
+        FLAG_EMIT_RAW_MEBX_DATA
       })
   public @interface Flags {}
 
@@ -146,28 +150,6 @@ public class FragmentedMp4Extractor implements Extractor {
    */
   public static final int FLAG_EMIT_RAW_SUBTITLE_DATA = 1 << 5; // 32
 
-  /**
-   * Flag to extract additional sample dependency information, and mark output buffers with {@link
-   * C#BUFFER_FLAG_NOT_DEPENDED_ON} for {@linkplain MimeTypes#VIDEO_H264 H.264} video.
-   *
-   * <p>This class always marks the samples at the start of each group of picture (GOP) with {@link
-   * C#BUFFER_FLAG_KEY_FRAME}. Usually, key frames can be decoded independently, without depending
-   * on other samples.
-   *
-   * <p>Setting this flag enables elementary stream parsing to identify disposable samples that are
-   * not depended on by other samples. Any disposable sample can be safely omitted, and the rest of
-   * the track will remain valid.
-   */
-  public static final int FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES = 1 << 6; // 64
-
-  /**
-   * Flag to extract additional sample dependency information, and mark output buffers with {@link
-   * C#BUFFER_FLAG_NOT_DEPENDED_ON} for {@linkplain MimeTypes#VIDEO_H265 H.265} video.
-   *
-   * <p>See {@link #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}.
-   */
-  public static final int FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265 = 1 << 7;
-
   /** Flag to enable reading and merging of all sidx boxes before continuing extraction. */
   public static final int FLAG_MERGE_FRAGMENTED_SIDX = 1 << 8;
 
@@ -176,6 +158,16 @@ public class FragmentedMp4Extractor implements Extractor {
 
   /** Flag to disable parsing of artwork metadata. */
   public static final int FLAG_DISABLE_ARTWORK_METADATA = 1 << 10;
+
+  /** Flag to disable parsing of HAGC (ST 2094-50) metadata. */
+  public static final int FLAG_DISABLE_HAGC_METADATA = 1 << 11;
+
+  /**
+   * Flag to emit {@code mebx} tracks as raw {@link MimeTypes#APPLICATION_MEBX} tracks without
+   * converting {@code it35} keys to {@link MimeTypes#APPLICATION_ITUT_T35} or unboxing sample
+   * payloads, regardless of whether {@link #FLAG_DISABLE_HAGC_METADATA} is set.
+   */
+  public static final int FLAG_EMIT_RAW_MEBX_DATA = 1 << 12;
 
   /**
    * @deprecated Use {@link #newFactory(SubtitleParser.Factory)} instead.
@@ -214,7 +206,7 @@ public class FragmentedMp4Extractor implements Extractor {
 
   private final SubtitleParser.Factory subtitleParserFactory;
   private final @Flags int flags;
-  @Nullable private final Track sideloadedTrack;
+  private final @Nullable Track sideloadedTrack;
 
   // Sideloaded data.
   private final List<Format> closedCaptionFormats;
@@ -230,7 +222,7 @@ public class FragmentedMp4Extractor implements Extractor {
   private final ParsableByteArray scratch;
 
   // Adjusts sample timestamps.
-  @Nullable private final TimestampAdjuster timestampAdjuster;
+  private final @Nullable TimestampAdjuster timestampAdjuster;
 
   private final EventMessageEncoder eventMessageEncoder;
 
@@ -239,7 +231,7 @@ public class FragmentedMp4Extractor implements Extractor {
   private final ArrayDeque<ContainerBox> containerAtoms;
   private final ArrayDeque<MetadataSampleInfo> pendingMetadataSampleInfos;
   private final ReorderingBufferQueue reorderingBufferQueue;
-  @Nullable private final TrackOutput additionalEmsgTrackOutput;
+  private final @Nullable TrackOutput additionalEmsgTrackOutput;
 
   private final ChunkIndexMerger chunkIndexMerger;
 
@@ -248,14 +240,14 @@ public class FragmentedMp4Extractor implements Extractor {
   private int atomType;
   private long atomSize;
   private int atomHeaderBytesRead;
-  @Nullable private ParsableByteArray atomData;
+  private @Nullable ParsableByteArray atomData;
   private long endOfMdatPosition;
   private int pendingMetadataSampleBytes;
   private long pendingSeekTimeUs;
 
   private long durationUs;
   private long segmentIndexEarliestPresentationTimeUs;
-  @Nullable private TrackBundle currentTrackBundle;
+  private @Nullable TrackBundle currentTrackBundle;
   private int sampleSize;
   private int sampleBytesWritten;
   private int sampleCurrentNalBytesRemaining;
@@ -264,6 +256,7 @@ public class FragmentedMp4Extractor implements Extractor {
 
   // Outputs.
   private ExtractorOutput extractorOutput;
+  private @Nullable SubtitleTranscodingExtractorOutput subtitleTranscodingExtractorOutput;
   private TrackOutput[] emsgTrackOutputs;
   private TrackOutput[] ceaTrackOutputs;
 
@@ -456,29 +449,11 @@ public class FragmentedMp4Extractor implements Extractor {
     emsgTrackOutputs = new TrackOutput[0];
     ceaTrackOutputs = new TrackOutput[0];
     reorderingBufferQueue =
-        new ReorderingBufferQueue(
-            (presentationTimeUs, buffer) ->
-                CeaUtil.consume(presentationTimeUs, buffer, ceaTrackOutputs));
+        new ReorderingBufferQueue((presentationTimeUs, buffer) ->
+            CeaUtil.consume(presentationTimeUs, buffer, ceaTrackOutputs));
     chunkIndexMerger = new ChunkIndexMerger();
     seekPositionBeforeSidxProcessing = C.INDEX_UNSET;
     seekPositionBeforeMfraProcessing = C.INDEX_UNSET;
-  }
-
-  /**
-   * Returns {@link Flags} denoting if an extractor should parse within GOP sample dependencies.
-   *
-   * @param videoCodecFlags The set of codecs for which to parse within GOP sample dependencies.
-   */
-  public static @Flags int codecsToParseWithinGopSampleDependenciesAsFlags(
-      @C.VideoCodecFlags int videoCodecFlags) {
-    @Flags int flags = 0;
-    if ((videoCodecFlags & C.VIDEO_CODEC_FLAG_H264) != 0) {
-      flags |= FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES;
-    }
-    if ((videoCodecFlags & C.VIDEO_CODEC_FLAG_H265) != 0) {
-      flags |= FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265;
-    }
-    return flags;
   }
 
   @Override
@@ -495,10 +470,13 @@ public class FragmentedMp4Extractor implements Extractor {
 
   @Override
   public void init(ExtractorOutput output) {
-    extractorOutput =
-        (flags & FLAG_EMIT_RAW_SUBTITLE_DATA) == 0
-            ? new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory)
-            : output;
+    if ((flags & FLAG_EMIT_RAW_SUBTITLE_DATA) == 0) {
+      subtitleTranscodingExtractorOutput =
+          new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory);
+      extractorOutput = subtitleTranscodingExtractorOutput;
+    } else {
+      extractorOutput = output;
+    }
     enterReadingAtomHeaderState();
     initExtraTracks();
     if (sideloadedTrack != null) {
@@ -540,8 +518,12 @@ public class FragmentedMp4Extractor implements Extractor {
     reorderingBufferQueue.clear();
     pendingSeekTimeUs = timeUs;
     containerAtoms.clear();
+    atomData = null;
     seekPositionBeforeMfraProcessing = C.INDEX_UNSET;
     enterReadingAtomHeaderState();
+    if (subtitleTranscodingExtractorOutput != null) {
+      subtitleTranscodingExtractorOutput.resetSubtitleParsers();
+    }
   }
 
   @Override
@@ -746,6 +728,7 @@ public class FragmentedMp4Extractor implements Extractor {
     @Nullable ParsableByteArray atomData = this.atomData;
     if (atomData != null) {
       input.readFully(atomData.getData(), Mp4Box.HEADER_SIZE, atomPayloadSize);
+      this.atomData = null; // Release reference to allow GC once the atom is processed.
       onLeafAtomRead(new LeafBox(atomType, atomData), input);
     } else {
       input.skipFully(atomPayloadSize);
@@ -813,13 +796,13 @@ public class FragmentedMp4Extractor implements Extractor {
     }
 
     @Nullable Metadata mdtaMetadata = null;
-    @Nullable Mp4Box.ContainerBox meta = moov.getContainerBoxOfType(Mp4Box.TYPE_meta);
+    Mp4Box.@Nullable ContainerBox meta = moov.getContainerBoxOfType(Mp4Box.TYPE_meta);
     if (meta != null) {
       mdtaMetadata = BoxParser.parseMdtaFromMeta(meta);
     }
     GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
     @Nullable Metadata udtaMetadata = null;
-    @Nullable Mp4Box.LeafBox udta = moov.getLeafBoxOfType(Mp4Box.TYPE_udta);
+    Mp4Box.@Nullable LeafBox udta = moov.getLeafBoxOfType(Mp4Box.TYPE_udta);
     if (udta != null) {
       udtaMetadata =
           BoxParser.parseUdta(
@@ -853,7 +836,8 @@ public class FragmentedMp4Extractor implements Extractor {
           continue;
         }
         TrackOutput output = extractorOutput.track(i, track.type);
-        output.durationUs(track.durationUs);
+        long trackDurationUs = getTrackDurationUs(track, /* mehdDuration= */ duration);
+        output.durationUs(trackDurationUs);
         Format.Builder formatBuilder = track.format.buildUpon();
         formatBuilder.setContainerMimeType(containerMimeType);
         MetadataUtil.setFormatGaplessInfo(track.type, gaplessInfoHolder, formatBuilder);
@@ -871,7 +855,7 @@ public class FragmentedMp4Extractor implements Extractor {
                 getDefaultSampleValues(defaultSampleValuesArray, track.id),
                 formatBuilder.build());
         trackBundles.put(track.id, trackBundle);
-        durationUs = max(durationUs, track.durationUs);
+        durationUs = max(durationUs, trackDurationUs);
       }
       extractorOutput.endTracks();
     } else {
@@ -895,8 +879,48 @@ public class FragmentedMp4Extractor implements Extractor {
     }
   }
 
-  @Nullable
-  protected Track modifyTrack(@Nullable Track track) {
+  /**
+   * Returns the duration of the track in microseconds.
+   *
+   * <p>If {@code mehd} duration is unset and no edit list is applied to the samples, the {@code
+   * mdhd} duration is preferred because it is expressed in the track's own timescale, which is
+   * typically finer than the movie timescale used for the {@code tkhd} duration. However, if {@code
+   * mdhd} is shorter than {@code tkhd} by more than one {@link Track#movieTimescale} tick, {@code
+   * mdhd} is likely under-reported and {@link Track#durationUs} (from {@code tkhd}) is used
+   * instead. Otherwise, {@link Track#durationUs} (from {@code mehd} or {@code tkhd}) is used.
+   */
+  private static long getTrackDurationUs(Track track, long mehdDuration) {
+    if (mehdDuration == C.TIME_UNSET
+        && track.editListDurations == null
+        && track.mediaDurationUs != C.TIME_UNSET) {
+      if (!isEnabled(FLAG_IGNORE_SHORT_MP4_MDHD_DURATION)
+          || track.durationUs == C.TIME_UNSET
+          || track.movieTimescale <= 0) {
+        return track.mediaDurationUs;
+      }
+      long movieTimescaleTickUs =
+          Util.scaleLargeValue(1, C.MICROS_PER_SECOND, track.movieTimescale, RoundingMode.CEILING);
+      return track.mediaDurationUs >= track.durationUs - movieTimescaleTickUs
+          ? track.mediaDurationUs
+          : track.durationUs;
+    }
+    return track.durationUs;
+  }
+
+  protected @Nullable Track modifyTrack(@Nullable Track track) {
+    if (track == null) {
+      return null;
+    }
+    if ((flags & FLAG_EMIT_RAW_MEBX_DATA) == 0) {
+      track = BoxParser.maybeConvertMebxTrackToIt35(track);
+      if (track == null) {
+        return null;
+      }
+    }
+    if ((flags & FLAG_DISABLE_HAGC_METADATA) != 0
+        && CodecSpecificDataUtil.isHagcTrack(track.format)) {
+      return null;
+    }
     return track;
   }
 
@@ -1119,8 +1143,7 @@ public class FragmentedMp4Extractor implements Extractor {
 
     parseTruns(traf, trackBundle, flags);
 
-    @Nullable
-    TrackEncryptionBox encryptionBox =
+    @Nullable TrackEncryptionBox encryptionBox =
         trackBundle.moovSampleTable.track.getSampleDescriptionEncryptionBox(
             checkNotNull(fragment.header).sampleDescriptionIndex);
 
@@ -1159,9 +1182,7 @@ public class FragmentedMp4Extractor implements Extractor {
     for (int i = 0; i < leafChildrenSize; i++) {
       LeafBox atom = leafChildren.get(i);
       if (atom.type == Mp4Box.TYPE_trun) {
-        ParsableByteArray trunData = atom.data;
-        trunData.setPosition(Mp4Box.FULL_HEADER_SIZE);
-        int trunSampleCount = trunData.readUnsignedIntToInt();
+        int trunSampleCount = readTrunSampleCount(atom.data);
         if (trunSampleCount > 0) {
           totalSampleCount += trunSampleCount;
           trunCount++;
@@ -1177,11 +1198,16 @@ public class FragmentedMp4Extractor implements Extractor {
     int trunStartPosition = 0;
     for (int i = 0; i < leafChildrenSize; i++) {
       LeafBox trun = leafChildren.get(i);
-      if (trun.type == Mp4Box.TYPE_trun) {
+      if (trun.type == Mp4Box.TYPE_trun && readTrunSampleCount(trun.data) > 0) {
         trunStartPosition =
             parseTrun(trackBundle, trunIndex++, flags, trun.data, trunStartPosition);
       }
     }
+  }
+
+  private static int readTrunSampleCount(ParsableByteArray trun) {
+    trun.setPosition(Mp4Box.FULL_HEADER_SIZE);
+    return trun.readUnsignedIntToInt();
   }
 
   private static void parseSaiz(
@@ -1263,15 +1289,13 @@ public class FragmentedMp4Extractor implements Extractor {
    * @return The {@link TrackBundle} to which the {@link TrackFragment} belongs, or null if the tfhd
    *     does not refer to any {@link TrackBundle}.
    */
-  @Nullable
-  private static TrackBundle parseTfhd(
+  private static @Nullable TrackBundle parseTfhd(
       ParsableByteArray tfhd, SparseArray<TrackBundle> trackBundles, boolean haveSideloadedTrack) {
     tfhd.setPosition(Mp4Box.HEADER_SIZE);
     int fullAtom = tfhd.readInt();
     int atomFlags = BoxParser.parseFullBoxFlags(fullAtom);
     int trackId = tfhd.readInt();
-    @Nullable
-    TrackBundle trackBundle =
+    @Nullable TrackBundle trackBundle =
         haveSideloadedTrack ? trackBundles.valueAt(0) : trackBundles.get(trackId);
     if (trackBundle == null) {
       return null;
@@ -1318,7 +1342,12 @@ public class FragmentedMp4Extractor implements Extractor {
     tfdt.setPosition(Mp4Box.HEADER_SIZE);
     int fullAtom = tfdt.readInt();
     int version = BoxParser.parseFullBoxVersion(fullAtom);
-    return version == 1 ? tfdt.readUnsignedLongToLong() : tfdt.readUnsignedInt();
+    // The BMFF spec (ISO/IEC 14496-12) states that baseMediaDecodeTime should be an
+    // unsigned integer, however some streams violate the spec and use signed integers in
+    // version 1 tfdt boxes. It's safe to always decode version 1 values as signed integers
+    // here, because unsigned integers will still be parsed correctly (unless their top bit
+    // is set, which is never true in practice).
+    return version == 1 ? tfdt.readLong() : tfdt.readUnsignedInt();
   }
 
   private static boolean isEdtsListDurationForEntireMediaTimeline(Track track) {
@@ -1562,7 +1591,7 @@ public class FragmentedMp4Extractor implements Extractor {
     int perSampleIvSize = sgpd.readUnsignedByte();
     byte[] keyId = new byte[16];
     sgpd.readBytes(keyId, 0, keyId.length);
-    @Nullable byte[] constantIv = null;
+    byte @Nullable [] constantIv = null;
     if (perSampleIvSize == 0) {
       int constantIvSize = sgpd.readUnsignedByte();
       constantIv = new byte[constantIvSize];
@@ -1758,8 +1787,13 @@ public class FragmentedMp4Extractor implements Extractor {
     TrackOutput output = trackBundle.output;
     long sampleTimeUs = trackBundle.getCurrentSamplePresentationTimeUs();
     if (timestampAdjuster != null) {
+      if (sampleTimeUs < 0 && !timestampAdjuster.isInitialized()) {
+        // Initialize at presentation start (0) rather than pre-roll.
+        timestampAdjuster.adjustSampleTimestamp(/* timeUs= */ 0);
+      }
       sampleTimeUs = timestampAdjuster.adjustSampleTimestamp(sampleTimeUs);
     }
+    boolean shouldOutputSample = true;
     if (track.nalUnitLengthFieldLength != 0) {
       // Zero the top three bytes of the array that we'll use to decode nal unit lengths, in case
       // they're only 1 or 2 bytes long.
@@ -1856,6 +1890,18 @@ public class FragmentedMp4Extractor implements Extractor {
           sampleCurrentNalBytesRemaining -= writtenBytes;
         }
       }
+    } else if (track.sampleTransformation == Track.TRANSFORMATION_MEBX_UNBOX) {
+      int mebxBytesToRead = sampleSize - sampleBytesWritten;
+      scratch.reset(mebxBytesToRead);
+      input.readFully(scratch.getData(), /* offset= */ 0, mebxBytesToRead);
+      if (BoxParser.positionAtMebxBoxPayload(scratch, track.mebxKeyId)) {
+        int payloadSize = scratch.bytesLeft();
+        output.sampleData(scratch, payloadSize);
+        sampleBytesWritten += payloadSize;
+        sampleSize = sampleBytesWritten;
+      } else {
+        shouldOutputSample = false;
+      }
     } else {
       Format pendingFormat = trackBundle.pendingFormat;
       if (pendingFormat != null && DtsUtil.isDtsBaseAudioMimeType(track.format.sampleMimeType)) {
@@ -1878,13 +1924,15 @@ public class FragmentedMp4Extractor implements Extractor {
     }
 
     // Encryption data.
-    @Nullable TrackOutput.CryptoData cryptoData = null;
+    TrackOutput.@Nullable CryptoData cryptoData = null;
     @Nullable TrackEncryptionBox encryptionBox = trackBundle.getEncryptionBoxIfEncrypted();
     if (encryptionBox != null) {
       cryptoData = encryptionBox.cryptoData;
     }
 
-    output.sampleMetadata(sampleTimeUs, sampleFlags, sampleSize, 0, cryptoData);
+    if (shouldOutputSample) {
+      output.sampleMetadata(sampleTimeUs, sampleFlags, sampleSize, 0, cryptoData);
+    }
 
     // After we have the sampleTimeUs, we can commit all the pending metadata samples
     outputPendingMetadataSamples(sampleTimeUs);
@@ -1899,14 +1947,9 @@ public class FragmentedMp4Extractor implements Extractor {
    * Returns whether reading within GOP sample dependencies is enabled for the sample {@link
    * Format}.
    */
-  private boolean canReadWithinGopSampleDependencies(Format format) {
-    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)) {
-      return (flags & FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES) != 0;
-    }
-    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H265)) {
-      return (flags & FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265) != 0;
-    }
-    return false;
+  private static boolean canReadWithinGopSampleDependencies(Format format) {
+    return Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)
+        || Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H265);
   }
 
   /**
@@ -1943,8 +1986,7 @@ public class FragmentedMp4Extractor implements Extractor {
    * Returns the {@link TrackBundle} whose sample has the earliest file position out of those yet to
    * be consumed, or null if all have been consumed.
    */
-  @Nullable
-  private static TrackBundle getNextTrackBundle(SparseArray<TrackBundle> trackBundles) {
+  private static @Nullable TrackBundle getNextTrackBundle(SparseArray<TrackBundle> trackBundles) {
     @Nullable TrackBundle nextTrackBundle = null;
     long nextSampleOffset = Long.MAX_VALUE;
 
@@ -1968,8 +2010,7 @@ public class FragmentedMp4Extractor implements Extractor {
   }
 
   /** Returns DrmInitData from leaf atoms. */
-  @Nullable
-  private static DrmInitData getDrmInitDataFromAtoms(List<LeafBox> leafChildren) {
+  private static @Nullable DrmInitData getDrmInitDataFromAtoms(List<LeafBox> leafChildren) {
     @Nullable ArrayList<SchemeData> schemeDatas = null;
     int leafChildrenSize = leafChildren.size();
     for (int i = 0; i < leafChildrenSize; i++) {
@@ -2022,7 +2063,9 @@ public class FragmentedMp4Extractor implements Extractor {
         || atom == Mp4Box.TYPE_emsg
         || atom == Mp4Box.TYPE_udta
         || atom == Mp4Box.TYPE_keys
-        || atom == Mp4Box.TYPE_ilst;
+        || atom == Mp4Box.TYPE_ilst
+        || atom == Mp4Box.TYPE_cdsc
+        || atom == Mp4Box.TYPE_rndr;
   }
 
   /** Returns whether the extractor should decode a container atom with type {@code atom}. */
@@ -2036,7 +2079,8 @@ public class FragmentedMp4Extractor implements Extractor {
         || atom == Mp4Box.TYPE_traf
         || atom == Mp4Box.TYPE_mvex
         || atom == Mp4Box.TYPE_edts
-        || atom == Mp4Box.TYPE_meta;
+        || atom == Mp4Box.TYPE_meta
+        || atom == Mp4Box.TYPE_tref;
   }
 
   /** Holds data corresponding to a metadata sample. */
@@ -2276,8 +2320,8 @@ public class FragmentedMp4Extractor implements Extractor {
 
     @Override
     public SeekMap.SeekPoints getSeekPoints(long timeUs, int trackId) {
-      @Nullable long[] timesUs = trackTimesUs.get(trackId);
-      @Nullable long[] offsets = trackOffsets.get(trackId);
+      long @Nullable [] timesUs = trackTimesUs.get(trackId);
+      long @Nullable [] offsets = trackOffsets.get(trackId);
 
       // Fallback safely if the requested track is missing
       if (timesUs == null || offsets == null) {
@@ -2324,7 +2368,7 @@ public class FragmentedMp4Extractor implements Extractor {
      * A {@link Format} that needs to be passed to {@link #output}, after being possibly modified
      * based on sample data, before {@link TrackOutput#sampleMetadata} is called.
      */
-    @Nullable private Format pendingFormat;
+    private @Nullable Format pendingFormat;
 
     private Format baseFormat;
 
@@ -2359,8 +2403,7 @@ public class FragmentedMp4Extractor implements Extractor {
     }
 
     public void updateDrmInitData(DrmInitData drmInitData) {
-      @Nullable
-      TrackEncryptionBox encryptionBox =
+      @Nullable TrackEncryptionBox encryptionBox =
           moovSampleTable.track.getSampleDescriptionEncryptionBox(
               castNonNull(fragment.header).sampleDescriptionIndex);
       @Nullable String schemeType = encryptionBox != null ? encryptionBox.schemeType : null;
@@ -2575,15 +2618,13 @@ public class FragmentedMp4Extractor implements Extractor {
       }
     }
 
-    @Nullable
-    public TrackEncryptionBox getEncryptionBoxIfEncrypted() {
+    public @Nullable TrackEncryptionBox getEncryptionBoxIfEncrypted() {
       if (!currentlyInFragment) {
         // Encryption is not supported yet for samples specified in the sample table.
         return null;
       }
       int sampleDescriptionIndex = castNonNull(fragment.header).sampleDescriptionIndex;
-      @Nullable
-      TrackEncryptionBox encryptionBox =
+      @Nullable TrackEncryptionBox encryptionBox =
           fragment.trackEncryptionBox != null
               ? fragment.trackEncryptionBox
               : moovSampleTable.track.getSampleDescriptionEncryptionBox(sampleDescriptionIndex);

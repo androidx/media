@@ -28,15 +28,16 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
 import android.widget.Button;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.Iterables;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -350,20 +351,18 @@ public final class FakeClockTest {
 
     // Post a series of immediate and delayed messages.
     ArrayList<Long> clockTimes = new ArrayList<>();
-    handler.post(
-        () -> {
-          handler.postDelayed(
-              () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 100);
-          handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 50);
-          handler.post(() -> clockTimes.add(fakeClock.elapsedRealtime()));
-          handler.postDelayed(
-              () -> {
-                clockTimes.add(fakeClock.elapsedRealtime());
-                handler.postDelayed(
-                    () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 50);
-              },
-              /* delayMs= */ 20);
-        });
+    handler.post(() -> {
+      handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 100);
+      handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 50);
+      handler.post(() -> clockTimes.add(fakeClock.elapsedRealtime()));
+      handler.postDelayed(
+          () -> {
+            clockTimes.add(fakeClock.elapsedRealtime());
+            handler.postDelayed(
+                () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 50);
+          },
+          /* delayMs= */ 20);
+    });
     ShadowLooper.idleMainLooper();
     shadowOf(handler.getLooper()).idle();
     quitAndJoin(handlerThread);
@@ -387,16 +386,12 @@ public final class FakeClockTest {
 
     // Post a series of immediate and delayed messages with one that is too far in the future.
     ArrayList<Long> clockTimes = new ArrayList<>();
-    handler.post(
-        () -> {
-          handler.postDelayed(
-              () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 400);
-          handler.postDelayed(
-              () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 801);
-          handler.post(() -> clockTimes.add(fakeClock.elapsedRealtime()));
-          handler.postDelayed(
-              () -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 200);
-        });
+    handler.post(() -> {
+      handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 400);
+      handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 801);
+      handler.post(() -> clockTimes.add(fakeClock.elapsedRealtime()));
+      handler.postDelayed(() -> clockTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 200);
+    });
     ShadowLooper.idleMainLooper();
     shadowOf(handler.getLooper()).idle();
     quitAndJoin(handlerThread);
@@ -419,24 +414,21 @@ public final class FakeClockTest {
 
     ConditionVariable messagesFinished = new ConditionVariable();
     ArrayList<Integer> executionOrder = new ArrayList<>();
-    handler1.post(
-        () -> {
-          executionOrder.add(1);
-          handler2.post(() -> executionOrder.add(2));
-          handler1.post(() -> executionOrder.add(3));
-          handler2.post(
-              () -> {
-                executionOrder.add(4);
-                handler2.post(() -> executionOrder.add(7));
-                handler1.post(
-                    () -> {
-                      executionOrder.add(8);
-                      messagesFinished.open();
-                    });
-              });
-          handler2.post(() -> executionOrder.add(5));
-          handler1.post(() -> executionOrder.add(6));
+    handler1.post(() -> {
+      executionOrder.add(1);
+      handler2.post(() -> executionOrder.add(2));
+      handler1.post(() -> executionOrder.add(3));
+      handler2.post(() -> {
+        executionOrder.add(4);
+        handler2.post(() -> executionOrder.add(7));
+        handler1.post(() -> {
+          executionOrder.add(8);
+          messagesFinished.open();
         });
+      });
+      handler2.post(() -> executionOrder.add(5));
+      handler1.post(() -> executionOrder.add(6));
+    });
     ShadowLooper.idleMainLooper();
     messagesFinished.block();
     quitAndJoin(handlerThread1, handlerThread2);
@@ -459,29 +451,27 @@ public final class FakeClockTest {
 
     ConditionVariable testFinished = new ConditionVariable();
     ArrayList<Integer> executionOrder = new ArrayList<>();
-    handler1.post(
-        () -> {
-          executionOrder.add(1);
-          ConditionVariable blockingCondition = new ConditionVariable();
-          handler2.postDelayed(
-              () -> {
-                executionOrder.add(2);
-                blockingCondition.open();
-              },
-              /* delayMs= */ 50);
-          handler1.post(
-              () -> {
-                executionOrder.add(4);
-                testFinished.open();
-              });
-          fakeClock.onThreadBlocked();
-          try {
-            blockingCondition.block();
-          } catch (InterruptedException e) {
-            // Ignore.
-          }
-          executionOrder.add(3);
-        });
+    handler1.post(() -> {
+      executionOrder.add(1);
+      ConditionVariable blockingCondition = new ConditionVariable();
+      handler2.postDelayed(
+          () -> {
+            executionOrder.add(2);
+            blockingCondition.open();
+          },
+          /* delayMs= */ 50);
+      handler1.post(() -> {
+        executionOrder.add(4);
+        testFinished.open();
+      });
+      fakeClock.onThreadBlocked();
+      try {
+        blockingCondition.block();
+      } catch (InterruptedException e) {
+        // Ignore.
+      }
+      executionOrder.add(3);
+    });
     ShadowLooper.idleMainLooper();
     testFinished.block();
     quitAndJoin(handlerThread1, handlerThread2);
@@ -505,31 +495,29 @@ public final class FakeClockTest {
 
     ConditionVariable testFinished = new ConditionVariable();
     ArrayList<Integer> executionOrder = new ArrayList<>();
-    handler1.post(
-        () -> {
-          executionOrder.add(1);
-          ConditionVariable blockingCondition = new ConditionVariable();
-          handler2.postDelayed(
-              () -> {
-                executionOrder.add(2);
-                ThreadTestUtil.unblockThreadsWaitingForProgressOnCurrentLooper();
-              },
-              /* delayMs= */ 100);
-          handler1.post(
-              () -> {
-                executionOrder.add(4);
-                testFinished.open();
-              });
-          ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
-              blockingCondition, handlerThread2.getLooper());
-          fakeClock.onThreadBlocked();
-          try {
-            blockingCondition.block();
-          } catch (InterruptedException e) {
-            // Ignore.
-          }
-          executionOrder.add(3);
-        });
+    handler1.post(() -> {
+      executionOrder.add(1);
+      ConditionVariable blockingCondition = new ConditionVariable();
+      handler2.postDelayed(
+          () -> {
+            executionOrder.add(2);
+            ThreadTestUtil.unblockThreadsWaitingForProgressOnCurrentLooper();
+          },
+          /* delayMs= */ 100);
+      handler1.post(() -> {
+        executionOrder.add(4);
+        testFinished.open();
+      });
+      ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
+          blockingCondition, handlerThread2.getLooper());
+      fakeClock.onThreadBlocked();
+      try {
+        blockingCondition.block();
+      } catch (InterruptedException e) {
+        // Ignore.
+      }
+      executionOrder.add(3);
+    });
     ShadowLooper.idleMainLooper();
     testFinished.block();
     quitAndJoin(handlerThread1, handlerThread2);
@@ -552,38 +540,36 @@ public final class FakeClockTest {
     ConditionVariable testFinished = new ConditionVariable();
     ArrayList<Integer> executionOrder = new ArrayList<>();
 
-    handler1.post(
-        () -> {
-          executionOrder.add(1);
-          ConditionVariable deadlockCondition1 = new ConditionVariable();
-          ConditionVariable deadlockCondition2 = new ConditionVariable();
-          handler2.postDelayed(
-              () -> {
-                executionOrder.add(2);
-                fakeClock.onThreadBlocked();
-                try {
-                  deadlockCondition2.block();
-                } catch (InterruptedException e) {
-                  // Ignore.
-                }
-              },
-              /* delayMs= */ 100);
-          handler1.post(
-              () -> {
-                executionOrder.add(4);
-                testFinished.open();
-              });
-          ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
-              deadlockCondition1, handlerThread2.getLooper());
-          fakeClock.onThreadBlocked();
-          try {
-            deadlockCondition1.block();
-          } catch (InterruptedException e) {
-            // Ignore.
-          }
-          executionOrder.add(3);
-          deadlockCondition2.open();
-        });
+    handler1.post(() -> {
+      executionOrder.add(1);
+      ConditionVariable deadlockCondition1 = new ConditionVariable();
+      ConditionVariable deadlockCondition2 = new ConditionVariable();
+      handler2.postDelayed(
+          () -> {
+            executionOrder.add(2);
+            fakeClock.onThreadBlocked();
+            try {
+              deadlockCondition2.block();
+            } catch (InterruptedException e) {
+              // Ignore.
+            }
+          },
+          /* delayMs= */ 100);
+      handler1.post(() -> {
+        executionOrder.add(4);
+        testFinished.open();
+      });
+      ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
+          deadlockCondition1, handlerThread2.getLooper());
+      fakeClock.onThreadBlocked();
+      try {
+        deadlockCondition1.block();
+      } catch (InterruptedException e) {
+        // Ignore.
+      }
+      executionOrder.add(3);
+      deadlockCondition2.open();
+    });
     ShadowLooper.idleMainLooper();
     testFinished.block();
     quitAndJoin(handlerThread1, handlerThread2);
@@ -630,24 +616,23 @@ public final class FakeClockTest {
         fakeClock.createHandler(handlerThread2.getLooper(), /* callback= */ null);
 
     ArrayList<Integer> executionOrder = new ArrayList<>();
-    handler1.post(
-        () -> {
-          executionOrder.add(1);
-          ConditionVariable blockingCondition = new ConditionVariable(fakeClock);
-          handler2.postDelayed(
-              () -> {
-                executionOrder.add(2);
-                blockingCondition.open();
-              },
-              /* delayMs= */ 50);
-          handler1.post(() -> executionOrder.add(4));
-          try {
-            blockingCondition.block();
-          } catch (InterruptedException e) {
-            // Ignore.
-          }
-          executionOrder.add(3);
-        });
+    handler1.post(() -> {
+      executionOrder.add(1);
+      ConditionVariable blockingCondition = new ConditionVariable(fakeClock);
+      handler2.postDelayed(
+          () -> {
+            executionOrder.add(2);
+            blockingCondition.open();
+          },
+          /* delayMs= */ 50);
+      handler1.post(() -> executionOrder.add(4));
+      try {
+        blockingCondition.block();
+      } catch (InterruptedException e) {
+        // Ignore.
+      }
+      executionOrder.add(3);
+    });
     ShadowLooper.idleMainLooper();
     shadowOf(handler1.getLooper()).idle();
     shadowOf(handler2.getLooper()).idle();
@@ -713,6 +698,201 @@ public final class FakeClockTest {
     assertThat(mainMessageRun.get()).isTrue();
   }
 
+  @Test(timeout = 1000)
+  public void postFromQuittingExternalLooper_doesNotStallMainLooper() throws Exception {
+    HandlerThread handlerThread = new HandlerThread("ExternalBackgroundThread");
+    handlerThread.start();
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    HandlerWrapper mainHandler =
+        fakeClock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    Handler rawBackgroundHandler = new Handler(handlerThread.getLooper());
+    AtomicBoolean mainMessageRun = new AtomicBoolean();
+    ConditionVariable backgroundTaskFinished = new ConditionVariable();
+
+    rawBackgroundHandler.post(() -> {
+      handlerThread.quit();
+      mainHandler.post(() -> mainMessageRun.set(true));
+      backgroundTaskFinished.open();
+    });
+
+    backgroundTaskFinished.block();
+    quitAndJoin(handlerThread);
+
+    // Trigger the message on the main thread. If the clock is locked up, this will timeout or do
+    // nothing.
+    ShadowLooper.idleMainLooper();
+
+    assertThat(mainMessageRun.get()).isTrue();
+  }
+
+  @Test
+  public void onThreadBlocked_fromNonActiveLooperWhileBackgroundMessageRunning_doesNotAdvanceTime()
+      throws Exception {
+    HandlerThread handlerThread1 = new HandlerThread("FakeClockTest1");
+    handlerThread1.start();
+    HandlerThread handlerThread2 = new HandlerThread("FakeClockTest2");
+    handlerThread2.start();
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0, /* isAutoAdvancing= */ true);
+    HandlerWrapper handler1 =
+        fakeClock.createHandler(handlerThread1.getLooper(), /* callback= */ null);
+    HandlerWrapper handler2 =
+        fakeClock.createHandler(handlerThread2.getLooper(), /* callback= */ null);
+    ConditionVariable backgroundMessageStarted = new ConditionVariable();
+    ConditionVariable allowBackgroundMessageToFinish = new ConditionVariable();
+    ConditionVariable allMessagesFinished = new ConditionVariable();
+    List<Long> executionTimes = Collections.synchronizedList(new ArrayList<>());
+    handler2.postDelayed(
+        () -> {
+          executionTimes.add(fakeClock.elapsedRealtime());
+          allMessagesFinished.open();
+        },
+        /* delayMs= */ 500);
+    handler1.post(() -> {
+      backgroundMessageStarted.open();
+      allowBackgroundMessageToFinish.blockUninterruptible();
+      executionTimes.add(fakeClock.elapsedRealtime());
+      handler1.postDelayed(
+          () -> executionTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 10);
+    });
+    ShadowLooper.idleMainLooper();
+    backgroundMessageStarted.block();
+
+    // Call onThreadBlocked() from the main looper while handlerThread1 is mid-message.
+    fakeClock.onThreadBlocked();
+    allowBackgroundMessageToFinish.open();
+    allMessagesFinished.block();
+    quitAndJoin(handlerThread1, handlerThread2);
+
+    assertThat(executionTimes).containsExactly(0L, 10L, 500L).inOrder();
+  }
+
+  @Test
+  public void
+      onThreadBlocked_fromNonActiveLooperWhileExternalBackgroundMessageRunning_doesNotAdvanceTime()
+          throws Exception {
+    HandlerThread handlerThread1 = new HandlerThread("FakeClockTest1");
+    handlerThread1.start();
+    HandlerThread handlerThread2 = new HandlerThread("FakeClockTest2");
+    handlerThread2.start();
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0, /* isAutoAdvancing= */ true);
+    HandlerWrapper handler1 =
+        fakeClock.createHandler(handlerThread1.getLooper(), /* callback= */ null);
+    HandlerWrapper handler2 =
+        fakeClock.createHandler(handlerThread2.getLooper(), /* callback= */ null);
+    Handler rawHandler1 = new Handler(handlerThread1.getLooper());
+    ConditionVariable backgroundMessageStarted = new ConditionVariable();
+    ConditionVariable allowBackgroundMessageToFinish = new ConditionVariable();
+    ConditionVariable allMessagesFinished = new ConditionVariable();
+    List<Long> executionTimes = Collections.synchronizedList(new ArrayList<>());
+    rawHandler1.post(() -> {
+      handler2.postDelayed(
+          () -> {
+            executionTimes.add(fakeClock.elapsedRealtime());
+            allMessagesFinished.open();
+          },
+          /* delayMs= */ 500);
+      handler1.postDelayed(
+          () -> executionTimes.add(fakeClock.elapsedRealtime()), /* delayMs= */ 10);
+      backgroundMessageStarted.open();
+      allowBackgroundMessageToFinish.blockUninterruptible();
+      executionTimes.add(fakeClock.elapsedRealtime());
+    });
+    backgroundMessageStarted.block();
+
+    // Call onThreadBlocked() from the main looper while handlerThread1 is mid-message after
+    // claiming activeMessageLooper via addPendingHandlerMessage().
+    fakeClock.onThreadBlocked();
+    allowBackgroundMessageToFinish.open();
+    allMessagesFinished.block();
+    quitAndJoin(handlerThread1, handlerThread2);
+
+    assertThat(executionTimes).containsExactly(0L, 10L, 500L).inOrder();
+  }
+
+  @Test(timeout = 5000)
+  public void
+      onThreadBlocked_fromSecondaryLooperWhileMainLooperMessagePending_triggersBackgroundMessage()
+          throws Exception {
+    HandlerThread callerThread = new HandlerThread("CallerLooper");
+    callerThread.start();
+    HandlerThread workerThread = new HandlerThread("WorkerLooper");
+    workerThread.start();
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    HandlerWrapper mainHandler =
+        fakeClock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    HandlerWrapper workerHandler =
+        fakeClock.createHandler(workerThread.getLooper(), /* callback= */ null);
+    Handler rawCallerHandler = new Handler(callerThread.getLooper());
+    AtomicBoolean mainMessageRun = new AtomicBoolean();
+    AtomicBoolean callerUnblocked = new AtomicBoolean();
+    ConditionVariable callerFinished = new ConditionVariable();
+
+    // Queue a FakeClock message on the main looper from a background looper and idle callerThread's
+    // onMessageHandled callback so mainLooper becomes activeMessageLooper (queued in Robolectric's
+    // paused main MessageQueue, not yet executing).
+    ConditionVariable mainMessageQueued = new ConditionVariable();
+    rawCallerHandler.post(() -> {
+      mainHandler.post(() -> mainMessageRun.set(true));
+      mainMessageQueued.open();
+    });
+    mainMessageQueued.block();
+    shadowOf(callerThread.getLooper()).idle();
+
+    // Now post a task on callerThread that posts to workerHandler and blocks waiting for it,
+    // without idling the main looper first (simulating ExoPlayer.release() from a secondary
+    // looper while a main-looper listener notification is still pending).
+    rawCallerHandler.post(() -> {
+      ConditionVariable workerDone = new ConditionVariable(fakeClock);
+      workerHandler.post(workerDone::open);
+      workerDone.blockUninterruptible();
+      callerUnblocked.set(true);
+      callerFinished.open();
+    });
+    callerFinished.block();
+    quitAndJoin(callerThread, workerThread);
+
+    assertThat(callerUnblocked.get()).isTrue();
+    assertThat(mainMessageRun.get()).isFalse();
+
+    ShadowLooper.idleMainLooper();
+
+    assertThat(mainMessageRun.get()).isTrue();
+  }
+
+  @Test(timeout = 5000)
+  public void
+      onThreadBlocked_fromNonActiveLooperAfterActiveLooperQuits_drainsDeadLooperAndTriggersNextMessage()
+          throws Exception {
+    HandlerThread handlerThread1 = new HandlerThread("HandlerThread1");
+    handlerThread1.start();
+    HandlerThread handlerThread2 = new HandlerThread("HandlerThread2");
+    handlerThread2.start();
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    HandlerWrapper handler1 =
+        fakeClock.createHandler(handlerThread1.getLooper(), /* callback= */ msg -> true);
+    HandlerWrapper handler2 =
+        fakeClock.createHandler(handlerThread2.getLooper(), /* callback= */ null);
+    Handler rawHandler1 = new Handler(handlerThread1.getLooper());
+    ConditionVariable deadLooperPrepared = new ConditionVariable();
+    ConditionVariable handler2Done = new ConditionVariable();
+    rawHandler1.post(() -> {
+      // Claim activeMessageLooper on handlerThread1, queue a message on handler1 and handler2,
+      // and then quit handlerThread1 before its onMessageHandled callback can run.
+      handler1.sendEmptyMessage(1);
+      handler2.post(handler2Done::open);
+      handlerThread1.quit();
+      deadLooperPrepared.open();
+    });
+    deadLooperPrepared.block();
+    handlerThread1.join();
+
+    fakeClock.onThreadBlocked();
+    handler2Done.block();
+    quitAndJoin(handlerThread2);
+
+    assertThat(handler1.hasMessages(1)).isFalse();
+  }
+
   private static class TestActivity extends Activity {
 
     public Button button;
@@ -770,7 +950,7 @@ public final class FakeClockTest {
     public final int what;
     public final int arg1;
     public final int arg2;
-    @Nullable public final Object obj;
+    public final @Nullable Object obj;
 
     public MessageData(int what, int arg1, int arg2, @Nullable Object obj) {
       this.what = what;

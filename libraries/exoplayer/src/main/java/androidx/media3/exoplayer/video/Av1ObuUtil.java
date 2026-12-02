@@ -15,35 +15,107 @@
  */
 package androidx.media3.exoplayer.video;
 
-import static android.os.Build.VERSION.SDK_INT;
-
+import androidx.media3.common.util.CodecSpecificDataUtil;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.container.ObuParser;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for AV1 OBUs. */
 @UnstableApi
 public final class Av1ObuUtil {
 
-  // Expected magic bytes for HDR10+ metadata in AV1 OBU. Spec:
-  // https://aomediacodec.github.io/av1-hdr10plus/#hdr10plus-metadata
-  private static final byte[] expectedAv1Hdr10PlusPayloadPrefix = {
-    // itu_t_t35_country_code == 0xB5
-    (byte) 0xB5,
-    // itu_t_t35_terminal_provider_code == 0x003C
-    (byte) 0x00,
-    (byte) 0x3C,
-    // itu_t_t35_terminal_provider_oriented_code == 0x0001
-    (byte) 0x00,
-    (byte) 0x01,
-    // application_identifier == 0x04
-    (byte) 0x04,
-  };
+  private static final String TAG = "Av1ObuUtil";
 
   private Av1ObuUtil() {}
+
+  /**
+   * Extracts HAGC (ST 2094-50) metadata from the first valid HAGC ITU-T T.35 metadata OBU in the
+   * buffer. If one is found, all ITU-T T.35 metadata OBUs in the buffer (including HAGC and HDR10+)
+   * are rewritten as unknown metadata OBUs so that the decoder does not prefer any in-band T.35
+   * metadata over the returned HAGC metadata.
+   *
+   * <p>If no valid HAGC metadata OBU is found, {@code buffer} remains unchanged. In either case,
+   * the {@code position()} and {@code limit()} of {@code buffer} remain unchanged.
+   *
+   * @param buffer The {@link ByteBuffer} containing AV1 OBUs.
+   * @return The HAGC payload without the ITU-T T.35 header and the AV1 OBU trailing bits ({@code
+   *     0x80} followed by any zero padding bytes), or {@code null} if no valid HAGC metadata OBU is
+   *     found.
+   */
+  public static byte @Nullable [] extractHagcMetadataAndStripAllT35Metadata(ByteBuffer buffer) {
+    byte @Nullable [] hagcData = null;
+    List<Integer> t35MetadataTypeIndices = new ArrayList<>();
+    for (ObuParser.Obu obu : ObuParser.split(buffer)) {
+      if (obu.type != ObuParser.OBU_METADATA) {
+        continue;
+      }
+      ObuParser.Metadata metadata;
+      try {
+        metadata = ObuParser.Metadata.parse(obu);
+      } catch (BufferUnderflowException e) {
+        // Malformed metadata OBU, do not attempt to process it and let the underlying decoder deal
+        // with any potential errors.
+        continue;
+      }
+      if (metadata.type != ObuParser.Metadata.METADATA_TYPE_ITUT_T35) {
+        continue;
+      }
+      t35MetadataTypeIndices.add(obu.payload.position());
+      if (!CodecSpecificDataUtil.isHagcMetadata(metadata.payload)) {
+        continue;
+      }
+      if (hagcData != null) {
+        Log.w(TAG, "Found multiple HAGC metadata OBUs in the same temporal unit. Using the first.");
+        continue;
+      }
+      hagcData = readHagcPayload(metadata.payload);
+    }
+    if (hagcData != null) {
+      for (int index : t35MetadataTypeIndices) {
+        // Mark as an unknown metadata OBU. See stripT35Metadata for details.
+        buffer.put(index, (byte) 0x1F);
+      }
+    }
+    return hagcData;
+  }
+
+  /**
+   * Returns the HAGC payload in {@code payload} without the ITU-T T.35 header and the AV1 OBU
+   * trailing bits, or {@code null} if the payload is empty or the trailing bits are missing.
+   */
+  private static byte @Nullable [] readHagcPayload(ByteBuffer payload) {
+    int startIndex = payload.position() + CodecSpecificDataUtil.HAGC_T35_HEADER_LENGTH;
+    int lastNonZeroIndex = payload.limit() - 1;
+    while (lastNonZeroIndex >= startIndex && payload.get(lastNonZeroIndex) == 0) {
+      lastNonZeroIndex--;
+    }
+    int length = lastNonZeroIndex - startIndex;
+    if (length <= 0 || (payload.get(lastNonZeroIndex) & 0xFF) != 0x80) {
+      // Malformed OBU or empty HAGC payload.
+      return null;
+    }
+    byte[] hagcData = new byte[length];
+    payload.position(startIndex);
+    payload.get(hagcData);
+    return hagcData;
+  }
+
+  /**
+   * Rewrites all ITU-T T35 metadata OBUs from the buffer. This is done to prevent the decoder from
+   * prioritizing in-band T.35 metadata (like HDR10+, Dolby Vision, etc.) over out-of-band metadata.
+   * If a T.35 metadata OBU is found, {@code buffer} will be rewritten with that metadata OBU marked
+   * as an unknown metadata OBU. If no T.35 metadata OBUs are found, {@code buffer} will remain
+   * unchanged. In either case, the {@code position()} and {@code limit()} of the {@code buffer}
+   * remain unchanged.
+   */
+  public static void stripAllT35Metadata(ByteBuffer buffer) {
+    stripT35Metadata(buffer, /* keepHdr10Plus= */ false);
+  }
 
   /**
    * Rewrites all ITU-T T35 metadata OBUs from the buffer that are not HDR10+. This is done to
@@ -54,43 +126,35 @@ public final class Av1ObuUtil {
    * buffer} remain unchanged. This function is needed only when using MediaCodec on older SDK
    * versions and is not necessary for other AV1 decoders.
    */
-  public static void maybeRewriteAv1MetadataObus(ByteBuffer buffer) {
-    if (SDK_INT >= 37) {
-      // SDK versions >= 37 do not have this issue, do nothing.
-      return;
-    }
+  public static void stripNonHdr10PlusT35Metadata(ByteBuffer buffer) {
+    stripT35Metadata(buffer, /* keepHdr10Plus= */ true);
+  }
+
+  private static void stripT35Metadata(ByteBuffer buffer, boolean keepHdr10Plus) {
     List<ObuParser.Obu> obus = ObuParser.split(buffer.asReadOnlyBuffer());
     for (ObuParser.Obu obu : obus) {
-      if (hasNonHdr10PlusMetadata(obu)) {
-        // This is a metadata OBU with metadata type ITUT-T35, but not HDR10+ metadata. Set the
-        // first byte of the OBU to 0x1F to mark it as an unknown OBU. 0x1F is the leb128() encoding
-        // of the value 31 (which according to the AV1 spec is "Unregistered user private":
+      if (obu.type != ObuParser.OBU_METADATA) {
+        continue;
+      }
+      ObuParser.Metadata metadata;
+      try {
+        metadata = ObuParser.Metadata.parse(obu);
+      } catch (BufferUnderflowException e) {
+        // Malformed metadata OBU, do not attempt to rewrite it and let the underlying decoder deal
+        // with any potential errors.
+        continue;
+      }
+      if (metadata.type != ObuParser.Metadata.METADATA_TYPE_ITUT_T35) {
+        continue;
+      }
+      if (!keepHdr10Plus || !CodecSpecificDataUtil.isHdr10PlusMetadata(metadata.payload)) {
+        // This is a metadata OBU with metadata type ITUT-T35, that we want to rewrite. Set the
+        // first byte of the metadata type leb128 in the OBU payload to 0x1F to mark it as an
+        // unknown metadata OBU. 0x1F is the leb128() encoding of the value 31 (which according to
+        // the AV1 spec is "Unregistered user private":
         // https://aomediacodec.github.io/av1-spec/#general-metadata-obu-semantics)
         buffer.put(obu.payload.position(), (byte) 0x1F);
       }
     }
-  }
-
-  private static boolean hasNonHdr10PlusMetadata(ObuParser.Obu obu) {
-    if (obu.type != ObuParser.OBU_METADATA) {
-      return false;
-    }
-    ObuParser.Metadata metadata;
-    try {
-      metadata = ObuParser.Metadata.parse(obu);
-    } catch (BufferUnderflowException e) {
-      // Malformed metadata OBU, do not attempt to rewrite it and let the underlying decoder deal
-      // with any potential errors.
-      return false;
-    }
-    if (metadata.type != ObuParser.Metadata.METADATA_TYPE_ITUT_T35) {
-      return false;
-    }
-    if (metadata.payload.remaining() < expectedAv1Hdr10PlusPayloadPrefix.length) {
-      return true;
-    }
-    byte[] prefix = new byte[expectedAv1Hdr10PlusPayloadPrefix.length];
-    metadata.payload.asReadOnlyBuffer().get(prefix);
-    return !Arrays.equals(prefix, expectedAv1Hdr10PlusPayloadPrefix);
   }
 }

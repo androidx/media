@@ -20,13 +20,13 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.abs;
 
 import android.content.Context;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Size;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Drops frames by only making selected frames available to the {@link OutputListener}.
@@ -51,7 +51,7 @@ import androidx.media3.common.util.Size;
   private long lastQueuedPresentationTimeUs;
   private int framesReceived;
   // A temporary texture owned by this class, separate from the outputTexturePool.
-  @Nullable private GlTextureInfo previousTexture;
+  private @Nullable GlTextureInfo previousTexture;
 
   /**
    * Creates a new instance.
@@ -108,9 +108,7 @@ import androidx.media3.common.util.Size;
   public void release() throws VideoFrameProcessingException {
     super.release();
     try {
-      if (previousTexture != null) {
-        previousTexture.release();
-      }
+      releasePreviousTexture();
     } catch (GlUtil.GlException e) {
       throw new VideoFrameProcessingException(e);
     }
@@ -118,9 +116,7 @@ import androidx.media3.common.util.Size;
 
   private void reset() {
     try {
-      if (previousTexture != null) {
-        previousTexture.release();
-      }
+      releasePreviousTexture();
     } catch (GlUtil.GlException e) {
       onError(e);
     }
@@ -129,29 +125,35 @@ import androidx.media3.common.util.Size;
     framesReceived = 0;
   }
 
+  private void releasePreviousTexture() throws GlUtil.GlException {
+    try {
+      if (previousTexture != null) {
+        previousTexture.release();
+      }
+    } finally {
+      previousTexture = null;
+    }
+  }
+
   private void copyTextureToPreviousFrame(
       GlObjectsProvider glObjectsProvider, GlTextureInfo newTexture, long presentationTimeUs) {
     try {
+      if (previousTexture != null
+          && (previousTexture.width != newTexture.width
+              || previousTexture.height != newTexture.height)) {
+        releasePreviousTexture();
+      }
       if (previousTexture == null) {
         int texId = GlUtil.createTexture(newTexture.width, newTexture.height, useHdr);
         previousTexture =
             glObjectsProvider.createBuffersForTexture(texId, newTexture.width, newTexture.height);
       }
       GlTextureInfo previousTexture = checkNotNull(this.previousTexture);
-      if (previousTexture.height != newTexture.height
-          || previousTexture.width != newTexture.width) {
-        previousTexture.release();
-        int texId = GlUtil.createTexture(newTexture.width, newTexture.height, useHdr);
-        previousTexture =
-            glObjectsProvider.createBuffersForTexture(texId, newTexture.width, newTexture.height);
-      }
-
       GlUtil.focusFramebufferUsingCurrentContext(
           previousTexture.fboId, previousTexture.width, previousTexture.height);
       GlUtil.clearFocusedBuffers();
       drawFrame(newTexture.texId, presentationTimeUs);
       previousPresentationTimeUs = presentationTimeUs;
-      this.previousTexture = previousTexture;
     } catch (VideoFrameProcessingException | GlUtil.GlException e) {
       onError(e);
     }

@@ -20,13 +20,13 @@ import static com.google.common.math.DoubleMath.log2;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
+import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UnstableApi;
 import com.google.common.collect.ImmutableList;
 import java.math.RoundingMode;
@@ -34,6 +34,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for handling H.264/AVC and H.265/HEVC NAL units. */
 @UnstableApi
@@ -43,11 +44,6 @@ public final class NalUnitUtil {
 
   /** H.264 coded slice of a non-IDR picture. */
   public static final int H264_NAL_UNIT_TYPE_NON_IDR = 1;
-
-  /**
-   * @deprecated Use {@link #H264_NAL_UNIT_TYPE_NON_IDR}
-   */
-  @Deprecated public static final int NAL_UNIT_TYPE_NON_IDR = H264_NAL_UNIT_TYPE_NON_IDR;
 
   /** H.264 coded slice data partition A. */
   public static final int H264_NAL_UNIT_TYPE_PARTITION_A = 2;
@@ -378,10 +374,10 @@ public final class NalUnitUtil {
     public final H265ProfileTierLevelsAndIndices profileTierLevelsAndIndices;
 
     /** The list of rep_format()s and corresponding list of indices. */
-    @Nullable public final H265RepFormatsAndIndices repFormatsAndIndices;
+    public final @Nullable H265RepFormatsAndIndices repFormatsAndIndices;
 
     /** The list of video_signal_info()s and corresponding list of indices. */
-    @Nullable public final H265VideoSignalInfosAndIndices videoSignalInfosAndIndices;
+    public final @Nullable H265VideoSignalInfosAndIndices videoSignalInfosAndIndices;
 
     public H265VpsData(
         H265NalHeader nalHeader,
@@ -402,7 +398,7 @@ public final class NalUnitUtil {
 
     public final H265NalHeader nalHeader;
     public final int maxSubLayersMinus1;
-    @Nullable public final H265ProfileTierLevel profileTierLevel;
+    public final @Nullable H265ProfileTierLevel profileTierLevel;
     public final int chromaFormatIdc;
     public final int bitDepthLumaMinus8;
     public final int bitDepthChromaMinus8;
@@ -757,6 +753,9 @@ public final class NalUnitUtil {
    * @param format The sample {@link Format}.
    */
   public static boolean isDependedOn(byte[] data, int offset, int length, Format format) {
+    if (length == 0) {
+      return true;
+    }
     if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)) {
       return isH264NalUnitDependedOn(data[offset]);
     }
@@ -768,14 +767,18 @@ public final class NalUnitUtil {
 
   private static boolean isH265NalUnitDependedOn(
       byte[] data, int offset, int length, Format format) {
-    H265NalHeader header =
-        parseH265NalHeader(new ParsableNalUnitBitArray(data, offset, /* limit= */ offset + length));
-    if (header.nalUnitType == H265_NAL_UNIT_TYPE_AUD) {
+    if (length < 2) {
+      return true;
+    }
+    int nalUnitType = (data[offset] & 0x7E) >> 1;
+    int temporalId = (data[offset + 1] & 0x07) - 1;
+
+    if (nalUnitType == H265_NAL_UNIT_TYPE_AUD) {
       // NAL unit delimiters are not depended on.
       return false;
     }
-    boolean isSubLayerNonReferencePicture = header.nalUnitType <= 14 && header.nalUnitType % 2 == 0;
-    if (isSubLayerNonReferencePicture && header.temporalId == format.maxSubLayers - 1) {
+    boolean isSubLayerNonReferencePicture = nalUnitType <= 14 && nalUnitType % 2 == 0;
+    if (isSubLayerNonReferencePicture && temporalId == format.maxSubLayers - 1) {
       // Sub-layer non-reference (SLNR) pictures cannot be used for inter prediction in the same
       // temporal layer. That is, SLNR pictures are not depended on if they are part of the highest
       // temporal layer.
@@ -1809,8 +1812,7 @@ public final class NalUnitUtil {
    * @param nalLimit The limit of the NAL unit in {@code nalData}.
    * @return A parsed representation of the PPS data.
    */
-  @Nullable
-  public static H265Sei3dRefDisplayInfoData parseH265Sei3dRefDisplayInfo(
+  public static @Nullable H265Sei3dRefDisplayInfoData parseH265Sei3dRefDisplayInfo(
       byte[] nalData, int nalOffset, int nalLimit) {
 
     int seiRbspPos = nalOffset + 2;
@@ -1905,6 +1907,74 @@ public final class NalUnitUtil {
       }
     }
     return null;
+  }
+
+  /**
+   * Parses the unescaped RBSP data of an H.264 or H.265 SEI NAL unit (excluding the NAL unit start
+   * code and NAL unit header) to extract the {@link C.StereoMode} from a {@code
+   * frame_packing_arrangement} SEI message (payload type 45), if present.
+   *
+   * @param seiData A buffer containing unescaped SEI RBSP data.
+   * @param offset The offset of the SEI RBSP payload (after the NAL unit header) in {@code
+   *     seiData}.
+   * @param limit The limit (exclusive) of the SEI RBSP payload in {@code seiData}.
+   * @return The parsed {@link C.StereoMode}, or {@link Format#NO_VALUE} if no supported {@code
+   *     frame_packing_arrangement} SEI message is present.
+   */
+  public static @C.StereoMode int parseSeiStereoMode(byte[] seiData, int offset, int limit) {
+    int position = offset;
+    // Leave at least 1 byte for rbsp_trailing_bits.
+    while (position < limit - 1) {
+      int payloadType = 0;
+      int nextByte;
+      do {
+        if (position >= limit) {
+          return Format.NO_VALUE;
+        }
+        nextByte = seiData[position++] & 0xFF;
+        payloadType += nextByte;
+      } while (nextByte == 0xFF);
+
+      int payloadSize = 0;
+      do {
+        if (position >= limit) {
+          return Format.NO_VALUE;
+        }
+        nextByte = seiData[position++] & 0xFF;
+        payloadSize += nextByte;
+      } while (nextByte == 0xFF);
+
+      if (payloadSize < 0 || payloadSize > limit - position) {
+        return Format.NO_VALUE;
+      }
+
+      if (payloadType == 45 && payloadSize > 0) { // frame_packing_arrangement
+        ParsableBitArray bitArray = new ParsableBitArray(seiData, position + payloadSize);
+        bitArray.setPosition(position * 8);
+        int leadingZeros = 0;
+        while (bitArray.bitsLeft() > 0 && !bitArray.readBit()) {
+          leadingZeros++;
+        }
+        if (leadingZeros <= 31 && bitArray.bitsLeft() >= leadingZeros + 1) {
+          bitArray.skipBits(leadingZeros); // Rest of frame_packing_arrangement_id
+          boolean framePackingArrangementCancelFlag = bitArray.readBit();
+          if (framePackingArrangementCancelFlag) {
+            return C.STEREO_MODE_MONO;
+          } else if (bitArray.bitsLeft() >= 7) {
+            int framePackingArrangementType = bitArray.readBits(7);
+            if (framePackingArrangementType == 3) {
+              return C.STEREO_MODE_LEFT_RIGHT;
+            } else if (framePackingArrangementType == 4) {
+              return C.STEREO_MODE_TOP_BOTTOM;
+            } else if (framePackingArrangementType == 6) {
+              return C.STEREO_MODE_MONO;
+            }
+          }
+        }
+      }
+      position += payloadSize;
+    }
+    return Format.NO_VALUE;
   }
 
   /**
@@ -2007,8 +2077,7 @@ public final class NalUnitUtil {
    * @return A RFC 6381 codecs string derived from the SPS of the base layer if such information is
    *     available, or null otherwise.
    */
-  @Nullable
-  public static String getH265BaseLayerCodecsString(List<byte[]> csdBuffers) {
+  public static @Nullable String getH265BaseLayerCodecsString(List<byte[]> csdBuffers) {
     for (int i = 0; i < csdBuffers.size(); i++) {
       byte[] buffer = csdBuffers.get(i);
       int limit = buffer.length;
@@ -2047,8 +2116,8 @@ public final class NalUnitUtil {
   }
 
   /** Creates a RFC 6381 HEVC codec string from a given SPS NAL unit payload. */
-  @Nullable
-  private static String createCodecStringFromH265SpsPalyoad(ParsableNalUnitBitArray data) {
+  private static @Nullable String createCodecStringFromH265SpsPalyoad(
+      ParsableNalUnitBitArray data) {
     data.skipBits(4); // sps_video_parameter_set_id
     int maxSubLayersMinus1 = data.readBits(3);
     data.skipBit(); // sps_temporal_id_nesting_flag
@@ -2587,8 +2656,7 @@ public final class NalUnitUtil {
    * compatibility). This can be queried with {@code
    * androidx.media3.exoplayer.decoder.MediaCodecUtil#getAlternativeCodecMimeType(Format)} instead.
    */
-  @Nullable
-  private static String getNalStructureMimeType(Format format) {
+  private static @Nullable String getNalStructureMimeType(Format format) {
     if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
         && format.codecs != null) {
       if (format.codecs.startsWith("dva1") || format.codecs.startsWith("dvav")) {

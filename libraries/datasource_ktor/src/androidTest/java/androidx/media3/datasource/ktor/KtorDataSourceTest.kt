@@ -15,42 +15,77 @@
  */
 package androidx.media3.datasource.ktor
 
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.google.common.net.HttpHeaders
 import com.google.common.truth.Truth.assertThat
-import com.google.testing.junit.testparameterinjector.KotlinTestParameters.namedTestValues
 import com.google.testing.junit.testparameterinjector.TestParameter
 import com.google.testing.junit.testparameterinjector.TestParameterInjector
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider
 import io.ktor.client.HttpClient
-import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngineFactory
 import io.ktor.client.engine.android.Android
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.cookies.HttpCookies
+import io.ktor.client.statement.HttpResponse
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
+import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okio.BufferedSink
+import org.junit.After
 import org.junit.Assert.assertThrows
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(TestParameterInjector::class)
 class KtorDataSourceTest(
-  @TestParameter
-  private val httpClientEngineFactory: HttpClientEngineFactory<*> =
-    namedTestValues("Android" to Android, "OkHttp" to OkHttp)
+  @TestParameter(valuesProvider = ClientEngineFactoryProvider::class)
+  private val httpClientEngineFactory: HttpClientEngineFactory<*>
 ) {
 
+  private class ClientEngineFactoryProvider : TestParameterValuesProvider() {
+    override fun provideValues(context: Context?): List<*>? {
+      return listOf(value(Android).withName("Android"), value(OkHttp).withName("OkHttp"))
+    }
+  }
+
+  private val mockWebServer = MockWebServer()
+
+  private lateinit var httpClient: HttpClient
+  private lateinit var dataSource: KtorDataSource
+
+  @Before
+  fun setUp() {
+    mockWebServer.start()
+  }
+
+  @After
+  fun tearDown() {
+    if (::dataSource.isInitialized) dataSource.close()
+    if (::httpClient.isInitialized) httpClient.close()
+    mockWebServer.close()
+  }
+
   @Test
-  @Throws(Exception::class)
   fun open_setsCorrectHeaders() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(MockResponse())
 
     val propertyFromFactory = "fromFactory"
@@ -60,7 +95,7 @@ class KtorDataSourceTest(
     defaultRequestProperties["2"] = propertyFromFactory
     defaultRequestProperties["4"] = propertyFromFactory
 
-    val dataSource =
+    dataSource =
       KtorDataSource.Factory(httpClient)
         .setDefaultRequestProperties(defaultRequestProperties)
         .createDataSource()
@@ -86,9 +121,9 @@ class KtorDataSourceTest(
 
     assertThat(dataSource.open(dataSpec)).isEqualTo(0)
 
-    val request = mockWebServer.takeRequest(10, TimeUnit.SECONDS)
-    assertThat(request).isNotNull()
-    val headers = request!!.headers
+    val headers =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+        .headers
     assertThat(headers["0"]).isEqualTo(propertyFromFactory)
     assertThat(headers["1"]).isEqualTo(propertyFromSetter)
     assertThat(headers["2"]).isEqualTo(propertyFromDataSpec)
@@ -100,11 +135,10 @@ class KtorDataSourceTest(
 
   @Test
   fun open_invalidResponseCode() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
-    mockWebServer.enqueue(MockResponse().setResponseCode(404).setBody("failure msg"))
+    httpClient = HttpClient(httpClientEngineFactory)
+    mockWebServer.enqueue(MockResponse(code = 404, body = "failure msg"))
 
-    val dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
 
     val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
 
@@ -118,31 +152,29 @@ class KtorDataSourceTest(
   }
 
   @Test
-  @Throws(Exception::class)
   fun factory_setRequestPropertyAfterCreation_setsCorrectHeaders() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(MockResponse())
     val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
 
     val factory = KtorDataSource.Factory(httpClient)
-    val dataSource = factory.createDataSource()
+    dataSource = factory.createDataSource()
 
     val defaultRequestProperties = HashMap<String, String>()
     defaultRequestProperties["0"] = "afterCreation"
     factory.setDefaultRequestProperties(defaultRequestProperties)
     assertThat(dataSource.open(dataSpec)).isEqualTo(0)
 
-    val request = mockWebServer.takeRequest(10, TimeUnit.SECONDS)
-    assertThat(request).isNotNull()
-    val headers = request!!.headers
+    val headers =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+        .headers
     assertThat(headers["0"]).isEqualTo("afterCreation")
   }
 
   @Test
   fun open_malformedUrl_throwsException() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    httpClient = HttpClient(httpClientEngineFactory)
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
 
     val dataSpec = DataSpec.Builder().setUri("not-a-valid-url").build()
 
@@ -153,13 +185,11 @@ class KtorDataSourceTest(
   }
 
   @Test
-  @Throws(Exception::class)
   fun open_httpPost_sendsPostRequest() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(MockResponse())
 
-    val dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
 
     val dataSpec =
       DataSpec.Builder()
@@ -170,101 +200,88 @@ class KtorDataSourceTest(
 
     assertThat(dataSource.open(dataSpec)).isEqualTo(0)
 
-    val request = mockWebServer.takeRequest(10, TimeUnit.SECONDS)
-    assertThat(request).isNotNull()
-    assertThat(request!!.method).isEqualTo("POST")
-    assertThat(request.body.readUtf8()).isEqualTo("test body")
+    val request =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+    assertThat(request.method).isEqualTo("POST")
+    assertThat(request.body?.utf8()).isEqualTo("test body")
   }
 
   @Test
-  @Throws(java.lang.Exception::class)
   fun cookiesConfigured_cookiesPersistedBetweenRequests() {
-    val httpClient =
-      HttpClient(httpClientEngineFactory) {
-        configureTimeout()
-        install(HttpCookies)
-      }
-    MockWebServer().use { mockWebServer ->
-      mockWebServer.enqueue(
-        MockResponse().setHeader(HttpHeaders.SET_COOKIE, "cookie-name=cookie-val")
+    httpClient = HttpClient(httpClientEngineFactory) { install(HttpCookies) }
+    mockWebServer.enqueue(
+      MockResponse.Builder().setHeader(HttpHeaders.SET_COOKIE, "cookie-name=cookie-val").build()
+    )
+    mockWebServer.enqueue(MockResponse())
+
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("foo").toString()).build()
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    assertThat(dataSource.open(dataSpec)).isEqualTo(0)
+    dataSource.close()
+    assertThat(dataSource.open(dataSpec)).isEqualTo(0)
+
+    val firstRequest =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+    assertThat(firstRequest.target).isEqualTo("/foo")
+    assertThat(firstRequest.headers[HttpHeaders.COOKIE]).isNull()
+
+    val secondRequest =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+    assertThat(secondRequest.target).isEqualTo("/foo")
+    assertThat(secondRequest.headers[HttpHeaders.COOKIE]).isEqualTo("cookie-name=cookie-val")
+  }
+
+  @Test
+  fun cookiesConfigured_cookiesForwardedOnRedirect() {
+    httpClient = HttpClient(httpClientEngineFactory) { install(HttpCookies) }
+    MockWebServer().use { redirectWebServer ->
+      redirectWebServer.start()
+      val originUrl = mockWebServer.url("bar").toString()
+      redirectWebServer.enqueue(
+        MockResponse.Builder()
+          .code(302)
+          .setHeader(HttpHeaders.SET_COOKIE, "cookie-name=cookie-val; Path=/")
+          .setHeader(HttpHeaders.LOCATION, originUrl)
+          .build()
       )
       mockWebServer.enqueue(MockResponse())
 
-      val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("foo").toString()).build()
-      val dataSource: KtorDataSource = KtorDataSource.Factory(httpClient).createDataSource()
-      assertThat(dataSource.open(dataSpec)).isEqualTo(0)
-      dataSource.close()
+      val redirectUrl = redirectWebServer.url("foo").toString()
+      val dataSpec = DataSpec.Builder().setUri(redirectUrl).build()
+      dataSource = KtorDataSource.Factory(httpClient).createDataSource()
       assertThat(dataSource.open(dataSpec)).isEqualTo(0)
 
-      val firstRequest = mockWebServer.takeRequest()
-      assertThat(firstRequest.path).isEqualTo("/foo")
-      assertThat(firstRequest.getHeader(HttpHeaders.COOKIE)).isNull()
-
-      val secondRequest = mockWebServer.takeRequest()
-      assertThat(secondRequest.path).isEqualTo("/foo")
-      assertThat(secondRequest.getHeader(HttpHeaders.COOKIE)).isEqualTo("cookie-name=cookie-val")
+      val originRequest =
+        checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+      assertThat(originRequest.target).isEqualTo("/bar")
+      assertThat(originRequest.headers[HttpHeaders.COOKIE]).isEqualTo("cookie-name=cookie-val")
     }
   }
 
   @Test
-  @Throws(java.lang.Exception::class)
-  fun cookiesConfigured_cookiesForwardedOnRedirect() {
-    val httpClient =
-      HttpClient(httpClientEngineFactory) {
-        configureTimeout()
-        install(HttpCookies)
-      }
-    MockWebServer().use { redirectWebServer ->
-      MockWebServer().use { originWebServer ->
-        val originUrl = originWebServer.url("bar").toString()
-        redirectWebServer.enqueue(
-          MockResponse()
-            .setResponseCode(302)
-            .setHeader(HttpHeaders.SET_COOKIE, "cookie-name=cookie-val; Path=/")
-            .setHeader(HttpHeaders.LOCATION, originUrl)
-        )
-        originWebServer.enqueue(MockResponse())
-
-        val redirectUrl = redirectWebServer.url("foo").toString()
-        val dataSpec = DataSpec.Builder().setUri(redirectUrl).build()
-        val dataSource: KtorDataSource = KtorDataSource.Factory(httpClient).createDataSource()
-        assertThat(dataSource.open(dataSpec)).isEqualTo(0)
-
-        val originRequest = originWebServer.takeRequest()
-        assertThat(originRequest.path).isEqualTo("/bar")
-        assertThat(originRequest.getHeader(HttpHeaders.COOKIE)).isEqualTo("cookie-name=cookie-val")
-      }
-    }
-  }
-
-  @Test
-  @Throws(Exception::class)
   fun factory_setUserAgent_setsCorrectHeader() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(MockResponse())
 
     val userAgent = "testUserAgent"
-    val dataSource = KtorDataSource.Factory(httpClient, userAgent = userAgent).createDataSource()
+    dataSource = KtorDataSource.Factory(httpClient, userAgent = userAgent).createDataSource()
     val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
 
     assertThat(dataSource.open(dataSpec)).isEqualTo(0)
 
-    val request = mockWebServer.takeRequest(10, TimeUnit.SECONDS)
-    assertThat(request).isNotNull()
-    assertThat(request!!.getHeader("User-Agent")).isEqualTo(userAgent)
+    val request =
+      checkNotNull(mockWebServer.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
+    assertThat(request.headers["User-Agent"]).isEqualTo(userAgent)
   }
 
   @Test
-  @Throws(Exception::class)
   fun factory_setContentTypePredicate_filtersContentType() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(
-      MockResponse().setResponseCode(200).setHeader("Content-Type", "text/html")
+      MockResponse.Builder().code(200).setHeader("Content-Type", "text/html").build()
     )
 
-    val dataSource =
+    dataSource =
       KtorDataSource.Factory(
           httpClient,
           contentTypePredicate = { contentType -> contentType == "audio/mpeg" },
@@ -281,10 +298,8 @@ class KtorDataSourceTest(
   }
 
   @Test
-  @Throws(Exception::class)
   fun factory_setTransferListener_setsListener() {
-    val httpClient = HttpClient(httpClientEngineFactory) { configureTimeout() }
-    val mockWebServer = MockWebServer()
+    httpClient = HttpClient(httpClientEngineFactory)
     mockWebServer.enqueue(MockResponse())
 
     var transferInitializingCalled = false
@@ -329,7 +344,7 @@ class KtorDataSourceTest(
         }
       }
 
-    val dataSource =
+    dataSource =
       KtorDataSource.Factory(httpClient, transferListener = transferListener).createDataSource()
     val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
 
@@ -341,12 +356,153 @@ class KtorDataSourceTest(
     assertThat(transferEndCalled).isTrue()
   }
 
-  // TODO: b/503301819 - Remove this when the OkHttp engine works without it.
-  private fun HttpClientConfig<*>.configureTimeout() {
-    install(HttpTimeout) {
-      requestTimeoutMillis = 800
-      connectTimeoutMillis = 800
-      socketTimeoutMillis = 800
+  @Test
+  fun open_doesNotWaitForResponseBody() {
+    val testData = "a".repeat(100)
+    val responseBody = CompletableDeferred<String>()
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .code(200)
+        .body(createDeferredResponseBody(testData.length.toLong(), responseBody))
+        .build()
+    )
+    httpClient = HttpClient(httpClientEngineFactory)
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+
+    try {
+      // open() must return while the server is still blocked from writing the body.
+      assertThat(dataSource.open(dataSpec)).isEqualTo(testData.length.toLong())
+
+      responseBody.complete(testData)
+      assertThat(DataSourceUtil.readToEnd(dataSource))
+        .isEqualTo(testData.toByteArray(StandardCharsets.UTF_8))
+    } finally {
+      responseBody.cancel()
     }
   }
+
+  @Test
+  fun read_connectionClosedBeforeContentLengthReached_throwsHttpDataSourceException() {
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .body("a".repeat(100))
+        .setHeader(HttpHeaders.CONTENT_LENGTH, 200)
+        .onResponseEnd(SocketEffect.ShutdownConnection)
+        .build()
+    )
+    var response: HttpResponse? = null
+    httpClient =
+      HttpClient(httpClientEngineFactory) {
+        install(createClientPlugin("CaptureResponse") { onResponse { response = it } })
+      }
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+
+    assertThat(
+        dataSource.open(
+          DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+        )
+      )
+      .isEqualTo(200)
+    // Wait until Ktor has finished receiving the response body, so that the connection failure has
+    // already been recorded by the time the body is read.
+    runBlocking { withTimeout(5_000) { checkNotNull(response).coroutineContext.job.join() } }
+
+    val exception =
+      assertThrows(HttpDataSource.HttpDataSourceException::class.java) {
+        DataSourceUtil.readToEnd(dataSource)
+      }
+
+    assertThat(exception.reason)
+      .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+  }
+
+  @Test
+  fun read_responseBodyTimeout_throwsNetworkConnectionTimeoutException() {
+    val responseBody = CompletableDeferred<String>()
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .code(200)
+        .body(createDeferredResponseBody(contentLength = 100, responseBody))
+        .build()
+    )
+    httpClient =
+      HttpClient(httpClientEngineFactory) { install(HttpTimeout) { socketTimeoutMillis = 1_000 } }
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+
+    try {
+      assertThat(
+          dataSource.open(
+            DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+          )
+        )
+        .isEqualTo(100)
+
+      val exception =
+        assertThrows(HttpDataSource.HttpDataSourceException::class.java) {
+          DataSourceUtil.readToEnd(dataSource)
+        }
+
+      assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+      assertThat(exception).hasCauseThat().isInstanceOf(SocketTimeoutException::class.java)
+    } finally {
+      responseBody.cancel()
+    }
+  }
+
+  @Test
+  fun open_connectionClosedDuringSkip_throwsNetworkConnectionFailedException() {
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .body("a".repeat(100))
+        .setHeader(HttpHeaders.CONTENT_LENGTH, 200)
+        .onResponseEnd(SocketEffect.ShutdownConnection)
+        .build()
+    )
+    var response: HttpResponse? = null
+    httpClient =
+      HttpClient(httpClientEngineFactory) {
+        install(createClientPlugin("CaptureResponse") { onResponse { response = it } })
+      }
+    dataSource =
+      KtorDataSource.Factory(
+          httpClient,
+          contentTypePredicate = {
+            // Wait until Ktor has finished receiving the response body, so that the connection
+            // failure has already been recorded by the time skipFully() reads from the channel.
+            runBlocking {
+              withTimeout(5_000) { checkNotNull(response).coroutineContext.job.join() }
+            }
+            true
+          },
+        )
+        .createDataSource()
+    val dataSpec =
+      DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).setPosition(150).build()
+
+    val exception =
+      assertThrows(HttpDataSource.HttpDataSourceException::class.java) { dataSource.open(dataSpec) }
+
+    assertThat(exception.reason)
+      .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+  }
+
+  private fun createDeferredResponseBody(
+    contentLength: Long,
+    body: Deferred<String>,
+  ): MockResponseBody =
+    object : MockResponseBody {
+      override val contentLength: Long = contentLength
+
+      override fun writeTo(sink: BufferedSink) {
+        try {
+          sink.writeUtf8(runBlocking { body.await() })
+          // Flush explicitly because mockwebserver3 < 5.5.0 calls emit() rather than flush().
+          sink.flush()
+        } catch (_: CancellationException) {
+          // The test ended before supplying a response body.
+        }
+      }
+    }
 }

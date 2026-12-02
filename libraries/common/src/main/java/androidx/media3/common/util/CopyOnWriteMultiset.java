@@ -17,7 +17,6 @@
 package androidx.media3.common.util;
 
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -26,6 +25,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An unordered collection of elements that allows duplicates, but also allows access to a set of
@@ -143,7 +143,7 @@ public final class CopyOnWriteMultiset<E extends Object> implements Iterable<E> 
   /** Returns the number of occurrences of an element in this multiset. */
   public int count(E element) {
     synchronized (lock) {
-      return elementCounts.containsKey(element) ? elementCounts.get(element) : 0;
+      return elementCounts.getOrDefault(element, 0);
     }
   }
 }

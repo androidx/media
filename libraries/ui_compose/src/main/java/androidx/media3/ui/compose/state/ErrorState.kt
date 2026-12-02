@@ -18,6 +18,7 @@ package androidx.media3.ui.compose.state
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Remembers the value of [ErrorState] created based on the passed [Player] and launches a coroutine
@@ -42,6 +44,7 @@ fun rememberErrorState(player: Player?): ErrorState {
  * State holder that tracks the [Player.getPlayerError] by listening to [Player.EVENT_PLAYER_ERROR]
  * and [Player.EVENT_PLAYBACK_STATE_CHANGED].
  */
+@Stable
 @UnstableApi
 class ErrorState(private val player: Player?) {
   var error: PlaybackException? by mutableStateOf(player?.playerError)
@@ -52,6 +55,11 @@ class ErrorState(private val player: Player?) {
       error = player.playerError
     }
 
-  /** Subscribes to updates from [Player.Events] to update the [error] state. */
-  suspend fun observe() = playerStateObserver?.observe()
+  /**
+   * Subscribes to updates from [Player.Events] to update the [error] state.
+   *
+   * @return Nothing This function never returns normally. It will either continue indefinitely or
+   *   terminate due to an exception or cancellation, also when the player is `null`.
+   */
+  suspend fun observe(): Nothing = (playerStateObserver ?: awaitCancellation()).observe()
 }

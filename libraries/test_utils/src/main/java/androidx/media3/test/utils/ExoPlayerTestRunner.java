@@ -24,7 +24,6 @@ import android.content.Context;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -52,6 +51,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Helper class to run an ExoPlayer test. */
 @UnstableApi
@@ -346,19 +346,6 @@ public final class ExoPlayerTestRunner implements Player.Listener, ActionSchedul
     }
 
     /**
-     * Sets whether {@link ExoPlayer} will enable per-stream media period progression.
-     *
-     * @param perStreamMediaProgressionEnabled Whether {@link ExoPlayer} will enable per-stream
-     *     media period progression.
-     * @return This builder.
-     */
-    @CanIgnoreReturnValue
-    public Builder setPerStreamMediaProgressionEnabled(boolean perStreamMediaProgressionEnabled) {
-      testPlayerBuilder.setPerStreamMediaProgressionEnabled(perStreamMediaProgressionEnabled);
-      return this;
-    }
-
-    /**
      * Sets the number of times the test runner is expected to reach the {@link Player#STATE_ENDED}
      * or {@link Player#STATE_IDLE}. The default is 1. This affects how long {@link
      * ExoPlayerTestRunner#blockUntilEnded(long)} waits.
@@ -411,10 +398,10 @@ public final class ExoPlayerTestRunner implements Player.Listener, ActionSchedul
   private final boolean skipSettingMediaSources;
   private final int initialMediaItemIndex;
   private final long initialPositionMs;
-  @Nullable private final Surface surface;
-  @Nullable private final ActionSchedule actionSchedule;
-  @Nullable private final Player.Listener playerListener;
-  @Nullable private final AnalyticsListener analyticsListener;
+  private final @Nullable Surface surface;
+  private final @Nullable ActionSchedule actionSchedule;
+  private final Player.@Nullable Listener playerListener;
+  private final @Nullable AnalyticsListener analyticsListener;
 
   private final Clock clock;
   private final HandlerThread playerThread;
@@ -442,7 +429,7 @@ public final class ExoPlayerTestRunner implements Player.Listener, ActionSchedul
       long initialPositionMs,
       @Nullable Surface surface,
       @Nullable ActionSchedule actionSchedule,
-      @Nullable Player.Listener playerListener,
+      Player.@Nullable Listener playerListener,
       @Nullable AnalyticsListener analyticsListener,
       int expectedPlayerEndedCount,
       boolean pauseAtEndOfMediaItems) {
@@ -494,45 +481,44 @@ public final class ExoPlayerTestRunner implements Player.Listener, ActionSchedul
    */
   @CanIgnoreReturnValue
   public ExoPlayerTestRunner start(boolean doPrepare) {
-    handler.post(
-        () -> {
-          try {
-            player = playerBuilder.setLooper(checkNotNull(Looper.myLooper())).build();
-            if (surface != null) {
-              player.setVideoSurface(surface);
-            }
-            if (pauseAtEndOfMediaItems) {
-              player.setPauseAtEndOfMediaItems(true);
-            }
-            player.addListener(ExoPlayerTestRunner.this);
-            if (playerListener != null) {
-              player.addListener(playerListener);
-            }
-            if (analyticsListener != null) {
-              player.addAnalyticsListener(analyticsListener);
-            }
-            player.play();
-            if (actionSchedule != null) {
-              actionSchedule.start(
-                  player,
-                  playerBuilder.getTrackSelector(),
-                  surface,
-                  handler,
-                  /* callback= */ ExoPlayerTestRunner.this);
-            }
-            if (initialMediaItemIndex != C.INDEX_UNSET) {
-              player.seekTo(initialMediaItemIndex, initialPositionMs);
-            }
-            if (!skipSettingMediaSources) {
-              player.setMediaSources(mediaSources, /* resetPosition= */ false);
-            }
-            if (doPrepare) {
-              player.prepare();
-            }
-          } catch (Exception e) {
-            handleException(e);
-          }
-        });
+    handler.post(() -> {
+      try {
+        player = playerBuilder.setLooper(checkNotNull(Looper.myLooper())).build();
+        if (surface != null) {
+          player.setVideoSurface(surface);
+        }
+        if (pauseAtEndOfMediaItems) {
+          player.setPauseAtEndOfMediaItems(true);
+        }
+        player.addListener(ExoPlayerTestRunner.this);
+        if (playerListener != null) {
+          player.addListener(playerListener);
+        }
+        if (analyticsListener != null) {
+          player.addAnalyticsListener(analyticsListener);
+        }
+        player.play();
+        if (actionSchedule != null) {
+          actionSchedule.start(
+              player,
+              playerBuilder.getTrackSelector(),
+              surface,
+              handler,
+              /* callback= */ ExoPlayerTestRunner.this);
+        }
+        if (initialMediaItemIndex != C.INDEX_UNSET) {
+          player.seekTo(initialMediaItemIndex, initialPositionMs);
+        }
+        if (!skipSettingMediaSources) {
+          player.setMediaSources(mediaSources, /* resetPosition= */ false);
+        }
+        if (doPrepare) {
+          player.prepare();
+        }
+      } catch (Exception e) {
+        handleException(e);
+      }
+    });
     return this;
   }
 
@@ -649,18 +635,17 @@ public final class ExoPlayerTestRunner implements Player.Listener, ActionSchedul
   // Private implementation details.
 
   private void release() throws InterruptedException {
-    handler.post(
-        () -> {
-          try {
-            if (player != null) {
-              player.release();
-            }
-          } catch (Exception e) {
-            handleException(e);
-          } finally {
-            playerThread.quit();
-          }
-        });
+    handler.post(() -> {
+      try {
+        if (player != null) {
+          player.release();
+        }
+      } catch (Exception e) {
+        handleException(e);
+      } finally {
+        playerThread.quit();
+      }
+    });
     clock.onThreadBlocked();
     playerThread.join();
   }

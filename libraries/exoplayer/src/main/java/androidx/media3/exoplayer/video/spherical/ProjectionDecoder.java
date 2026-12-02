@@ -15,7 +15,6 @@
  */
 package androidx.media3.exoplayer.video.spherical;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.ParsableByteArray;
@@ -24,6 +23,7 @@ import androidx.media3.exoplayer.video.spherical.Projection.Mesh;
 import androidx.media3.exoplayer.video.spherical.Projection.SubMesh;
 import java.util.ArrayList;
 import java.util.zip.Inflater;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A decoder for the projection mesh.
@@ -48,6 +48,7 @@ import java.util.zip.Inflater;
   private static final int MAX_COORDINATE_COUNT = 10_000;
   private static final int MAX_VERTEX_COUNT = 32 * 1000;
   private static final int MAX_TRIANGLE_INDICES = 128 * 1000;
+  private static final double LOG2 = Math.log(2.0);
 
   private ProjectionDecoder() {}
 
@@ -58,8 +59,7 @@ import java.util.zip.Inflater;
    * @param stereoMode A {@link C.StereoMode} value.
    * @return The projection or null if the data can't be decoded.
    */
-  @Nullable
-  public static Projection decode(byte[] projectionData, @C.StereoMode int stereoMode) {
+  public static @Nullable Projection decode(byte[] projectionData, @C.StereoMode int stereoMode) {
     ParsableByteArray input = new ParsableByteArray(projectionData);
     // MP4 containers include the proj box but webm containers do not.
     // Both containers use mshp.
@@ -92,8 +92,7 @@ import java.util.zip.Inflater;
     return type == TYPE_PROJ;
   }
 
-  @Nullable
-  private static ArrayList<Mesh> parseProj(ParsableByteArray input) {
+  private static @Nullable ArrayList<Mesh> parseProj(ParsableByteArray input) {
     input.skipBytes(8); // size and type.
     int position = input.getPosition();
     int limit = input.limit();
@@ -114,8 +113,7 @@ import java.util.zip.Inflater;
     return null;
   }
 
-  @Nullable
-  private static ArrayList<Mesh> parseMshp(ParsableByteArray input) {
+  private static @Nullable ArrayList<Mesh> parseMshp(ParsableByteArray input) {
     int version = input.readUnsignedByte();
     if (version != 0) {
       return null;
@@ -140,8 +138,7 @@ import java.util.zip.Inflater;
   }
 
   /** Parses MSHP data after the encoding_four_cc field. */
-  @Nullable
-  private static ArrayList<Mesh> parseRawMshpData(ParsableByteArray input) {
+  private static @Nullable ArrayList<Mesh> parseRawMshpData(ParsableByteArray input) {
     ArrayList<Mesh> meshes = new ArrayList<>();
     int position = input.getPosition();
     int limit = input.limit();
@@ -164,11 +161,10 @@ import java.util.zip.Inflater;
     return meshes;
   }
 
-  @Nullable
-  private static Mesh parseMesh(ParsableByteArray input) {
+  private static @Nullable Mesh parseMesh(ParsableByteArray input) {
     // Read the coordinates.
     int coordinateCount = input.readInt();
-    if (coordinateCount > MAX_COORDINATE_COUNT) {
+    if (coordinateCount <= 0 || coordinateCount > MAX_COORDINATE_COUNT) {
       return null;
     }
     float[] coordinates = new float[coordinateCount];
@@ -177,12 +173,11 @@ import java.util.zip.Inflater;
     }
     // Read the vertices.
     int vertexCount = input.readInt();
-    if (vertexCount > MAX_VERTEX_COUNT) {
+    if (vertexCount <= 0 || vertexCount > MAX_VERTEX_COUNT) {
       return null;
     }
 
-    final double log2 = Math.log(2.0);
-    int coordinateCountSizeBits = (int) Math.ceil(Math.log(2.0 * coordinateCount) / log2);
+    int coordinateCountSizeBits = (int) Math.ceil(Math.log(2.0 * coordinateCount) / LOG2);
 
     ParsableBitArray bitInput = new ParsableBitArray(input.getData());
     bitInput.setPosition(input.getPosition() * 8);
@@ -205,15 +200,18 @@ import java.util.zip.Inflater;
     bitInput.setPosition(((bitInput.getPosition() + 7) & ~7));
 
     int subMeshCount = bitInput.readBits(32);
+    if (subMeshCount <= 0) {
+      return null;
+    }
     SubMesh[] subMeshes = new SubMesh[subMeshCount];
     for (int i = 0; i < subMeshCount; i++) {
       int textureId = bitInput.readBits(8);
       int drawMode = bitInput.readBits(8);
       int triangleIndexCount = bitInput.readBits(32);
-      if (triangleIndexCount > MAX_TRIANGLE_INDICES) {
+      if (triangleIndexCount <= 0 || triangleIndexCount > MAX_TRIANGLE_INDICES) {
         return null;
       }
-      int vertexCountSizeBits = (int) Math.ceil(Math.log(2.0 * vertexCount) / log2);
+      int vertexCountSizeBits = (int) Math.ceil(Math.log(2.0 * vertexCount) / LOG2);
       int index = 0;
       float[] triangleVertices = new float[triangleIndexCount * 3];
       float[] textureCoords = new float[triangleIndexCount * 2];

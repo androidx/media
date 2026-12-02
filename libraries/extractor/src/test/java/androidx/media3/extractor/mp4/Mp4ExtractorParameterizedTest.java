@@ -363,6 +363,11 @@ public final class Mp4ExtractorParameterizedTest {
     assertExtractorBehavior("media/mp4/sample_with_it35_track.mp4", /* peekLimit= */ 1386);
   }
 
+  @Test
+  public void mp4SampleWithMebxHagcTrack() throws Exception {
+    assertExtractorBehavior("media/mp4/sample_with_mebx_hagc_track.mp4", /* peekLimit= */ 1431);
+  }
+
   private void assertExtractorBehavior(String file, int peekLimit) throws IOException {
     ExtractorAsserts.AssertionConfig.Builder assertionConfigBuilder =
         new ExtractorAsserts.AssertionConfig.Builder();
@@ -377,10 +382,7 @@ public final class Mp4ExtractorParameterizedTest {
   private static ExtractorAsserts.ExtractorFactory getExtractorFactory(
       boolean subtitlesParsedDuringExtraction) {
     SubtitleParser.Factory subtitleParserFactory;
-    @Mp4Extractor.Flags
-    int flags =
-        Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES
-            | Mp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265;
+    @Mp4Extractor.Flags int flags = 0;
     if (subtitlesParsedDuringExtraction) {
       subtitleParserFactory = new DefaultSubtitleParserFactory();
     } else {

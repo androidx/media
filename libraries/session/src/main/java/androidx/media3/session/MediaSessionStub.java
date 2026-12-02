@@ -78,7 +78,6 @@ import android.os.RemoteException;
 import android.text.TextUtils;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.util.ObjectsCompat;
 import androidx.media3.common.AudioAttributes;
@@ -92,12 +91,12 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.Rating;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.util.BundleCollectionUtil;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.MediaLibraryService.LibraryParams;
@@ -116,11 +115,15 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import java.lang.ref.WeakReference;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Class that handles incoming commands from {@link MediaController} and {@link MediaBrowser} to
@@ -145,7 +148,12 @@ import java.util.concurrent.ExecutionException;
   private ImmutableBiMap<TrackGroup, String> trackGroupIdMap;
   private ImmutableMap<String, String> trackGroupOriginalToUniqueIdMap;
   private int nextUniqueTrackGroupIdPrefix;
-  @Nullable private SurfaceHolderWithSize surfaceHolderWithSize;
+  private ImmutableBiMap<Object, String> windowUidMap;
+  private ImmutableBiMap<Object, String> periodUidMap;
+  private int nextUniqueTimelineUidPrefix;
+  private @Nullable Timeline lastOriginalTimeline;
+  private @Nullable Timeline lastUidMappingTimeline;
+  private @Nullable SurfaceHolderWithSize surfaceHolderWithSize;
 
   public MediaSessionStub(MediaSessionImpl sessionImpl) {
     // Initialize members with params.
@@ -154,6 +162,9 @@ import java.util.concurrent.ExecutionException;
     pendingControllers = new CopyOnWriteArraySet<>();
     trackGroupIdMap = ImmutableBiMap.of();
     trackGroupOriginalToUniqueIdMap = ImmutableMap.of();
+    windowUidMap = ImmutableBiMap.of();
+    periodUidMap = ImmutableBiMap.of();
+    nextUniqueTimelineUidPrefix = 0;
   }
 
   public ConnectedControllersManager<IBinder> getConnectedControllersManager() {
@@ -370,14 +381,13 @@ import java.util.concurrent.ExecutionException;
         return;
       }
       IBinder callerBinder = caller.asBinder();
-      postOrRunOnApplicationHandler(
-          () -> {
-            @Nullable
-            ControllerInfo controller = connectedControllersManager.getController(callerBinder);
-            if (controller != null) {
-              task.run(controller, sequenceNumber);
-            }
-          });
+      postOrRunOnApplicationHandler(() -> {
+        @Nullable ControllerInfo controller =
+            connectedControllersManager.getController(callerBinder);
+        if (controller != null) {
+          task.run(controller, sequenceNumber);
+        }
+      });
     } finally {
       Binder.restoreCallingIdentity(token);
     }
@@ -422,38 +432,35 @@ import java.util.concurrent.ExecutionException;
     long token = Binder.clearCallingIdentity();
     try {
       @SuppressWarnings({"unchecked", "cast.unsafe"})
-      @Nullable
-      K sessionImpl = (K) this.sessionImpl.get();
+      @Nullable K sessionImpl = (K) this.sessionImpl.get();
       if (sessionImpl == null || sessionImpl.isReleased()) {
         return;
       }
       IBinder callerBinder = caller.asBinder();
-      postOrRunOnApplicationHandler(
-          () -> {
-            @Nullable
-            ControllerInfo controller = connectedControllersManager.getController(callerBinder);
-            if (controller == null) {
-              return;
-            }
-            if (!connectedControllersManager.isConnected(controller)) {
-              return;
-            }
-            if (sessionCommand != null) {
-              if (!connectedControllersManager.isSessionCommandAvailable(
-                  controller, sessionCommand)) {
-                SessionResult deniedResult = new SessionResult(ERROR_PERMISSION_DENIED);
-                sendSessionResult(sessionImpl, controller, sequenceNumber, deniedResult);
-                return;
-              }
-            } else {
-              if (!connectedControllersManager.isSessionCommandAvailable(controller, commandCode)) {
-                SessionResult deniedResult = new SessionResult(ERROR_PERMISSION_DENIED);
-                sendSessionResult(sessionImpl, controller, sequenceNumber, deniedResult);
-                return;
-              }
-            }
-            task.run(sessionImpl, controller, sequenceNumber);
-          });
+      postOrRunOnApplicationHandler(() -> {
+        @Nullable ControllerInfo controller =
+            connectedControllersManager.getController(callerBinder);
+        if (controller == null) {
+          return;
+        }
+        if (!connectedControllersManager.isConnected(controller)) {
+          return;
+        }
+        if (sessionCommand != null) {
+          if (!connectedControllersManager.isSessionCommandAvailable(controller, sessionCommand)) {
+            SessionResult deniedResult = new SessionResult(ERROR_PERMISSION_DENIED);
+            sendSessionResult(sessionImpl, controller, sequenceNumber, deniedResult);
+            return;
+          }
+        } else {
+          if (!connectedControllersManager.isSessionCommandAvailable(controller, commandCode)) {
+            SessionResult deniedResult = new SessionResult(ERROR_PERMISSION_DENIED);
+            sendSessionResult(sessionImpl, controller, sequenceNumber, deniedResult);
+            return;
+          }
+        }
+        task.run(sessionImpl, controller, sequenceNumber);
+      });
     } finally {
       Binder.restoreCallingIdentity(token);
     }
@@ -582,8 +589,8 @@ import java.util.concurrent.ExecutionException;
                     PlayerWrapper playerWrapper = sessionImpl.getPlayerWrapper();
                     Player.Commands controllerPlayerCommands;
                     PlayerInfo playerInfo = sessionImpl.getPlayerInfo();
-                    @Nullable
-                    PlaybackException sessionPlaybackException = sessionImpl.getPlaybackException();
+                    @Nullable PlaybackException sessionPlaybackException =
+                        sessionImpl.getPlaybackException();
                     if (sessionPlaybackException == null) {
                       controllerPlayerCommands = connectionResultToUse.availablePlayerCommands;
                     } else {
@@ -600,11 +607,13 @@ import java.util.concurrent.ExecutionException;
                                   connectionResultToUse.availablePlayerCommands));
                     }
                     playerInfo = updatePlayerInfoWithUniqueTrackGroupIds(playerInfo);
+                    playerInfo = updatePlayerInfoWithUniqueTimelineUids(playerInfo);
                     if (connectedControllersManager.isConnected(controllerInfo)) {
                       connectedControllersManager.updateLastSentTimelineAndTracks(
                           controllerInfo, playerInfo.timeline, playerInfo.currentTracks);
                     }
                     Token platformToken = sessionImpl.getPlatformToken();
+                    @SuppressWarnings("deprecation") // Reading deprecated customLayout field.
                     ConnectionState state =
                         new ConnectionState(
                             MediaLibraryInfo.VERSION_INT,
@@ -730,7 +739,8 @@ import java.util.concurrent.ExecutionException;
           new MediaSessionManager.RemoteUserInfo(packageName, pid, uid);
       boolean isTrustedForMediaControl =
           MediaSessionManager.getSessionManager(sessionImpl.getContext())
-              .isTrustedForMediaControl(remoteUserInfo);
+              .isTrustedForMediaControl(
+                  remoteUserInfo, /* isPackageNameVerified= */ packageValidity == PACKAGE_VALID);
       ControllerInfo controllerInfo =
           new ControllerInfo(
               remoteUserInfo,
@@ -799,15 +809,13 @@ import java.util.concurrent.ExecutionException;
         return;
       }
       IBinder callerBinder = caller.asBinder();
-      postOrRunOnApplicationHandler(
-          () -> {
-            @Nullable
-            SequencedFutureManager manager =
-                connectedControllersManager.getSequencedFutureManager(callerBinder);
-            if (manager != null) {
-              manager.setFutureResult(sequenceNumber, result);
-            }
-          });
+      postOrRunOnApplicationHandler(() -> {
+        @Nullable SequencedFutureManager manager =
+            connectedControllersManager.getSequencedFutureManager(callerBinder);
+        if (manager != null) {
+          manager.setFutureResult(sequenceNumber, result);
+        }
+      });
     } finally {
       Binder.restoreCallingIdentity(token);
     }
@@ -826,15 +834,14 @@ import java.util.concurrent.ExecutionException;
         controller,
         sequenceNumber,
         COMMAND_PLAY_PAUSE,
-        sendSessionResultSuccess(
-            player -> {
-              @Nullable MediaSessionImpl impl = sessionImpl.get();
-              if (impl == null || impl.isReleased()) {
-                return;
-              }
-              impl.handleMediaControllerPlayRequest(
-                  controller, /* callOnPlayerInteractionFinished= */ false);
-            }));
+        sendSessionResultSuccess(player -> {
+          @Nullable MediaSessionImpl impl = sessionImpl.get();
+          if (impl == null || impl.isReleased()) {
+            return;
+          }
+          impl.handleMediaControllerPlayRequest(
+              controller, /* callOnPlayerInteractionFinished= */ false);
+        }));
   }
 
   @Override
@@ -881,10 +888,9 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SEEK_TO_MEDIA_ITEM,
-        sendSessionResultSuccess(
-            (player, controller) ->
-                player.seekToDefaultPosition(
-                    maybeCorrectMediaItemIndex(controller, player, mediaItemIndex))));
+        sendSessionResultSuccess((player, controller) ->
+            player.seekToDefaultPosition(
+                maybeCorrectMediaItemIndex(controller, player, mediaItemIndex))));
   }
 
   @Override
@@ -909,10 +915,9 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SEEK_TO_MEDIA_ITEM,
-        sendSessionResultSuccess(
-            (player, controller) ->
-                player.seekTo(
-                    maybeCorrectMediaItemIndex(controller, player, mediaItemIndex), positionMs)));
+        sendSessionResultSuccess((player, controller) ->
+            player.seekTo(
+                maybeCorrectMediaItemIndex(controller, player, mediaItemIndex), positionMs)));
   }
 
   @Override
@@ -983,22 +988,20 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         command,
-        sendSessionResultWhenReady(
-            (sessionImpl, controller, sequenceNum) -> {
-              ProgressReporter progressReporter = null;
-              if (progressUpdateRequested) {
-                progressReporter =
-                    new ProgressReporter(
-                        sessionImpl, controller, sequenceNum, command, verifiedArgs);
-              }
-              ListenableFuture<SessionResult> future =
-                  sessionImpl.onCustomCommandOnHandler(
-                      controller, progressReporter, command, verifiedArgs);
-              if (progressReporter != null) {
-                progressReporter.setFuture(future);
-              }
-              return future;
-            }));
+        sendSessionResultWhenReady((sessionImpl, controller, sequenceNum) -> {
+          ProgressReporter progressReporter = null;
+          if (progressUpdateRequested) {
+            progressReporter =
+                new ProgressReporter(sessionImpl, controller, sequenceNum, command, verifiedArgs);
+          }
+          ListenableFuture<SessionResult> future =
+              sessionImpl.onCustomCommandOnHandler(
+                  controller, progressReporter, command, verifiedArgs);
+          if (progressReporter != null) {
+            progressReporter.setFuture(future);
+          }
+          return future;
+        }));
   }
 
   private void dispatchCustomCommandAsPredefinedCommand(
@@ -1010,68 +1013,65 @@ import java.util.concurrent.ExecutionException;
         return;
       }
       IBinder callerBinder = caller.asBinder();
-      postOrRunOnApplicationHandler(
-          () -> {
-            @Nullable
-            ControllerInfo controller = connectedControllersManager.getController(callerBinder);
-            if (controller == null) {
-              return;
-            }
-            if (!connectedControllersManager.isConnected(controller)) {
-              return;
-            }
-            CommandButton actualCommand;
-            try {
-              actualCommand = CommandButton.convertFromPredefinedCustomCommand(command);
-            } catch (RuntimeException e) {
-              // Catch exception caused by malformed data from a controller.
-              Log.w(TAG, "Failed to convert predefined custom command: " + command.customAction, e);
-              sendSessionResult(
-                  sessionImpl,
-                  controller,
-                  sequenceNumber,
-                  new SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE));
-              return;
-            }
-            if (!actualCommand.canExecuteAction()) {
-              Log.w(TAG, "Can't execute predefined custom command: " + command.customAction);
-              sendSessionResult(
-                  sessionImpl,
-                  controller,
-                  sequenceNumber,
-                  new SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED));
-              return;
-            }
-            if (actualCommand.sessionCommand != null) {
-              checkState(
-                  actualCommand.sessionCommand.commandCode == COMMAND_CODE_SESSION_SET_RATING);
-              dispatchSessionTaskWithSessionCommand(
-                  caller,
-                  sequenceNumber,
-                  COMMAND_CODE_SESSION_SET_RATING,
-                  sendSessionResultWhenReady(
-                      (sessionImplInner, controllerInner, sequenceNum) ->
-                          sessionImplInner.onSetRatingOnHandler(
-                              controllerInner, (Rating) checkNotNull(actualCommand.parameter))));
-            } else {
-              if (actualCommand.isPlayRequestPlayerAction(sessionImpl.getPlayerWrapper())) {
-                playForControllerInfo(controller, sequenceNumber);
-              } else if (actualCommand.playerCommand == COMMAND_SET_MEDIA_ITEM) {
-                setMediaItemItemWithResetPositionForControllerInfo(
-                    controller,
-                    sequenceNumber,
-                    (MediaItem) checkNotNull(actualCommand.parameter),
-                    /* resetPosition= */ true);
-              } else {
-                queueSessionTaskWithPlayerCommand(
-                    controller,
-                    sequenceNumber,
-                    actualCommand.playerCommand,
-                    sendSessionResultSuccess(player -> actualCommand.executePlayerAction(player)));
-              }
-              connectedControllersManager.flushCommandQueue(controller);
-            }
-          });
+      postOrRunOnApplicationHandler(() -> {
+        @Nullable ControllerInfo controller =
+            connectedControllersManager.getController(callerBinder);
+        if (controller == null) {
+          return;
+        }
+        if (!connectedControllersManager.isConnected(controller)) {
+          return;
+        }
+        CommandButton actualCommand;
+        try {
+          actualCommand = CommandButton.convertFromPredefinedCustomCommand(command);
+        } catch (RuntimeException e) {
+          // Catch exception caused by malformed data from a controller.
+          Log.w(TAG, "Failed to convert predefined custom command: " + command.customAction, e);
+          sendSessionResult(
+              sessionImpl,
+              controller,
+              sequenceNumber,
+              new SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE));
+          return;
+        }
+        if (!actualCommand.canExecuteAction()) {
+          Log.w(TAG, "Can't execute predefined custom command: " + command.customAction);
+          sendSessionResult(
+              sessionImpl,
+              controller,
+              sequenceNumber,
+              new SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED));
+          return;
+        }
+        if (actualCommand.sessionCommand != null) {
+          checkState(actualCommand.sessionCommand.commandCode == COMMAND_CODE_SESSION_SET_RATING);
+          dispatchSessionTaskWithSessionCommand(
+              caller,
+              sequenceNumber,
+              COMMAND_CODE_SESSION_SET_RATING,
+              sendSessionResultWhenReady((sessionImplInner, controllerInner, sequenceNum) ->
+                  sessionImplInner.onSetRatingOnHandler(
+                      controllerInner, (Rating) checkNotNull(actualCommand.parameter))));
+        } else {
+          if (actualCommand.isPlayRequestPlayerAction(sessionImpl.getPlayerWrapper())) {
+            playForControllerInfo(controller, sequenceNumber);
+          } else if (actualCommand.playerCommand == COMMAND_SET_MEDIA_ITEM) {
+            setMediaItemItemWithResetPositionForControllerInfo(
+                controller,
+                sequenceNumber,
+                (MediaItem) checkNotNull(actualCommand.parameter),
+                /* resetPosition= */ true);
+          } else {
+            queueSessionTaskWithPlayerCommand(
+                controller,
+                sequenceNumber,
+                actualCommand.playerCommand,
+                sendSessionResultSuccess(player -> actualCommand.executePlayerAction(player)));
+          }
+          connectedControllersManager.flushCommandQueue(controller);
+        }
+      });
     } finally {
       Binder.restoreCallingIdentity(token);
     }
@@ -1101,9 +1101,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_SESSION_SET_RATING,
-        sendSessionResultWhenReady(
-            (sessionImpl, controller, sequenceNum) ->
-                sessionImpl.onSetRatingOnHandler(controller, mediaId, rating)));
+        sendSessionResultWhenReady((sessionImpl, controller, sequenceNum) ->
+            sessionImpl.onSetRatingOnHandler(controller, mediaId, rating)));
   }
 
   @Override
@@ -1123,9 +1122,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_SESSION_SET_RATING,
-        sendSessionResultWhenReady(
-            (sessionImpl, controller, sequenceNum) ->
-                sessionImpl.onSetRatingOnHandler(controller, rating)));
+        sendSessionResultWhenReady((sessionImpl, controller, sequenceNum) ->
+            sessionImpl.onSetRatingOnHandler(controller, rating)));
   }
 
   @Override
@@ -1367,20 +1365,18 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SET_PLAYLIST_METADATA,
-        sendSessionResultWhenReady(
-            (sessionImpl, controller, sequenceNum) -> {
-              MediaMetadata playlistMetadata;
-              try {
-                playlistMetadata =
-                    MediaMetadata.fromBundle(
-                        playlistMetadataBundle, controller.getInterfaceVersion());
-              } catch (RuntimeException e) {
-                Log.w(TAG, "Ignoring malformed Bundle for MediaMetadata", e);
-                return Futures.immediateFailedFuture(e);
-              }
-              sessionImpl.getPlayerWrapper().setPlaylistMetadata(playlistMetadata);
-              return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
-            }));
+        sendSessionResultWhenReady((sessionImpl, controller, sequenceNum) -> {
+          MediaMetadata playlistMetadata;
+          try {
+            playlistMetadata =
+                MediaMetadata.fromBundle(playlistMetadataBundle, controller.getInterfaceVersion());
+          } catch (RuntimeException e) {
+            Log.w(TAG, "Ignoring malformed Bundle for MediaMetadata", e);
+            return Futures.immediateFailedFuture(e);
+          }
+          sessionImpl.getPlayerWrapper().setPlaylistMetadata(playlistMetadata);
+          return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+        }));
   }
 
   @Override
@@ -1517,9 +1513,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CHANGE_MEDIA_ITEMS,
-        sendSessionResultSuccess(
-            (player, controller) ->
-                player.removeMediaItem(maybeCorrectMediaItemIndex(controller, player, index))));
+        sendSessionResultSuccess((player, controller) ->
+            player.removeMediaItem(maybeCorrectMediaItemIndex(controller, player, index))));
   }
 
   @Override
@@ -1532,11 +1527,10 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CHANGE_MEDIA_ITEMS,
-        sendSessionResultSuccess(
-            (player, controller) ->
-                player.removeMediaItems(
-                    maybeCorrectMediaItemIndex(controller, player, fromIndex),
-                    maybeCorrectMediaItemIndex(controller, player, toIndex))));
+        sendSessionResultSuccess((player, controller) ->
+            player.removeMediaItems(
+                maybeCorrectMediaItemIndex(controller, player, fromIndex),
+                maybeCorrectMediaItemIndex(controller, player, toIndex))));
   }
 
   @Override
@@ -1755,20 +1749,19 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SET_VIDEO_SURFACE,
-        sendSessionResultSuccess(
-            player -> {
-              if (checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()) {
-                player.setVideoSurface(surface);
-              } else {
-                if (surface == null) {
-                  player.setVideoSurfaceHolder(null);
-                  surfaceHolderWithSize = null;
-                } else {
-                  surfaceHolderWithSize = new SurfaceHolderWithSize(surface);
-                  player.setVideoSurfaceHolder(surfaceHolderWithSize);
-                }
-              }
-            }));
+        sendSessionResultSuccess(player -> {
+          if (checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()) {
+            player.setVideoSurface(surface);
+          } else {
+            if (surface == null) {
+              player.setVideoSurfaceHolder(null);
+              surfaceHolderWithSize = null;
+            } else {
+              surfaceHolderWithSize = new SurfaceHolderWithSize(surface);
+              player.setVideoSurfaceHolder(surfaceHolderWithSize);
+            }
+          }
+        }));
   }
 
   @Override
@@ -1785,20 +1778,19 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SET_VIDEO_SURFACE,
-        sendSessionResultSuccess(
-            player -> {
-              if (checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()) {
-                player.setVideoSurface(surface);
-              } else {
-                if (surface == null) {
-                  player.setVideoSurfaceHolder(null);
-                  surfaceHolderWithSize = null;
-                } else {
-                  surfaceHolderWithSize = new SurfaceHolderWithSize(surface, width, height);
-                  player.setVideoSurfaceHolder(surfaceHolderWithSize);
-                }
-              }
-            }));
+        sendSessionResultSuccess(player -> {
+          if (checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()) {
+            player.setVideoSurface(surface);
+          } else {
+            if (surface == null) {
+              player.setVideoSurfaceHolder(null);
+              surfaceHolderWithSize = null;
+            } else {
+              surfaceHolderWithSize = new SurfaceHolderWithSize(surface, width, height);
+              player.setVideoSurfaceHolder(surfaceHolderWithSize);
+            }
+          }
+        }));
   }
 
   @Override
@@ -1811,13 +1803,12 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SET_VIDEO_SURFACE,
-        sendSessionResultSuccess(
-            player -> {
-              if (!checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()
-                  && surfaceHolderWithSize != null) {
-                surfaceHolderWithSize.setFixedSize(width, height);
-              }
-            }));
+        sendSessionResultSuccess(player -> {
+          if (!checkNotNull(sessionImpl.get()).shouldUseLegacySurfaceHandling()
+              && surfaceHolderWithSize != null) {
+            surfaceHolderWithSize.setFixedSize(width, height);
+          }
+        }));
   }
 
   @Override
@@ -2003,13 +1994,12 @@ import java.util.concurrent.ExecutionException;
         return;
       }
       IBinder callerBinder = caller.asBinder();
-      postOrRunOnApplicationHandler(
-          () -> {
-            ControllerInfo controllerInfo = connectedControllersManager.getController(callerBinder);
-            if (controllerInfo != null) {
-              connectedControllersManager.flushCommandQueue(controllerInfo);
-            }
-          });
+      postOrRunOnApplicationHandler(() -> {
+        ControllerInfo controllerInfo = connectedControllersManager.getController(callerBinder);
+        if (controllerInfo != null) {
+          connectedControllersManager.flushCommandQueue(controllerInfo);
+        }
+      });
     } finally {
       Binder.restoreCallingIdentity(token);
     }
@@ -2035,12 +2025,11 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_SET_TRACK_SELECTION_PARAMETERS,
-        sendSessionResultSuccess(
-            player -> {
-              TrackSelectionParameters updatedParameters =
-                  updateOverridesUsingUniqueTrackGroupIds(trackSelectionParameters);
-              player.setTrackSelectionParameters(updatedParameters);
-            }));
+        sendSessionResultSuccess(player -> {
+          TrackSelectionParameters updatedParameters =
+              updateOverridesUsingUniqueTrackGroupIds(trackSelectionParameters);
+          player.setTrackSelectionParameters(updatedParameters);
+        }));
   }
 
   //////////////////////////////////////////////////////////////////////////////////////////////
@@ -2065,9 +2054,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_GET_LIBRARY_ROOT,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onGetLibraryRootOnHandler(controller, libraryParams)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onGetLibraryRootOnHandler(controller, libraryParams)));
   }
 
   @Override
@@ -2084,9 +2072,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_GET_ITEM,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onGetItemOnHandler(controller, mediaId)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onGetItemOnHandler(controller, mediaId)));
   }
 
   @Override
@@ -2124,10 +2111,9 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_GET_CHILDREN,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onGetChildrenOnHandler(
-                    controller, parentId, page, pageSize, libraryParams)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onGetChildrenOnHandler(
+                controller, parentId, page, pageSize, libraryParams)));
   }
 
   @Override
@@ -2155,9 +2141,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_SEARCH,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onSearchOnHandler(controller, query, libraryParams)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onSearchOnHandler(controller, query, libraryParams)));
   }
 
   @Override
@@ -2195,10 +2180,9 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onGetSearchResultOnHandler(
-                    controller, query, page, pageSize, libraryParams)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onGetSearchResultOnHandler(
+                controller, query, page, pageSize, libraryParams)));
   }
 
   @Override
@@ -2226,9 +2210,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_SUBSCRIBE,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onSubscribeOnHandler(controller, parentId, libraryParams)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onSubscribeOnHandler(controller, parentId, libraryParams)));
   }
 
   @Override
@@ -2245,9 +2228,8 @@ import java.util.concurrent.ExecutionException;
         caller,
         sequenceNumber,
         COMMAND_CODE_LIBRARY_UNSUBSCRIBE,
-        sendLibraryResultWhenReady(
-            (librarySessionImpl, controller, sequenceNum) ->
-                librarySessionImpl.onUnsubscribeOnHandler(controller, parentId)));
+        sendLibraryResultWhenReady((librarySessionImpl, controller, sequenceNum) ->
+            librarySessionImpl.onUnsubscribeOnHandler(controller, parentId)));
   }
 
   /* package */ PlayerInfo updatePlayerInfoWithUniqueTrackGroupIds(PlayerInfo playerInfo) {
@@ -2318,8 +2300,7 @@ import java.util.concurrent.ExecutionException;
     Format[] updatedFormats = new Format[trackGroup.length];
     for (int i = 0; i < trackGroup.length; i++) {
       Format format = trackGroup.getFormat(i);
-      @Nullable
-      String uniquePrimaryTrackGroupId =
+      @Nullable String uniquePrimaryTrackGroupId =
           format.primaryTrackGroupId != null
               ? trackGroupOriginalToUniqueIdMap.get(format.primaryTrackGroupId)
               : null;
@@ -2356,6 +2337,262 @@ import java.util.concurrent.ExecutionException;
 
   private String generateUniqueTrackGroupId(TrackGroup trackGroup) {
     return Util.intToStringMaxRadix(nextUniqueTrackGroupIdPrefix++) + "-" + trackGroup.id;
+  }
+
+  /**
+   * Returns a {@link PlayerInfo} with unique UIDs for the timeline and related position
+   * information, or {@code null} if the input was {@code null}.
+   *
+   * <p>This is used to ensure that UIDs from different sessions or different timelines within the
+   * same session do not collide when exposed to controllers.
+   *
+   * @param playerInfo The original {@link PlayerInfo}.
+   * @return The {@link PlayerInfo} with unique timeline UIDs and mapped position information.
+   */
+  /* package */ PlayerInfo updatePlayerInfoWithUniqueTimelineUids(PlayerInfo playerInfo) {
+    Timeline timeline = playerInfo.timeline;
+    if (timeline.isEmpty()) {
+      return playerInfo;
+    }
+
+    // Rebuild timeline with unique UIDs
+    Timeline updatedTimeline = updateTimelineWithUniqueUids(timeline, playerInfo);
+
+    // Map PositionInfos
+    SessionPositionInfo updatedSessionPositionInfo =
+        copyWithUniqueUids(playerInfo.sessionPositionInfo);
+    Player.PositionInfo updatedOldPositionInfo = copyWithUniqueUids(playerInfo.oldPositionInfo);
+    Player.PositionInfo updatedNewPositionInfo = copyWithUniqueUids(playerInfo.newPositionInfo);
+
+    return new PlayerInfo.Builder(playerInfo)
+        .setTimeline(updatedTimeline)
+        .setSessionPositionInfo(updatedSessionPositionInfo)
+        .setOldPositionInfo(updatedOldPositionInfo)
+        .setNewPositionInfo(updatedNewPositionInfo)
+        .build();
+  }
+
+  private Timeline updateTimelineWithUniqueUids(Timeline timeline, PlayerInfo playerInfo) {
+    if (Objects.equals(lastOriginalTimeline, timeline) && lastUidMappingTimeline != null) {
+      return lastUidMappingTimeline;
+    }
+    generateAndCacheUniqueTimelineUids(timeline, playerInfo);
+    lastOriginalTimeline = timeline;
+    lastUidMappingTimeline = new UidMappingTimeline(timeline, windowUidMap, periodUidMap);
+    return lastUidMappingTimeline;
+  }
+
+  private void generateAndCacheUniqueTimelineUids(Timeline timeline, PlayerInfo playerInfo) {
+    HashMap<Object, String> updatedWindowUidMap = new HashMap<>();
+    HashMap<Object, String> updatedPeriodUidMap = new HashMap<>();
+
+    // Map window UIDs
+    Timeline.Window window = new Timeline.Window();
+    for (int i = 0; i < timeline.getWindowCount(); i++) {
+      timeline.getWindow(i, window);
+      if (window.uid != null && !updatedWindowUidMap.containsKey(window.uid)) {
+        String existingUid = windowUidMap.get(window.uid);
+        updatedWindowUidMap.put(
+            window.uid, existingUid != null ? existingUid : generateUniqueTimelineUid());
+      }
+    }
+
+    // Map period UIDs
+    Timeline.Period period = new Timeline.Period();
+    for (int i = 0; i < timeline.getPeriodCount(); i++) {
+      timeline.getPeriod(i, period, /* setIds= */ true);
+      if (period.uid != null && !updatedPeriodUidMap.containsKey(period.uid)) {
+        String existingUid = periodUidMap.get(period.uid);
+        updatedPeriodUidMap.put(
+            period.uid, existingUid != null ? existingUid : generateUniqueTimelineUid());
+      }
+      if (period.id != null && !updatedPeriodUidMap.containsKey(period.id)) {
+        String existingUid = periodUidMap.get(period.id);
+        updatedPeriodUidMap.put(
+            period.id, existingUid != null ? existingUid : generateUniqueTimelineUid());
+      }
+    }
+
+    // Also retain UIDs from PositionInfos to ensure they aren't stripped if an item was just
+    // removed
+    retainPositionInfoWindowUids(playerInfo.sessionPositionInfo.positionInfo, updatedWindowUidMap);
+    retainPositionInfoWindowUids(playerInfo.oldPositionInfo, updatedWindowUidMap);
+    retainPositionInfoWindowUids(playerInfo.newPositionInfo, updatedWindowUidMap);
+
+    retainPositionInfoPeriodUids(playerInfo.sessionPositionInfo.positionInfo, updatedPeriodUidMap);
+    retainPositionInfoPeriodUids(playerInfo.oldPositionInfo, updatedPeriodUidMap);
+    retainPositionInfoPeriodUids(playerInfo.newPositionInfo, updatedPeriodUidMap);
+
+    windowUidMap = ImmutableBiMap.copyOf(updatedWindowUidMap);
+    periodUidMap = ImmutableBiMap.copyOf(updatedPeriodUidMap);
+  }
+
+  /**
+   * Retains the window UID of the given {@link Player.PositionInfo} in the updated map if it was
+   * already mapped, to ensure consistency across timeline updates.
+   */
+  private void retainPositionInfoWindowUids(
+      Player.PositionInfo positionInfo, Map<Object, String> updatedWindowUidMap) {
+    if (positionInfo.windowUid == null || updatedWindowUidMap.containsKey(positionInfo.windowUid)) {
+      return;
+    }
+    String existingUid = windowUidMap.get(positionInfo.windowUid);
+    if (existingUid != null) {
+      updatedWindowUidMap.put(positionInfo.windowUid, existingUid);
+    }
+  }
+
+  /**
+   * Retains the period UID of the given {@link Player.PositionInfo} in the updated map if it was
+   * already mapped, to ensure consistency across timeline updates.
+   */
+  private void retainPositionInfoPeriodUids(
+      Player.PositionInfo positionInfo, Map<Object, String> updatedPeriodUidMap) {
+    if (positionInfo.periodUid == null || updatedPeriodUidMap.containsKey(positionInfo.periodUid)) {
+      return;
+    }
+    String existingUid = periodUidMap.get(positionInfo.periodUid);
+    if (existingUid != null) {
+      updatedPeriodUidMap.put(positionInfo.periodUid, existingUid);
+    }
+  }
+
+  private String generateUniqueTimelineUid() {
+    return Util.intToStringMaxRadix(nextUniqueTimelineUidPrefix++);
+  }
+
+  private Player.PositionInfo copyWithUniqueUids(Player.PositionInfo positionInfo) {
+    return new Player.PositionInfo(
+        positionInfo.windowUid == null ? null : getUniqueWindowUid(positionInfo.windowUid),
+        positionInfo.mediaItemIndex,
+        positionInfo.mediaItem,
+        positionInfo.periodUid == null ? null : getUniquePeriodUid(positionInfo.periodUid),
+        positionInfo.periodIndex,
+        positionInfo.positionMs,
+        positionInfo.contentPositionMs,
+        positionInfo.adGroupIndex,
+        positionInfo.adIndexInAdGroup);
+  }
+
+  private SessionPositionInfo copyWithUniqueUids(SessionPositionInfo sessionPositionInfo) {
+    return new SessionPositionInfo(
+        copyWithUniqueUids(sessionPositionInfo.positionInfo),
+        sessionPositionInfo.isPlayingAd,
+        sessionPositionInfo.eventTimeMs,
+        sessionPositionInfo.durationMs,
+        sessionPositionInfo.bufferedPositionMs,
+        sessionPositionInfo.bufferedPercentage,
+        sessionPositionInfo.totalBufferedDurationMs,
+        sessionPositionInfo.currentLiveOffsetMs,
+        sessionPositionInfo.contentDurationMs,
+        sessionPositionInfo.contentBufferedPositionMs);
+  }
+
+  private Object getUniqueWindowUid(Object originalUid) {
+    String uniqueUid = windowUidMap.get(originalUid);
+    return uniqueUid == null ? originalUid : uniqueUid;
+  }
+
+  private Object getUniquePeriodUid(Object originalUid) {
+    String uniqueUid = periodUidMap.get(originalUid);
+    return uniqueUid == null ? originalUid : uniqueUid;
+  }
+
+  /* package */ static final class UidMappingTimeline extends Timeline {
+    private final Timeline timeline;
+    private final ImmutableBiMap<Object, String> windowUidMap;
+    private final ImmutableBiMap<Object, String> periodUidMap;
+
+    /* package */ UidMappingTimeline(
+        Timeline timeline,
+        ImmutableBiMap<Object, String> windowUidMap,
+        ImmutableBiMap<Object, String> periodUidMap) {
+      this.timeline = timeline;
+      this.windowUidMap = windowUidMap;
+      this.periodUidMap = periodUidMap;
+    }
+
+    @Override
+    public int getWindowCount() {
+      return timeline.getWindowCount();
+    }
+
+    @Override
+    public Window getWindow(int windowIndex, Window window, long defaultPositionProjectionUs) {
+      timeline.getWindow(windowIndex, window, defaultPositionProjectionUs);
+      if (window.uid != null) {
+        String uniqueUid = windowUidMap.get(window.uid);
+        if (uniqueUid != null) {
+          window.uid = uniqueUid;
+        }
+      }
+      return window;
+    }
+
+    @Override
+    public int getPeriodCount() {
+      return timeline.getPeriodCount();
+    }
+
+    @Override
+    public Period getPeriod(int periodIndex, Period period, boolean setIds) {
+      timeline.getPeriod(periodIndex, period, setIds);
+      if (setIds) {
+        if (period.id != null) {
+          String uniqueId = periodUidMap.get(period.id);
+          if (uniqueId != null) {
+            period.id = uniqueId;
+          }
+        }
+        if (period.uid != null) {
+          String uniqueUid = periodUidMap.get(period.uid);
+          if (uniqueUid != null) {
+            period.uid = uniqueUid;
+          }
+        }
+      }
+      return period;
+    }
+
+    @Override
+    public int getIndexOfPeriod(Object uid) {
+      if (uid instanceof String) {
+        Object originalUid = periodUidMap.inverse().get(uid);
+        if (originalUid != null) {
+          return timeline.getIndexOfPeriod(originalUid);
+        }
+      }
+      return timeline.getIndexOfPeriod(uid);
+    }
+
+    @Override
+    public Object getUidOfPeriod(int periodIndex) {
+      Object originalUid = timeline.getUidOfPeriod(periodIndex);
+      String uniqueUid = periodUidMap.get(originalUid);
+      return uniqueUid == null ? originalUid : uniqueUid;
+    }
+
+    @Override
+    public int getPreviousWindowIndex(
+        int windowIndex, @Player.RepeatMode int repeatMode, boolean shuffleModeEnabled) {
+      return timeline.getPreviousWindowIndex(windowIndex, repeatMode, shuffleModeEnabled);
+    }
+
+    @Override
+    public int getNextWindowIndex(
+        int windowIndex, @Player.RepeatMode int repeatMode, boolean shuffleModeEnabled) {
+      return timeline.getNextWindowIndex(windowIndex, repeatMode, shuffleModeEnabled);
+    }
+
+    @Override
+    public int getLastWindowIndex(boolean shuffleModeEnabled) {
+      return timeline.getLastWindowIndex(shuffleModeEnabled);
+    }
+
+    @Override
+    public int getFirstWindowIndex(boolean shuffleModeEnabled) {
+      return timeline.getFirstWindowIndex(shuffleModeEnabled);
+    }
   }
 
   /** Common interface for code snippets to handle all incoming commands from the controller. */
@@ -2591,7 +2828,7 @@ import java.util.concurrent.ExecutionException;
     private final int customCommandFutureSequence;
     private final SessionCommand command;
     private final Bundle extras;
-    @Nullable private ListenableFuture<SessionResult> future;
+    private @Nullable ListenableFuture<SessionResult> future;
 
     public ProgressReporter(
         MediaSessionImpl session,
@@ -2623,7 +2860,7 @@ import java.util.concurrent.ExecutionException;
   /* package */ static class SurfaceHolderWithSize implements SurfaceHolder {
     private final Surface surface;
     private final Rect surfaceFrame = new Rect();
-    @Nullable private SurfaceHolder.Callback callback;
+    private SurfaceHolder.@Nullable Callback callback;
 
     SurfaceHolderWithSize(Surface surface) {
       this.surface = surface;

@@ -16,13 +16,13 @@
 
 package androidx.media3.transformer.mh.performance;
 
-import static androidx.media3.common.Player.STATE_ENDED;
 import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createArgb8888BitmapFromRgba8888Image;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createArgb8888BitmapFromRgba8888ImageBuffer;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
+import static androidx.media3.test.utils.PlayerFence.futureWhen;
 import static androidx.media3.transformer.mh.performance.PlaybackTestUtil.createTimestampOverlay;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
@@ -37,7 +37,6 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
@@ -65,11 +64,13 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.SettableFuture;
 import java.util.ArrayList;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
@@ -127,34 +128,32 @@ public class EffectPlaybackPixelTest {
     AtomicReference<Bitmap> renderedFirstFrameBitmap = new AtomicReference<>();
     ConditionVariable hasRenderedFirstFrameCondition = new ConditionVariable();
 
-    instrumentation.runOnMainSync(
-        () -> {
-          player = new ExoPlayer.Builder(ApplicationProvider.getApplicationContext()).build();
-          checkNotNull(outputImageReader);
-          outputImageReader.setOnImageAvailableListener(
-              imageReader -> {
-                try (Image image = imageReader.acquireLatestImage()) {
-                  renderedFirstFrameBitmap.set(createArgb8888BitmapFromRgba8888Image(image));
-                }
-                hasRenderedFirstFrameCondition.open();
-              },
-              Util.createHandlerForCurrentOrMainLooper());
+    instrumentation.runOnMainSync(() -> {
+      player = new ExoPlayer.Builder(ApplicationProvider.getApplicationContext()).build();
+      checkNotNull(outputImageReader);
+      outputImageReader.setOnImageAvailableListener(
+          imageReader -> {
+            try (Image image = imageReader.acquireLatestImage()) {
+              renderedFirstFrameBitmap.set(createArgb8888BitmapFromRgba8888Image(image));
+            }
+            hasRenderedFirstFrameCondition.open();
+          },
+          Util.createHandlerForCurrentOrMainLooper());
 
-          setOutputSurfaceAndSizeOnPlayer(
-              player,
-              checkNotNull(findVideoRenderer(player)),
-              outputImageReader.getSurface(),
-              new Size(
-                  MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
+      setOutputSurfaceAndSizeOnPlayer(
+          player,
+          checkNotNull(findVideoRenderer(player)),
+          outputImageReader.getSurface(),
+          new Size(MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
 
-          player.setPlayWhenReady(false);
-          player.setVideoEffects(ImmutableList.of(createTimestampOverlay()));
+      player.setPlayWhenReady(false);
+      player.setVideoEffects(ImmutableList.of(createTimestampOverlay()));
 
-          // Adding an EventLogger to use its log output in case the test fails.
-          player.addAnalyticsListener(new EventLogger());
-          player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
-          player.prepare();
-        });
+      // Adding an EventLogger to use its log output in case the test fails.
+      player.addAnalyticsListener(new EventLogger());
+      player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
+      player.prepare();
+    });
 
     if (!hasRenderedFirstFrameCondition.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException(
@@ -181,72 +180,59 @@ public class EffectPlaybackPixelTest {
 
     ArrayList<BitmapPixelTestUtil.ImageBuffer> readImageBuffers = new ArrayList<>();
     AtomicInteger renderedFramesCount = new AtomicInteger();
-    ConditionVariable playerEnded = new ConditionVariable();
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     ConditionVariable readAllOutputFrames = new ConditionVariable();
 
-    instrumentation.runOnMainSync(
-        () -> {
-          Context context = ApplicationProvider.getApplicationContext();
-          Renderer videoRenderer = new NoFrameDroppingVideoRenderer(context);
-          player =
-              new ExoPlayer.Builder(context)
-                  .setRenderersFactory(
-                      new DefaultRenderersFactory(context) {
-                        @Override
-                        protected void buildVideoRenderers(
-                            Context context,
-                            @ExtensionRendererMode int extensionRendererMode,
-                            MediaCodecSelector mediaCodecSelector,
-                            boolean enableDecoderFallback,
-                            Handler eventHandler,
-                            VideoRendererEventListener eventListener,
-                            long allowedVideoJoiningTimeMs,
-                            ArrayList<Renderer> out) {
-                          out.add(videoRenderer);
-                        }
-                      })
-                  .build();
+    instrumentation.runOnMainSync(() -> {
+      Context context = ApplicationProvider.getApplicationContext();
+      Renderer videoRenderer = new NoFrameDroppingVideoRenderer(context);
+      player =
+          new ExoPlayer.Builder(context)
+              .setRenderersFactory(
+                  new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildVideoRenderers(
+                        Context context,
+                        @ExtensionRendererMode int extensionRendererMode,
+                        MediaCodecSelector mediaCodecSelector,
+                        boolean enableDecoderFallback,
+                        Handler eventHandler,
+                        VideoRendererEventListener eventListener,
+                        long allowedVideoJoiningTimeMs,
+                        ArrayList<Renderer> out) {
+                      out.add(videoRenderer);
+                    }
+                  })
+              .build();
 
-          checkNotNull(outputImageReader);
-          outputImageReader.setOnImageAvailableListener(
-              imageReader -> {
-                try (Image image = imageReader.acquireNextImage()) {
-                  readImageBuffers.add(BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
-                }
-                if (renderedFramesCount.incrementAndGet() == MP4_ADVANCED_ASSET.videoFrameCount) {
-                  readAllOutputFrames.open();
-                }
-              },
-              Util.createHandlerForCurrentOrMainLooper());
+      checkNotNull(outputImageReader);
+      outputImageReader.setOnImageAvailableListener(
+          imageReader -> {
+            try (Image image = imageReader.acquireNextImage()) {
+              readImageBuffers.add(BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
+            }
+            if (renderedFramesCount.incrementAndGet() == MP4_ADVANCED_ASSET.videoFrameCount) {
+              readAllOutputFrames.open();
+            }
+          },
+          Util.createHandlerForCurrentOrMainLooper());
 
-          setOutputSurfaceAndSizeOnPlayer(
-              player,
-              videoRenderer,
-              outputImageReader.getSurface(),
-              new Size(
-                  MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
-          player.setPlayWhenReady(true);
-          player.setVideoEffects(ImmutableList.of(createTimestampOverlay()));
+      setOutputSurfaceAndSizeOnPlayer(
+          player,
+          videoRenderer,
+          outputImageReader.getSurface(),
+          new Size(MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
+      player.setPlayWhenReady(true);
+      player.setVideoEffects(ImmutableList.of(createTimestampOverlay()));
 
-          // Adding an EventLogger to use its log output in case the test fails.
-          player.addAnalyticsListener(new EventLogger());
-          player.addListener(
-              new Player.Listener() {
-                @Override
-                public void onPlaybackStateChanged(@Player.State int playbackState) {
-                  if (playbackState == STATE_ENDED) {
-                    playerEnded.open();
-                  }
-                }
-              });
-          player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
-          player.prepare();
-        });
+      // Adding an EventLogger to use its log output in case the test fails.
+      player.addAnalyticsListener(new EventLogger());
+      endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+      player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
+      player.prepare();
+    });
 
-    if (!playerEnded.block(TEST_TIMEOUT_MS)) {
-      throw new TimeoutException(
-          Util.formatInvariant("Playback not ended in %d ms.", TEST_TIMEOUT_MS));
-    }
+    endedFuture.get();
 
     if (!readAllOutputFrames.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException(
@@ -289,103 +275,89 @@ public class EffectPlaybackPixelTest {
     ArrayList<BitmapPixelTestUtil.ImageBuffer> readImageBuffers = new ArrayList<>();
     AtomicInteger renderedFramesCount = new AtomicInteger();
     AtomicInteger firstFrameRenderedCount = new AtomicInteger();
-    ConditionVariable playerEnded = new ConditionVariable();
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     ConditionVariable readAllOutputFrames = new ConditionVariable();
     Handler mainHandler = new Handler(instrumentation.getTargetContext().getMainLooper());
 
-    instrumentation.runOnMainSync(
-        () -> {
-          Context context = ApplicationProvider.getApplicationContext();
-          Renderer videoRenderer = new ReplayVideoRenderer(context);
-          player =
-              new ExoPlayer.Builder(context)
-                  .setRenderersFactory(
-                      new DefaultRenderersFactory(context) {
-                        @Override
-                        protected void buildVideoRenderers(
-                            Context context,
-                            @ExtensionRendererMode int extensionRendererMode,
-                            MediaCodecSelector mediaCodecSelector,
-                            boolean enableDecoderFallback,
-                            Handler eventHandler,
-                            VideoRendererEventListener eventListener,
-                            long allowedVideoJoiningTimeMs,
-                            ArrayList<Renderer> builtVideoRenderers) {
-                          builtVideoRenderers.add(videoRenderer);
-                        }
-                      })
-                  .build();
+    instrumentation.runOnMainSync(() -> {
+      Context context = ApplicationProvider.getApplicationContext();
+      Renderer videoRenderer = new ReplayVideoRenderer(context);
+      player =
+          new ExoPlayer.Builder(context)
+              .setRenderersFactory(
+                  new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildVideoRenderers(
+                        Context context,
+                        @ExtensionRendererMode int extensionRendererMode,
+                        MediaCodecSelector mediaCodecSelector,
+                        boolean enableDecoderFallback,
+                        Handler eventHandler,
+                        VideoRendererEventListener eventListener,
+                        long allowedVideoJoiningTimeMs,
+                        ArrayList<Renderer> builtVideoRenderers) {
+                      builtVideoRenderers.add(videoRenderer);
+                    }
+                  })
+              .build();
 
-          checkNotNull(outputImageReader);
-          outputImageReader.setOnImageAvailableListener(
-              imageReader -> {
-                try (Image image = imageReader.acquireNextImage()) {
-                  if (renderedFramesCount.getAndIncrement() < 2) {
-                    // Record only the first and replayed frames.
-                    readImageBuffers.add(
-                        BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
-                  } else {
-                    readAllOutputFrames.open();
-                  }
-                }
-              },
-              Util.createHandlerForCurrentOrMainLooper());
+      checkNotNull(outputImageReader);
+      outputImageReader.setOnImageAvailableListener(
+          imageReader -> {
+            try (Image image = imageReader.acquireNextImage()) {
+              if (renderedFramesCount.getAndIncrement() < 2) {
+                // Record only the first and replayed frames.
+                readImageBuffers.add(BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
+              } else {
+                readAllOutputFrames.open();
+              }
+            }
+          },
+          Util.createHandlerForCurrentOrMainLooper());
 
-          setOutputSurfaceAndSizeOnPlayer(
-              player,
-              videoRenderer,
-              outputImageReader.getSurface(),
-              new Size(
-                  MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
-          player.setPlayWhenReady(false);
-          AdjustableContrast contrast = new AdjustableContrast();
-          player.setVideoEffects(ImmutableList.of(createTimestampOverlay(), contrast));
+      setOutputSurfaceAndSizeOnPlayer(
+          player,
+          videoRenderer,
+          outputImageReader.getSurface(),
+          new Size(MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
+      player.setPlayWhenReady(false);
+      AdjustableContrast contrast = new AdjustableContrast();
+      player.setVideoEffects(ImmutableList.of(createTimestampOverlay(), contrast));
 
-          // Adding an EventLogger to use its log output in case the test fails.
-          player.addAnalyticsListener(new EventLogger());
-          player.addListener(
-              new Player.Listener() {
-                @Override
-                public void onPlaybackStateChanged(@Player.State int playbackState) {
-                  if (playbackState == STATE_ENDED) {
-                    playerEnded.open();
-                  }
-                }
-              });
-          player.setVideoFrameMetadataListener(
-              (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-                if (presentationTimeUs != 0) {
-                  return;
-                }
+      // Adding an EventLogger to use its log output in case the test fails.
+      player.addAnalyticsListener(new EventLogger());
+      endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+      player.setVideoFrameMetadataListener(
+          (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
+            if (presentationTimeUs != 0) {
+              return;
+            }
 
-                if (firstFrameRenderedCount.get() == 0) {
-                  // Render the current frame, and redraw a frame with some delay. This is to ensure
-                  // that the first frame is rendered with the original effect, and the second
-                  // frame is rendered with the new effect. Following this call, the first frame
-                  // will be rendered twice.
-                  mainHandler.postDelayed(
-                      () -> {
-                        contrast.changeContrast(-0.8f);
-                        player.setVideoEffects(VideoFrameProcessor.REDRAW);
-                      },
-                      /* delayMillis= */ 500);
-                } else if (firstFrameRenderedCount.get() == 1) {
-                  // Redraw another frame. This renders the first frame for the third time.
-                  instrumentation.runOnMainSync(
-                      () -> player.setVideoEffects(VideoFrameProcessor.REDRAW));
-                } else {
-                  instrumentation.runOnMainSync(player::play);
-                }
-                firstFrameRenderedCount.getAndIncrement();
-              });
-          player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
-          player.prepare();
-        });
+            if (firstFrameRenderedCount.get() == 0) {
+              // Render the current frame, and redraw a frame with some delay. This is to ensure
+              // that the first frame is rendered with the original effect, and the second
+              // frame is rendered with the new effect. Following this call, the first frame
+              // will be rendered twice.
+              mainHandler.postDelayed(
+                  () -> {
+                    contrast.changeContrast(-0.8f);
+                    player.setVideoEffects(VideoFrameProcessor.REDRAW);
+                  },
+                  /* delayMillis= */ 500);
+            } else if (firstFrameRenderedCount.get() == 1) {
+              // Redraw another frame. This renders the first frame for the third time.
+              instrumentation.runOnMainSync(
+                  () -> player.setVideoEffects(VideoFrameProcessor.REDRAW));
+            } else {
+              instrumentation.runOnMainSync(player::play);
+            }
+            firstFrameRenderedCount.getAndIncrement();
+          });
+      player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
+      player.prepare();
+    });
 
-    if (!playerEnded.block(TEST_TIMEOUT_MS)) {
-      throw new TimeoutException(
-          Util.formatInvariant("Playback not ended in %d ms.", TEST_TIMEOUT_MS));
-    }
+    endedFuture.get();
 
     if (!readAllOutputFrames.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException(
@@ -429,7 +401,7 @@ public class EffectPlaybackPixelTest {
 
     ArrayList<BitmapPixelTestUtil.ImageBuffer> readImageBuffers = new ArrayList<>();
     AtomicInteger renderedFramesCount = new AtomicInteger();
-    ConditionVariable playerEnded = new ConditionVariable();
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     ConditionVariable readAllOutputFrames = new ConditionVariable();
     // Setting maxImages=10 ensures image reader gets all rendered frames from
     // VideoFrameProcessor. Using maxImages=10 runs successfully on a Pixel3.
@@ -440,72 +412,59 @@ public class EffectPlaybackPixelTest {
             PixelFormat.RGBA_8888,
             /* maxImages= */ 10);
 
-    instrumentation.runOnMainSync(
-        () -> {
-          Context context = ApplicationProvider.getApplicationContext();
-          Renderer videoRenderer = new NoFrameDroppingVideoRenderer(context);
-          player =
-              new ExoPlayer.Builder(context)
-                  .setRenderersFactory(
-                      new DefaultRenderersFactory(context) {
-                        @Override
-                        protected void buildVideoRenderers(
-                            Context context,
-                            @ExtensionRendererMode int extensionRendererMode,
-                            MediaCodecSelector mediaCodecSelector,
-                            boolean enableDecoderFallback,
-                            Handler eventHandler,
-                            VideoRendererEventListener eventListener,
-                            long allowedVideoJoiningTimeMs,
-                            ArrayList<Renderer> out) {
-                          out.add(videoRenderer);
-                        }
-                      })
-                  .build();
+    instrumentation.runOnMainSync(() -> {
+      Context context = ApplicationProvider.getApplicationContext();
+      Renderer videoRenderer = new NoFrameDroppingVideoRenderer(context);
+      player =
+          new ExoPlayer.Builder(context)
+              .setRenderersFactory(
+                  new DefaultRenderersFactory(context) {
+                    @Override
+                    protected void buildVideoRenderers(
+                        Context context,
+                        @ExtensionRendererMode int extensionRendererMode,
+                        MediaCodecSelector mediaCodecSelector,
+                        boolean enableDecoderFallback,
+                        Handler eventHandler,
+                        VideoRendererEventListener eventListener,
+                        long allowedVideoJoiningTimeMs,
+                        ArrayList<Renderer> out) {
+                      out.add(videoRenderer);
+                    }
+                  })
+              .build();
 
-          checkNotNull(outputImageReader);
-          outputImageReader.setOnImageAvailableListener(
-              imageReader -> {
-                try (Image image = imageReader.acquireNextImage()) {
-                  readImageBuffers.add(BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
-                }
-                if (renderedFramesCount.incrementAndGet() == MP4_ADVANCED_ASSET.videoFrameCount) {
-                  readAllOutputFrames.open();
-                }
-              },
-              Util.createHandlerForCurrentOrMainLooper());
+      checkNotNull(outputImageReader);
+      outputImageReader.setOnImageAvailableListener(
+          imageReader -> {
+            try (Image image = imageReader.acquireNextImage()) {
+              readImageBuffers.add(BitmapPixelTestUtil.copyByteBufferFromRbga8888Image(image));
+            }
+            if (renderedFramesCount.incrementAndGet() == MP4_ADVANCED_ASSET.videoFrameCount) {
+              readAllOutputFrames.open();
+            }
+          },
+          Util.createHandlerForCurrentOrMainLooper());
 
-          setOutputSurfaceAndSizeOnPlayer(
-              player,
-              videoRenderer,
-              outputImageReader.getSurface(),
-              new Size(
-                  MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
-          player.setPlayWhenReady(true);
-          player.setVideoEffects(
-              ImmutableList.of(
-                  new TimestampWrapper(
-                      new Brightness(0.5f), /* startTimeUs= */ 166833, /* endTimeUs= */ 510000)));
+      setOutputSurfaceAndSizeOnPlayer(
+          player,
+          videoRenderer,
+          outputImageReader.getSurface(),
+          new Size(MP4_ADVANCED_ASSET.videoFormat.width, MP4_ADVANCED_ASSET.videoFormat.height));
+      player.setPlayWhenReady(true);
+      player.setVideoEffects(
+          ImmutableList.of(
+              new TimestampWrapper(
+                  new Brightness(0.5f), /* startTimeUs= */ 166833, /* endTimeUs= */ 510000)));
 
-          // Adding an EventLogger to use its log output in case the test fails.
-          player.addAnalyticsListener(new EventLogger());
-          player.addListener(
-              new Player.Listener() {
-                @Override
-                public void onPlaybackStateChanged(@Player.State int playbackState) {
-                  if (playbackState == STATE_ENDED) {
-                    playerEnded.open();
-                  }
-                }
-              });
-          player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
-          player.prepare();
-        });
+      // Adding an EventLogger to use its log output in case the test fails.
+      player.addAnalyticsListener(new EventLogger());
+      endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+      player.setMediaItem(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri));
+      player.prepare();
+    });
 
-    if (!playerEnded.block(TEST_TIMEOUT_MS)) {
-      throw new TimeoutException(
-          Util.formatInvariant("Playback not ended in %d ms.", TEST_TIMEOUT_MS));
-    }
+    endedFuture.get();
 
     if (!readAllOutputFrames.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException(
@@ -536,8 +495,7 @@ public class EffectPlaybackPixelTest {
     }
   }
 
-  @Nullable
-  private static MediaCodecVideoRenderer findVideoRenderer(ExoPlayer player) {
+  private static @Nullable MediaCodecVideoRenderer findVideoRenderer(ExoPlayer player) {
     for (int i = 0; i < player.getRendererCount(); i++) {
       if (player.getRendererType(i) == C.TRACK_TYPE_VIDEO) {
         Renderer renderer = player.getRenderer(i);

@@ -21,6 +21,10 @@ import static androidx.media3.exoplayer.audio.AudioOutputProvider.FORMAT_UNSUPPO
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.annotation.SuppressLint;
@@ -34,19 +38,27 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.ConfigurationException;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.AudioDeviceInfoBuilder;
 import org.robolectric.shadows.ShadowAudioTrack;
+import org.robolectric.shadows.ShadowSystemProperties;
 
 /** Unit tests for {@link AudioTrackAudioOutputProvider}. */
 @RunWith(AndroidJUnit4.class)
@@ -410,6 +422,103 @@ public class AudioTrackAudioOutputProviderTest {
     assertThat(audioTrackProviderCalled.get()).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing AudioTrack buffer reuse via deprecated provider.
+  @Test
+  public void getAudioOutput_consecutiveOutputs_reusesVolumeRampBuffer() throws Exception {
+    List<AudioTrack> createdTracks = new ArrayList<>();
+    @SuppressLint("WrongConstant") // Converting Media3 constant to AudioTrack constant
+    DefaultAudioSink.AudioTrackProvider audioTrackProvider =
+        (audioTrackConfig, audioAttributes, audioSessionId, context) -> {
+          AudioTrack audioTrack =
+              spy(
+                  new AudioTrack.Builder()
+                      .setAudioAttributes(audioAttributes.getPlatformAudioAttributes())
+                      .setAudioFormat(
+                          new AudioFormat.Builder()
+                              .setEncoding(audioTrackConfig.encoding)
+                              .setSampleRate(audioTrackConfig.sampleRate)
+                              .setChannelMask(audioTrackConfig.channelConfig)
+                              .build())
+                      .setBufferSizeInBytes(audioTrackConfig.bufferSize)
+                      .build());
+          createdTracks.add(audioTrack);
+          return audioTrack;
+        };
+    AudioTrackAudioOutputProvider provider =
+        new AudioTrackAudioOutputProvider.Builder(context)
+            .setAudioTrackProvider(audioTrackProvider)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format).setAudioAttributes(TEST_ATTRIBUTES).build();
+    OutputConfig outputConfig = provider.getOutputConfig(config);
+    int sampleBytes10Ms = 441 * 4;
+    ByteBuffer firstInput =
+        ByteBuffer.allocateDirect(sampleBytes10Ms).order(ByteOrder.nativeOrder());
+    ByteBuffer secondInput =
+        ByteBuffer.allocateDirect(sampleBytes10Ms).order(ByteOrder.nativeOrder());
+
+    AudioOutput firstOutput = provider.getAudioOutput(outputConfig);
+    firstOutput.play();
+    boolean wroteFirst =
+        firstOutput.write(firstInput, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    firstOutput.release();
+    AudioOutput secondOutput = provider.getAudioOutput(outputConfig);
+    secondOutput.play();
+    boolean wroteSecond =
+        secondOutput.write(
+            secondInput, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    secondOutput.release();
+    runMainLooperUntil(() -> !provider.hasPendingReleases());
+
+    ArgumentCaptor<ByteBuffer> firstBufferCaptor = ArgumentCaptor.forClass(ByteBuffer.class);
+    ArgumentCaptor<ByteBuffer> secondBufferCaptor = ArgumentCaptor.forClass(ByteBuffer.class);
+    assertThat(wroteFirst).isTrue();
+    assertThat(wroteSecond).isTrue();
+    assertThat(createdTracks).hasSize(2);
+    verify(createdTracks.get(0))
+        .write(firstBufferCaptor.capture(), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    verify(createdTracks.get(1))
+        .write(secondBufferCaptor.capture(), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    assertThat(secondBufferCaptor.getValue()).isSameInstanceAs(firstBufferCaptor.getValue());
+  }
+
+  @Test
+  public void release_clearsVolumeRampBuffer() throws Exception {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format).setAudioAttributes(TEST_ATTRIBUTES).build();
+    AudioOutput audioOutput =
+        audioOutputProvider.getAudioOutput(audioOutputProvider.getOutputConfig(config));
+    audioOutput.play();
+    ByteBuffer inputBuffer = ByteBuffer.allocateDirect(441 * 4).order(ByteOrder.nativeOrder());
+    boolean wroteAll =
+        audioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    assertThat(wroteAll).isTrue();
+    audioOutput.release();
+    runMainLooperUntil(() -> !audioOutputProvider.hasPendingReleases());
+    assertThat(audioOutputProvider.volumeRampBuffer.getBuffer())
+        .isNotSameInstanceAs(AudioProcessor.EMPTY_BUFFER);
+
+    audioOutputProvider.release();
+
+    assertThat(audioOutputProvider.volumeRampBuffer.getBuffer())
+        .isSameInstanceAs(AudioProcessor.EMPTY_BUFFER);
+  }
+
   // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
   @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
   private void configureHdmiConnection(int maxChannelCount, int... encodings) {
@@ -430,6 +539,348 @@ public class AudioTrackAudioOutputProviderTest {
       audioDeviceInfos.add(AudioDeviceInfoBuilder.newBuilder().setType(type).build());
     }
     shadowOf(audioManager).setOutputDevices(audioDeviceInfos.build());
+  }
+
+  @Test
+  @Config(minSdk = 29)
+  public void getOutputConfig_heAacOffloadAndExplicitAacDisabled_forcesImplicitSignaling()
+      throws Exception {
+    ShadowSystemProperties.override("persist.audio.compressed_offload_implicit_aac", "true");
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .setCodecs("mp4a.40.5")
+            .build();
+    DefaultAudioSink.AudioOffloadSupportProvider offloadSupportProvider =
+        (f, attributes) ->
+            new AudioOffloadSupport.Builder()
+                .setIsFormatSupported(true)
+                .setIsGaplessSupported(false)
+                .setIsSpeedChangeSupported(false)
+                .build();
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(context)
+            .setAudioOffloadSupportProvider(offloadSupportProvider)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setEnableOffload(true)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.isOffload).isTrue();
+    assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_AAC_LC);
+    assertThat(outputConfig.sampleRate).isEqualTo(24000);
+    assertThat(outputConfig.channelMask).isEqualTo(CHANNEL_OUT_STEREO);
+  }
+
+  @Test
+  @Config(minSdk = 29)
+  public void getOutputConfig_heAacV2OffloadAndExplicitAacDisabled_forcesImplicitSignalingAndMono()
+      throws Exception {
+    ShadowSystemProperties.override("persist.audio.compressed_offload_implicit_aac", "true");
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .setCodecs("mp4a.40.29")
+            .build();
+    DefaultAudioSink.AudioOffloadSupportProvider offloadSupportProvider =
+        (f, attributes) ->
+            new AudioOffloadSupport.Builder()
+                .setIsFormatSupported(true)
+                .setIsGaplessSupported(false)
+                .setIsSpeedChangeSupported(false)
+                .build();
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(context)
+            .setAudioOffloadSupportProvider(offloadSupportProvider)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setEnableOffload(true)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.isOffload).isTrue();
+    assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_AAC_LC);
+    assertThat(outputConfig.sampleRate).isEqualTo(24000);
+    assertThat(outputConfig.channelMask).isEqualTo(AudioFormat.CHANNEL_OUT_MONO);
+  }
+
+  @Ignore("TODO: b/519514605 - Enable when SDK 38 is supported by Robolectric")
+  @Test
+  @Config(minSdk = 38)
+  public void getOutputConfig_heAacOffloadAndExplicitAacEnabled_usesExplicitSignaling()
+      throws Exception {
+    ShadowSystemProperties.override("persist.audio.compressed_offload_implicit_aac", "false");
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .setCodecs("mp4a.40.5")
+            .build();
+    DefaultAudioSink.AudioOffloadSupportProvider offloadSupportProvider =
+        (f, attributes) ->
+            new AudioOffloadSupport.Builder()
+                .setIsFormatSupported(true)
+                .setIsGaplessSupported(false)
+                .setIsSpeedChangeSupported(false)
+                .build();
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(context)
+            .setAudioOffloadSupportProvider(offloadSupportProvider)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setEnableOffload(true)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.isOffload).isTrue();
+    assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_AAC_HE_V1);
+    assertThat(outputConfig.sampleRate).isEqualTo(48000);
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getOutputConfig_spatializedMultichannelPcmWithOriginalMimeType_setsOriginalMimeType()
+      throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setOriginalMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isEqualTo(MimeTypes.AUDIO_E_AC3_JOC);
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getAudioOutput_withOriginalMimeType_setsCodecProvenanceOnAudioTrack()
+      throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    OutputConfig outputConfig =
+        audioOutputProvider.getOutputConfig(
+            new FormatConfig.Builder(format)
+                .setAudioAttributes(TEST_ATTRIBUTES)
+                .setOriginalMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+                .build());
+
+    AudioTrackAudioOutput audioOutput = audioOutputProvider.getAudioOutput(outputConfig);
+
+    assertThat(audioOutput.getAudioTrack().getCodecProvenance())
+        .isEqualTo(MimeTypes.AUDIO_E_AC3_JOC);
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getOutputConfig_rawPcmOriginalMimeType_doesNotSetOriginalMimeType() throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setOriginalMimeType(MimeTypes.AUDIO_RAW)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isNull();
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getOutputConfig_stereoPcmWithSpatializerActive_doesNotSetOriginalMimeType()
+      throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(2)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setOriginalMimeType(MimeTypes.AUDIO_AAC)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isNull();
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getOutputConfig_contentAlreadySpatialized_doesNotSetOriginalMimeType()
+      throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    AudioAttributes preSpatializedAttributes =
+        TEST_ATTRIBUTES.buildUpon().setIsContentSpatialized(true).build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(preSpatializedAttributes)
+            .setOriginalMimeType(MimeTypes.AUDIO_IAMF)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isNull();
+  }
+
+  @Test
+  @Config(minSdk = 37)
+  public void getOutputConfig_spatializationBehaviorNever_doesNotSetOriginalMimeType()
+      throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    AudioAttributes neverSpatializeAttributes =
+        TEST_ATTRIBUTES
+            .buildUpon()
+            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(neverSpatializeAttributes)
+            .setOriginalMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isNull();
+  }
+
+  @Test
+  @Config(maxSdk = 36)
+  public void getOutputConfig_beforeApi37_doesNotSetOriginalMimeType() throws Exception {
+    AudioCapabilities audioCapabilities =
+        AudioCapabilities.getCapabilities(
+            context,
+            TEST_ATTRIBUTES,
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of(AudioFormat.CHANNEL_OUT_5POINT1));
+    audioOutputProvider =
+        new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+            .setAudioCapabilities(audioCapabilities)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format)
+            .setAudioAttributes(TEST_ATTRIBUTES)
+            .setOriginalMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .build();
+
+    OutputConfig outputConfig = audioOutputProvider.getOutputConfig(config);
+
+    assertThat(outputConfig.originalMimeType).isNull();
   }
 
   private static final class AudioCapabilitiesListener implements AudioOutputProvider.Listener {

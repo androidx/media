@@ -27,7 +27,6 @@ import android.view.Choreographer.FrameCallback;
 import android.view.Display;
 import android.view.Surface;
 import androidx.annotation.CallSuper;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
@@ -35,6 +34,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A helper to release video frames to a {@link Surface}. This helper:
@@ -69,16 +69,12 @@ public final class VideoFrameReleaseHelper {
 
   private final Context context;
 
-  private boolean vsyncSampleBuilt;
-  @Nullable private VSyncSampler vsyncSampler;
+  private boolean vsyncSamplerBuilt;
+  private @Nullable VSyncSampler vsyncSampler;
   private boolean started;
-  @Nullable private Surface surface;
+  private @Nullable Surface surface;
 
-  /**
-   * The media frame rate used to calculate the playback frame rate of the {@link Surface}. This may
-   * be different to {@link #formatFrameRate} if {@link #formatFrameRate} is unspecified or
-   * inaccurate.
-   */
+  /** The media frame rate used to calculate the playback frame rate of the {@link Surface}. */
   private float surfaceMediaFrameRate;
 
   /** The playback frame rate set on the {@link Surface}. */
@@ -96,6 +92,12 @@ public final class VideoFrameReleaseHelper {
   private long lastAdjustedFrameIndex;
   private long lastAdjustedReleaseTimeNs;
   private long lastAdjustedPresentationTimeUs;
+  private @Nullable VSyncSamplerListener vsyncSamplerListener;
+
+  @VisibleForTesting
+  /* package */ interface VSyncSamplerListener {
+    void onVsyncSampled(Object sampler);
+  }
 
   /**
    * Constructs an instance.
@@ -127,8 +129,12 @@ public final class VideoFrameReleaseHelper {
   public void onStarted() {
     started = true;
     resetAdjustment();
-    if (!vsyncSampleBuilt) {
+    if (!vsyncSamplerBuilt) {
       vsyncSampler = VSyncSampler.maybeBuildInstance(context);
+      if (vsyncSampler != null) {
+        vsyncSampler.listener = vsyncSamplerListener;
+      }
+      vsyncSamplerBuilt = true;
     }
     if (vsyncSampler != null) {
       vsyncSampler.register();
@@ -256,10 +262,47 @@ public final class VideoFrameReleaseHelper {
     return snappedTimeNs - (vsyncDurationNs * VSYNC_OFFSET_PERCENTAGE) / 100;
   }
 
+  /* package */ long probeAdjustedReleaseTime(
+      long releaseTimeNs, long presentationTimeUs, long frameDurationNs, long frameIndex) {
+    long savedLastAdjustedFrameIndex = lastAdjustedFrameIndex;
+    long savedLastAdjustedReleaseTimeNs = lastAdjustedReleaseTimeNs;
+    long savedLastAdjustedPresentationTimeUs = lastAdjustedPresentationTimeUs;
+    long savedLastVsyncHysteresisOffsetNs = lastVsyncHysteresisOffsetNs;
+    long savedPendingLastAdjustedFrameIndex = pendingLastAdjustedFrameIndex;
+    long savedPendingLastAdjustedReleaseTimeNs = pendingLastAdjustedReleaseTimeNs;
+    long savedPendingLastPresentationTimeUs = pendingLastPresentationTimeUs;
+    long savedPendingVsyncHysteresisOffsetNs = pendingVsyncHysteresisOffsetNs;
+    try {
+      return adjustReleaseTime(releaseTimeNs, presentationTimeUs, frameDurationNs, frameIndex);
+    } finally {
+      lastAdjustedFrameIndex = savedLastAdjustedFrameIndex;
+      lastAdjustedReleaseTimeNs = savedLastAdjustedReleaseTimeNs;
+      lastAdjustedPresentationTimeUs = savedLastAdjustedPresentationTimeUs;
+      lastVsyncHysteresisOffsetNs = savedLastVsyncHysteresisOffsetNs;
+      pendingLastAdjustedFrameIndex = savedPendingLastAdjustedFrameIndex;
+      pendingLastAdjustedReleaseTimeNs = savedPendingLastAdjustedReleaseTimeNs;
+      pendingLastPresentationTimeUs = savedPendingLastPresentationTimeUs;
+      pendingVsyncHysteresisOffsetNs = savedPendingVsyncHysteresisOffsetNs;
+    }
+  }
+
   @VisibleForTesting
   public void setVsyncData(long vsyncSampleTimeNs, long vsyncDurationNs) {
     checkNotNull(vsyncSampler).sampledVsyncTimeNs = vsyncSampleTimeNs;
     vsyncSampler.vsyncDurationNs = vsyncDurationNs;
+  }
+
+  @VisibleForTesting
+  /* package */ void setVSyncSamplerListener(VSyncSamplerListener listener) {
+    this.vsyncSamplerListener = listener;
+    if (vsyncSampler != null) {
+      vsyncSampler.listener = listener;
+    }
+  }
+
+  /** Returns the vsync duration in nanoseconds, or {@link C#TIME_UNSET} if unknown. */
+  public long getVsyncDurationNs() {
+    return vsyncSampler != null ? vsyncSampler.vsyncDurationNs : C.TIME_UNSET;
   }
 
   private void resetAdjustment() {
@@ -386,8 +429,7 @@ public final class VideoFrameReleaseHelper {
 
   private abstract static class VSyncSampler implements DisplayManager.DisplayListener {
 
-    @Nullable
-    private static VSyncSampler maybeBuildInstance(Context context) {
+    private static @Nullable VSyncSampler maybeBuildInstance(Context context) {
       DisplayManager displayManager =
           (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
       if (displayManager == null) {
@@ -411,6 +453,8 @@ public final class VideoFrameReleaseHelper {
 
     /* package */ volatile long sampledVsyncTimeNs;
     /* package */ volatile long vsyncDurationNs;
+
+    /* package */ @Nullable VSyncSamplerListener listener;
 
     private VSyncSampler(Choreographer choreographer, DisplayManager displayManager) {
       this.choreographer = choreographer;
@@ -450,6 +494,7 @@ public final class VideoFrameReleaseHelper {
     @Override
     /* package */ void register() {
       super.register();
+      choreographer.removeFrameCallback(this);
       choreographer.postFrameCallback(this);
       vsyncDurationNs = getVsyncDurationNsFromDefaultDisplay(displayManager);
     }
@@ -469,12 +514,17 @@ public final class VideoFrameReleaseHelper {
     @Override
     public void doFrame(long vsyncTimeNs) {
       sampledVsyncTimeNs = vsyncTimeNs;
+      choreographer.removeFrameCallback(this);
       choreographer.postFrameCallbackDelayed(this, VSYNC_SAMPLE_UPDATE_PERIOD_MS);
+      if (listener != null) {
+        listener.onVsyncSampled(this);
+      }
     }
 
     @Override
     public void onDisplayChanged(int displayId) {
       if (displayId == Display.DEFAULT_DISPLAY) {
+        choreographer.removeFrameCallback(this);
         choreographer.postFrameCallback(this);
         vsyncDurationNs = getVsyncDurationNsFromDefaultDisplay(displayManager);
       }
@@ -507,6 +557,7 @@ public final class VideoFrameReleaseHelper {
     @Override
     /* package */ void register() {
       super.register();
+      choreographer.removeVsyncCallback(this);
       choreographer.postVsyncCallback(this);
     }
 
@@ -531,13 +582,19 @@ public final class VideoFrameReleaseHelper {
       } else {
         vsyncDurationNs = C.TIME_UNSET;
       }
+      handler.removeCallbacksAndMessages(/* token= */ null);
       handler.postDelayed(
           () -> choreographer.postVsyncCallback(this), VSYNC_SAMPLE_UPDATE_PERIOD_MS);
+      if (listener != null) {
+        listener.onVsyncSampled(this);
+      }
     }
 
     @Override
     public void onDisplayChanged(int displayId) {
       if (displayId == Display.DEFAULT_DISPLAY) {
+        handler.removeCallbacksAndMessages(/* token= */ null);
+        choreographer.removeVsyncCallback(this);
         choreographer.postVsyncCallback(this);
       }
     }

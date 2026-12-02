@@ -21,7 +21,6 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.source.MediaPeriod;
@@ -29,6 +28,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
+import org.jspecify.annotations.Nullable;
 
 /** Controls buffering of media. */
 @UnstableApi
@@ -144,20 +144,7 @@ public interface LoadControl {
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that prepared a new source.
    */
-  @SuppressWarnings("deprecation") // Calling deprecated version of this method.
-  default void onPrepared(PlayerId playerId) {
-    onPrepared();
-  }
-
-  /**
-   * @deprecated Use {@link #onPrepared(PlayerId)} instead.
-   */
-  @Deprecated
-  default void onPrepared() {
-    // Media3 ExoPlayer will never call this method. This default implementation provides an
-    // implementation to please the compiler only.
-    throw new IllegalStateException("onPrepared not implemented");
-  }
+  void onPrepared(PlayerId playerId);
 
   /**
    * Called by the player when a track selection occurs.
@@ -171,7 +158,7 @@ public interface LoadControl {
   default void onTracksSelected(
       Parameters parameters,
       TrackGroupArray trackGroups,
-      @NullableType ExoTrackSelection[] trackSelections) {
+      @Nullable ExoTrackSelection[] trackSelections) {
     // Media3 ExoPlayer will never call this method. This default implementation provides an
     // implementation to please the compiler only.
     throw new IllegalStateException("onTracksSelected not implemented");
@@ -189,7 +176,7 @@ public interface LoadControl {
       MediaPeriodId mediaPeriodId,
       Renderer[] renderers,
       TrackGroupArray trackGroups,
-      @NullableType ExoTrackSelection[] trackSelections) {
+      @Nullable ExoTrackSelection[] trackSelections) {
     onTracksSelected(timeline, mediaPeriodId, renderers, trackGroups, trackSelections);
   }
 
@@ -204,7 +191,7 @@ public interface LoadControl {
       MediaPeriodId mediaPeriodId,
       Renderer[] renderers,
       TrackGroupArray trackGroups,
-      @NullableType ExoTrackSelection[] trackSelections) {
+      @Nullable ExoTrackSelection[] trackSelections) {
     onTracksSelected(renderers, trackGroups, trackSelections);
   }
 
@@ -217,7 +204,7 @@ public interface LoadControl {
   default void onTracksSelected(
       Renderer[] renderers,
       TrackGroupArray trackGroups,
-      @NullableType ExoTrackSelection[] trackSelections) {
+      @Nullable ExoTrackSelection[] trackSelections) {
     // Media3 ExoPlayer will never call this method. This default implementation provides an
     // implementation to please the compiler only.
     throw new IllegalStateException("onTracksSelected not implemented");
@@ -284,30 +271,18 @@ public interface LoadControl {
    * @return The duration of media to retain in the buffer prior to the current playback position,
    *     in microseconds.
    */
-  @SuppressWarnings("deprecation") // Calling deprecated version of this method.
-  default long getBackBufferDurationUs(PlayerId playerId) {
-    return getBackBufferDurationUs();
-  }
-
-  /**
-   * @deprecated Implements {@link #getBackBufferDurationUs(PlayerId)} instead.
-   */
-  @Deprecated
-  default long getBackBufferDurationUs() {
-    // Media3 ExoPlayer will never call this method. This default implementation provides an
-    // implementation to please the compiler only.
-    throw new IllegalStateException("getBackBufferDurationUs not implemented");
-  }
+  long getBackBufferDurationUs(PlayerId playerId);
 
   /**
    * Returns whether media should be retained from the keyframe before the current playback position
-   * minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that position.
+   * minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
+   * position.
    *
    * <p>Warning: Returning true will cause the back-buffer size to depend on the spacing of
    * keyframes in the media being played. Returning true is not recommended unless you control the
    * media and are comfortable with the back-buffer size exceeding {@link
-   * #getBackBufferDurationUs()} by as much as the maximum duration between adjacent keyframes in
-   * the media.
+   * #getBackBufferDurationUs(PlayerId)} by as much as the maximum duration between adjacent
+   * keyframes in the media.
    *
    * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
    * not currently supported.
@@ -315,7 +290,7 @@ public interface LoadControl {
    * @param playerId The {@linkplain PlayerId ID of the player} that requests whether to retain the
    *     back buffer from key frame.
    * @return Whether media should be retained from the keyframe before the current playback position
-   *     minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that
+   *     minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
    *     position.
    */
   @SuppressWarnings("deprecation") // Calling deprecated version of this method.

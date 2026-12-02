@@ -19,12 +19,10 @@ import static androidx.media3.exoplayer.MediaPeriodQueue.areDurationsCompatible;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.exoplayer.source.EmptySampleStream;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
@@ -35,6 +33,8 @@ import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult;
 import androidx.media3.exoplayer.upstream.Allocator;
 import java.io.IOException;
+import java.util.Arrays;
+import org.jspecify.annotations.Nullable;
 
 /** Holds a {@link MediaPeriod} with information required to play it as part of a timeline. */
 /* package */ final class MediaPeriodHolder {
@@ -50,7 +50,7 @@ import java.io.IOException;
   /**
    * The sample streams for each renderer associated with this period. May contain null elements.
    */
-  public final @NullableType SampleStream[] sampleStreams;
+  public final @Nullable SampleStream[] sampleStreams;
 
   /** The target buffer duration to preload. */
   public final long targetPreloadBufferDurationUs;
@@ -83,11 +83,13 @@ import java.io.IOException;
   private final RendererCapabilities[] rendererCapabilities;
   private final TrackSelector trackSelector;
   private final MediaSourceList mediaSourceList;
+  private final boolean enableStreamPrerollFlags;
 
-  @Nullable private MediaPeriodHolder next;
+  private @Nullable MediaPeriodHolder next;
   private TrackGroupArray trackGroups;
   private TrackSelectorResult trackSelectorResult;
   private long rendererPositionOffsetUs;
+  private boolean usesStreamPrerollFlags;
 
   /**
    * Creates a new holder with information required to play it as part of a timeline.
@@ -100,6 +102,9 @@ import java.io.IOException;
    * @param info Information used to identify this media period in its timeline period.
    * @param emptyTrackSelectorResult A {@link TrackSelectorResult} with empty selections for each
    *     renderer.
+   * @param targetPreloadBufferDurationUs The target preload buffer duration, in microseconds.
+   * @param enableStreamPrerollFlags Whether stream preroll flags should be enabled if supported by
+   *     the media period.
    */
   public MediaPeriodHolder(
       RendererCapabilities[] rendererCapabilities,
@@ -110,7 +115,7 @@ import java.io.IOException;
       MediaPeriodInfo info,
       TrackSelectorResult emptyTrackSelectorResult,
       long targetPreloadBufferDurationUs,
-      boolean usesStreamPrerollFlags) {
+      boolean enableStreamPrerollFlags) {
     this.rendererCapabilities = rendererCapabilities;
     this.rendererPositionOffsetUs = rendererPositionOffsetUs;
     this.trackSelector = trackSelector;
@@ -118,15 +123,13 @@ import java.io.IOException;
     this.uid = info.id.periodUid;
     this.info = info;
     this.targetPreloadBufferDurationUs = targetPreloadBufferDurationUs;
+    this.enableStreamPrerollFlags = enableStreamPrerollFlags;
     this.trackGroups = TrackGroupArray.EMPTY;
     this.trackSelectorResult = emptyTrackSelectorResult;
     sampleStreams = new SampleStream[rendererCapabilities.length];
     renderersInCorrectState = new boolean[rendererCapabilities.length];
     mayRetainStreamFlags = new boolean[rendererCapabilities.length];
     mediaPeriod = mediaSourceList.createPeriod(info.id, allocator, info.startPositionUs);
-    if (usesStreamPrerollFlags) {
-      mediaPeriod.setUsesStreamPrerollFlags();
-    }
   }
 
   /**
@@ -211,6 +214,11 @@ import java.io.IOException;
   public void handlePrepared(float playbackSpeed, Timeline timeline, boolean playWhenReady)
       throws ExoPlaybackException {
     prepared = true;
+    Arrays.fill(renderersInCorrectState, false);
+    usesStreamPrerollFlags = enableStreamPrerollFlags && mediaPeriod.supportsStreamPrerollFlags();
+    if (usesStreamPrerollFlags) {
+      mediaPeriod.setUsesStreamPrerollFlags();
+    }
     trackGroups = mediaPeriod.getTrackGroups();
     TrackSelectorResult selectorResult = selectTracks(playbackSpeed, timeline, playWhenReady);
     long requestedStartPositionUs = info.startPositionUs;
@@ -383,8 +391,7 @@ import java.io.IOException;
    * Returns the next media period holder in the queue, or null if this is the last media period
    * (and thus the loading media period).
    */
-  @Nullable
-  public MediaPeriodHolder getNext() {
+  public @Nullable MediaPeriodHolder getNext() {
     return next;
   }
 
@@ -450,7 +457,7 @@ import java.io.IOException;
    * EmptySampleStream} that was associated with it.
    */
   private void disassociateNoSampleRenderersWithEmptySampleStream(
-      @NullableType SampleStream[] sampleStreams) {
+      @Nullable SampleStream[] sampleStreams) {
     for (int i = 0; i < rendererCapabilities.length; i++) {
       if (rendererCapabilities[i].getTrackType() == C.TRACK_TYPE_NONE) {
         sampleStreams[i] = null;
@@ -463,7 +470,7 @@ import java.io.IOException;
    * an {@link EmptySampleStream}.
    */
   private void associateNoSampleRenderersWithEmptySampleStream(
-      @NullableType SampleStream[] sampleStreams) {
+      @Nullable SampleStream[] sampleStreams) {
     for (int i = 0; i < rendererCapabilities.length; i++) {
       if (rendererCapabilities[i].getTrackType() == C.TRACK_TYPE_NONE
           && trackSelectorResult.isRendererEnabled(i)) {
@@ -503,6 +510,10 @@ import java.io.IOException;
 
   public boolean isRendererInCorrectState(int index) {
     return renderersInCorrectState[index];
+  }
+
+  public boolean usesStreamPrerollFlags() {
+    return usesStreamPrerollFlags;
   }
 
   /* package */ interface Factory {

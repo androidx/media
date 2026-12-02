@@ -23,15 +23,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.PersistableBundle;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.decoder.CryptoInfo;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Abstracts {@link MediaCodec} operations.
@@ -98,13 +99,13 @@ public interface MediaCodecAdapter {
      * null if the codec is not a video decoder, or if it is configured for {@link ByteBuffer}
      * output.
      */
-    @Nullable public final Surface surface;
+    public final @Nullable Surface surface;
 
     /** For DRM protected playbacks, a {@link MediaCrypto} to use for decryption. */
-    @Nullable public final MediaCrypto crypto;
+    public final @Nullable MediaCrypto crypto;
 
     /** The {@link LoudnessCodecController} for audio codecs. */
-    @Nullable public final LoudnessCodecController loudnessCodecController;
+    public final @Nullable LoudnessCodecController loudnessCodecController;
 
     private Configuration(
         MediaCodecInfo codecInfo,
@@ -155,7 +156,10 @@ public interface MediaCodecAdapter {
     void onFrameRendered(MediaCodecAdapter codec, long presentationTimeUs, long nanoTime);
   }
 
-  /** Listener to be called when an input or output buffer becomes available. */
+  /**
+   * Listener to be called when an input or output buffer becomes available, or when an asynchronous
+   * codec error invalidates all previously available buffers.
+   */
   interface OnBufferAvailableListener {
     /**
      * Called when an input buffer becomes available.
@@ -170,6 +174,16 @@ public interface MediaCodecAdapter {
      * @see MediaCodec.Callback#onOutputBufferAvailable(MediaCodec, int, MediaCodec.BufferInfo)
      */
     default void onOutputBufferAvailable() {}
+
+    /**
+     * Called when an asynchronous error occurs on the underlying {@link MediaCodec} (such as from a
+     * {@link MediaCodec.Callback} error or an asynchronous buffer queueing operation), invalidating
+     * all previously available input and output buffers.
+     *
+     * @see MediaCodec.Callback#onError(MediaCodec, MediaCodec.CodecException)
+     * @see MediaCodec.Callback#onCryptoError(MediaCodec, MediaCodec.CryptoException)
+     */
+    default void onCodecError() {}
   }
 
   /**
@@ -204,28 +218,36 @@ public interface MediaCodecAdapter {
    *
    * @see MediaCodec#getInputBuffer(int)
    */
-  @Nullable
-  ByteBuffer getInputBuffer(int index);
+  @Nullable ByteBuffer getInputBuffer(int index);
 
   /**
-   * Uses an acquired input buffer (e.g. to write data to it).
+   * Uses an acquired input or output buffer (e.g. to read from or write data to it).
    *
    * <p>This can be used for error handling, e.g. to guarantee no operation can invalidate the
-   * buffer while it's being used.
+   * buffer while it's being used by the application or downstream components.
    *
-   * @param runnable The {@link Runnable} using an acquired input buffer.
+   * @param runnable The {@link ThrowingRunnable} utilizing an acquired buffer.
+   * @param <E> The type of exception thrown by {@code runnable}.
+   * @throws E If {@code runnable} throws an exception.
    */
-  default void useInputBuffer(Runnable runnable) {
+  default <E extends Exception> void useBuffer(ThrowingRunnable<E> runnable) throws E {
     runnable.run();
   }
+
+  /**
+   * Throws any pending unhandled exception from the underlying {@link MediaCodec}.
+   *
+   * @throws IllegalStateException If the underlying {@link MediaCodec} raised an error.
+   * @throws MediaCodec.CryptoException If the underlying {@link MediaCodec} raised a crypto error.
+   */
+  default void maybeThrowError() {}
 
   /**
    * Returns a read-only ByteBuffer for a dequeued output buffer index.
    *
    * @see MediaCodec#getOutputBuffer(int)
    */
-  @Nullable
-  ByteBuffer getOutputBuffer(int index);
+  @Nullable ByteBuffer getOutputBuffer(int index);
 
   /**
    * Submit an input buffer for decoding.
@@ -284,12 +306,15 @@ public interface MediaCodecAdapter {
   void setOnFrameRenderedListener(OnFrameRenderedListener listener, Handler handler);
 
   /**
-   * Registers a listener that will be called when an input or output buffer becomes available.
+   * Registers a listener that will be called when an input or output buffer becomes available, or
+   * when an asynchronous codec error invalidates all previously available buffers.
    *
    * <p>Returns false if listener was not successfully registered for callbacks.
    *
    * @see MediaCodec.Callback#onInputBufferAvailable
    * @see MediaCodec.Callback#onOutputBufferAvailable
+   * @see MediaCodec.Callback#onError
+   * @see MediaCodec.Callback#onCryptoError
    * @return Whether listener was successfully registered.
    */
   default boolean registerOnBufferAvailableListener(

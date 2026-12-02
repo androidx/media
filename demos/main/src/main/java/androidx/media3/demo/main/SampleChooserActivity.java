@@ -45,10 +45,12 @@ import android.widget.ExpandableListView.OnChildClickListener;
 import android.widget.ImageButton;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaItem.ClippingConfiguration;
@@ -77,6 +79,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 
 /** An activity for selecting from a list of media samples. */
 public class SampleChooserActivity extends AppCompatActivity
@@ -92,13 +95,22 @@ public class SampleChooserActivity extends AppCompatActivity
   private SampleAdapter sampleAdapter;
   private MenuItem preferExtensionDecodersMenuItem;
   private ExpandableListView sampleListView;
-  @Nullable private MediaItem downloadMediaItemWaitingForNotificationPermission;
+  private @Nullable MediaItem downloadMediaItemWaitingForNotificationPermission;
   private boolean notificationPermissionToastShown;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.sample_chooser_activity);
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.root),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          return WindowInsetsCompat.CONSUMED;
+        });
     sampleAdapter = new SampleAdapter();
     sampleListView = findViewById(R.id.sample_list);
 
@@ -277,7 +289,7 @@ public class SampleChooserActivity extends AppCompatActivity
     if (localConfiguration.adsConfiguration != null) {
       return R.string.download_ads_unsupported;
     }
-    @Nullable MediaItem.DrmConfiguration drmConfiguration = localConfiguration.drmConfiguration;
+    MediaItem.@Nullable DrmConfiguration drmConfiguration = localConfiguration.drmConfiguration;
     if (drmConfiguration != null && !drmConfiguration.scheme.equals(C.WIDEVINE_UUID)) {
       return R.string.download_only_widevine_drm_supported;
     }
@@ -305,31 +317,28 @@ public class SampleChooserActivity extends AppCompatActivity
 
     @OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
     public void execute(String... uris) {
-      executorService.execute(
-          () -> {
-            List<PlaylistGroup> result = new ArrayList<>();
-            Context context = getApplicationContext();
-            DataSource dataSource = DemoUtil.getDataSourceFactory(context).createDataSource();
-            for (String uri : uris) {
-              DataSpec dataSpec = new DataSpec(Uri.parse(uri));
-              InputStream inputStream = new DataSourceInputStream(dataSource, dataSpec);
-              try {
-                readPlaylistGroups(
-                    new JsonReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8)),
-                    result);
-              } catch (Exception e) {
-                Log.e(TAG, "Error loading sample list: " + uri, e);
-                sawError = true;
-              } finally {
-                DataSourceUtil.closeQuietly(dataSource);
-              }
-            }
-            new Handler(Looper.getMainLooper())
-                .post(
-                    () -> {
-                      onPlaylistGroups(result, sawError);
-                    });
-          });
+      executorService.execute(() -> {
+        List<PlaylistGroup> result = new ArrayList<>();
+        Context context = getApplicationContext();
+        DataSource dataSource = DemoUtil.getDataSourceFactory(context).createDataSource();
+        for (String uri : uris) {
+          DataSpec dataSpec = new DataSpec(Uri.parse(uri));
+          InputStream inputStream = new DataSourceInputStream(dataSource, dataSpec);
+          try {
+            readPlaylistGroups(
+                new JsonReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8)), result);
+          } catch (Exception e) {
+            Log.e(TAG, "Error loading sample list: " + uri, e);
+            sawError = true;
+          } finally {
+            DataSourceUtil.closeQuietly(dataSource);
+          }
+        }
+        new Handler(Looper.getMainLooper())
+            .post(() -> {
+              onPlaylistGroups(result, sawError);
+            });
+      });
     }
 
     private void readPlaylistGroups(JsonReader reader, List<PlaylistGroup> groups)
@@ -373,7 +382,7 @@ public class SampleChooserActivity extends AppCompatActivity
       group.playlists.addAll(playlistHolders);
     }
 
-    @OptIn(markerClass = UnstableApi.class) // Setting image duration.
+    @OptIn(markerClass = UnstableApi.class) // Setting image duration and force software crypto.
     private PlaylistHolder readEntry(JsonReader reader, boolean insidePlaylist) throws IOException {
       Uri uri = null;
       String extension = null;
@@ -388,6 +397,7 @@ public class SampleChooserActivity extends AppCompatActivity
       ImmutableMap<String, String> drmLicenseRequestHeaders = ImmutableMap.of();
       boolean drmSessionForClearContent = false;
       boolean drmMultiSession = false;
+      boolean drmForceSoftwareCrypto = false;
       boolean drmForceDefaultLicenseUri = false;
       MediaItem.ClippingConfiguration.Builder clippingConfiguration =
           new ClippingConfiguration.Builder();
@@ -443,6 +453,9 @@ public class SampleChooserActivity extends AppCompatActivity
             break;
           case "drm_multi_session":
             drmMultiSession = reader.nextBoolean();
+            break;
+          case "drm_force_software_crypto":
+            drmForceSoftwareCrypto = reader.nextBoolean();
             break;
           case "drm_force_default_license_uri":
             drmForceDefaultLicenseUri = reader.nextBoolean();
@@ -500,20 +513,24 @@ public class SampleChooserActivity extends AppCompatActivity
                   .setLicenseRequestHeaders(drmLicenseRequestHeaders)
                   .setForceSessionsForAudioAndVideoTracks(drmSessionForClearContent)
                   .setMultiSession(drmMultiSession)
+                  .setForceSoftwareCrypto(drmForceSoftwareCrypto)
                   .setForceDefaultLicenseUri(drmForceDefaultLicenseUri)
                   .build());
         } else {
-          checkState(drmLicenseUri == null, "drm_uuid is required if drm_license_uri is set.");
+          checkState(drmLicenseUri == null, "drm_scheme is required if drm_license_uri is set.");
           checkState(
               drmLicenseRequestHeaders.isEmpty(),
-              "drm_uuid is required if drm_key_request_properties is set.");
+              "drm_scheme is required if drm_key_request_properties is set.");
           checkState(
               !drmSessionForClearContent,
-              "drm_uuid is required if drm_session_for_clear_content is set.");
-          checkState(!drmMultiSession, "drm_uuid is required if drm_multi_session is set.");
+              "drm_scheme is required if drm_session_for_clear_content is set.");
+          checkState(!drmMultiSession, "drm_scheme is required if drm_multi_session is set.");
+          checkState(
+              !drmForceSoftwareCrypto,
+              "drm_scheme is required if drm_force_software_crypto is set.");
           checkState(
               !drmForceDefaultLicenseUri,
-              "drm_uuid is required if drm_force_default_license_uri is set.");
+              "drm_scheme is required if drm_force_default_license_uri is set.");
         }
         if (subtitleUri != null) {
           MediaItem.SubtitleConfiguration subtitleConfiguration =

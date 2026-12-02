@@ -25,7 +25,6 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -40,8 +39,11 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -398,6 +400,223 @@ public final class MergingMediaPeriodTest {
     assertThat(mergingMediaPeriod.getChildPeriod(2)).isEqualTo(childPeriod2);
   }
 
+  @Test
+  public void
+      supportsStreamPrerollFlags_whenOneChildDoesNotSupportStreamPrerollFlags_returnsFalse() {
+    TrackGroupArray trackGroupArray =
+        new TrackGroupArray(
+            new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_AV1).build()));
+    Allocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ false, /* individualAllocationSize= */ 1024);
+    FakeMediaPeriod childPeriod0 =
+        new FakeMediaPeriod(
+            trackGroupArray, allocator, /* singleSampleTimeUs= */ 0, new EventDispatcher());
+    FakeMediaPeriod childPeriod1 =
+        new FakeMediaPeriod(
+            trackGroupArray, allocator, /* singleSampleTimeUs= */ 0, new EventDispatcher());
+    childPeriod1.setSupportsStreamPrerollFlags(false);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0},
+            childPeriod0,
+            childPeriod1);
+
+    boolean supportsStreamPrerollFlags = mergingMediaPeriod.supportsStreamPrerollFlags();
+
+    assertThat(supportsStreamPrerollFlags).isFalse();
+  }
+
+  @Test
+  public void supportsStreamPrerollFlags_whenAllChildrenSupportStreamPrerollFlags_returnsTrue() {
+    TrackGroupArray trackGroupArray =
+        new TrackGroupArray(
+            new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_AV1).build()));
+    Allocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ false, /* individualAllocationSize= */ 1024);
+    MediaPeriod childPeriod0 =
+        new FakeMediaPeriod(
+            trackGroupArray, allocator, /* singleSampleTimeUs= */ 0, new EventDispatcher());
+    MediaPeriod childPeriod1 =
+        new FakeMediaPeriod(
+            trackGroupArray, allocator, /* singleSampleTimeUs= */ 0, new EventDispatcher());
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0},
+            childPeriod0,
+            childPeriod1);
+
+    boolean supportsStreamPrerollFlags = mergingMediaPeriod.supportsStreamPrerollFlags();
+
+    assertThat(supportsStreamPrerollFlags).isTrue();
+  }
+
+  @Test
+  public void setUsesStreamPrerollFlags_afterSelectTracks_clearsChildInitialDiscontinuity()
+      throws Exception {
+    MergingMediaPeriod mergingMediaPeriod =
+        prepareMergingPeriod(
+            new MergingPeriodDefinition(
+                /* timeOffsetUs= */ 0, /* singleSampleTimeUs= */ 0, childFormat11, childFormat12),
+            new MergingPeriodDefinition(
+                /* timeOffsetUs= */ 0, /* singleSampleTimeUs= */ 0, childFormat21));
+    FakeMediaPeriod childPeriod0 = (FakeMediaPeriod) mergingMediaPeriod.getChildPeriod(0);
+    childPeriod0.setDiscontinuityPositionUs(1_000L);
+    TrackGroupArray mergedTrackGroups = mergingMediaPeriod.getTrackGroups();
+    SampleStream[] streams = new SampleStream[2];
+    mergingMediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(mergedTrackGroups.get(0), /* track= */ 0),
+          new FixedTrackSelection(mergedTrackGroups.get(2), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[2],
+        streams,
+        /* streamResetFlags= */ new boolean[2],
+        /* positionUs= */ 0);
+
+    mergingMediaPeriod.setUsesStreamPrerollFlags();
+
+    assertThat(mergingMediaPeriod.readDiscontinuity()).isEqualTo(C.TIME_UNSET);
+    assertThat(streams[0].getFlags()).isEqualTo(SampleStream.FLAG_HAS_PREROLL);
+    assertThat(streams[1].getFlags()).isEqualTo(0);
+  }
+
+  @Test
+  public void setEndPositionUs_whenAllChildrenSupportEndPosition_returnsEndPosition() {
+    EndPositionTrackingFakeMediaPeriod childPeriod0 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    EndPositionTrackingFakeMediaPeriod childPeriod1 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0},
+            childPeriod0,
+            childPeriod1);
+
+    long actualEndPositionUs = mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 5_000L);
+
+    assertThat(actualEndPositionUs).isEqualTo(5_000L);
+    assertThat(childPeriod0.setEndPositionUsCalls).containsExactly(5_000L);
+    assertThat(childPeriod1.setEndPositionUsCalls).containsExactly(5_000L);
+  }
+
+  @Test
+  public void setEndPositionUs_oneChildRejects_resetsAllChildrenAndReturnsEndOfSource() {
+    EndPositionTrackingFakeMediaPeriod childPeriod0 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    EndPositionTrackingFakeMediaPeriod childPeriod1 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ false);
+    EndPositionTrackingFakeMediaPeriod childPeriod2 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0, 0},
+            childPeriod0,
+            childPeriod1,
+            childPeriod2);
+
+    long actualEndPositionUs = mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 5_000L);
+
+    assertThat(actualEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod0.setEndPositionUsCalls)
+        .containsExactly(5_000L, C.TIME_END_OF_SOURCE)
+        .inOrder();
+    assertThat(childPeriod1.setEndPositionUsCalls)
+        .containsExactly(5_000L, C.TIME_END_OF_SOURCE)
+        .inOrder();
+    assertThat(childPeriod2.setEndPositionUsCalls).containsExactly(C.TIME_END_OF_SOURCE);
+  }
+
+  @Test
+  public void setEndPositionUs_whenChildRejectsUpdateAfterPreviousSuccess_resetsAllChildren() {
+    EndPositionTrackingFakeMediaPeriod childPeriod0 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    EndPositionTrackingFakeMediaPeriod childPeriod1 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    EndPositionTrackingFakeMediaPeriod childPeriod2 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0, 0},
+            childPeriod0,
+            childPeriod1,
+            childPeriod2);
+    assertThat(mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 5_000L)).isEqualTo(5_000L);
+    childPeriod1.supportsEndPosition = false;
+
+    long actualEndPositionUs = mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 3_000L);
+
+    assertThat(actualEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod0.lastEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod1.lastEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod2.lastEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+  }
+
+  @Test
+  public void setEndPositionUs_whenRejectingChildLaterAccepts_updatesAllChildrenAndReturnsEnd() {
+    EndPositionTrackingFakeMediaPeriod childPeriod0 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    EndPositionTrackingFakeMediaPeriod childPeriod1 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ false);
+    EndPositionTrackingFakeMediaPeriod childPeriod2 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0, 0},
+            childPeriod0,
+            childPeriod1,
+            childPeriod2);
+    assertThat(mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 5_000L))
+        .isEqualTo(C.TIME_END_OF_SOURCE);
+    childPeriod1.supportsEndPosition = true;
+
+    long actualEndPositionUs = mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 3_000L);
+
+    assertThat(actualEndPositionUs).isEqualTo(3_000L);
+    assertThat(childPeriod0.lastEndPositionUs).isEqualTo(3_000L);
+    assertThat(childPeriod1.lastEndPositionUs).isEqualTo(3_000L);
+    assertThat(childPeriod2.lastEndPositionUs).isEqualTo(3_000L);
+  }
+
+  @Test
+  public void setEndPositionUs_whenFirstChildReturnsAdjustedEndPosition_resetsChild() {
+    EndPositionTrackingFakeMediaPeriod childPeriod0 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    childPeriod0.adjustedEndPositionUs = 4_000L;
+    EndPositionTrackingFakeMediaPeriod childPeriod1 =
+        createEndPositionTrackingFakeMediaPeriod(/* supportsEndPosition= */ true);
+    MergingMediaPeriod mergingMediaPeriod =
+        new MergingMediaPeriod(
+            new DefaultCompositeSequenceableLoaderFactory(),
+            /* periodTimeOffsetsUs= */ new long[] {0, 0},
+            childPeriod0,
+            childPeriod1);
+
+    long actualEndPositionUs = mergingMediaPeriod.setEndPositionUs(/* endPositionUs= */ 5_000L);
+
+    assertThat(actualEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod0.setEndPositionUsCalls)
+        .containsExactly(5_000L, C.TIME_END_OF_SOURCE)
+        .inOrder();
+    assertThat(childPeriod0.lastEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(childPeriod1.setEndPositionUsCalls).containsExactly(C.TIME_END_OF_SOURCE);
+  }
+
+  private static EndPositionTrackingFakeMediaPeriod createEndPositionTrackingFakeMediaPeriod(
+      boolean supportsEndPosition) {
+    TrackGroupArray trackGroupArray =
+        new TrackGroupArray(
+            new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_AV1).build()));
+    Allocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ false, /* individualAllocationSize= */ 1024);
+    return new EndPositionTrackingFakeMediaPeriod(trackGroupArray, allocator, supportsEndPosition);
+  }
+
   private MergingMediaPeriod prepareMergingPeriod(MergingPeriodDefinition... definitions)
       throws Exception {
     return prepareMergingPeriod(/* singleTrackGroup= */ false, definitions);
@@ -454,9 +673,41 @@ public final class MergingMediaPeriodTest {
     return mergingMediaPeriod;
   }
 
+  private static final class EndPositionTrackingFakeMediaPeriod extends FakeMediaPeriod {
+
+    private final List<Long> setEndPositionUsCalls;
+    private boolean supportsEndPosition;
+    private long lastEndPositionUs;
+    private long adjustedEndPositionUs;
+
+    private EndPositionTrackingFakeMediaPeriod(
+        TrackGroupArray trackGroupArray, Allocator allocator, boolean supportsEndPosition) {
+      super(trackGroupArray, allocator, /* singleSampleTimeUs= */ 0, new EventDispatcher());
+      this.supportsEndPosition = supportsEndPosition;
+      this.setEndPositionUsCalls = new ArrayList<>();
+      this.lastEndPositionUs = C.TIME_END_OF_SOURCE;
+      this.adjustedEndPositionUs = C.TIME_UNSET;
+    }
+
+    @Override
+    public long setEndPositionUs(long endPositionUs) {
+      setEndPositionUsCalls.add(endPositionUs);
+      if (endPositionUs == C.TIME_END_OF_SOURCE) {
+        lastEndPositionUs = endPositionUs;
+        return endPositionUs;
+      }
+      if (supportsEndPosition) {
+        lastEndPositionUs =
+            adjustedEndPositionUs != C.TIME_UNSET ? adjustedEndPositionUs : endPositionUs;
+        return lastEndPositionUs;
+      }
+      return C.TIME_END_OF_SOURCE;
+    }
+  }
+
   private static final class FakeMediaPeriodWithSelectionParameters extends FakeMediaPeriod {
 
-    public @NullableType ExoTrackSelection[] selectTracksSelections;
+    public @Nullable ExoTrackSelection[] selectTracksSelections;
     public long selectTracksPositionUs;
 
     public FakeMediaPeriodWithSelectionParameters(
@@ -477,9 +728,9 @@ public final class MergingMediaPeriodTest {
 
     @Override
     public long selectTracks(
-        @NullableType ExoTrackSelection[] selections,
+        @Nullable ExoTrackSelection[] selections,
         boolean[] mayRetainStreamFlags,
-        @NullableType SampleStream[] streams,
+        @Nullable SampleStream[] streams,
         boolean[] streamResetFlags,
         long positionUs) {
       selectTracksSelections = Arrays.copyOf(selections, selections.length);

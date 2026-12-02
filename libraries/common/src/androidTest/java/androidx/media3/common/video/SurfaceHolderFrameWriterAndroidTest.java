@@ -15,30 +15,48 @@
  */
 package androidx.media3.common.video;
 
+import static androidx.media3.test.utils.TestUtil.createSyncFence;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.junit.Assume.assumeTrue;
 
+import android.graphics.Bitmap;
+import android.graphics.ImageFormat;
+import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
+import android.media.Image;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
 import android.os.Handler;
 import android.os.HandlerThread;
-import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Util;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.media3.test.utils.FakeHardwareBufferNativeHelpers;
 import androidx.media3.test.utils.ImageReaderSurfaceHolder;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -46,7 +64,6 @@ import org.junit.runner.RunWith;
 
 // TODO: b/507446982 - Fix blocking dequeueInputFrame call and enable on API 28.
 /** Instrumentation tests for {@link SurfaceHolderFrameWriter}. */
-@SdkSuppress(minSdkVersion = 29)
 @RunWith(AndroidJUnit4.class)
 public final class SurfaceHolderFrameWriterAndroidTest {
 
@@ -124,6 +141,22 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
     asyncFrame = asyncFrameRef.get();
     assertThat(asyncFrame).isNotNull();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28)
+  public void dequeueInputFrame_onApi28AndAbove_returnsHardwareBufferMatchingFormatAndDimensions()
+      throws Exception {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+
     HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrame.frame;
     assertThat(frame.getFormat()).isEqualTo(format);
     assertThat(frame.getHardwareBuffer().getHeight()).isEqualTo(HEIGHT);
@@ -132,43 +165,53 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   }
 
   @Test
-  public void dequeueThenQueue_notifiesListener() throws Exception {
-    long contentTimeUs = 100_000L;
-    long displayTimeNs = Clock.DEFAULT.nanoTime();
-    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
-    CountDownLatch wakeupLatch = new CountDownLatch(1);
-    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+  @SdkSuppress(maxSdkVersion = 27)
+  public void dequeueInputFrame_belowApi28_returnsImagePlanesMatchingFormatAndDimensions()
+      throws Exception {
     Format format =
         new Format.Builder()
             .setWidth(WIDTH)
             .setHeight(HEIGHT)
             .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
             .build();
-    Future<?> unused =
-        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
+    Format expectedFormat = format.buildUpon().setPixelFormat(ImageFormat.YV12).build();
+    frameWriter.configure(format, /* usage= */ 0);
 
-    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
-    AsyncFrame asyncFrame =
-        frameWriter.dequeueInputFrame(
-            /* wakeupExecutor= */ directExecutor(),
-            /* wakeupListener= */ () -> {
-              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-              wakeupLatch.countDown();
-            });
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
 
-    assertThat(asyncFrame).isNull();
+    ImagePlanesFrame frame = (ImagePlanesFrame) asyncFrame.frame;
+    assertThat(frame.getFormat()).isEqualTo(expectedFormat);
+    ImmutableList<ImagePlanesFrame.Plane> planes = frame.getPlanes();
+    assertThat(planes).hasSize(3);
 
-    allowSurfaceHolderExecution.open();
+    ImagePlanesFrame.Plane yPlane = planes.get(0);
+    assertThat(yPlane.getBuffer()).isNotNull();
+    assertThat(yPlane.getRowStride()).isAtLeast(WIDTH);
 
-    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrameRef.get().frame;
+    ImagePlanesFrame.Plane uPlane = planes.get(1);
+    assertThat(uPlane.getBuffer()).isNotNull();
+    assertThat(uPlane.getRowStride()).isAtLeast((WIDTH / 2) * uPlane.getPixelStride());
 
-    HardwareBufferFrame outputFrame =
-        frame
-            .buildUpon()
-            .setMetadata(ImmutableMap.of(Frame.KEY_DISPLAY_TIME_NS, displayTimeNs))
-            .setContentTimeUs(contentTimeUs)
+    ImagePlanesFrame.Plane vPlane = planes.get(2);
+    assertThat(vPlane.getBuffer()).isNotNull();
+    assertThat(vPlane.getRowStride()).isAtLeast((WIDTH / 2) * vPlane.getPixelStride());
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28)
+  public void dequeueThenQueue_onApi28AndAbove_notifiesListener() throws Exception {
+    long contentTimeUs = 100_000L;
+    long displayTimeNs = Clock.DEFAULT.nanoTime();
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
             .build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+    Frame outputFrame = createOutputFrame(asyncFrame.frame, displayTimeNs, contentTimeUs);
     frameWriter.queueInputFrame(outputFrame, /* writeCompleteFence= */ null);
 
     assertThat(listener.renderedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
@@ -178,6 +221,31 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   }
 
   @Test
+  @SdkSuppress(maxSdkVersion = 27)
+  public void dequeueThenQueue_belowApi28_notifiesListener() throws Exception {
+    long contentTimeUs = 100_000L;
+    long displayTimeNs = Clock.DEFAULT.nanoTime();
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    Format expectedFormat = format.buildUpon().setPixelFormat(ImageFormat.YV12).build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+    Frame outputFrame = createOutputFrame(asyncFrame.frame, displayTimeNs, contentTimeUs);
+    frameWriter.queueInputFrame(outputFrame, /* writeCompleteFence= */ null);
+
+    assertThat(listener.renderedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(listener.lastPresentationTimeUs).isEqualTo(contentTimeUs);
+    assertThat(listener.lastReleaseTimeNs).isEqualTo(displayTimeNs);
+    assertThat(listener.lastFormat).isEqualTo(expectedFormat);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 29) // TODO(b/507446982): Enable on all APIs when issue is fixed.
   public void dequeueThenQueue_multipleFrames_notifiesListener() throws Exception {
     long contentTimeUs = 100_000L;
     long displayTimeNs = Clock.DEFAULT.nanoTime();
@@ -207,14 +275,9 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     allowSurfaceHolderExecution.open();
 
     assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrameRef.get().frame;
+    Frame frame = asyncFrameRef.get().frame;
+    Frame outputFrame = createOutputFrame(frame, displayTimeNs, contentTimeUs);
 
-    HardwareBufferFrame outputFrame =
-        frame
-            .buildUpon()
-            .setMetadata(ImmutableMap.of(Frame.KEY_DISPLAY_TIME_NS, displayTimeNs))
-            .setContentTimeUs(contentTimeUs)
-            .build();
     frameWriter.queueInputFrame(outputFrame, /* writeCompleteFence= */ null);
 
     assertThat(listener.renderedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
@@ -236,14 +299,8 @@ public final class SurfaceHolderFrameWriterAndroidTest {
               });
 
       assertThat(asyncFrame).isNotNull();
-      frame = (HardwareBufferFrame) asyncFrame.frame;
-
-      outputFrame =
-          frame
-              .buildUpon()
-              .setMetadata(ImmutableMap.of(Frame.KEY_DISPLAY_TIME_NS, displayTimeNs))
-              .setContentTimeUs(contentTimeUs)
-              .build();
+      frame = asyncFrame.frame;
+      outputFrame = createOutputFrame(frame, displayTimeNs, contentTimeUs);
       frameWriter.queueInputFrame(outputFrame, /* writeCompleteFence= */ null);
 
       assertThat(listener.renderedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
@@ -256,6 +313,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   }
 
   @Test
+  @SdkSuppress(minSdkVersion = 29) // TODO(b/507446982): Enable on all APIs when issue is fixed.
   public void dequeueThenConfigure_returnsNewFormatOnNextDequeue() throws Exception {
     AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
     AtomicReference<CountDownLatch> wakeupLatchRef = new AtomicReference<>(new CountDownLatch(1));
@@ -289,7 +347,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     allowSurfaceHolderExecution.open();
 
     assertThat(wakeupLatchRef.get().await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    HardwareBufferFrame frame1 = (HardwareBufferFrame) asyncFrameRef.get().frame;
+    Frame frame1 = asyncFrameRef.get().frame;
     assertThat(frame1.getFormat()).isEqualTo(format1);
 
     frameWriter.queueInputFrame(frame1, /* writeCompleteFence= */ null);
@@ -323,7 +381,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     allowSurfaceHolderExecution.open();
 
     assertThat(wakeupLatchRef.get().await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    HardwareBufferFrame frame2 = (HardwareBufferFrame) asyncFrameRef.get().frame;
+    Frame frame2 = asyncFrameRef.get().frame;
     assertThat(frame2.getFormat()).isEqualTo(format2);
 
     frameWriter.queueInputFrame(frame2, /* writeCompleteFence= */ null);
@@ -373,10 +431,8 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   }
 
   @Test
-  public void configure_propagatesPixelFormat() throws Exception {
-    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
-    CountDownLatch wakeupLatch = new CountDownLatch(1);
-    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+  @SdkSuppress(minSdkVersion = 28)
+  public void configure_onApi28AndAbove_propagatesPixelFormat() throws Exception {
     Format format =
         new Format.Builder()
             .setWidth(WIDTH)
@@ -384,68 +440,80 @@ public final class SurfaceHolderFrameWriterAndroidTest {
             .setPixelFormat(HardwareBuffer.RGB_565)
             .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
             .build();
-    Future<?> unused =
-        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
 
     frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
-    AsyncFrame asyncFrame =
-        frameWriter.dequeueInputFrame(
-            /* wakeupExecutor= */ directExecutor(),
-            /* wakeupListener= */ () -> {
-              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-              wakeupLatch.countDown();
-            });
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
 
-    assertThat(asyncFrame).isNull();
-
-    allowSurfaceHolderExecution.open();
-
-    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    asyncFrame = asyncFrameRef.get();
-    assertThat(asyncFrame).isNotNull();
     HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrame.frame;
     assertThat(frame.getFormat()).isEqualTo(format);
     assertThat(frame.getHardwareBuffer().getFormat()).isEqualTo(HardwareBuffer.RGB_565);
   }
 
   @Test
-  public void configure_withoutPixelFormat_propagatesDefaultSdrPixelFormat() throws Exception {
-    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
-    CountDownLatch wakeupLatch = new CountDownLatch(1);
-    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+  @SdkSuppress(maxSdkVersion = 27)
+  public void configure_belowApi28_propagatesPixelFormat() throws Exception {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setPixelFormat(ImageFormat.YV12)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+
+    frameWriter.configure(format, /* usage= */ 0);
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+
+    ImagePlanesFrame frame = (ImagePlanesFrame) asyncFrame.frame;
+    assertThat(frame.getFormat()).isEqualTo(format);
+    assertThat(checkNotNull(surfaceHolder.imageReader).getImageFormat())
+        .isEqualTo(ImageFormat.YV12);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28)
+  public void
+      configure_withSdrFormatWithoutPixelFormatOnApi28AndAbove_propagatesDefaultSdrPixelFormat()
+          throws Exception {
     Format format =
         new Format.Builder()
             .setWidth(WIDTH)
             .setHeight(HEIGHT)
             .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
             .build();
-    Future<?> unused =
-        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
-
     frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
-    AsyncFrame asyncFrame =
-        frameWriter.dequeueInputFrame(
-            /* wakeupExecutor= */ directExecutor(),
-            /* wakeupListener= */ () -> {
-              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-              wakeupLatch.countDown();
-            });
 
-    assertThat(asyncFrame).isNull();
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
 
-    allowSurfaceHolderExecution.open();
-
-    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    asyncFrame = asyncFrameRef.get();
-    assertThat(asyncFrame).isNotNull();
+    assertThat(asyncFrame.frame.getFormat().pixelFormat).isEqualTo(Format.NO_VALUE);
+    assertThat(asyncFrame.frame).isInstanceOf(HardwareBufferFrame.class);
     HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrame.frame;
-    assertThat(frame.getFormat().pixelFormat).isEqualTo(Format.NO_VALUE);
     assertThat(frame.getHardwareBuffer().getFormat()).isEqualTo(HardwareBuffer.RGBA_8888);
   }
 
   @Test
+  @SdkSuppress(maxSdkVersion = 27)
+  public void configure_withSdrFormatWithoutPixelFormatBelowApi28_propagatesDefaultSdrPixelFormat()
+      throws Exception {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+
+    assertThat(asyncFrame.frame.getFormat().pixelFormat).isEqualTo(ImageFormat.YV12);
+    assertThat(asyncFrame.frame).isInstanceOf(ImagePlanesFrame.class);
+    assertThat(checkNotNull(surfaceHolder.imageReader).getImageFormat())
+        .isEqualTo(ImageFormat.YV12);
+  }
+
+  @Test
   @SdkSuppress(minSdkVersion = 34)
-  public void configure_withoutPixelFormat_propagatesDefaultHdrPixelFormat() throws Exception {
+  public void configure_withHdrFormatWithoutPixelFormat_propagatesDefaultHdrPixelFormat()
+      throws Exception {
     AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
     CountDownLatch wakeupLatch = new CountDownLatch(1);
     ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
@@ -484,13 +552,331 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     assertThat(frame.getHardwareBuffer().getFormat()).isEqualTo(HardwareBuffer.RGBA_1010102);
   }
 
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_afterQueueInputFrame_rendersLastFrame() throws Exception {
+    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
+    CountDownLatch wakeupLatch = new CountDownLatch(1);
+    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    Future<?> unused =
+        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
+    frameWriter.configure(format, /* usage= */ 0);
+
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ directExecutor(),
+            /* wakeupListener= */ () -> {
+              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
+              wakeupLatch.countDown();
+            });
+
+    assertThat(asyncFrame).isNull();
+
+    allowSurfaceHolderExecution.open();
+    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    frameWriter.queueInputFrame(asyncFrameRef.get().frame, /* writeCompleteFence= */ null);
+    waitHandlerIdle(callbackHandler);
+    waitExecutorIdle(surfaceHolderExecutor);
+
+    surfaceHolder.drainSurface();
+
+    frameWriter.surfaceDestroyed(surfaceHolder);
+
+    // Set listener to wait for restored frame
+    CountDownLatch imageLatch = new CountDownLatch(1);
+    surfaceHolder.imageReader.setOnImageAvailableListener(
+        reader -> imageLatch.countDown(), callbackHandler);
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    assertThat(imageLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+
+    try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
+      assertThat(image).isNotNull();
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void queueInputFrame_withFenceAfterSurfaceDestroyed_dropsFrameAndClosesFence()
+      throws Exception {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+    SyncFenceWrapper writeCompleteFence = createSyncFence();
+    frameWriter.surfaceDestroyed(surfaceHolder);
+
+    frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+    // The writer owns the fence and closes it when it drops the stale frame.
+    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // The dropped frame is never rendered, so the latch isn't counted down.
+    assertThat(listener.renderedLatch.getCount()).isEqualTo(1);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void queueInputFrame_withFence_closesFence() throws Exception {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+    AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+    SyncFenceWrapper writeCompleteFence = createSyncFence();
+
+    frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+    // The image holds its own duplicate of the fence, so the writer closes the fence it was given.
+    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 32)
+  public void queueInputFrame_fenceBelowApi33_awaitsAndClosesBeforeCopy() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_KHR_fence_sync"));
+    frameWriter.close();
+    List<String> events = new ArrayList<>();
+    HardwareBufferNativeHelpers trackingNativeHelpers =
+        new HardwareBufferNativeHelpers() {
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(bitmap, hb);
+          }
+
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyHardwareBufferToHardwareBuffer(
+              HardwareBuffer srcHb, HardwareBuffer dstHb) {
+            events.add("copy");
+            return HardwareBufferJni.INSTANCE.nativeCopyHardwareBufferToHardwareBuffer(
+                srcHb, dstHb);
+          }
+
+          @Override
+          public long nativeCreateEglSyncFence(long displayHandle) {
+            return HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+          }
+
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            boolean waited =
+                HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+                    displayHandle, eglSyncHandle, timeoutNs);
+            events.add(waited ? "wait" : "waitFailed");
+            return waited;
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+          }
+
+          @Override
+          public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+            events.add("destroy");
+            HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+          }
+        };
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface placeholderSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    @Nullable SyncFenceWrapper writeCompleteFence = null;
+    try {
+      frameWriter =
+          SurfaceHolderFrameWriter.create(
+              surfaceHolder,
+              surfaceHolderExecutor,
+              listener,
+              directExecutor(),
+              trackingNativeHelpers);
+      Format format =
+          new Format.Builder()
+              .setWidth(WIDTH)
+              .setHeight(HEIGHT)
+              .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+              .build();
+      frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+      AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+      ImmutableList<SyncFenceWrapper> syncFences =
+          GlUtil.createSyncFences(/* count= */ 1, trackingNativeHelpers);
+      assertThat(syncFences).hasSize(1);
+      writeCompleteFence = syncFences.get(0);
+
+      frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+      assertThat(events).containsExactly("wait", "destroy", "copy").inOrder();
+    } finally {
+      if (writeCompleteFence != null) {
+        writeCompleteFence.close();
+      }
+      GlUtil.destroyEglSurface(eglDisplay, placeholderSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 32)
+  public void queueInputFrame_fenceBelowApi33WaitFails_dropsFrameWithoutCopy() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_KHR_fence_sync"));
+    frameWriter.close();
+    List<String> events = new ArrayList<>();
+    HardwareBufferNativeHelpers trackingNativeHelpers =
+        new HardwareBufferNativeHelpers() {
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(bitmap, hb);
+          }
+
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyHardwareBufferToHardwareBuffer(
+              HardwareBuffer srcHb, HardwareBuffer dstHb) {
+            events.add("copy");
+            return HardwareBufferJni.INSTANCE.nativeCopyHardwareBufferToHardwareBuffer(
+                srcHb, dstHb);
+          }
+
+          @Override
+          public long nativeCreateEglSyncFence(long displayHandle) {
+            return HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+          }
+
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            boolean unused =
+                HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+                    displayHandle, eglSyncHandle, timeoutNs);
+            events.add("wait");
+            return false;
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+          }
+
+          @Override
+          public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+            events.add("destroy");
+            HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+          }
+        };
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface placeholderSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    @Nullable SyncFenceWrapper writeCompleteFence = null;
+    try {
+      frameWriter =
+          SurfaceHolderFrameWriter.create(
+              surfaceHolder,
+              surfaceHolderExecutor,
+              listener,
+              directExecutor(),
+              trackingNativeHelpers);
+      Format format =
+          new Format.Builder()
+              .setWidth(WIDTH)
+              .setHeight(HEIGHT)
+              .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+              .build();
+      frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+      AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+      ImmutableList<SyncFenceWrapper> syncFences =
+          GlUtil.createSyncFences(/* count= */ 1, trackingNativeHelpers);
+      assertThat(syncFences).hasSize(1);
+      writeCompleteFence = syncFences.get(0);
+
+      frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+      assertThat(events).containsExactly("wait", "destroy").inOrder();
+      assertThat(listener.renderedLatch.getCount()).isEqualTo(1);
+      assertThat(listener.lastException).isNull();
+    } finally {
+      if (writeCompleteFence != null) {
+        writeCompleteFence.close();
+      }
+      GlUtil.destroyEglSurface(eglDisplay, placeholderSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
+  }
+
+  @SuppressWarnings("PatternMatchingInstanceof") // TODO(b/561916275): Remove when issue is fixed.
+  private static Frame createOutputFrame(Frame frame, long displayTimeNs, long contentTimeUs) {
+    if (frame instanceof HardwareBufferFrame) {
+      return ((HardwareBufferFrame) frame)
+          .buildUpon()
+          .setMetadata(ImmutableMap.of(Frame.KEY_DISPLAY_TIME_NS, displayTimeNs))
+          .setContentTimeUs(contentTimeUs)
+          .build();
+    } else if (frame instanceof ImagePlanesFrame) {
+      return ((ImagePlanesFrame) frame)
+          .buildUpon()
+          .setMetadata(ImmutableMap.of(Frame.KEY_DISPLAY_TIME_NS, displayTimeNs))
+          .setContentTimeUs(contentTimeUs)
+          .build();
+    }
+    throw new IllegalArgumentException("Unsupported frame type: " + frame.getClass());
+  }
+
+  private AsyncFrame dequeueInputFrameWithTimeout(SurfaceHolderFrameWriter frameWriter)
+      throws InterruptedException {
+    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
+    CountDownLatch wakeupLatch = new CountDownLatch(1);
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ directExecutor(),
+            /* wakeupListener= */ () -> {
+              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
+              wakeupLatch.countDown();
+            });
+    if (asyncFrame != null) {
+      return asyncFrame;
+    }
+    checkState(
+        wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS), "Timed out waiting for input frame.");
+    return checkNotNull(asyncFrameRef.get());
+  }
+
+  private void waitHandlerIdle(Handler handler) throws InterruptedException {
+    CountDownLatch latch = new CountDownLatch(1);
+    handler.post(latch::countDown);
+    assertThat(latch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+  }
+
+  private void waitExecutorIdle(ExecutorService executor) throws Exception {
+    Future<?> future = executor.submit(() -> {});
+    future.get(TEST_TIMEOUT_MS, MILLISECONDS);
+  }
+
   private static class FakeListener implements SurfaceHolderFrameWriter.Listener {
     final CountDownLatch errorLatch;
     CountDownLatch renderedLatch;
     private long lastPresentationTimeUs;
     private long lastReleaseTimeNs;
-    @Nullable private Format lastFormat;
-    @Nullable private VideoFrameProcessingException lastException;
+    private @Nullable Format lastFormat;
+    private @Nullable VideoFrameProcessingException lastException;
 
     private FakeListener() {
       renderedLatch = new CountDownLatch(1);

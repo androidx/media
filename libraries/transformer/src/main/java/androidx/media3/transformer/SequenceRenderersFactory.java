@@ -15,6 +15,7 @@
  */
 package androidx.media3.transformer;
 
+import static android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED;
 import static androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED;
@@ -25,6 +26,7 @@ import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_IMME
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_STARTED;
 import static androidx.media3.transformer.TransformerUtil.getEditedMediaItem;
+import static androidx.media3.transformer.TransformerUtil.getEditedMediaItemIndex;
 import static androidx.media3.transformer.TransformerUtil.getOffsetToCompositionTimeUs;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -32,12 +34,10 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.media.MediaCodec;
+import android.media.MediaCrypto;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.SystemClock;
-import androidx.annotation.CallSuper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Effect;
@@ -45,7 +45,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.ConstantRateTimestampIterator;
-import androidx.media3.common.util.NullableType;
+import androidx.media3.common.video.Frame;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.Renderer;
@@ -68,13 +68,16 @@ import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.exoplayer.video.VideoSink;
-import androidx.media3.transformer.HardwareBufferFrameReader.RendererWakeupListener;
+import androidx.media3.transformer.SequenceFrameReader.InputSurface;
+import androidx.media3.transformer.SequenceFrameReader.RendererWakeupListener;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link RenderersFactory} for an {@link EditedMediaItemSequence}. */
 /* package */ final class SequenceRenderersFactory implements RenderersFactory {
@@ -115,13 +118,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   private final Context context;
   private final PlaybackAudioGraphWrapper playbackAudioGraphWrapper;
-  @Nullable private final VideoSink videoSink;
-  @Nullable private final ImageDecoder.Factory imageDecoderFactory;
+  private final @Nullable VideoSink videoSink;
+  private final ImageDecoder.@Nullable Factory imageDecoderFactory;
   private final int inputIndex;
   private final boolean videoPrewarmingEnabled;
-  @Nullable private final CompositionRendererListener compositionRendererListener;
-  private final Supplier<@NullableType HardwareBufferFrameReader> hardwareBufferFrameReaderSupplier;
+  private final @Nullable CompositionRendererListener compositionRendererListener;
+  private final Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier;
   private final long lateThresholdToDropInputUs;
+  private final RendererTracker rendererTracker;
 
   private @MonotonicNonNull SequenceAudioRenderer audioRenderer;
   private @MonotonicNonNull SequenceVideoRenderer primaryVideoRenderer;
@@ -133,7 +137,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       Context context,
       PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
       VideoSink videoSink,
-      @Nullable ImageDecoder.Factory imageDecoderFactory,
+      ImageDecoder.@Nullable Factory imageDecoderFactory,
       int inputIndex,
       boolean videoPrewarmingEnabled,
       long lateThresholdToDropInputUs) {
@@ -145,19 +149,19 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         inputIndex,
         videoPrewarmingEnabled,
         /* compositionRendererListener= */ null,
-        /* hardwareBufferFrameReaderSupplier= */ () -> null,
+        /* sequenceFrameReaderSupplier= */ () -> null,
         lateThresholdToDropInputUs);
   }
 
-  /** Creates an instance for rendering to a {@link HardwareBufferFrameReader}. */
+  /** Creates an instance for rendering to a {@link SequenceFrameReader}. */
   public static SequenceRenderersFactory createForHardwareBuffer(
       Context context,
       PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
-      @Nullable ImageDecoder.Factory imageDecoderFactory,
+      ImageDecoder.@Nullable Factory imageDecoderFactory,
       int inputIndex,
       boolean videoPrewarmingEnabled,
       CompositionRendererListener compositionRendererListener,
-      Supplier<@NullableType HardwareBufferFrameReader> hardwareBufferFrameReaderSupplier,
+      Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier,
       long lateThresholdToDropInputUs) {
     return new SequenceRenderersFactory(
         context,
@@ -167,7 +171,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         inputIndex,
         videoPrewarmingEnabled,
         compositionRendererListener,
-        hardwareBufferFrameReaderSupplier,
+        sequenceFrameReaderSupplier,
         lateThresholdToDropInputUs);
   }
 
@@ -175,11 +179,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       Context context,
       PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
       @Nullable VideoSink videoSink,
-      @Nullable ImageDecoder.Factory imageDecoderFactory,
+      ImageDecoder.@Nullable Factory imageDecoderFactory,
       int inputIndex,
       boolean videoPrewarmingEnabled,
       @Nullable CompositionRendererListener compositionRendererListener,
-      Supplier<@NullableType HardwareBufferFrameReader> hardwareBufferFrameReaderSupplier,
+      Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier,
       long lateThresholdToDropInputUs) {
     this.context = context;
     this.playbackAudioGraphWrapper = playbackAudioGraphWrapper;
@@ -188,8 +192,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     this.inputIndex = inputIndex;
     this.videoPrewarmingEnabled = videoPrewarmingEnabled;
     this.compositionRendererListener = compositionRendererListener;
-    this.hardwareBufferFrameReaderSupplier = hardwareBufferFrameReaderSupplier;
+    this.sequenceFrameReaderSupplier = sequenceFrameReaderSupplier;
     this.lateThresholdToDropInputUs = lateThresholdToDropInputUs;
+    rendererTracker = new RendererTracker();
   }
 
   public void setRequestMediaCodecToneMapping(boolean requestMediaCodecToneMapping) {
@@ -238,20 +243,21 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               eventHandler,
               videoRendererEventListener,
               checkNotNull(compositionRendererListener),
-              hardwareBufferFrameReaderSupplier,
-              lateThresholdToDropInputUs));
+              sequenceFrameReaderSupplier,
+              lateThresholdToDropInputUs,
+              rendererTracker));
       renderers.add(
           new HardwareBufferImageRenderer(
               checkNotNull(imageDecoderFactory),
               checkNotNull(compositionRendererListener),
-              hardwareBufferFrameReaderSupplier));
+              sequenceFrameReaderSupplier,
+              rendererTracker));
     }
     return renderers.toArray(new Renderer[0]);
   }
 
-  @Nullable
   @Override
-  public Renderer createSecondaryRenderer(
+  public @Nullable Renderer createSecondaryRenderer(
       Renderer renderer,
       Handler eventHandler,
       VideoRendererEventListener videoRendererEventListener,
@@ -275,8 +281,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           eventHandler,
           videoRendererEventListener,
           checkNotNull(compositionRendererListener),
-          hardwareBufferFrameReaderSupplier,
-          lateThresholdToDropInputUs);
+          sequenceFrameReaderSupplier,
+          lateThresholdToDropInputUs,
+          rendererTracker);
+    }
+    if (renderer instanceof HardwareBufferImageRenderer) {
+      return new HardwareBufferImageRenderer(
+          checkNotNull(imageDecoderFactory),
+          checkNotNull(compositionRendererListener),
+          sequenceFrameReaderSupplier,
+          rendererTracker);
     }
     return null;
   }
@@ -319,14 +333,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final class SequenceVideoRenderer extends MediaCodecVideoRenderer {
 
     private final BufferingVideoSink bufferingVideoSink;
+    private final TargetFrameRateHelper targetFrameRateHelper;
 
     private ImmutableList<Effect> pendingEffects;
     private long offsetToCompositionTimeUs;
     private boolean requestMediaCodecToneMapping;
-    private long nextDecoderInputExpectedTimestampUs;
-    private long nextDecoderOutputExpectedTimestampUs;
-    private long expectedTimestampDeltaUs;
-    private long decodeOnlyBufferTimestampUs;
 
     public SequenceVideoRenderer(
         Context context,
@@ -345,11 +356,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               .setAssumedMinimumCodecOperatingRate(DEFAULT_FRAME_RATE)
               .setVideoSink(bufferingVideoSink));
       this.bufferingVideoSink = bufferingVideoSink;
+      this.targetFrameRateHelper = new TargetFrameRateHelper();
       this.pendingEffects = ImmutableList.of();
-      nextDecoderInputExpectedTimestampUs = C.TIME_UNSET;
-      nextDecoderOutputExpectedTimestampUs = C.TIME_UNSET;
-      expectedTimestampDeltaUs = C.TIME_UNSET;
-      decodeOnlyBufferTimestampUs = C.TIME_UNSET;
     }
 
     public void setRequestMediaCodecToneMapping(boolean requestMediaCodecToneMapping) {
@@ -392,9 +400,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
         throws ExoPlaybackException {
       super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
-      nextDecoderInputExpectedTimestampUs = C.TIME_UNSET;
-      nextDecoderOutputExpectedTimestampUs = C.TIME_UNSET;
-      decodeOnlyBufferTimestampUs = C.TIME_UNSET;
+      targetFrameRateHelper.onPositionReset();
     }
 
     @Override
@@ -412,40 +418,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       offsetToCompositionTimeUs =
           getOffsetToCompositionTimeUs(getTimeline(), mediaPeriodId, offsetUs);
       pendingEffects = editedMediaItem.effects.videoEffects;
-      expectedTimestampDeltaUs =
-          editedMediaItem.frameRate == C.RATE_UNSET_INT
-              ? C.TIME_UNSET
-              : C.MICROS_PER_SECOND / editedMediaItem.frameRate;
+      targetFrameRateHelper.onStreamChanged(editedMediaItem);
       super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
-    }
-
-    @CallSuper
-    @Override
-    protected void onQueueInputBuffer(DecoderInputBuffer buffer) throws ExoPlaybackException {
-      if (SDK_INT >= 34 && shouldMaintainTargetFrameRate()) {
-        if (shouldDropDecoderInputFrameToMaintainTargetFrameRate(
-                buffer.timeUs, nextDecoderInputExpectedTimestampUs)
-            && !buffer.isEndOfStream()
-            && !buffer.isLastSample()) {
-          // Mark this buffer DECODE_ONLY when #getCodecBufferFlags() is called.
-          decodeOnlyBufferTimestampUs = buffer.timeUs;
-        } else {
-          nextDecoderInputExpectedTimestampUs =
-              (nextDecoderInputExpectedTimestampUs == C.TIME_UNSET)
-                  ? (buffer.timeUs + expectedTimestampDeltaUs)
-                  : (nextDecoderInputExpectedTimestampUs + expectedTimestampDeltaUs);
-        }
-      }
-      super.onQueueInputBuffer(buffer);
-    }
-
-    @Override
-    protected int getCodecBufferFlags(DecoderInputBuffer buffer) {
-      int flags = super.getCodecBufferFlags(buffer);
-      if (SDK_INT >= 34 && decodeOnlyBufferTimestampUs == buffer.timeUs) {
-        flags |= MediaCodec.BUFFER_FLAG_DECODE_ONLY;
-      }
-      return flags;
     }
 
     @Override
@@ -464,9 +438,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         throws ExoPlaybackException {
       long outputStreamOffsetUs = getOutputStreamOffsetUs();
       long presentationTimeUs = bufferPresentationTimeUs - outputStreamOffsetUs;
-      if (shouldDropFrameToMaintainTargetFrameRate(
-              presentationTimeUs, nextDecoderOutputExpectedTimestampUs)
-          && !isLastBuffer) {
+      if (targetFrameRateHelper.shouldDropOutputFrame(presentationTimeUs) && !isLastBuffer) {
         skipOutputBuffer(checkNotNull(codec), bufferIndex, presentationTimeUs);
         return true;
       }
@@ -482,12 +454,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           isDecodeOnlyBuffer,
           isLastBuffer,
           format)) {
-        if (shouldMaintainTargetFrameRate()) {
-          nextDecoderOutputExpectedTimestampUs =
-              (nextDecoderOutputExpectedTimestampUs == C.TIME_UNSET)
-                  ? (presentationTimeUs + expectedTimestampDeltaUs)
-                  : (nextDecoderOutputExpectedTimestampUs + expectedTimestampDeltaUs);
-        }
+        targetFrameRateHelper.onOutputFrameRendered(presentationTimeUs);
         return true;
       }
       return false;
@@ -565,33 +532,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           pendingEffects);
     }
 
-    private boolean shouldMaintainTargetFrameRate() {
-      return expectedTimestampDeltaUs != C.TIME_UNSET;
-    }
-
-    private boolean shouldDropDecoderInputFrameToMaintainTargetFrameRate(
-        long presentationTimeUs, long nextExpectedPresentationTimeUs) {
-      boolean mediaItemContainsBFrames =
-          checkNotNull(getCodecInputFormat()).maxNumReorderSamples > 0;
-      return !mediaItemContainsBFrames
-          && shouldDropFrameToMaintainTargetFrameRate(
-              presentationTimeUs, nextExpectedPresentationTimeUs);
-    }
-
-    private boolean shouldDropFrameToMaintainTargetFrameRate(
-        long presentationTimeUs, long nextExpectedPresentationTimeUs) {
-      // This algorithm will always pick the first sample that is after desired timestamp and then
-      // it will start looking for the next desired timestamp.
-      // For example, for a 30 fps, the desired timestamps are 0, 33_333, 66_666....
-      // When seeking is performed, the desired timestamps are shifted accordingly.
-      // For example, when seeking to 1 sec, the desired timestamps are 1_000_000, 1_033_333,
-      // 1_066_666....
-      // This algorithm has no impact if the target frame rate is greater that input frame rate.
-      return shouldMaintainTargetFrameRate()
-          && nextExpectedPresentationTimeUs != C.TIME_UNSET
-          && presentationTimeUs < nextExpectedPresentationTimeUs;
-    }
-
     private void activateBufferingVideoSink() {
       if (bufferingVideoSink.getVideoSink() != null) {
         return;
@@ -635,16 +575,17 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     private ImmutableList<Effect> videoEffects;
     private @MonotonicNonNull ConstantRateTimestampIterator timestampIterator;
-    @Nullable private ExoPlaybackException pendingExoPlaybackException;
+    private @Nullable ExoPlaybackException pendingExoPlaybackException;
     private boolean inputStreamPending;
     private long streamStartPositionUs;
     private long offsetToCompositionTimeUs;
     private boolean mayRenderStartOfStream;
     private @VideoSink.FirstFrameReleaseInstruction int nextFirstFrameReleaseInstruction;
     private @MonotonicNonNull WakeupListener wakeupListener;
-    @Nullable private ImageMetadataListener imageMetadataListener;
+    private @Nullable ImageMetadataListener imageMetadataListener;
     private @MonotonicNonNull Format outputFormat;
     private long streamOffsetUs;
+    private boolean listenerSet;
 
     public SequenceImageRenderer(ImageDecoder.Factory imageDecoderFactory, VideoSink videoSink) {
       super(imageDecoderFactory, ImageOutput.NO_OP);
@@ -664,17 +605,21 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           mayRenderStartOfStream
               ? RELEASE_FIRST_FRAME_IMMEDIATELY
               : RELEASE_FIRST_FRAME_WHEN_STARTED;
-      // TODO: b/328444280 - Unregister as a listener when the renderer is not used anymore
-      videoSink.setListener(
-          new VideoSink.Listener() {
-            @Override
-            public void onFrameAvailableForRendering() {
-              if (wakeupListener != null) {
-                wakeupListener.onWakeup();
-              }
-            }
-          },
-          directExecutor());
+      if (mayRenderStartOfStream) {
+        maybeSetVideoSinkListener();
+      }
+    }
+
+    @Override
+    protected void onStarted() throws ExoPlaybackException {
+      super.onStarted();
+      maybeSetVideoSinkListener();
+    }
+
+    @Override
+    protected void onDisabled() {
+      super.onDisabled();
+      listenerSet = false;
     }
 
     @Override
@@ -819,6 +764,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
     }
 
+    private void maybeSetVideoSinkListener() {
+      if (!listenerSet) {
+        // TODO: b/328444280 - Unregister as a listener when the renderer is not used anymore
+        videoSink.setListener(
+            new VideoSink.Listener() {
+              @Override
+              public void onFrameAvailableForRendering() {
+                if (wakeupListener != null) {
+                  wakeupListener.onWakeup();
+                }
+              }
+            },
+            directExecutor());
+        listenerSet = true;
+      }
+    }
+
     private ConstantRateTimestampIterator createTimestampIterator(long positionUs) {
       EditedMediaItem editedMediaItem =
           getEditedMediaItem(getTimeline(), checkNotNull(getMediaPeriodId()));
@@ -831,32 +793,38 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   /**
-   * A {@link MediaCodecVideoRenderer} that outputs decoded frames to a {@link
-   * HardwareBufferFrameReader}.
+   * A {@link MediaCodecVideoRenderer} that outputs decoded frames to a {@link SequenceFrameReader}.
    */
   private static final class HardwareBufferVideoRenderer extends MediaCodecVideoRenderer
-      implements RendererWakeupListener {
+      implements RendererWakeupListener, RendererTracker.TrackedRenderer {
     private final CompositionRendererListener compositionRendererListener;
-    private @MonotonicNonNull HardwareBufferFrameReader hardwareBufferFrameReader;
+    private final RendererTracker rendererTracker;
+    private @MonotonicNonNull SequenceFrameReader sequenceFrameReader;
     private final long lateThresholdToDropInputUs;
+    private final TargetFrameRateHelper targetFrameRateHelper;
 
-    private final Supplier<@NullableType HardwareBufferFrameReader>
-        hardwareBufferFrameReaderSupplier;
+    /** The metadata of the frames queued to the decoder, keyed by composition time. */
+    private final FrameMetadataQueue pendingFrameMetadata;
 
-    private MediaSource.@MonotonicNonNull MediaPeriodId mediaPeriodId;
+    private final Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier;
+
+    private @Nullable InputSurface inputSurface;
     private @MonotonicNonNull Format nextFormat;
-    @Nullable private VideoFrameMetadataListener frameMetadataListener;
+    private ImmutableMap<String, Object> nextFrameMetadata;
+    private @Nullable VideoFrameMetadataListener frameMetadataListener;
     private long streamStartPositionUs;
     private long offsetToCompositionTimeUs;
-    private boolean hasOutputSurface = false;
+
+    private boolean isReadyToRenderFirstFrame;
 
     private HardwareBufferVideoRenderer(
         Context context,
         Handler eventHandler,
         VideoRendererEventListener videoRendererEventListener,
         CompositionRendererListener compositionRendererListener,
-        Supplier<@NullableType HardwareBufferFrameReader> hardwareBufferFrameReaderSupplier,
-        long lateThresholdToDropInputUs) {
+        Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier,
+        long lateThresholdToDropInputUs,
+        RendererTracker rendererTracker) {
       super(
           new Builder(context)
               .setMediaCodecSelector(MediaCodecSelector.DEFAULT)
@@ -867,28 +835,69 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               .setEventListener(videoRendererEventListener)
               .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
               .setAssumedMinimumCodecOperatingRate(DEFAULT_FRAME_RATE)
-              .experimentalSetLateThresholdToDropDecoderInputUs(lateThresholdToDropInputUs));
+              .experimentalSetLateThresholdToDropDecoderInputUs(lateThresholdToDropInputUs)
+              .setSkipBuffersWithIdenticalReleaseTime(false));
       this.compositionRendererListener = compositionRendererListener;
-      this.hardwareBufferFrameReaderSupplier = hardwareBufferFrameReaderSupplier;
+      this.sequenceFrameReaderSupplier = sequenceFrameReaderSupplier;
       this.lateThresholdToDropInputUs = lateThresholdToDropInputUs;
+      this.targetFrameRateHelper = new TargetFrameRateHelper();
+      this.pendingFrameMetadata = new FrameMetadataQueue();
+      this.nextFrameMetadata = ImmutableMap.of();
+      this.rendererTracker = rendererTracker;
+    }
+
+    @Override
+    public @Nullable MediaPeriodId getTrackedMediaPeriodId() {
+      return getMediaPeriodId();
+    }
+
+    @Override
+    public @Nullable Timeline getTrackedTimeline() {
+      return getTimeline();
+    }
+
+    @Override
+    protected MediaFormat getMediaFormat(
+        Format format,
+        String codecMimeType,
+        CodecMaxValues codecMaxValues,
+        float codecOperatingRate,
+        boolean deviceNeedsNoPostProcessWorkaround,
+        int tunnelingAudioSessionId) {
+      MediaFormat mediaFormat =
+          super.getMediaFormat(
+              format,
+              codecMimeType,
+              codecMaxValues,
+              codecOperatingRate,
+              deviceNeedsNoPostProcessWorkaround,
+              tunnelingAudioSessionId);
+      if (SDK_INT < 28) {
+        // Configure MediaCodec to output a standard YUV420 format to allow readback via
+        // ImageReader.
+        mediaFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FormatYUV420Flexible);
+      }
+      return mediaFormat;
     }
 
     @Override
     protected void onEnabled(boolean joining, boolean mayRenderStartOfStream)
         throws ExoPlaybackException {
-      if (hardwareBufferFrameReader == null) {
-        // Initialize hardwareBufferFrameReader on the first onEnabled() call.
-        hardwareBufferFrameReader = checkNotNull(hardwareBufferFrameReaderSupplier.get());
+      if (sequenceFrameReader == null) {
+        // Initialize sequenceFrameReader on the first onEnabled() call.
+        sequenceFrameReader = checkNotNull(sequenceFrameReaderSupplier.get());
       }
-      hardwareBufferFrameReader.addRendererWakeupListener(/* rendererWakeupListener= */ this);
+      sequenceFrameReader.addRendererWakeupListener(/* rendererWakeupListener= */ this);
       super.onEnabled(joining, mayRenderStartOfStream);
+      rendererTracker.addRenderer(this);
     }
 
     @Override
     protected void onDisabled() {
       super.onDisabled();
-      checkNotNull(hardwareBufferFrameReader)
+      checkNotNull(sequenceFrameReader)
           .removeRendererWakeupListener(/* rendererWakeupListener= */ this);
+      rendererTracker.removeRenderer(this);
     }
 
     @Override
@@ -899,7 +908,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           elapsedRealtimeUs,
           /* compositionTimeOutputStreamStartPositionUs= */ streamStartPositionUs
               + offsetToCompositionTimeUs);
-      checkNotNull(hardwareBufferFrameReader).pollImage();
+      checkNotNull(sequenceFrameReader).pollImage();
+    }
+
+    @Override
+    protected void onPositionReset(
+        long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
+        throws ExoPlaybackException {
+      super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+      targetFrameRateHelper.onPositionReset();
+      isReadyToRenderFirstFrame = false;
     }
 
     @Override
@@ -910,14 +928,29 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         MediaSource.MediaPeriodId mediaPeriodId)
         throws ExoPlaybackException {
       checkState(getTimeline().getWindowCount() == 1);
-      this.mediaPeriodId = mediaPeriodId;
+
       // The media item might have been repeated in the sequence.
+      EditedMediaItem editedMediaItem = getEditedMediaItem(getTimeline(), mediaPeriodId);
+      isReadyToRenderFirstFrame = false;
       // The renderer has started processing this item, VideoGraph might still be processing the
       // previous one.
       streamStartPositionUs = startPositionUs;
       offsetToCompositionTimeUs =
           getOffsetToCompositionTimeUs(getTimeline(), mediaPeriodId, offsetUs);
+      targetFrameRateHelper.onStreamChanged(editedMediaItem);
       super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+    }
+
+    @Override
+    protected void handleInputBufferSupplementalData(DecoderInputBuffer buffer)
+        throws ExoPlaybackException {
+      super.handleInputBufferSupplementalData(buffer);
+      byte @Nullable [] hagcPayload = TransformerUtil.getHagcPayload(buffer);
+      if (hagcPayload != null) {
+        pendingFrameMetadata.add(
+            buffer.timeUs + offsetToCompositionTimeUs,
+            ImmutableMap.of(Frame.KEY_HDR_ST2094_50_INFO, hagcPayload));
+      }
     }
 
     @Override
@@ -934,21 +967,31 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         boolean isLastBuffer,
         Format format)
         throws ExoPlaybackException {
-      // When prewarming is enabled this method will be called when the renderer is enabled, which
-      // is well before item should be displayed. Frames should not be rendered until a Surface is
-      // set on this renderer.
-      if (!hasOutputSurface) {
-        return false;
-      }
       checkNotNull(codec);
-      nextFormat = format;
-      long outputStreamOffsetUs = getOutputStreamOffsetUs();
-      long presentationTimeUs = bufferPresentationTimeUs - outputStreamOffsetUs;
+      // Allow decode only buffers to be dropped before this renderer is ready to output frames,
+      // so the first frame that will be processed is guaranteed to be output.
       if (isDecodeOnlyBuffer && !isLastBuffer) {
         skipOutputBuffer(codec, bufferIndex, bufferPresentationTimeUs);
         return true;
       }
-      if (!checkNotNull(hardwareBufferFrameReader).canAcceptFrameViaSurface()) {
+      // When prewarming is enabled this method will be called when the renderer is enabled, which
+      // is well before item should be displayed. Frames should not be rendered until this renderer
+      // is either started, or enabled with mayRenderStartOfStream.
+      Renderer activeRenderer = rendererTracker.getActiveRenderer();
+      if (this != activeRenderer) {
+        return false;
+      }
+      nextFormat = format;
+      nextFrameMetadata =
+          pendingFrameMetadata.getMetadata(bufferPresentationTimeUs + offsetToCompositionTimeUs);
+      long outputStreamOffsetUs = getOutputStreamOffsetUs();
+      long presentationTimeUs = bufferPresentationTimeUs - outputStreamOffsetUs;
+      if (targetFrameRateHelper.shouldDropOutputFrame(presentationTimeUs) && !isLastBuffer) {
+        skipOutputBuffer(codec, bufferIndex, presentationTimeUs);
+        return true;
+      }
+      isReadyToRenderFirstFrame = true;
+      if (!checkNotNull(inputSurface).canAcceptFrame()) {
         return false;
       }
       long releaseTimeNs = getClock().nanoTime();
@@ -961,7 +1004,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       // frames for all sequences and avoids stalling the pipeline while waiting for frames that
       // have already been decoded.
       renderOutputBufferV21(codec, bufferIndex, presentationTimeUs, releaseTimeNs);
+      targetFrameRateHelper.onOutputFrameRendered(presentationTimeUs);
       return true;
+    }
+
+    @Override
+    public boolean isReady() {
+      return isReadyForDecoding() && isReadyToRenderFirstFrame;
     }
 
     @Override
@@ -971,14 +1020,56 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       // TODO: b/449956936 - This can probably be replaced by VideoFrameMetadataListener, but the
       // backpressure in processOutputBuffer can't. See what parts of this logic can be moved to
       // vanilla ExoPlayer.
-      checkNotNull(hardwareBufferFrameReader)
-          .queueFrameViaSurface(
+      checkNotNull(inputSurface)
+          .queueFrame(
               /* presentationTimeUs= */ presentationTimeUs,
               sequenceOffsetUs,
               indexOfCurrentItem(),
-              checkNotNull(nextFormat));
+              checkNotNull(nextFormat),
+              nextFrameMetadata);
       super.renderOutputBufferV21(
           codec, index, presentationTimeUs, /* releaseTimeNs= */ presentationTimeUs * 1000);
+    }
+
+    @Override
+    protected MediaCodecAdapter.Configuration getMediaCodecConfiguration(
+        MediaCodecInfo codecInfo,
+        Format format,
+        @Nullable MediaCrypto crypto,
+        float codecOperatingRate) {
+      MediaCodecAdapter.Configuration configuration =
+          super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate);
+      // Each decoder renders into its own input surface, so that the decoder of the next item can
+      // output frames before the current item ends, without transferring a surface between
+      // decoders.
+      if (inputSurface != null) {
+        inputSurface.release();
+      }
+      inputSurface = checkNotNull(sequenceFrameReader).createInputSurface();
+      return MediaCodecAdapter.Configuration.createForVideoDecoding(
+          codecInfo, configuration.mediaFormat, format, inputSurface.getSurface(), crypto);
+    }
+
+    @Override
+    protected void releaseCodec() {
+      super.releaseCodec();
+      if (inputSurface != null) {
+        inputSurface.release();
+        inputSurface = null;
+      }
+    }
+
+    @Override
+    protected void resetCodecStateForFlush() {
+      super.resetCodecStateForFlush();
+      pendingFrameMetadata.clear();
+    }
+
+    @Override
+    protected boolean shouldUseDetachedSurface(MediaCodecInfo codecInfo) {
+      // The decoder always renders into its own input surface, so it never needs a display or
+      // placeholder surface.
+      return true;
     }
 
     @Override
@@ -1002,16 +1093,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
 
     @Override
-    protected boolean shouldSkipBuffersWithIdenticalReleaseTime() {
-      // Do not skip buffers with identical vsync times as we aren't rendering to a screen.
-      return false;
-    }
-
-    @Override
     protected void renderToEndOfStream() {
       super.renderToEndOfStream();
       if (isLastInSequence(getTimeline(), checkNotNull(getMediaPeriodId()))) {
-        checkNotNull(hardwareBufferFrameReader).queueEndOfStream();
+        checkNotNull(sequenceFrameReader).queueEndOfStream();
       }
     }
 
@@ -1020,7 +1105,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       // Wait until the listener has also ended before ending the renderer, to avoid frames being
       // stuck between the renderer and listener if this renderer ends too early.
       return super.isEnded()
-          && (!isLastInSequence(getTimeline(), checkNotNull(mediaPeriodId))
+          && (!isLastInSequence(getTimeline(), checkNotNull(getMediaPeriodId()))
               || compositionRendererListener.isEnded());
     }
 
@@ -1029,11 +1114,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         throws ExoPlaybackException {
       switch (messageType) {
         case MSG_SET_VIDEO_OUTPUT:
-          hasOutputSurface = (message != null);
-          break;
         case MSG_TRANSFER_RESOURCES:
-          hasOutputSurface = false;
-          break;
+          // Ignore MSG_SET_VIDEO_OUTPUT and MSG_TRANSFER_RESOURCES because each decoder always
+          // renders into its own InputSurface.
+          return;
         case MSG_SET_VIDEO_FRAME_METADATA_LISTENER:
           frameMetadataListener = (VideoFrameMetadataListener) checkNotNull(message);
           break;
@@ -1054,55 +1138,95 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
 
     private int indexOfCurrentItem() {
-      return getTimeline().getIndexOfPeriod(checkNotNull(getMediaPeriodId()).periodUid);
+      return getEditedMediaItemIndex(getTimeline(), checkNotNull(getMediaPeriodId()));
     }
   }
 
-  /**
-   * An {@link ImageRenderer} that outputs decoded images to a {@link HardwareBufferFrameReader}.
-   */
-  private static final class HardwareBufferImageRenderer extends ImageRenderer {
+  /** An {@link ImageRenderer} that outputs decoded images to a {@link SequenceFrameReader}. */
+  private static final class HardwareBufferImageRenderer extends ImageRenderer
+      implements RendererWakeupListener, RendererTracker.TrackedRenderer {
 
     private final CompositionRendererListener compositionRendererListener;
-    private final Supplier<@NullableType HardwareBufferFrameReader>
-        hardwareBufferFrameReaderSupplier;
-    private @MonotonicNonNull HardwareBufferFrameReader hardwareBufferFrameReader;
+    private final Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier;
+    private final RendererTracker rendererTracker;
+    private @MonotonicNonNull SequenceFrameReader sequenceFrameReader;
     private @MonotonicNonNull ConstantRateTimestampIterator timestampIterator;
-    private MediaSource.@MonotonicNonNull MediaPeriodId mediaPeriodId;
+    private @MonotonicNonNull Format outputFormat;
+    private @MonotonicNonNull MediaPeriodId mediaPeriodId;
+
     private long streamStartPositionUs;
     private long offsetToCompositionTimeUs;
-    @Nullable private ImageMetadataListener imageMetadataListener;
-    private @MonotonicNonNull Format outputFormat;
     private long streamOffsetUs;
+
+    private @Nullable ImageMetadataListener imageMetadataListener;
+    private @Nullable WakeupListener wakeupListener;
 
     HardwareBufferImageRenderer(
         ImageDecoder.Factory imageDecoderFactory,
         CompositionRendererListener compositionRendererListener,
-        Supplier<@NullableType HardwareBufferFrameReader> hardwareBufferFrameReaderSupplier) {
+        Supplier<@Nullable SequenceFrameReader> sequenceFrameReaderSupplier,
+        RendererTracker rendererTracker) {
       super(imageDecoderFactory, ImageOutput.NO_OP);
       this.compositionRendererListener = compositionRendererListener;
-      this.hardwareBufferFrameReaderSupplier = hardwareBufferFrameReaderSupplier;
+      this.sequenceFrameReaderSupplier = sequenceFrameReaderSupplier;
+      this.rendererTracker = rendererTracker;
       streamStartPositionUs = C.TIME_UNSET;
+    }
+
+    @Override
+    public @Nullable MediaPeriodId getTrackedMediaPeriodId() {
+      return getMediaPeriodId();
+    }
+
+    @Override
+    public @Nullable Timeline getTrackedTimeline() {
+      return getTimeline();
     }
 
     @Override
     public void handleMessage(@Renderer.MessageType int messageType, @Nullable Object message)
         throws ExoPlaybackException {
-      if (messageType == Renderer.MSG_SET_IMAGE_METADATA_LISTENER) {
-        imageMetadataListener = (ImageMetadataListener) message;
-        return;
+      switch (messageType) {
+        case Renderer.MSG_SET_WAKEUP_LISTENER:
+          this.wakeupListener = (WakeupListener) checkNotNull(message);
+          break;
+        case Renderer.MSG_SET_IMAGE_METADATA_LISTENER:
+          imageMetadataListener = (ImageMetadataListener) message;
+          break;
+        default:
+          super.handleMessage(messageType, message);
+          break;
       }
-      super.handleMessage(messageType, message);
     }
 
     // ImageRenderer methods
     @Override
     protected void onEnabled(boolean joining, boolean mayRenderStartOfStream)
         throws ExoPlaybackException {
-      super.onEnabled(joining, mayRenderStartOfStream);
-      if (hardwareBufferFrameReader == null) {
-        // Initialize hardwareBufferFrameReader on the first onEnabled() call.
-        this.hardwareBufferFrameReader = checkNotNull(hardwareBufferFrameReaderSupplier.get());
+      // Force enable mayRenderStartOfStream for the image renderer so processOutputBuffer is called
+      // when the renderer is enabled. If this is not set processOutputBuffer is only called once it
+      // is started and results in dropped frames at renderer transition.
+      super.onEnabled(joining, /* mayRenderStartOfStream= */ true);
+      if (sequenceFrameReader == null) {
+        // Initialize sequenceFrameReader on the first onEnabled() call.
+        this.sequenceFrameReader = checkNotNull(sequenceFrameReaderSupplier.get());
+      }
+      sequenceFrameReader.addRendererWakeupListener(/* rendererWakeupListener= */ this);
+      rendererTracker.addRenderer(this);
+    }
+
+    @Override
+    protected void onDisabled() {
+      super.onDisabled();
+      checkNotNull(sequenceFrameReader)
+          .removeRendererWakeupListener(/* rendererWakeupListener= */ this);
+      rendererTracker.removeRenderer(this);
+    }
+
+    @Override
+    public void onWakeup() {
+      if (wakeupListener != null) {
+        wakeupListener.onWakeup();
       }
     }
 
@@ -1150,13 +1274,17 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     @Override
     protected boolean processOutputBuffer(
         long positionUs, long elapsedRealtimeUs, Bitmap outputImage, long timeUs) {
+      Renderer activeRenderer = rendererTracker.getActiveRenderer();
+      if (this != activeRenderer) {
+        return false;
+      }
       checkNotNull(timestampIterator);
-      int indexOfItem = getTimeline().getIndexOfPeriod(checkNotNull(getMediaPeriodId()).periodUid);
+      int indexOfItem = getEditedMediaItemIndex(getTimeline(), checkNotNull(getMediaPeriodId()));
       long sequenceOffsetUs = getStreamOffsetUs() + offsetToCompositionTimeUs;
-      checkNotNull(hardwareBufferFrameReader)
+      checkNotNull(sequenceFrameReader)
           .outputBitmap(outputImage, timestampIterator, sequenceOffsetUs, indexOfItem);
-      if (isLastInSequence(getTimeline(), checkNotNull(mediaPeriodId))) {
-        hardwareBufferFrameReader.queueEndOfStream();
+      if (isLastInSequence(getTimeline(), checkNotNull(getMediaPeriodId()))) {
+        sequenceFrameReader.queueEndOfStream();
       }
       if (imageMetadataListener != null) {
         if (outputFormat == null
@@ -1198,6 +1326,61 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           editedMediaItem.frameRate == C.RATE_UNSET_INT
               ? DEFAULT_FRAME_RATE
               : editedMediaItem.frameRate);
+    }
+  }
+
+  /** Helper class that encapsulates frame dropping logic for video renderers. */
+  private static final class TargetFrameRateHelper {
+
+    private long nextDecoderOutputExpectedTimestampUs;
+    private long expectedTimestampDeltaUs;
+
+    private TargetFrameRateHelper() {
+      nextDecoderOutputExpectedTimestampUs = C.TIME_UNSET;
+      expectedTimestampDeltaUs = C.TIME_UNSET;
+    }
+
+    private void onPositionReset() {
+      nextDecoderOutputExpectedTimestampUs = C.TIME_UNSET;
+    }
+
+    private void onStreamChanged(EditedMediaItem editedMediaItem) {
+      expectedTimestampDeltaUs =
+          editedMediaItem.frameRate == C.RATE_UNSET_INT
+              ? C.TIME_UNSET
+              : C.MICROS_PER_SECOND / editedMediaItem.frameRate;
+    }
+
+    private boolean shouldDropOutputFrame(long presentationTimeUs) {
+      return shouldDropFrameToMaintainTargetFrameRate(
+          presentationTimeUs, nextDecoderOutputExpectedTimestampUs);
+    }
+
+    private void onOutputFrameRendered(long presentationTimeUs) {
+      if (shouldMaintainTargetFrameRate()) {
+        nextDecoderOutputExpectedTimestampUs =
+            (nextDecoderOutputExpectedTimestampUs == C.TIME_UNSET)
+                ? (presentationTimeUs + expectedTimestampDeltaUs)
+                : (nextDecoderOutputExpectedTimestampUs + expectedTimestampDeltaUs);
+      }
+    }
+
+    private boolean shouldMaintainTargetFrameRate() {
+      return expectedTimestampDeltaUs != C.TIME_UNSET;
+    }
+
+    private boolean shouldDropFrameToMaintainTargetFrameRate(
+        long presentationTimeUs, long nextExpectedPresentationTimeUs) {
+      // This algorithm will always pick the first sample that is after desired timestamp and then
+      // it will start looking for the next desired timestamp.
+      // For example, for a 30 fps, the desired timestamps are 0, 33_333, 66_666....
+      // When seeking is performed, the desired timestamps are shifted accordingly.
+      // For example, when seeking to 1 sec, the desired timestamps are 1_000_000, 1_033_333,
+      // 1_066_666....
+      // This algorithm has no impact if the target frame rate is greater that input frame rate.
+      return shouldMaintainTargetFrameRate()
+          && nextExpectedPresentationTimeUs != C.TIME_UNSET
+          && presentationTimeUs < nextExpectedPresentationTimeUs;
     }
   }
 }

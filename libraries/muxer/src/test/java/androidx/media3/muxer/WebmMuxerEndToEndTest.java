@@ -15,24 +15,31 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput.CLOSE_FAILURE_MESSAGE;
 import static androidx.media3.muxer.MuxerTestUtil.feedInputDataToMuxer;
-import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.container.Mp4OrientationData;
 import androidx.media3.extractor.mkv.MatroskaExtractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestParameterInjector;
-import org.robolectric.annotation.Config;
 
 /** End to end parameterized tests for {@link WebmMuxer}. */
 @RunWith(RobolectricTestParameterInjector.class)
@@ -61,15 +68,12 @@ public class WebmMuxerEndToEndTest {
   @TestParameter private TestFile testFile;
 
   @Test
-  // TODO: b/507292304 - Suppressed due to failure on SDK 23.
-  @Config(minSdk = 24)
   public void createWebmFile_fromInputFileSampleData_matchesExpected() throws Exception {
     String outputPath = temporaryFolder.newFile("muxeroutput.webm").getPath();
 
     try (WebmMuxer webmMuxer =
         new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputPath))).build()) {
-      feedInputDataToMuxer(
-          context, webmMuxer, checkNotNull(testFile.directoryName + testFile.fileName));
+      feedInputDataToMuxer(context, webmMuxer, testFile.directoryName + testFile.fileName);
     }
 
     FakeExtractorOutput fakeExtractorOutput =
@@ -79,5 +83,96 @@ public class WebmMuxerEndToEndTest {
         context,
         fakeExtractorOutput,
         MuxerTestUtil.getExpectedDumpFilePath("webm/" + testFile.fileName));
+  }
+
+  @Test
+  public void close_noSamplesWritten_createsEmptyFile() throws Exception {
+    String outputFilePath = temporaryFolder.newFile("empty.webm").getPath();
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).build();
+
+    try (WebmMuxer muxer =
+        new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath)))
+            .build()) {
+      int unusedTrackId = muxer.addTrack(format);
+    }
+
+    byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    assertThat(outputFileBytes).isEmpty();
+  }
+
+  @Test
+  public void addTrack_afterClose_throws() throws Exception {
+    WebmMuxer muxer =
+        new WebmMuxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    muxer.close();
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).build();
+
+    assertThrows(IllegalStateException.class, () -> muxer.addTrack(format));
+  }
+
+  @Test
+  public void writeSampleData_afterClose_throws() throws Exception {
+    WebmMuxer muxer =
+        new WebmMuxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).build();
+    int trackId = muxer.addTrack(format);
+    muxer.close();
+    BufferInfo bufferInfo =
+        new BufferInfo(/* presentationTimeUs= */ 0, /* size= */ 0, /* flags= */ 0);
+    ByteBuffer sampleData = ByteBuffer.allocate(0);
+
+    assertThrows(
+        IllegalStateException.class, () -> muxer.writeSampleData(trackId, sampleData, bufferInfo));
+  }
+
+  @Test
+  public void addMetadataEntry_afterClose_throws() throws Exception {
+    WebmMuxer muxer =
+        new WebmMuxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    muxer.close();
+    Mp4OrientationData orientationData = new Mp4OrientationData(/* orientation= */ 90);
+
+    assertThrows(IllegalStateException.class, () -> muxer.addMetadataEntry(orientationData));
+  }
+
+  @Test
+  public void close_afterClose_doesNotChangeOutput() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    WebmMuxer muxer =
+        new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath))).build();
+    int trackId =
+        muxer.addTrack(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).build());
+    muxer.writeSampleData(
+        trackId,
+        ByteBuffer.wrap(new byte[10]),
+        new BufferInfo(/* presentationTimeUs= */ 0, /* size= */ 10, C.BUFFER_FLAG_KEY_FRAME));
+    muxer.close();
+    byte[] outputAfterFirstClose = TestUtil.getByteArrayFromFilePath(outputFilePath);
+
+    muxer.close();
+
+    assertThat(TestUtil.getByteArrayFromFilePath(outputFilePath)).isEqualTo(outputAfterFirstClose);
+  }
+
+  @Test
+  public void close_whenOutputCloseFails_treatsMuxerAsClosed() throws Exception {
+    WebmMuxer muxer =
+        new WebmMuxer.Builder(
+                new FailingCloseSeekableMuxerOutput(
+                    SeekableMuxerOutput.of(temporaryFolder.newFile().getPath())))
+            .build();
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).build();
+
+    MuxerException exception = assertThrows(MuxerException.class, muxer::close);
+
+    assertThat(exception).hasCauseThat().hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
+    muxer.close();
+    assertThrows(IllegalStateException.class, () -> muxer.addTrack(format));
   }
 }

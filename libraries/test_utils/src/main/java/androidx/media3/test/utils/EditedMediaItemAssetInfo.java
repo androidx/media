@@ -18,13 +18,13 @@ package androidx.media3.test.utils;
 import static androidx.media3.common.util.Util.usToMs;
 import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_SRGB;
+import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_VIDEO_ONLY_ASSET;
 import static androidx.media3.test.utils.AssetInfo.PNG_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
@@ -34,10 +34,12 @@ import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.Effects;
+import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Information about an {@link EditedMediaItem} and its associated {@link AssetInfo}. */
 @UnstableApi
@@ -46,9 +48,9 @@ public final class EditedMediaItemAssetInfo {
   /** A builder for {@link EditedMediaItemAssetInfo} instances. */
   private static final class Builder {
     private @MonotonicNonNull AssetInfo originalAssetInfo;
-    private @MonotonicNonNull EditedMediaItem editedMediaItem;
+    private @MonotonicNonNull Supplier<EditedMediaItem> editedMediaItemSupplier;
     private @MonotonicNonNull String name;
-    @Nullable private ImmutableList<Long> videoTimestampsUs;
+    private @Nullable ImmutableList<Long> videoTimestampsUs;
 
     public Builder() {}
 
@@ -59,10 +61,12 @@ public final class EditedMediaItemAssetInfo {
       return this;
     }
 
-    /** Sets the {@link EditedMediaItem} containing the transformations to apply. */
+    /**
+     * Sets the {@link Supplier} of {@link EditedMediaItem} containing the transformations to apply.
+     */
     @CanIgnoreReturnValue
-    public Builder setEditedMediaItem(EditedMediaItem editedMediaItem) {
-      this.editedMediaItem = editedMediaItem;
+    public Builder setEditedMediaItemSupplier(Supplier<EditedMediaItem> editedMediaItemSupplier) {
+      this.editedMediaItemSupplier = editedMediaItemSupplier;
       return this;
     }
 
@@ -83,7 +87,7 @@ public final class EditedMediaItemAssetInfo {
     /** Creates an {@link EditedMediaItemAssetInfo} instance. */
     public EditedMediaItemAssetInfo build() {
       checkNotNull(originalAssetInfo);
-      checkNotNull(editedMediaItem);
+      checkNotNull(editedMediaItemSupplier);
       checkNotNull(name);
       return new EditedMediaItemAssetInfo(this);
     }
@@ -123,7 +127,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo IMAGE =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(PNG_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(
                       new MediaItem.Builder()
                           .setUri(PNG_ASSET.uri)
@@ -139,14 +143,14 @@ public final class EditedMediaItemAssetInfo {
           .setName("Image")
           .build();
 
-  /** An {@link EditedMediaItemAssetInfo} wrapper around {@link AssetInfo#MP4_ADVANCED_ASSET}. */
+  /** An {@link EditedMediaItemAssetInfo} wrapper around {@link AssetInfo#MP4_SIMPLE_ASSET}. */
   public static final EditedMediaItemAssetInfo VIDEO =
       new EditedMediaItemAssetInfo.Builder()
-          .setOriginalAssetInfo(MP4_ADVANCED_ASSET)
-          .setEditedMediaItem(
+          .setOriginalAssetInfo(MP4_SIMPLE_ASSET)
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(
-                      new MediaItem.Builder().setUri(MP4_ADVANCED_ASSET.uri).build())
-                  .setDurationUs(MP4_ADVANCED_ASSET.videoDurationUs)
+                      new MediaItem.Builder().setUri(MP4_SIMPLE_ASSET.uri).build())
+                  .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
                   .build())
           .setName("Video")
           .build();
@@ -155,7 +159,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo VIDEO_SRGB =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(MP4_ASSET_SRGB)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(
                       new MediaItem.Builder().setUri(MP4_ASSET_SRGB.uri).build())
                   .setDurationUs(MP4_ASSET_SRGB.videoDurationUs)
@@ -170,7 +174,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo VIDEO_WITHOUT_AUDIO =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(MP4_ADVANCED_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri))
                   .setDurationUs(MP4_ADVANCED_ASSET.videoDurationUs)
                   .setRemoveAudio(true)
@@ -196,7 +200,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo VIDEO_ONLY_CLIPPED_TWICE_SPEED =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(MP4_VIDEO_ONLY_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(VIDEO_ONLY_CLIPPED_MEDIA_ITEM)
                   .setDurationUs(MP4_VIDEO_ONLY_ASSET.videoDurationUs)
                   .setRemoveAudio(true)
@@ -219,7 +223,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo VIDEO_ONLY_CLIPPED_HALF_SPEED =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(MP4_VIDEO_ONLY_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(VIDEO_ONLY_CLIPPED_MEDIA_ITEM)
                   .setDurationUs(MP4_VIDEO_ONLY_ASSET.videoDurationUs)
                   .setRemoveAudio(true)
@@ -239,7 +243,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo AUDIO =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(WAV_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
                   .setDurationUs(1_000_000)
                   .build())
@@ -254,7 +258,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo AUDIO_WITH_VIDEO_TIMESTAMPS =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(WAV_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
                   .setDurationUs(1_000_000)
                   .build())
@@ -274,7 +278,7 @@ public final class EditedMediaItemAssetInfo {
   public static final EditedMediaItemAssetInfo VIDEO_WITH_REMOVE_VIDEO =
       new EditedMediaItemAssetInfo.Builder()
           .setOriginalAssetInfo(MP4_ADVANCED_ASSET)
-          .setEditedMediaItem(
+          .setEditedMediaItemSupplier(() ->
               new EditedMediaItem.Builder(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri))
                   .setDurationUs(MP4_ADVANCED_ASSET.videoDurationUs)
                   .setRemoveVideo(true)
@@ -315,26 +319,30 @@ public final class EditedMediaItemAssetInfo {
           .setName("Video_with_remove_video_set")
           .build();
 
-  /** The {@link EditedMediaItem} to be processed. */
-  public final EditedMediaItem editedMediaItem;
+  private final Supplier<EditedMediaItem> editedMediaItemSupplier;
 
   /** Expected output video timestamps in microseconds. */
   public final ImmutableList<Long> videoTimestampsUs;
 
   /** The {@link Format} of the video, or {@code null} if not applicable. */
-  @Nullable public final Format videoFormat;
+  public final @Nullable Format videoFormat;
 
   /** Descriptive name of the asset configuration. */
-  private final String name;
+  public final String name;
 
   private EditedMediaItemAssetInfo(Builder builder) {
-    this.editedMediaItem = checkNotNull(builder.editedMediaItem);
+    this.editedMediaItemSupplier = checkNotNull(builder.editedMediaItemSupplier);
     this.videoTimestampsUs =
         builder.videoTimestampsUs != null
             ? builder.videoTimestampsUs
             : checkNotNull(checkNotNull(builder.originalAssetInfo).videoTimestampsUs);
     this.name = checkNotNull(builder.name);
     this.videoFormat = checkNotNull(builder.originalAssetInfo).videoFormat;
+  }
+
+  /** Returns the {@link EditedMediaItem} to be processed. */
+  public EditedMediaItem getEditedMediaItem() {
+    return editedMediaItemSupplier.get();
   }
 
   @Override

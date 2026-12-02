@@ -32,13 +32,14 @@ import static java.lang.Math.min;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.BoxUtils;
 import androidx.media3.container.MdtaMetadataEntry;
 import com.google.common.collect.Range;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -117,6 +118,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
     linearByteBufferAllocator = new LinearByteBufferAllocator(/* initialCapacity= */ 0);
   }
 
+  private boolean isClosed;
+
   /**
    * Adds a track of the given {@link Format}.
    *
@@ -126,9 +129,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
    * @return A unique {@link Track}. It should be used in {@link #writeSampleData}.
    */
   public Track addTrack(int trackId, int sortKey, Format format) {
+    checkState(!isClosed, "Mp4Writer is closed.");
     Track track = new Track(trackId, format, sortKey, sampleCopyEnabled);
     tracks.add(track);
-    Collections.sort(tracks, (a, b) -> Integer.compare(a.sortKey, b.sortKey));
+    tracks.sort(Comparator.comparingInt(a -> a.sortKey));
     return track;
   }
 
@@ -143,9 +147,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
    * @return A unique {@link Track}. It should be used in {@link #writeSampleData}.
    */
   public Track addAuxiliaryTrack(int trackId, int sortKey, Format format) {
+    checkState(!isClosed, "Mp4Writer is closed.");
     Track track = new Track(trackId, format, sortKey, sampleCopyEnabled);
     auxiliaryTracks.add(track);
-    Collections.sort(auxiliaryTracks, (a, b) -> Integer.compare(a.sortKey, b.sortKey));
+    auxiliaryTracks.sort(Comparator.comparingInt(a -> a.sortKey));
     return track;
   }
 
@@ -159,6 +164,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
    */
   public void writeSampleData(Track track, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws IOException {
+    checkState(!isClosed, "Mp4Writer is closed.");
     if (track.format.initializationData.isEmpty() && track.parsedCsd == null) {
       if (Objects.equals(track.format.sampleMimeType, MimeTypes.VIDEO_AV1)) {
         track.parsedCsd = createAv1CodecConfigurationRecord(byteBuffer.duplicate());
@@ -174,6 +180,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
       boolean primaryTrackSampleWritten = tracks.contains(track);
       long currentSampleTimestampUs = bufferInfo.presentationTimeUs;
       if (primaryTrackSampleWritten
+          && hasWrittenSamples.get()
           && canWriteMoovAtStart
           && (currentSampleTimestampUs - lastMoovWrittenAtSampleTimestampUs
               >= MOOV_BOX_UPDATE_INTERVAL_US)) {
@@ -186,10 +193,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
   /**
    * Writes all the pending samples and the final moov box to the output {@link FileChannel}.
    *
-   * <p>This should be done before closing the file. The output {@link FileChannel} can be closed
-   * after calling this method.
+   * <p>This method can be called only once, before closing the file. The {@link Mp4Writer} cannot
+   * be used anymore once this method is called. The output {@link FileChannel} can be closed after
+   * calling this method.
    */
   public void finishWritingSamplesAndFinalizeMoovBox() throws IOException {
+    checkState(!isClosed, "Mp4Writer is closed.");
+    isClosed = true;
     for (int i = 0; i < tracks.size(); i++) {
       writePendingTrackSamples(tracks.get(i));
     }
@@ -230,7 +240,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
   private ByteBuffer getAxteBox() {
     // The axte box will have one ftyp and one moov box.
-    ByteBuffer ftypBox = Boxes.ftyp();
+    ByteBuffer ftypBox = Boxes.ftyp(MuxerUtil.getFtypCompatibleBrands(auxiliaryTracks));
     MetadataCollector auxiliaryTracksMetadataCollector = new MetadataCollector();
     populateAuxiliaryTracksMetadata(
         auxiliaryTracksMetadataCollector,
@@ -313,7 +323,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
   private void writeHeader() throws IOException {
     muxerOutput.setPosition(0L);
-    muxerOutput.write(Boxes.ftyp());
+    muxerOutput.write(Boxes.ftyp(MuxerUtil.getFtypCompatibleBrands(tracks)));
 
     if (freeSpaceAfterFtypInBytes > 0) {
       muxerOutput.write(
@@ -436,7 +446,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
     boolean newSamplesWritten = false;
     for (int i = 0; i < tracks.size(); i++) {
       Track track = tracks.get(i);
-      // TODO: b/270583563 - Check if we need to consider the global timestamp instead.
       if (track.pendingSamplesBufferInfo.size() > 2) {
         BufferInfo firstSampleInfo = checkNotNull(track.pendingSamplesBufferInfo.peekFirst());
         BufferInfo lastSampleInfo = checkNotNull(track.pendingSamplesBufferInfo.peekLast());

@@ -42,6 +42,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.robolectric.annotation.Config.NEWEST_SDK;
 
+import android.annotation.SuppressLint;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.media.AudioFormat;
@@ -53,6 +54,7 @@ import android.util.SparseArray;
 import android.util.SparseLongArray;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.test.utils.TestUtil;
 import com.google.common.io.ByteStreams;
 import com.google.common.primitives.Bytes;
@@ -347,6 +349,35 @@ public class UtilTest {
         .isEqualTo(Uri.parse("http://a.b/c.ism/Manifest(filter=x)"));
     assertThat(Util.fixSmoothStreamingIsmManifestUri(Uri.parse("http://a.b/c.ism/Manifest_hd")))
         .isEqualTo(Uri.parse("http://a.b/c.ism/Manifest_hd"));
+  }
+
+  @Test
+  public void getAssetPath_assetUri_returnsAssetPath(
+      @TestParameter({
+            "asset:///path/to/asset",
+            "asset:///android_asset/path/to/asset",
+            "asset://android_asset/path/to/asset",
+            "asset://authority/path/to/asset",
+            "file:///android_asset/path/to/asset",
+            "/android_asset/path/to/asset"
+          })
+          String uriString) {
+    assertThat(Util.getAssetPath(Uri.parse(uriString))).isEqualTo("path/to/asset");
+  }
+
+  @Test
+  public void getAssetPath_nonAssetUri_returnsNull(
+      @TestParameter({
+            "file:///path/to/file",
+            "/path/to/file",
+            "file://android_asset/path/to/asset",
+            "file://authority/android_asset/path/to/asset",
+            "content://authority/android_asset/path",
+            "https://example.com/android_asset/path",
+            "asset:path/to/asset"
+          })
+          String uriString) {
+    assertThat(Util.getAssetPath(Uri.parse(uriString))).isNull();
   }
 
   @Test
@@ -975,8 +1006,96 @@ public class UtilTest {
 
   @Test
   public void parseXsDuration_returnsParsedDurationInMillis() {
-    assertThat(parseXsDuration("PT150.279S")).isEqualTo(150279L);
-    assertThat(parseXsDuration("PT1.500S")).isEqualTo(1500L);
+    assertThat(parseXsDuration("PT150.279S")).isEqualTo(150_279L);
+    assertThat(parseXsDuration("PT1.500S")).isEqualTo(1_500L);
+    assertThat(parseXsDuration("PT2S")).isEqualTo(2_000L);
+    assertThat(parseXsDuration("PT1.5S")).isEqualTo(1_500L);
+    assertThat(parseXsDuration("PT1.05S")).isEqualTo(1_050L);
+    assertThat(parseXsDuration("PT.5S")).isEqualTo(500L);
+    assertThat(parseXsDuration("PT1.S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("PT1.001S")).isEqualTo(1_001L);
+    assertThat(parseXsDuration("PT1.013S")).isEqualTo(1_013L);
+    assertThat(parseXsDuration("-PT1.013S")).isEqualTo(-1_013L);
+    assertThat(parseXsDuration("PT1H2M3.001S")).isEqualTo(3_723_001L);
+    assertThat(parseXsDuration("P1Y2M3DT4H5M6.007S")).isEqualTo(37_090_292_007L);
+    assertThat(parseXsDuration("-P1Y2M3DT4H5M6.007S")).isEqualTo(-37_090_292_007L);
+    assertThat(parseXsDuration("PT")).isEqualTo(0L);
+    assertThat(parseXsDuration("PT1.00100000000000000000S")).isEqualTo(1_001L);
+    assertThat(parseXsDuration("P3425130501M")).isEqualTo(9_007_199_258_569_239_000L);
+  }
+
+  @Test
+  public void parseXsDuration_subMillisecondPrecision_truncatesTowardZero() {
+    assertThat(parseXsDuration("PT1.0006S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("PT1.0004S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("-PT1.0006S")).isEqualTo(-1_000L);
+    assertThat(parseXsDuration("-PT0.0009S")).isEqualTo(0L);
+    assertThat(parseXsDuration("0.000001")).isEqualTo(3L);
+    assertThat(parseXsDuration("0.0000002")).isEqualTo(0L);
+    assertThat(parseXsDuration("-0.0000002")).isEqualTo(0L);
+    assertThat(parseXsDuration("0.0000003")).isEqualTo(1L);
+    assertThat(parseXsDuration("-0.0000003")).isEqualTo(-1L);
+    assertThat(parseXsDuration("0.0002777777777777777")).isEqualTo(999L);
+    assertThat(parseXsDuration("0.0002777777777777778")).isEqualTo(1_000L);
+  }
+
+  @Test
+  public void parseXsDuration_plainNumber_returnsHoursInMillis() {
+    assertThat(parseXsDuration("2")).isEqualTo(7_200_000L);
+    assertThat(parseXsDuration("1.5")).isEqualTo(5_400_000L);
+    assertThat(parseXsDuration("+1.5")).isEqualTo(5_400_000L);
+    assertThat(parseXsDuration("-1.5")).isEqualTo(-5_400_000L);
+    assertThat(parseXsDuration("0.011")).isEqualTo(39_600L);
+    assertThat(parseXsDuration("-0.011")).isEqualTo(-39_600L);
+    assertThat(parseXsDuration("0.019")).isEqualTo(68_400L);
+    assertThat(parseXsDuration(" 0.011 ")).isEqualTo(39_600L);
+    assertThat(parseXsDuration(".5")).isEqualTo(1_800_000L);
+    assertThat(parseXsDuration("1.")).isEqualTo(3_600_000L);
+  }
+
+  @Test
+  public void parseXsDuration_overflow_saturatesToLongBounds() {
+    assertThat(parseXsDuration("PT9223372036854775.807S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("PT9223372036854775.808S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.807S")).isEqualTo(-Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.808S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.809S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("PT2562047788015H12M55.808S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT2562047788015H12M55.809S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("P999999999Y")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-P999999999Y")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("PT18446744073709551615S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT18446744073709551615S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("999999999999999")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-999999999999999")).isEqualTo(Long.MIN_VALUE);
+  }
+
+  @Test
+  public void parseXsDuration_invalidInput_throwsNumberFormatException(
+      @TestParameter({
+            "",
+            "   ",
+            "invalid",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "5.0E-4",
+            "PY",
+            "PTS",
+            "PT.S",
+            "PT1.2.3S",
+            "P999999999YT1.2.3S",
+            ".",
+            "+.",
+            "-.",
+            "+",
+            "-",
+            "1.2.3",
+            "1.5abc",
+            "999999999999999999999999abc"
+          })
+          String invalidInput) {
+    assertThrows(NumberFormatException.class, () -> parseXsDuration(invalidInput));
   }
 
   @Test
@@ -1067,6 +1186,13 @@ public class UtilTest {
   }
 
   @Test
+  public void toHexString_withOffsetAndLength_returnsHexString() {
+    byte[] bytes = createByteArray(0x12, 0xFC, 0x06, 0x2B);
+
+    assertThat(Util.toHexString(bytes, /* offset= */ 1, /* length= */ 2)).isEqualTo("fc06");
+  }
+
+  @Test
   public void getCodecsOfType_withNull_returnsNull() {
     assertThat(getCodecsOfType(null, C.TRACK_TYPE_VIDEO)).isNull();
   }
@@ -1129,6 +1255,33 @@ public class UtilTest {
     int initialValue = 0xFFFFFFFF;
 
     int result = Util.crc32(bytes, start, end, initialValue);
+
+    assertThat(result).isEqualTo(0x67CE9747);
+  }
+
+  @Test
+  public void crc32_withByteBuffer_returnsUpdatedCrc32() {
+    ByteBuffer buffer =
+        ByteBuffer.wrap(new byte[] {0x00, 0x5F, 0x78, 0x04, 0x7B, 0x5F}, 1, 5).slice();
+    int start = 1;
+    int end = 4;
+    int initialValue = 0xFFFFFFFF;
+
+    int result = Util.crc32(buffer, start, end, initialValue);
+
+    assertThat(result).isEqualTo(0x67CE9747);
+  }
+
+  @Test
+  public void crc32_withDirectByteBuffer_returnsUpdatedCrc32() {
+    byte[] data = new byte[] {0x5F, 0x78, 0x04, 0x7B, 0x5F};
+    ByteBuffer buffer = ByteBuffer.allocateDirect(data.length);
+    buffer.put(data).flip();
+    int start = 1;
+    int end = 4;
+    int initialValue = 0xFFFFFFFF;
+
+    int result = Util.crc32(buffer, start, end, initialValue);
 
     assertThat(result).isEqualTo(0x67CE9747);
   }
@@ -1433,11 +1586,10 @@ public class UtilTest {
     Handler handler = new Handler(handlerThread.getLooper());
 
     ConditionVariable postedCondition = new ConditionVariable();
-    handler.post(
-        () -> {
-          Util.postOrRun(new Handler(Looper.getMainLooper()), mockRunnable);
-          postedCondition.open();
-        });
+    handler.post(() -> {
+      Util.postOrRun(new Handler(Looper.getMainLooper()), mockRunnable);
+      postedCondition.open();
+    });
     postedCondition.block(TIMEOUT_MS);
     handlerThread.quit();
 
@@ -1487,13 +1639,12 @@ public class UtilTest {
 
     ConditionVariable postedCondition = new ConditionVariable();
     AtomicReference<ListenableFuture<Object>> futureReference = new AtomicReference<>();
-    handler.post(
-        () -> {
-          futureReference.set(
-              Util.postOrRunWithCompletion(
-                  new Handler(Looper.getMainLooper()), mockRunnable, expectedResult));
-          postedCondition.open();
-        });
+    handler.post(() -> {
+      futureReference.set(
+          Util.postOrRunWithCompletion(
+              new Handler(Looper.getMainLooper()), mockRunnable, expectedResult));
+      postedCondition.open();
+    });
     postedCondition.block(TIMEOUT_MS);
     handlerThread.quit();
 
@@ -1517,13 +1668,12 @@ public class UtilTest {
 
     ConditionVariable postedCondition = new ConditionVariable();
     AtomicReference<ListenableFuture<Object>> futureReference = new AtomicReference<>();
-    handler.post(
-        () -> {
-          futureReference.set(
-              Util.postOrRunWithCompletion(
-                  new Handler(Looper.getMainLooper()), mockRunnable, expectedResult));
-          postedCondition.open();
-        });
+    handler.post(() -> {
+      futureReference.set(
+          Util.postOrRunWithCompletion(
+              new Handler(Looper.getMainLooper()), mockRunnable, expectedResult));
+      postedCondition.open();
+    });
     postedCondition.block(TIMEOUT_MS);
     handlerThread.quit();
     ListenableFuture<Object> future = futureReference.get();
@@ -1687,10 +1837,6 @@ public class UtilTest {
   }
 
   @Test
-  @Config(
-      minSdk =
-          Config.OLDEST_SDK) // Specifies the minimum SDK to enforce the test to run with all API
-  // levels.
   public void contentEquals_sparseArraysWithEqualContent_returnsTrue() {
     SparseArray<Integer> sparseArray1 = new SparseArray<>();
     sparseArray1.put(1, 2);
@@ -1703,10 +1849,6 @@ public class UtilTest {
   }
 
   @Test
-  @Config(
-      minSdk =
-          Config.OLDEST_SDK) // Specifies the minimum SDK to enforce the test to run with all API
-  // levels.
   public void contentEquals_sparseArraysWithDifferentContents_returnsFalse() {
     SparseArray<Integer> sparseArray1 = new SparseArray<>();
     sparseArray1.put(1, 2);
@@ -1722,10 +1864,6 @@ public class UtilTest {
   }
 
   @Test
-  @Config(
-      minSdk =
-          Config.OLDEST_SDK) // Specifies the minimum SDK to enforce the test to run with all API
-  // levels.
   public void contentHashCode_sparseArraysWithEqualContent_returnsEqualContentHashCode() {
     SparseArray<Integer> sparseArray1 = new SparseArray<>();
     sparseArray1.put(1, 2);
@@ -1738,10 +1876,6 @@ public class UtilTest {
   }
 
   @Test
-  @Config(
-      minSdk =
-          Config.OLDEST_SDK) // Specifies the minimum SDK to enforce the test to run with all API
-  // levels.
   public void contentHashCode_sparseArraysWithDifferentContent_returnsDifferentContentHashCode() {
     // In theory this is not guaranteed though, adding this test to ensure a sensible
     // contentHashCode implementation.
@@ -1823,6 +1957,124 @@ public class UtilTest {
     Format format = new Format.Builder().setChannelCount(6).build();
 
     assertThat(Util.getAudioTrackChannelConfig(format)).isEqualTo(AudioFormat.CHANNEL_OUT_5POINT1);
+  }
+
+  @Test
+  public void getVideoCodecFlagForMime_returnsProperFlag() {
+    assertThat(Util.getVideoCodecFlagForMime(MimeTypes.VIDEO_H264))
+        .isEqualTo(C.VIDEO_CODEC_FLAG_H264);
+    assertThat(Util.getVideoCodecFlagForMime(MimeTypes.VIDEO_H265))
+        .isEqualTo(C.VIDEO_CODEC_FLAG_H265);
+    assertThat(Util.getVideoCodecFlagForMime(MimeTypes.VIDEO_AV1))
+        .isEqualTo(C.VIDEO_CODEC_FLAG_AV1);
+    assertThrows(
+        IllegalArgumentException.class, () -> Util.getVideoCodecFlagForMime("video/unsupported"));
+  }
+
+  @Test
+  public void calculateDurationToProgressUs_atOrPastTargetPosition_returnsZero() {
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 500_000,
+                /* targetPositionUs= */ 500_000,
+                /* playbackSpeed= */ 1f))
+        .isEqualTo(0L);
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 600_000,
+                /* targetPositionUs= */ 500_000,
+                /* playbackSpeed= */ 1f))
+        .isEqualTo(0L);
+  }
+
+  @Test
+  public void calculateDurationToProgressUs_withUnitSpeed_roundsUpToWholeMilliseconds() {
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 100_000,
+                /* targetPositionUs= */ 500_000,
+                /* playbackSpeed= */ 1f))
+        .isEqualTo(400_000L);
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 500_000,
+                /* targetPositionUs= */ 500_500,
+                /* playbackSpeed= */ 1f))
+        .isEqualTo(1_000L);
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 100_000,
+                /* targetPositionUs= */ 500_001,
+                /* playbackSpeed= */ 1f))
+        .isEqualTo(401_000L);
+  }
+
+  @Test
+  public void
+      calculateDurationToProgressUs_withNonUnitPlaybackSpeed_scalesAndRoundsUpToAtLeastOneMs() {
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 100_000,
+                /* targetPositionUs= */ 500_000,
+                /* playbackSpeed= */ 2.0f))
+        .isEqualTo(200_000L);
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 500_000,
+                /* targetPositionUs= */ 501_000,
+                /* playbackSpeed= */ 1.5f))
+        .isEqualTo(1_000L);
+    assertThat(
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 500_000,
+                /* targetPositionUs= */ 500_001,
+                /* playbackSpeed= */ 3.0f))
+        .isEqualTo(1_000L);
+  }
+
+  @Test
+  @SuppressLint("Range") // Deliberately testing invalid values
+  public void calculateDurationToProgressUs_withNonPositiveSpeed_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 0, /* targetPositionUs= */ 1_000, /* playbackSpeed= */ 0f));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            Util.calculateDurationToProgressUs(
+                /* positionUs= */ 0, /* targetPositionUs= */ 1_000, /* playbackSpeed= */ -1f));
+  }
+
+  @Test
+  public void ceilDivide_int_returnsCeiledQuotientWithoutOverflow() {
+    assertThat(Util.ceilDivide(0, 3)).isEqualTo(0);
+    assertThat(Util.ceilDivide(6, 3)).isEqualTo(2);
+    assertThat(Util.ceilDivide(7, 3)).isEqualTo(3);
+    assertThat(Util.ceilDivide(Integer.MAX_VALUE, 1000)).isEqualTo(2_147_484);
+    assertThat(Util.ceilDivide(Integer.MAX_VALUE, Integer.MAX_VALUE)).isEqualTo(1);
+  }
+
+  @Test
+  public void ceilDivide_long_returnsCeiledQuotientWithoutOverflow() {
+    assertThat(Util.ceilDivide(0L, 3L)).isEqualTo(0L);
+    assertThat(Util.ceilDivide(6L, 3L)).isEqualTo(2L);
+    assertThat(Util.ceilDivide(7L, 3L)).isEqualTo(3L);
+    assertThat(Util.ceilDivide(Long.MAX_VALUE, 1000L)).isEqualTo(9_223_372_036_854_776L);
+    assertThat(Util.ceilDivide(Long.MAX_VALUE, Long.MAX_VALUE)).isEqualTo(1L);
+  }
+
+  @Test
+  public void msToUs_convertsAndPreservesSpecialValuesAndSaturatesOnOverflow() {
+    assertThat(Util.msToUs(0)).isEqualTo(0);
+    assertThat(Util.msToUs(123)).isEqualTo(123_000);
+    assertThat(Util.msToUs(-123)).isEqualTo(-123_000);
+    assertThat(Util.msToUs(C.TIME_UNSET)).isEqualTo(C.TIME_UNSET);
+    assertThat(Util.msToUs(C.TIME_END_OF_SOURCE)).isEqualTo(C.TIME_END_OF_SOURCE);
+    assertThat(Util.msToUs(Long.MAX_VALUE)).isEqualTo(Long.MAX_VALUE);
+    assertThat(Util.msToUs(Long.MAX_VALUE / 1000 + 1)).isEqualTo(Long.MAX_VALUE);
+    assertThat(Util.msToUs(Long.MIN_VALUE / 1000 - 1)).isEqualTo(Long.MIN_VALUE);
   }
 
   private static void assertEscapeUnescapeFileName(String fileName, String escapedFileName) {

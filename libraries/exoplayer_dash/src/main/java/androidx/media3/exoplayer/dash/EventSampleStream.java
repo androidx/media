@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.dash;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.max;
 
 import androidx.media3.common.C;
@@ -27,6 +28,7 @@ import androidx.media3.exoplayer.source.SampleStream;
 import androidx.media3.extractor.metadata.emsg.EventMessage;
 import androidx.media3.extractor.metadata.emsg.EventMessageEncoder;
 import java.io.IOException;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link SampleStream} consisting of serialized {@link EventMessage}s read from an {@link
@@ -44,6 +46,7 @@ import java.io.IOException;
   private boolean isFormatSentDownstream;
   private int currentIndex;
   private long pendingSeekPositionUs;
+  private @Nullable Listener sampleAvailableListener;
 
   public EventSampleStream(
       EventStream eventStream, Format upstreamFormat, boolean eventStreamAppendable) {
@@ -72,6 +75,12 @@ import java.io.IOException;
           Util.binarySearchCeil(
               eventTimesUs, lastReadPositionUs, /* inclusive= */ false, /* stayInBounds= */ false);
     }
+    if (sampleAvailableListener != null
+        && (currentIndex < eventTimesUs.length || !eventStreamAppendable)) {
+      Listener listener = sampleAvailableListener;
+      sampleAvailableListener = null;
+      listener.onSampleAvailable();
+    }
   }
 
   /**
@@ -88,6 +97,17 @@ import java.io.IOException;
   }
 
   @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    checkNotNull(listener);
+    if (currentIndex == eventTimesUs.length && eventStreamAppendable && isFormatSentDownstream) {
+      sampleAvailableListener = listener;
+      return true;
+    }
+    sampleAvailableListener = null;
+    return false;
+  }
+
+  @Override
   public boolean isReady() {
     return true;
   }
@@ -100,6 +120,7 @@ import java.io.IOException;
   @Override
   public int readData(
       FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+    sampleAvailableListener = null;
     boolean noMoreEventsInStream = currentIndex == eventTimesUs.length;
     if (noMoreEventsInStream && !eventStreamAppendable) {
       buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);

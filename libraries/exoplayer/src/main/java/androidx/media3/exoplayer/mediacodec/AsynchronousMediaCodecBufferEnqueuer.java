@@ -26,15 +26,14 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Message;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.util.ConditionVariable;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.decoder.CryptoInfo;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Performs {@link MediaCodec} input buffer queueing on a background thread. This is required on API
@@ -55,9 +54,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final MediaCodec codec;
   private final HandlerThread handlerThread;
   private @MonotonicNonNull Handler handler;
-  private final AtomicReference<@NullableType RuntimeException> pendingRuntimeException;
+  private final AtomicReference<@Nullable RuntimeException> pendingRuntimeException;
   private final ConditionVariable conditionVariable;
-  private final boolean asyncCryptoSynchronizationEnabled;
+  private MediaCodecAdapter.@Nullable OnBufferAvailableListener onBufferAvailableListener;
   private boolean started;
 
   /**
@@ -66,25 +65,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    * @param codec The {@link MediaCodec} to submit input buffers to.
    * @param queueingThread The {@link HandlerThread} to use for queueing buffers.
    */
-  public AsynchronousMediaCodecBufferEnqueuer(
-      MediaCodec codec, HandlerThread queueingThread, boolean enableAsyncCryptoSynchronization) {
-    this(
-        codec,
-        queueingThread,
-        /* conditionVariable= */ new ConditionVariable(),
-        enableAsyncCryptoSynchronization);
+  public AsynchronousMediaCodecBufferEnqueuer(MediaCodec codec, HandlerThread queueingThread) {
+    this(codec, queueingThread, /* conditionVariable= */ new ConditionVariable());
   }
 
   @VisibleForTesting
   /* package */ AsynchronousMediaCodecBufferEnqueuer(
-      MediaCodec codec,
-      HandlerThread handlerThread,
-      ConditionVariable conditionVariable,
-      boolean enableAsyncCryptoSynchronization) {
+      MediaCodec codec, HandlerThread handlerThread, ConditionVariable conditionVariable) {
     this.codec = codec;
     this.handlerThread = handlerThread;
     this.conditionVariable = conditionVariable;
-    this.asyncCryptoSynchronizationEnabled = enableAsyncCryptoSynchronization;
     pendingRuntimeException = new AtomicReference<>();
   }
 
@@ -167,6 +157,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
   }
 
+  @Override
+  public void setOnBufferAvailableListener(MediaCodecAdapter.OnBufferAvailableListener listener) {
+    this.onBufferAvailableListener = listener;
+  }
+
   /**
    * Empties all tasks enqueued on the {@link #handlerThread} via the {@link #handler}. This method
    * blocks until the {@link #handlerThread} is idle.
@@ -214,8 +209,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         doSetParameters(parameters);
         break;
       default:
-        pendingRuntimeException.compareAndSet(
-            null, new IllegalStateException(String.valueOf(msg.what)));
+        recordPendingRuntimeException(new IllegalStateException(String.valueOf(msg.what)));
     }
     if (params != null) {
       recycleMessageParams(params);
@@ -227,7 +221,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     try {
       codec.queueInputBuffer(index, offset, size, presentationTimeUs, flag);
     } catch (RuntimeException e) {
-      pendingRuntimeException.compareAndSet(null, e);
+      recordPendingRuntimeException(e);
     }
   }
 
@@ -237,7 +231,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       // Below 31, synchronize calls to MediaCodec.queueSecureInputBuffer() to avoid race conditions
       // inside the crypto module when audio and video are sharing the same DRM session
       // (see [Internal: b/149908061]).
-      if (SDK_INT >= 31 && !asyncCryptoSynchronizationEnabled) {
+      if (SDK_INT >= 31) {
         codec.queueSecureInputBuffer(index, offset, info, presentationTimeUs, flags);
       } else {
         synchronized (QUEUE_SECURE_LOCK) {
@@ -245,7 +239,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         }
       }
     } catch (RuntimeException e) {
-      pendingRuntimeException.compareAndSet(null, e);
+      recordPendingRuntimeException(e);
     }
   }
 
@@ -253,7 +247,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     try {
       codec.setParameters(parameters);
     } catch (RuntimeException e) {
-      pendingRuntimeException.compareAndSet(null, e);
+      recordPendingRuntimeException(e);
+    }
+  }
+
+  private void recordPendingRuntimeException(RuntimeException exception) {
+    if (pendingRuntimeException.compareAndSet(null, exception)
+        && onBufferAvailableListener != null) {
+      onBufferAvailableListener.onCodecError();
     }
   }
 
@@ -298,8 +299,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   /** Performs a deep copy of {@code cryptoInfo} to {@code frameworkCryptoInfo}. */
-  private static void copy(
-      CryptoInfo cryptoInfo, android.media.MediaCodec.CryptoInfo frameworkCryptoInfo) {
+  private static void copy(CryptoInfo cryptoInfo, MediaCodec.CryptoInfo frameworkCryptoInfo) {
     // Update frameworkCryptoInfo fields directly because CryptoInfo.set performs an unnecessary
     // object allocation on Android N.
     frameworkCryptoInfo.numSubSamples = cryptoInfo.numSubSamples;
@@ -310,12 +310,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     frameworkCryptoInfo.key = checkNotNull(copy(cryptoInfo.key, frameworkCryptoInfo.key));
     frameworkCryptoInfo.iv = checkNotNull(copy(cryptoInfo.iv, frameworkCryptoInfo.iv));
     frameworkCryptoInfo.mode = cryptoInfo.mode;
-    if (SDK_INT >= 24) {
-      android.media.MediaCodec.CryptoInfo.Pattern pattern =
-          new android.media.MediaCodec.CryptoInfo.Pattern(
-              cryptoInfo.encryptedBlocks, cryptoInfo.clearBlocks);
-      frameworkCryptoInfo.setPattern(pattern);
-    }
+    MediaCodec.CryptoInfo.Pattern pattern =
+        new MediaCodec.CryptoInfo.Pattern(cryptoInfo.encryptedBlocks, cryptoInfo.clearBlocks);
+    frameworkCryptoInfo.setPattern(pattern);
   }
 
   /**
@@ -325,8 +322,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    * @param dst The destination array, which will be reused if it's at least as long as {@code src}.
    * @return The copy, which may be {@code dst} if it was reused.
    */
-  @Nullable
-  private static int[] copy(@Nullable int[] src, @Nullable int[] dst) {
+  private static int @Nullable [] copy(int @Nullable [] src, int @Nullable [] dst) {
     if (src == null) {
       return dst;
     }
@@ -346,8 +342,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    * @param dst The destination array, which will be reused if it's at least as long as {@code src}.
    * @return The copy, which may be {@code dst} if it was reused.
    */
-  @Nullable
-  private static byte[] copy(@Nullable byte[] src, @Nullable byte[] dst) {
+  private static byte @Nullable [] copy(byte @Nullable [] src, byte @Nullable [] dst) {
     if (src == null) {
       return dst;
     }

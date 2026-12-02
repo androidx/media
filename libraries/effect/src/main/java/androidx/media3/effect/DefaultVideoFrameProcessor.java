@@ -41,7 +41,6 @@ import android.view.Surface;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
@@ -77,6 +76,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link VideoFrameProcessor} implementation that applies {@link GlEffect} instances using OpenGL
@@ -155,19 +155,17 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
     /** A builder for {@link DefaultVideoFrameProcessor.Factory} instances. */
     public static final class Builder {
       private @WorkingColorSpace int sdrWorkingColorSpace;
-      @Nullable private ExecutorService executorService;
+      private @Nullable ExecutorService executorService;
       private @MonotonicNonNull GlObjectsProvider glObjectsProvider;
       private GlTextureProducer.@MonotonicNonNull Listener textureOutputListener;
       private int textureOutputCapacity;
       private boolean enableReplayableCache;
-      private boolean requireRegisteringAllInputFrames;
       private boolean experimentalAdjustSurfaceTextureTransformationMatrix;
       private boolean experimentalRepeatInputBitmapWithoutResampling;
 
       /** Creates an instance. */
       public Builder() {
         sdrWorkingColorSpace = WORKING_COLOR_SPACE_DEFAULT;
-        requireRegisteringAllInputFrames = true;
         experimentalAdjustSurfaceTextureTransformationMatrix = true;
         experimentalRepeatInputBitmapWithoutResampling = true;
       }
@@ -179,7 +177,6 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
         textureOutputListener = factory.textureOutputListener;
         textureOutputCapacity = factory.textureOutputCapacity;
         enableReplayableCache = factory.enableReplayableCache;
-        requireRegisteringAllInputFrames = !factory.repeatLastRegisteredFrame;
         experimentalAdjustSurfaceTextureTransformationMatrix =
             factory.experimentalAdjustSurfaceTextureTransformationMatrix;
         experimentalRepeatInputBitmapWithoutResampling =
@@ -198,40 +195,6 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
       @CanIgnoreReturnValue
       public Builder setSdrWorkingColorSpace(@WorkingColorSpace int sdrWorkingColorSpace) {
         this.sdrWorkingColorSpace = sdrWorkingColorSpace;
-        return this;
-      }
-
-      /**
-       * Sets whether {@link VideoFrameProcessor#registerInputFrame() registering} every input frame
-       * is required.
-       *
-       * <p>The default value is {@code true}, meaning that all frames input to the {@link
-       * VideoFrameProcessor}'s input {@link #getInputSurface Surface} must be {@linkplain
-       * #registerInputFrame() registered} before they are rendered. In this mode the input format
-       * change between input streams is handled frame-exactly. If {@code false}, {@link
-       * #registerInputFrame} can be called only once for each {@linkplain #registerInputStream
-       * registered input stream} before rendering the first frame to the input {@link
-       * #getInputSurface() Surface}. The same registered {@link Format} is repeated for the
-       * subsequent frames. To ensure the format change between input streams is applied on the
-       * right frame, the caller needs to {@linkplain #registerInputStream register} the new input
-       * stream strictly after rendering all frames from the previous input stream. This mode should
-       * be used in streams where users don't have direct control over rendering frames, like in a
-       * camera feed.
-       *
-       * <p>Regardless of the value set, {@link #registerInputStream} must be called for each input
-       * stream to specify the format for upcoming frames before calling {@link
-       * #registerInputFrame()}.
-       *
-       * @param requireRegisteringAllInputFrames Whether registering every input frame is required.
-       * @deprecated For automatic frame registration ({@code
-       *     setRequireRegisteringAllInputFrames(false)}), use {@link
-       *     VideoFrameProcessor#INPUT_TYPE_SURFACE_AUTOMATIC_FRAME_REGISTRATION} instead. This call
-       *     can be removed otherwise.
-       */
-      @Deprecated
-      @CanIgnoreReturnValue
-      public Builder setRequireRegisteringAllInputFrames(boolean requireRegisteringAllInputFrames) {
-        this.requireRegisteringAllInputFrames = requireRegisteringAllInputFrames;
         return this;
       }
 
@@ -357,7 +320,6 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
       public DefaultVideoFrameProcessor.Factory build() {
         return new DefaultVideoFrameProcessor.Factory(
             sdrWorkingColorSpace,
-            /* repeatLastRegisteredFrame= */ !requireRegisteringAllInputFrames,
             glObjectsProvider,
             executorService,
             textureOutputListener,
@@ -369,10 +331,9 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
     }
 
     private final @WorkingColorSpace int sdrWorkingColorSpace;
-    private final boolean repeatLastRegisteredFrame;
-    @Nullable private final GlObjectsProvider glObjectsProvider;
-    @Nullable private final ExecutorService executorService;
-    @Nullable private final GlTextureProducer.Listener textureOutputListener;
+    private final @Nullable GlObjectsProvider glObjectsProvider;
+    private final @Nullable ExecutorService executorService;
+    private final GlTextureProducer.@Nullable Listener textureOutputListener;
     private final int textureOutputCapacity;
     private final boolean enableReplayableCache;
     private final boolean experimentalAdjustSurfaceTextureTransformationMatrix;
@@ -380,16 +341,14 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
 
     private Factory(
         @WorkingColorSpace int sdrWorkingColorSpace,
-        boolean repeatLastRegisteredFrame,
         @Nullable GlObjectsProvider glObjectsProvider,
         @Nullable ExecutorService executorService,
-        @Nullable GlTextureProducer.Listener textureOutputListener,
+        GlTextureProducer.@Nullable Listener textureOutputListener,
         int textureOutputCapacity,
         boolean enableReplayableCache,
         boolean experimentalAdjustSurfaceTextureTransformationMatrix,
         boolean experimentalRepeatInputBitmapWithoutResampling) {
       this.sdrWorkingColorSpace = sdrWorkingColorSpace;
-      this.repeatLastRegisteredFrame = repeatLastRegisteredFrame;
       this.glObjectsProvider = glObjectsProvider;
       this.executorService = executorService;
       this.textureOutputListener = textureOutputListener;
@@ -450,25 +409,23 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
           glObjectsProvider == null ? new DefaultGlObjectsProvider() : glObjectsProvider;
 
       Future<DefaultVideoFrameProcessor> defaultVideoFrameProcessorFuture =
-          instanceExecutorService.submit(
-              () ->
-                  createOpenGlObjectsAndFrameProcessor(
-                      context,
-                      debugViewProvider,
-                      outputColorInfo,
-                      sdrWorkingColorSpace,
-                      renderFramesAutomatically,
-                      videoFrameProcessingTaskExecutor,
-                      listenerExecutor,
-                      listener,
-                      instanceGlObjectsProvider,
-                      shouldReleaseGlObjectsProvider,
-                      enableReplayableCache,
-                      textureOutputListener,
-                      textureOutputCapacity,
-                      repeatLastRegisteredFrame,
-                      experimentalAdjustSurfaceTextureTransformationMatrix,
-                      experimentalRepeatInputBitmapWithoutResampling));
+          instanceExecutorService.submit(() ->
+              createOpenGlObjectsAndFrameProcessor(
+                  context,
+                  debugViewProvider,
+                  outputColorInfo,
+                  sdrWorkingColorSpace,
+                  renderFramesAutomatically,
+                  videoFrameProcessingTaskExecutor,
+                  listenerExecutor,
+                  listener,
+                  instanceGlObjectsProvider,
+                  shouldReleaseGlObjectsProvider,
+                  enableReplayableCache,
+                  textureOutputListener,
+                  textureOutputCapacity,
+                  experimentalAdjustSurfaceTextureTransformationMatrix,
+                  experimentalRepeatInputBitmapWithoutResampling));
 
       try {
         return defaultVideoFrameProcessorFuture.get();
@@ -506,21 +463,19 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
    * adapted to processing it.
    */
   @GuardedBy("lock")
-  @Nullable
-  private InputStreamInfo pendingInputStreamInfo;
+  private @Nullable InputStreamInfo pendingInputStreamInfo;
 
   @GuardedBy("lock")
   private boolean registeredFirstInputStream;
 
   @GuardedBy("lock")
-  @Nullable
-  private Runnable onInputSurfaceReadyListener;
+  private @Nullable Runnable onInputSurfaceReadyListener;
 
   private final List<Effect> activeEffects;
   private final Object lock;
   private final ColorInfo outputColorInfo;
   private final DebugViewProvider debugViewProvider;
-  @Nullable private final ReplayableFrameCacheGlShaderProgram frameCache;
+  private final @Nullable ReplayableFrameCacheGlShaderProgram frameCache;
 
   private volatile @MonotonicNonNull FrameInfo nextInputFrameInfo;
   private volatile boolean inputStreamEnded;
@@ -590,29 +545,6 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
   @VisibleForTesting
   /* package */ VideoFrameProcessingTaskExecutor getTaskExecutor() {
     return videoFrameProcessingTaskExecutor;
-  }
-
-  /**
-   * Sets the default size for input buffers, for the case where the producer providing input does
-   * not override the buffer size.
-   *
-   * <p>When input comes from a media codec it's not necessary to call this method because the codec
-   * (producer) sets the buffer size automatically. For the case where input comes from CameraX,
-   * call this method after instantiation to ensure that buffers are handled at full resolution. See
-   * {@link SurfaceTexture#setDefaultBufferSize(int, int)} for more information.
-   *
-   * <p>This method must only be called when the {@link VideoFrameProcessor} is {@linkplain
-   * VideoFrameProcessor.Factory#create created} with {@link #INPUT_TYPE_SURFACE}.
-   *
-   * @param width The default width for input buffers, in pixels.
-   * @param height The default height for input buffers, in pixels.
-   * @deprecated Set the input type to {@link
-   *     VideoFrameProcessor#INPUT_TYPE_SURFACE_AUTOMATIC_FRAME_REGISTRATION} instead, which sets
-   *     the default buffer size automatically based on the registered frame info.
-   */
-  @Deprecated
-  public void setInputDefaultBufferSize(int width, int height) {
-    inputSwitcher.setInputDefaultBufferSize(width, height);
   }
 
   /**
@@ -692,12 +624,11 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
       // Don't redraw right after flush, because the frame cache is also be flushed and it's empty.
       return;
     }
-    videoFrameProcessingTaskExecutor.submit(
-        () -> {
-          finalShaderProgramWrapper.prepareToRedraw(
-              castNonNull(frameCache).getReplayFramePresentationTimeUs());
-          frameCache.replayFrame();
-        });
+    videoFrameProcessingTaskExecutor.submit(() -> {
+      finalShaderProgramWrapper.prepareToRedraw(
+          castNonNull(frameCache).getReplayFramePresentationTimeUs());
+      frameCache.replayFrame();
+    });
   }
 
   /**
@@ -945,9 +876,8 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
       GlObjectsProvider glObjectsProvider,
       boolean shouldReleaseGlObjectsProvider,
       boolean enableReplayableCache,
-      @Nullable GlTextureProducer.Listener textureOutputListener,
+      GlTextureProducer.@Nullable Listener textureOutputListener,
       int textureOutputCapacity,
-      boolean repeatLastRegisteredFrame,
       boolean experimentalAdjustSurfaceTextureTransformationMatrix,
       boolean experimentalRepeatInputBitmapWithoutResampling)
       throws GlUtil.GlException, VideoFrameProcessingException {
@@ -981,7 +911,7 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
             /* errorListenerExecutor= */ videoFrameProcessorListenerExecutor,
             /* samplingShaderProgramErrorListener= */ listener::onError,
             sdrWorkingColorSpace,
-            repeatLastRegisteredFrame,
+            /* repeatLastRegisteredFrame= */ false,
             experimentalAdjustSurfaceTextureTransformationMatrix,
             experimentalRepeatInputBitmapWithoutResampling);
 
@@ -1194,10 +1124,9 @@ public final class DefaultVideoFrameProcessor implements VideoFrameProcessor {
         }
       }
 
-      listenerExecutor.execute(
-          () ->
-              listener.onInputStreamRegistered(
-                  inputStreamInfo.inputType, inputStreamInfo.format, inputStreamInfo.effects));
+      listenerExecutor.execute(() ->
+          listener.onInputStreamRegistered(
+              inputStreamInfo.inputType, inputStreamInfo.format, inputStreamInfo.effects));
       if (currentInputStreamInfo == null
           || inputStreamInfo.format.frameRate != currentInputStreamInfo.format.frameRate) {
         listenerExecutor.execute(

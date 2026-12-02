@@ -44,12 +44,11 @@ import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.media.MediaFormat;
 import android.os.Bundle;
-import android.os.Handler;
 import android.os.Looper;
 import android.util.Pair;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -66,10 +65,8 @@ import androidx.media3.exoplayer.image.ImageOutput;
 import androidx.media3.exoplayer.image.ImageRenderer;
 import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
-import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
+import androidx.media3.exoplayer.source.MergingMediaSource;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
-import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.test.utils.ExoPlayerTestRunner;
 import androidx.media3.test.utils.FakeAudioRenderer;
 import androidx.media3.test.utils.FakeClock;
@@ -79,6 +76,7 @@ import androidx.media3.test.utils.FakeRenderer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.FakeVideoRenderer;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.media3.test.utils.robolectric.IdlingMediaCodecAdapterFactory;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
@@ -93,8 +91,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.Ignore;
+import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -111,6 +110,8 @@ public final class ExoPlayerScrubbingTest {
       ShadowMediaCodecConfig.withAllDefaultSupportedCodecs();
 
   @Rule public Expect expect = Expect.create();
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Test
   public void scrubbingMode_getterWorks() throws Exception {
@@ -375,25 +376,23 @@ public final class ExoPlayerScrubbingTest {
   public void scrubbingMode_withThumbnails_pendingSeekIsPreempted() throws Exception {
     List<Pair<Long, Bitmap>> renderedBitmaps = new ArrayList<>();
     ImageDecoder.Factory fakeDecoderFactory =
-        new ExternallyLoadedImageDecoder.Factory(
-            (request) -> {
-              /*
-               * Thumbnail grid image is as depicted below.
-               *    0 1 2 3 4 5 6 7 8
-               *    -----------------
-               * 0 | T0  | T1  | T2  |
-               * 1 |     |     |     |
-               *    -----------------
-               * 2 | T3  | T4  | T5  |
-               * 3 |     |     |     |
-               *    -----------------
-               */
-              Bitmap bm =
-                  Bitmap.createBitmap(/* width= */ 9, /* height= */ 4, Bitmap.Config.ARGB_8888);
-              bm.setPixel(1, 2, Color.rgb(100, 0, 0));
-              bm.setPixel(4, 3, Color.rgb(0, 100, 0));
-              return Futures.immediateFuture(bm);
-            });
+        new ExternallyLoadedImageDecoder.Factory(request -> {
+          /*
+           * Thumbnail grid image is as depicted below.
+           *    0 1 2 3 4 5 6 7 8
+           *    -----------------
+           * 0 | T0  | T1  | T2  |
+           * 1 |     |     |     |
+           *    -----------------
+           * 2 | T3  | T4  | T5  |
+           * 3 |     |     |     |
+           *    -----------------
+           */
+          Bitmap bm = Bitmap.createBitmap(/* width= */ 9, /* height= */ 4, Bitmap.Config.ARGB_8888);
+          bm.setPixel(1, 2, Color.rgb(100, 0, 0));
+          bm.setPixel(4, 3, Color.rgb(0, 100, 0));
+          return Futures.immediateFuture(bm);
+        });
     ImageOutput queuingImageOutput =
         new ImageOutput() {
           @Override
@@ -760,40 +759,20 @@ public final class ExoPlayerScrubbingTest {
   @Config(minSdk = 29) // TODO: b/511134574 - Get this test passing on all API levels.
   public void operatingRateOverride_propagatedToMediaCodec() throws Exception {
     AtomicReference<MediaCodecAdapter> spyVideoMediaCodecAdapter = new AtomicReference<>();
-    DefaultRenderersFactory renderersFactory =
-        new DefaultRenderersFactory(ApplicationProvider.getApplicationContext()) {
-          @Override
-          protected MediaCodecAdapter.Factory getCodecAdapterFactory() {
-            MediaCodecAdapter.Factory codecAdapterFactory = super.getCodecAdapterFactory();
-            return configuration -> {
-              MediaCodecAdapter codecAdapter = codecAdapterFactory.createAdapter(configuration);
-              if (MimeTypes.isVideo(configuration.codecInfo.mimeType)) {
-                codecAdapter = mock(MediaCodecAdapter.class, delegatesTo(codecAdapter));
-                checkState(
-                    spyVideoMediaCodecAdapter.compareAndSet(
-                        /* expectedValue= */ null, /* newValue= */ codecAdapter));
-              }
-              return codecAdapter;
-            };
-          }
-        };
-    // This test needs to include MCVR, so we don't use TestExoPlayerBuilder (which uses
-    // FakeVideoRenderer).
-    ExoPlayer player =
-        new ExoPlayer.Builder(ApplicationProvider.getApplicationContext(), renderersFactory)
-            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
-            .build();
+    ExoPlayer player = createPlayerWithSpyVideoCodecAdapter(spyVideoMediaCodecAdapter);
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
+    AtomicLong lastRenderedFrameTimeUs = new AtomicLong(C.TIME_UNSET);
+    player.addVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+        lastRenderedFrameTimeUs.set(presentationTimeUs));
     player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
     player.prepare();
-    player.play();
-    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 300);
+    advance(player).untilState(Player.STATE_READY);
+
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
     player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 800);
-    advance(player).untilPosition(0, 800);
+    advance(player).untilBackgroundThreadCondition(() -> lastRenderedFrameTimeUs.get() >= 800_000L);
     player.setScrubbingModeEnabled(false);
     advance(player).untilPendingCommandsAreFullyHandled();
     player.release();
@@ -814,32 +793,12 @@ public final class ExoPlayerScrubbingTest {
   @Test
   public void operatingRateIncreaseDisabled() throws Exception {
     AtomicReference<MediaCodecAdapter> spyVideoMediaCodecAdapter = new AtomicReference<>();
-    DefaultRenderersFactory renderersFactory =
-        new DefaultRenderersFactory(ApplicationProvider.getApplicationContext()) {
-          @Override
-          protected MediaCodecAdapter.Factory getCodecAdapterFactory() {
-            MediaCodecAdapter.Factory codecAdapterFactory = super.getCodecAdapterFactory();
-            return configuration -> {
-              MediaCodecAdapter codecAdapter = codecAdapterFactory.createAdapter(configuration);
-              if (MimeTypes.isVideo(configuration.codecInfo.mimeType)) {
-                codecAdapter = mock(MediaCodecAdapter.class, delegatesTo(codecAdapter));
-                checkState(
-                    spyVideoMediaCodecAdapter.compareAndSet(
-                        /* expectedValue= */ null, /* newValue= */ codecAdapter));
-              }
-              return codecAdapter;
-            };
-          }
-        };
-    // This test needs to include MCVR, so we don't use TestExoPlayerBuilder (which uses
-    // FakeVideoRenderer).
-    ExoPlayer player =
-        new ExoPlayer.Builder(ApplicationProvider.getApplicationContext(), renderersFactory)
-            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
-            .build();
+    ExoPlayer player = createPlayerWithSpyVideoCodecAdapter(spyVideoMediaCodecAdapter);
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
+    AtomicLong lastRenderedFrameTimeUs = new AtomicLong(C.TIME_UNSET);
+    player.addVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+        lastRenderedFrameTimeUs.set(presentationTimeUs));
     player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
     player.setScrubbingModeParameters(
         player
@@ -848,12 +807,12 @@ public final class ExoPlayerScrubbingTest {
             .setShouldIncreaseCodecOperatingRate(false)
             .build());
     player.prepare();
-    player.play();
-    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 300);
+    advance(player).untilState(Player.STATE_READY);
+
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
     player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 800);
-    advance(player).untilPosition(0, 800);
+    advance(player).untilBackgroundThreadCondition(() -> lastRenderedFrameTimeUs.get() >= 800_000L);
     player.setScrubbingModeEnabled(false);
     advance(player).untilPendingCommandsAreFullyHandled();
     player.release();
@@ -864,139 +823,73 @@ public final class ExoPlayerScrubbingTest {
   }
 
   @Test
-  @Config(minSdk = 31) // Relies on async MediaCodec mode, which is only the default on API 31+.
-  @Ignore("Flaky: b/515127273")
   public void dynamicSchedulingInScrubbingMode_renderCalledMoreFrequentlyThan10ms()
       throws Exception {
+    Flags.disableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
     Context context = ApplicationProvider.getApplicationContext();
-    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
-    IdlingMediaCodecAdapterFactory codecAdapterFactory =
-        new IdlingMediaCodecAdapterFactory(context, clock);
     AtomicInteger renderCounter = new AtomicInteger();
-    RenderersFactory renderersFactory =
-        new DefaultRenderersFactory(context) {
-          @Override
-          protected void buildVideoRenderers(
-              Context context,
-              @ExtensionRendererMode int extensionRendererMode,
-              MediaCodecSelector mediaCodecSelector,
-              boolean enableDecoderFallback,
-              Handler eventHandler,
-              VideoRendererEventListener eventListener,
-              long allowedVideoJoiningTimeMs,
-              ArrayList<Renderer> out) {
-            MediaCodecVideoRenderer videoRenderer =
-                new MediaCodecVideoRenderer.Builder(context)
-                    .setCodecAdapterFactory(codecAdapterFactory)
-                    .setMediaCodecSelector(mediaCodecSelector)
-                    .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
-                    .setEnableDecoderFallback(enableDecoderFallback)
-                    .setEventHandler(eventHandler)
-                    .setEventListener(eventListener)
-                    .build();
-            out.add(new RenderCountingRenderer(videoRenderer, renderCounter));
-          }
-        };
-
+    ForwardingDurationToProgressRenderer fakeRenderer =
+        new ForwardingDurationToProgressRenderer(
+            new FakeRenderer(C.TRACK_TYPE_VIDEO),
+            /* durationToProgressUs= */ 2_000L,
+            renderCounter);
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     ExoPlayer player =
-        new TestExoPlayerBuilder(context)
-            .setRenderersFactory(renderersFactory)
-            .setDynamicSchedulingEnabled(false)
-            .setClock(clock)
-            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
-            .build();
-    player.setMediaSource(create30Fps2sGop10sDurationVideoSource());
-    Surface surface = new Surface(new SurfaceTexture(1));
-    player.setVideoSurface(surface);
+        new TestExoPlayerBuilder(context).setClock(clock).setRenderers(fakeRenderer).build();
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
     player.prepare();
     player.play();
-
     advance(player).untilState(Player.STATE_READY);
+
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
-    long playerReadyTimeMs = clock.currentTimeMillis();
+
+    advance(player).untilBackgroundThreadCondition(() -> clock.currentTimeMillis() >= 500);
     renderCounter.set(0);
+    advance(player).untilBackgroundThreadCondition(() -> clock.currentTimeMillis() >= 800);
 
-    // This seeks to near the end of a GoP, requiring decoding 58 frames.
-    player.seekTo(3950);
-
-    advance(player)
-        .untilBackgroundThreadCondition(() -> clock.currentTimeMillis() - playerReadyTimeMs >= 500);
-
-    // With dynamic scheduling enabled, and lots of decoding work to do for the seeks, we should
-    // be triggering the renderer more frequently than every 10ms.
-    assertThat(renderCounter.get()).isGreaterThan(55);
+    // With dynamic scheduling enabled in scrubbing mode, the 2ms renderer duration should be used
+    // (150 render calls in 300ms).
+    assertThat(renderCounter.get()).isEqualTo(150);
 
     player.release();
-    surface.release();
   }
 
   @Test
-  @Config(minSdk = 31) // TODO: b/511055213 - Run on all API levels when Robolectric is fixed.
-  @Ignore("Flaky: b/515127273")
-  public void dynamicSchedulingDisabledInScrubbingMode_renderCalledEvery10ms() throws Exception {
+  public void dynamicSchedulingDisabledInScrubbingMode_usesDefaultIdleSchedulingInterval()
+      throws Exception {
+    Flags.disableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
     Context context = ApplicationProvider.getApplicationContext();
-    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
-    IdlingMediaCodecAdapterFactory codecAdapterFactory =
-        new IdlingMediaCodecAdapterFactory(context, clock);
     AtomicInteger renderCounter = new AtomicInteger();
-    RenderersFactory renderersFactory =
-        new DefaultRenderersFactory(context) {
-          @Override
-          protected void buildVideoRenderers(
-              Context context,
-              @ExtensionRendererMode int extensionRendererMode,
-              MediaCodecSelector mediaCodecSelector,
-              boolean enableDecoderFallback,
-              Handler eventHandler,
-              VideoRendererEventListener eventListener,
-              long allowedVideoJoiningTimeMs,
-              ArrayList<Renderer> out) {
-            MediaCodecVideoRenderer videoRenderer =
-                new MediaCodecVideoRenderer.Builder(context)
-                    .setCodecAdapterFactory(codecAdapterFactory)
-                    .setMediaCodecSelector(mediaCodecSelector)
-                    .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
-                    .setEnableDecoderFallback(enableDecoderFallback)
-                    .setEventHandler(eventHandler)
-                    .setEventListener(eventListener)
-                    .build();
-            out.add(new RenderCountingRenderer(videoRenderer, renderCounter));
-          }
-        };
-
+    ForwardingDurationToProgressRenderer fakeRenderer =
+        new ForwardingDurationToProgressRenderer(
+            new FakeRenderer(C.TRACK_TYPE_VIDEO),
+            /* durationToProgressUs= */ 2_000L,
+            renderCounter);
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     ExoPlayer player =
-        new TestExoPlayerBuilder(context)
-            .setRenderersFactory(renderersFactory)
-            .setDynamicSchedulingEnabled(false)
-            .setClock(clock)
-            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
-            .build();
-    player.setMediaSource(create30Fps2sGop10sDurationVideoSource());
-    Surface surface = new Surface(new SurfaceTexture(1));
-    player.setVideoSurface(surface);
+        new TestExoPlayerBuilder(context).setClock(clock).setRenderers(fakeRenderer).build();
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
     player.setScrubbingModeParameters(
         new ScrubbingModeParameters.Builder().setShouldEnableDynamicScheduling(false).build());
     player.prepare();
     player.play();
-
     advance(player).untilState(Player.STATE_READY);
+
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
-    long playerReadyTimeMs = clock.currentTimeMillis();
+
+    advance(player).untilBackgroundThreadCondition(() -> clock.currentTimeMillis() >= 1000);
     renderCounter.set(0);
+    advance(player).untilBackgroundThreadCondition(() -> clock.currentTimeMillis() >= 4000);
 
-    // This seeks to near the end of a GoP, requiring decoding 58 frames.
-    player.seekTo(3950);
-
-    advance(player)
-        .untilBackgroundThreadCondition(() -> clock.currentTimeMillis() - playerReadyTimeMs >= 500);
-
-    // Expect about one render call every 10ms.
-    assertThat(renderCounter.get()).isWithin(5).of(50);
+    // Dynamic scheduling is disabled, so the 2ms renderer duration is ignored and the default
+    // static idle scheduling interval (1000ms) is used (3 render calls in 3000ms).
+    assertThat(renderCounter.get()).isEqualTo(3);
 
     player.release();
-    surface.release();
   }
 
   @Test
@@ -1062,12 +955,20 @@ public final class ExoPlayerScrubbingTest {
   @Test
   @Config(sdk = 34)
   public void decodeOnlyInScrubbingMode_seekToEnd_lastFrameRendered() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    Clock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    MediaCodecAdapter.Factory codecAdapterFactory =
+        new IdlingMediaCodecAdapterFactory(context, clock);
+    DefaultRenderersFactory renderersFactory =
+        new DefaultRenderersFactory(context) {
+          @Override
+          protected MediaCodecAdapter.Factory getCodecAdapterFactory() {
+            return codecAdapterFactory;
+          }
+        };
     // This test needs to include MCVR, so we don't use TestExoPlayerBuilder (which uses
     // FakeVideoRenderer).
-    ExoPlayer player =
-        new ExoPlayer.Builder(ApplicationProvider.getApplicationContext())
-            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .build();
+    ExoPlayer player = new ExoPlayer.Builder(context, renderersFactory).setClock(clock).build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
     player.setMediaSource(create30Fps2sGop10sDurationVideoSource());
@@ -1083,6 +984,7 @@ public final class ExoPlayerScrubbingTest {
     player.play();
     advance(player).untilState(Player.STATE_READY);
     advance(player).untilBackgroundThreadCondition(firstFrameRendered::get);
+
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
     firstFrameRendered.set(false);
@@ -1157,6 +1059,105 @@ public final class ExoPlayerScrubbingTest {
         .of(58);
   }
 
+  @Test
+  public void
+      scrubbingMode_seekIntoAudioOnlyPortionOfMergingMediaSource_doesNotHangSubsequentSeeks()
+          throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckPlayingDetectionTimeoutMs(Integer.MAX_VALUE)
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    // Create a source where the video track ends early to provide an 'audio-only' portion.
+    FakeMediaSource audioSource =
+        createFakeMediaSource(ExoPlayerTestRunner.AUDIO_FORMAT, /* durationUs= */ 1_000_000L);
+    FakeMediaSource videoSource1 =
+        createFakeMediaSource(ExoPlayerTestRunner.VIDEO_FORMAT, /* durationUs= */ 1_000_000L);
+    FakeMediaSource videoSource2 =
+        createFakeMediaSource(ExoPlayerTestRunner.VIDEO_FORMAT, /* durationUs= */ 500_000L);
+    MergingMediaSource mergingSource1 =
+        new MergingMediaSource(
+            /* adjustPeriodTimeOffsets= */ false,
+            /* clipDurations= */ false,
+            videoSource1,
+            audioSource);
+    MergingMediaSource mergingSource2 =
+        new MergingMediaSource(
+            /* adjustPeriodTimeOffsets= */ false,
+            /* clipDurations= */ false,
+            videoSource2,
+            audioSource);
+    player.setMediaSources(ImmutableList.of(mergingSource1, mergingSource2));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    List<Long> renderedFrames = new ArrayList<>();
+    player.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+        renderedFrames.add(presentationTimeUs));
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 800);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 500);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilBackgroundThreadCondition(() -> renderedFrames.contains(500_000L));
+
+    player.release();
+    surface.release();
+  }
+
+  private static ExoPlayer createPlayerWithSpyVideoCodecAdapter(
+      AtomicReference<MediaCodecAdapter> spyVideoMediaCodecAdapter) {
+    Context context = ApplicationProvider.getApplicationContext();
+    Clock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    MediaCodecAdapter.Factory codecAdapterFactory =
+        new IdlingMediaCodecAdapterFactory(context, clock);
+    DefaultRenderersFactory renderersFactory =
+        new DefaultRenderersFactory(context) {
+          @Override
+          protected MediaCodecAdapter.Factory getCodecAdapterFactory() {
+            return configuration -> {
+              MediaCodecAdapter codecAdapter = codecAdapterFactory.createAdapter(configuration);
+              if (MimeTypes.isVideo(configuration.codecInfo.mimeType)) {
+                codecAdapter = mock(MediaCodecAdapter.class, delegatesTo(codecAdapter));
+                checkState(
+                    spyVideoMediaCodecAdapter.compareAndSet(
+                        /* expectedValue= */ null, /* newValue= */ codecAdapter));
+              }
+              return codecAdapter;
+            };
+          }
+        };
+    // These tests need to include MCVR, so we don't use TestExoPlayerBuilder (which uses
+    // FakeVideoRenderer). Disable stuck buffering detection because loading asset media uses a
+    // background Loader thread while FakeClock auto-advances.
+    return new ExoPlayer.Builder(context, renderersFactory)
+        .setClock(clock)
+        .setStuckBufferingDetectionTimeoutMs(Integer.MAX_VALUE)
+        .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+        .build();
+  }
+
+  private static FakeMediaSource createFakeMediaSource(Format format, long durationUs) {
+    return new FakeMediaSource.Builder()
+        .setTimeline(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder()
+                    .setWindowPositionInFirstPeriodUs(0)
+                    .setDurationUs(durationUs)
+                    .build()))
+        .setFormats(format)
+        .setTrackDataFactory(
+            TrackDataFactory.samplesWithRateDurationAndKeyframeInterval(
+                /* initialSampleTimeUs= */ 0,
+                /* sampleRate= */ 30,
+                /* durationUs= */ durationUs,
+                /* keyFrameInterval= */ 1))
+        .build();
+  }
+
   private static FakeMediaSource create30Fps2sGop10sDurationVideoSource() {
     return new FakeMediaSource.Builder()
         .setTimeline(
@@ -1187,26 +1188,33 @@ public final class ExoPlayerScrubbingTest {
                 .setTileCountVertical(2)
                 .setTileCountHorizontal(3)
                 .build())
-        .setTrackDataFactory(
-            (unusedFormat, unusedMediaPeriodId) ->
-                ImmutableList.of(
-                    oneByteSample(/* timeUs= */ 0L, /* flags= */ C.BUFFER_FLAG_KEY_FRAME),
-                    sample(/* timeUs= */ 10_000_000L, /* flags= */ 0, new byte[] {}),
-                    sample(/* timeUs= */ 20_000_000L, /* flags= */ 0, new byte[] {}),
-                    sample(/* timeUs= */ 30_000_000L, /* flags= */ 0, new byte[] {}),
-                    sample(/* timeUs= */ 40_000_000L, /* flags= */ 0, new byte[] {}),
-                    sample(/* timeUs= */ 50_000_000L, /* flags= */ 0, new byte[] {}),
-                    END_OF_STREAM_ITEM))
+        .setTrackDataFactory((unusedFormat, unusedMediaPeriodId) ->
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0L, /* flags= */ C.BUFFER_FLAG_KEY_FRAME),
+                sample(/* timeUs= */ 10_000_000L, /* flags= */ 0, new byte[] {}),
+                sample(/* timeUs= */ 20_000_000L, /* flags= */ 0, new byte[] {}),
+                sample(/* timeUs= */ 30_000_000L, /* flags= */ 0, new byte[] {}),
+                sample(/* timeUs= */ 40_000_000L, /* flags= */ 0, new byte[] {}),
+                sample(/* timeUs= */ 50_000_000L, /* flags= */ 0, new byte[] {}),
+                END_OF_STREAM_ITEM))
         .setSyncSampleTimesUs(new long[] {0})
         .build();
   }
 
-  private static class RenderCountingRenderer extends ForwardingRenderer {
+  private static class ForwardingDurationToProgressRenderer extends ForwardingRenderer {
+    private final long durationToProgressUs;
     private final AtomicInteger renderCounter;
 
-    public RenderCountingRenderer(Renderer renderer, AtomicInteger renderCounter) {
+    private ForwardingDurationToProgressRenderer(
+        Renderer renderer, long durationToProgressUs, AtomicInteger renderCounter) {
       super(renderer);
+      this.durationToProgressUs = durationToProgressUs;
       this.renderCounter = renderCounter;
+    }
+
+    @Override
+    public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+      return durationToProgressUs;
     }
 
     @Override
@@ -1234,9 +1242,8 @@ public final class ExoPlayerScrubbingTest {
       inputBufferQueuedCount.incrementAndGet();
     }
 
-    @Nullable
     @Override
-    public ByteBuffer getOutputBuffer(int index) {
+    public @Nullable ByteBuffer getOutputBuffer(int index) {
       ByteBuffer result = super.getOutputBuffer(index);
       outputBufferDequeuedCount.incrementAndGet();
       return result;

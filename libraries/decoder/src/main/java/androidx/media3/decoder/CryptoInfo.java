@@ -15,13 +15,10 @@
  */
 package androidx.media3.decoder;
 
-import static android.os.Build.VERSION.SDK_INT;
-import static com.google.common.base.Preconditions.checkNotNull;
-
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
+import android.media.MediaCodec;
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Metadata describing the structure of an encrypted input sample.
@@ -37,14 +34,14 @@ public final class CryptoInfo {
    *
    * @see android.media.MediaCodec.CryptoInfo#iv
    */
-  @Nullable public byte[] iv;
+  public byte @Nullable [] iv;
 
   /**
    * The 16 byte key id.
    *
    * @see android.media.MediaCodec.CryptoInfo#key
    */
-  @Nullable public byte[] key;
+  public byte @Nullable [] key;
 
   /**
    * The type of encryption that has been applied. Must be one of the {@link C.CryptoMode} values.
@@ -59,7 +56,7 @@ public final class CryptoInfo {
    *
    * @see android.media.MediaCodec.CryptoInfo#numBytesOfClearData
    */
-  @Nullable public int[] numBytesOfClearData;
+  public int @Nullable [] numBytesOfClearData;
 
   /**
    * The number of trailing encrypted bytes in each sub-sample. If null, all bytes are treated as
@@ -67,7 +64,7 @@ public final class CryptoInfo {
    *
    * @see android.media.MediaCodec.CryptoInfo#numBytesOfEncryptedData
    */
-  @Nullable public int[] numBytesOfEncryptedData;
+  public int @Nullable [] numBytesOfEncryptedData;
 
   /**
    * The number of subSamples that make up the buffer's contents.
@@ -86,12 +83,12 @@ public final class CryptoInfo {
    */
   public int clearBlocks;
 
-  private final android.media.MediaCodec.CryptoInfo frameworkCryptoInfo;
-  @Nullable private final PatternHolderV24 patternHolder;
+  private final MediaCodec.CryptoInfo frameworkCryptoInfo;
+  private final MediaCodec.CryptoInfo.Pattern frameworkCryptoInfoPattern;
 
   public CryptoInfo() {
-    frameworkCryptoInfo = new android.media.MediaCodec.CryptoInfo();
-    patternHolder = SDK_INT >= 24 ? new PatternHolderV24(frameworkCryptoInfo) : null;
+    frameworkCryptoInfo = new MediaCodec.CryptoInfo();
+    frameworkCryptoInfoPattern = new MediaCodec.CryptoInfo.Pattern(0, 0);
   }
 
   /**
@@ -122,9 +119,8 @@ public final class CryptoInfo {
     frameworkCryptoInfo.key = key;
     frameworkCryptoInfo.iv = iv;
     frameworkCryptoInfo.mode = mode;
-    if (SDK_INT >= 24) {
-      checkNotNull(patternHolder).set(encryptedBlocks, clearBlocks);
-    }
+    frameworkCryptoInfoPattern.set(encryptedBlocks, clearBlocks);
+    frameworkCryptoInfo.setPattern(frameworkCryptoInfoPattern);
   }
 
   /**
@@ -136,7 +132,7 @@ public final class CryptoInfo {
    *
    * @return The equivalent {@link android.media.MediaCodec.CryptoInfo} instance.
    */
-  public android.media.MediaCodec.CryptoInfo getFrameworkCryptoInfo() {
+  public MediaCodec.CryptoInfo getFrameworkCryptoInfo() {
     return frameworkCryptoInfo;
   }
 
@@ -161,22 +157,5 @@ public final class CryptoInfo {
       frameworkCryptoInfo.numBytesOfClearData = numBytesOfClearData;
     }
     numBytesOfClearData[0] += count;
-  }
-
-  @RequiresApi(24)
-  private static final class PatternHolderV24 {
-
-    private final android.media.MediaCodec.CryptoInfo frameworkCryptoInfo;
-    private final android.media.MediaCodec.CryptoInfo.Pattern pattern;
-
-    private PatternHolderV24(android.media.MediaCodec.CryptoInfo frameworkCryptoInfo) {
-      this.frameworkCryptoInfo = frameworkCryptoInfo;
-      pattern = new android.media.MediaCodec.CryptoInfo.Pattern(0, 0);
-    }
-
-    private void set(int encryptedBlocks, int clearBlocks) {
-      pattern.set(encryptedBlocks, clearBlocks);
-      frameworkCryptoInfo.setPattern(pattern);
-    }
   }
 }

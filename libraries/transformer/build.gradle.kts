@@ -11,10 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android {
   namespace = "androidx.media3.transformer"
@@ -27,7 +24,6 @@ android {
 
 dependencies {
   implementation(libs.androidx.annotation)
-  implementation(libs.androidx.concurrent.futures)
   implementation(project(":lib-datasource"))
   implementation(project(":lib-container"))
   api(project(":lib-exoplayer"))
@@ -37,9 +33,13 @@ dependencies {
   testImplementation(project(":test-utils-robolectric"))
   testImplementation(project(":test-utils"))
   testImplementation(project(":test-data"))
+  testImplementation(libs.androidx.runner)
   testImplementation(libs.robolectric)
+  testImplementation(project(":lib-inspector"))
   testImplementation(libs.test.parameter.injector)
   testImplementation(libs.truth)
+  testImplementation(libs.guava.testlib)
+  androidTestRuntimeOnly(libs.dexmaker.mockito)
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.uiautomator)
@@ -48,6 +48,5 @@ dependencies {
   androidTestImplementation(libs.test.parameter.injector)
   androidTestImplementation(project(":lib-inspector"))
   androidTestImplementation(project(":lib-inspector-frame"))
-  androidTestImplementation(project(":lib-effect-ndk"))
   androidTestImplementation(project(":test-utils"))
 }

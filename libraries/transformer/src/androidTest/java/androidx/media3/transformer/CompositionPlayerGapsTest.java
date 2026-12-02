@@ -15,9 +15,9 @@
  */
 package androidx.media3.transformer;
 
-import static androidx.media3.common.util.Util.isRunningOnEmulator;
 import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
+import static androidx.media3.test.utils.PlayerFence.futureWhen;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assume.assumeTrue;
 
@@ -26,12 +26,20 @@ import android.content.Context;
 import android.view.SurfaceView;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Player;
+import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
+import androidx.media3.test.utils.CapturingFrameProcessor;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -45,23 +53,14 @@ import org.junit.runner.RunWith;
  * Instrumentation tests for {@link CompositionPlayer} when the {@link EditedMediaItemSequence} has
  * gaps.
  */
-@RunWith(AndroidJUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class CompositionPlayerGapsTest {
-  private static final long TEST_TIMEOUT_MS = isRunningOnEmulator() ? 30_000 : 10_000;
-  private static final long AUDIO_VIDEO_MEDIA_ITEM_DURATION_US = MP4_SIMPLE_ASSET.videoDurationUs;
-  private static final long AUDIO_ONLY_MEDIA_ITEM_DURATION_US = 1_000_000;
-  private static final long GAP_DURATION_US = 1_000_000;
   private static final long EXPECTED_GAP_WIDTH = 16;
   private static final long EXPECTED_GAP_HEIGHT = 16;
   private static final int SKIP_FRAMES_COUNT = 2;
-  private static final EditedMediaItem AUDIO_VIDEO_MEDIA_ITEM =
-      new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
-          .setDurationUs(AUDIO_VIDEO_MEDIA_ITEM_DURATION_US)
-          .build();
-  private static final EditedMediaItem AUDIO_ONLY_MEDIA_ITEM =
-      new EditedMediaItem.Builder(new MediaItem.Builder().setUri(WAV_ASSET.uri).build())
-          .setDurationUs(AUDIO_ONLY_MEDIA_ITEM_DURATION_US)
-          .build();
+
+  @Rule
+  public final GlFrameProcessorTestRule glFrameProcessorTestRule = new GlFrameProcessorTestRule();
 
   @Rule
   public ActivityScenarioRule<SurfaceTestActivity> rule =
@@ -69,6 +68,8 @@ public final class CompositionPlayerGapsTest {
 
   private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
   private final Context context = ApplicationProvider.getApplicationContext();
+
+  @TestParameter private boolean useDefaultGlFrameProcessor;
 
   private @MonotonicNonNull CompositionPlayer compositionPlayer;
   private @MonotonicNonNull SurfaceView surfaceView;
@@ -80,38 +81,24 @@ public final class CompositionPlayerGapsTest {
 
   @After
   public void tearDown() {
-    instrumentation.runOnMainSync(
-        () -> {
-          if (compositionPlayer != null) {
-            compositionPlayer.release();
-          }
-        });
+    instrumentation.runOnMainSync(() -> {
+      if (compositionPlayer != null) {
+        compositionPlayer.release();
+      }
+    });
     rule.getScenario().close();
   }
 
   @Test
-  public void
-      playback_withTwoMediaItemsAndGapAtStart_inAudioVideoSequence_rendersOneByOneBlackFramesForGap()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long gapStartCompositionUs = 0;
-    long gapEndCompositionUs = GAP_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addGap(GAP_DURATION_US)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .build())
-            .build();
-    final AtomicBoolean incorrectFrameDimensionsInGap = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInGapCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
+  public void playback_withVideoGap_producesGapSizedFrames(
+      @TestParameter(valuesProvider = TestCaseProvider.class) TestCase testCase) throws Exception {
+    SettableFuture<Void> endedFuture = SettableFuture.create();
+    final AtomicBoolean incorrectFrameDimensionsInGap = new AtomicBoolean();
+    final AtomicBoolean oneByOneFramesInGapCount = new AtomicBoolean();
+    final AtomicInteger renderedGapFrames = new AtomicInteger();
     VideoFrameMetadataListener videoFrameMetadataListener =
         (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= gapStartCompositionUs
-              && presentationTimeUs < gapEndCompositionUs) {
+          if (presentationTimeUs >= testCase.gapStartUs && presentationTimeUs < testCase.gapEndUs) {
             // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
             // race condition (b/438435783), regardless of their timestamps.
             if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
@@ -125,20 +112,18 @@ public final class CompositionPlayerGapsTest {
           }
         };
 
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
+    instrumentation.runOnMainSync(() -> {
+      compositionPlayer = createCompositionPlayer(videoFrameMetadataListener);
+      // Set a surface on the player even though there is no UI on this test. We need a surface
+      // otherwise the player will skip/drop video frames.
+      compositionPlayer.setVideoSurfaceView(surfaceView);
+      endedFuture.setFuture(futureWhen(compositionPlayer).entersPlaybackState(Player.STATE_ENDED));
+      compositionPlayer.setComposition(testCase.composition);
+      compositionPlayer.prepare();
+      compositionPlayer.play();
+    });
 
-    listener.waitUntilPlayerEnded();
+    endedFuture.get();
 
     // If the device dropped so many frames that we couldn't even evaluate the gap,
     // skip the test rather than failing it.
@@ -150,310 +135,148 @@ public final class CompositionPlayerGapsTest {
     assertThat(oneByOneFramesInGapCount.get()).isTrue();
   }
 
-  @Test
-  public void
-      playback_withTwoMediaItemsAndGapInMiddle_inAudioVideoSequence_rendersOneByOneBlackFramesForGap()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long gapStartCompositionUs = AUDIO_VIDEO_MEDIA_ITEM_DURATION_US;
-    long gapEndCompositionUs = gapStartCompositionUs + GAP_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addGap(GAP_DURATION_US)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .build())
-            .build();
-    final AtomicBoolean incorrectFrameDimensionsInGap = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInGapCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
-    VideoFrameMetadataListener videoFrameMetadataListener =
-        (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= gapStartCompositionUs
-              && presentationTimeUs < gapEndCompositionUs) {
-            // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
-            // race condition (b/438435783), regardless of their timestamps.
-            if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
-              if (format.width == EXPECTED_GAP_WIDTH && format.height == EXPECTED_GAP_HEIGHT) {
-                oneByOneFramesInGapCount.set(true);
-              } else {
-                // If we get a frame that is not a gap (has the expected size), that's an error.
-                incorrectFrameDimensionsInGap.set(true);
-              }
-            }
-          }
-        };
-
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
-
-    listener.waitUntilPlayerEnded();
-
-    // If the device dropped so many frames that we couldn't even evaluate the gap,
-    // skip the test rather than failing it.
-    assumeTrue(
-        "Device dropped too many frames to evaluate the gap",
-        renderedGapFrames.get() > SKIP_FRAMES_COUNT);
-
-    assertThat(incorrectFrameDimensionsInGap.get()).isFalse();
-    assertThat(oneByOneFramesInGapCount.get()).isTrue();
+  private CompositionPlayer createCompositionPlayer(
+      VideoFrameMetadataListener videoFrameMetadataListener) {
+    if (useDefaultGlFrameProcessor) {
+      FrameProcessor.Factory frameProcessorFactory =
+          new CapturingFrameProcessor.Factory(
+              glFrameProcessorTestRule.createDefaultGlFrameProcessorFactory(context),
+              /* onQueueListener= */ frames -> {
+                Frame frame = frames.get(0).frame;
+                // In the FrameProcessor pipeline, CompositionPlayer invokes
+                // videoFrameMetadataListener from SurfaceHolderFrameWriter, which is configured
+                // once using the first frame's Format and therefore does not report the 16x16
+                // input Format for gaps that follow a video item. Forward the queued input Frame's
+                // Format here so the tests can verify the 16x16 gap Format entering
+                // FrameProcessor.
+                videoFrameMetadataListener.onVideoFrameAboutToBeRendered(
+                    frame.getContentTimeUs(),
+                    /* releaseTimeNs= */ C.TIME_UNSET,
+                    frame.getFormat(),
+                    /* mediaFormat= */ null);
+              });
+      return glFrameProcessorTestRule
+          .createCompositionPlayerBuilder(context)
+          .setFrameProcessorFactory(frameProcessorFactory)
+          .build();
+    }
+    CompositionPlayer player = new CompositionPlayer.Builder(context).build();
+    player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+    return player;
   }
 
-  @Test
-  public void
-      playback_withTwoMediaItemsAndGapAtTheEnd_inAudioVideoSequence_rendersOneByOneBlackFramesForGap()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long gapStartCompositionUs = 2 * AUDIO_VIDEO_MEDIA_ITEM_DURATION_US;
-    long gapEndCompositionUs = gapStartCompositionUs + GAP_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addGap(GAP_DURATION_US)
-                    .build())
+  private static final class TestCaseProvider extends TestParameterValuesProvider {
+    private static final long GAP_DURATION_US = 1_000_000;
+    private static final EditedMediaItem AUDIO_VIDEO_MEDIA_ITEM =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
             .build();
-    final AtomicBoolean incorrectFrameDimensionsInGap = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInGapCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
-    VideoFrameMetadataListener videoFrameMetadataListener =
-        (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= gapStartCompositionUs
-              && presentationTimeUs < gapEndCompositionUs) {
-            // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
-            // race condition (b/438435783), regardless of their timestamps.
-            if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
-              if (format.width == EXPECTED_GAP_WIDTH && format.height == EXPECTED_GAP_HEIGHT) {
-                oneByOneFramesInGapCount.set(true);
-              } else {
-                // If we get a frame that is not a gap (has the expected size), that's an error.
-                incorrectFrameDimensionsInGap.set(true);
-              }
-            }
-          }
-        };
+    private static final EditedMediaItem AUDIO_ONLY_MEDIA_ITEM =
+        new EditedMediaItem.Builder(new MediaItem.Builder().setUri(WAV_ASSET.uri).build())
+            .setDurationUs(WAV_ASSET.audioDurationUs)
+            .build();
 
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
-
-    listener.waitUntilPlayerEnded();
-
-    // If the device dropped so many frames that we couldn't even evaluate the gap,
-    // skip the test rather than failing it.
-    assumeTrue(
-        "Device dropped too many frames to evaluate the gap",
-        renderedGapFrames.get() > SKIP_FRAMES_COUNT);
-
-    assertThat(incorrectFrameDimensionsInGap.get()).isFalse();
-    assertThat(oneByOneFramesInGapCount.get()).isTrue();
+    @Override
+    protected ImmutableList<TestCase> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          new TestCase(
+              "gap+audio-video+audio-video",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addGap(GAP_DURATION_US)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ 0,
+              /* gapEndUs= */ GAP_DURATION_US),
+          new TestCase(
+              "audio-video+gap+audio-video",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addGap(GAP_DURATION_US)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs(),
+              /* gapEndUs= */ AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs() + GAP_DURATION_US),
+          new TestCase(
+              "audio-video+audio-video+gap",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addGap(GAP_DURATION_US)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ 2 * AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs(),
+              /* gapEndUs= */ 2 * AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs()
+                  + GAP_DURATION_US),
+          new TestCase(
+              "audio+audio-video+audio-video",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addItem(AUDIO_ONLY_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ 0,
+              /* gapEndUs= */ AUDIO_ONLY_MEDIA_ITEM.getPresentationDurationUs()),
+          new TestCase(
+              "audio-video+audio+audio-video",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_ONLY_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs(),
+              /* gapEndUs= */ AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs()
+                  + AUDIO_ONLY_MEDIA_ITEM.getPresentationDurationUs()),
+          new TestCase(
+              "audio-video+audio-video+audio",
+              new Composition.Builder(
+                      new EditedMediaItemSequence.Builder(
+                              ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_VIDEO_MEDIA_ITEM)
+                          .addItem(AUDIO_ONLY_MEDIA_ITEM)
+                          .build())
+                  .build(),
+              /* gapStartUs= */ 2 * AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs(),
+              /* gapEndUs= */ 2 * AUDIO_VIDEO_MEDIA_ITEM.getPresentationDurationUs()
+                  + AUDIO_ONLY_MEDIA_ITEM.getPresentationDurationUs()));
+    }
   }
 
-  @Test
-  public void
-      playback_withThreeMediaItemsAndFirstMediaItemHavingNoVideo_inAudioVideoSequence_rendersOneByOneBlackFramesForFirstMediaItem()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long audioOnlyItemStartCompositionUs = 0;
-    long audioOnlyItemEndCompositionUs = AUDIO_ONLY_MEDIA_ITEM_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addItem(AUDIO_ONLY_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .build())
-            .build();
-    final AtomicBoolean incorrectFrameDimensionsInAudioOnlyItem = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInAudioOnlyItemCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
-    VideoFrameMetadataListener videoFrameMetadataListener =
-        (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= audioOnlyItemStartCompositionUs
-              && presentationTimeUs < audioOnlyItemEndCompositionUs) {
-            // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
-            // race condition (b/438435783), regardless of their timestamps.
-            if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
-              if (format.width == EXPECTED_GAP_WIDTH && format.height == EXPECTED_GAP_HEIGHT) {
-                oneByOneFramesInAudioOnlyItemCount.set(true);
-              } else {
-                // If we get a frame that is not a gap (has the expected size), that's an error.
-                incorrectFrameDimensionsInAudioOnlyItem.set(true);
-              }
-            }
-          }
-        };
+  /**
+   * A test case that contains a composition and the composition time range in which video frames
+   * must have gap size.
+   */
+  private static final class TestCase {
+    private final String name;
+    private final Composition composition;
+    private final long gapStartUs;
+    private final long gapEndUs;
 
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
+    private TestCase(String name, Composition composition, long gapStartUs, long gapEndUs) {
+      this.name = name;
+      this.composition = composition;
+      this.gapStartUs = gapStartUs;
+      this.gapEndUs = gapEndUs;
+    }
 
-    listener.waitUntilPlayerEnded();
-
-    // If the device dropped so many frames that we couldn't even evaluate the gap,
-    // skip the test rather than failing it.
-    assumeTrue(
-        "Device dropped too many frames to evaluate the gap",
-        renderedGapFrames.get() > SKIP_FRAMES_COUNT);
-
-    assertThat(incorrectFrameDimensionsInAudioOnlyItem.get()).isFalse();
-    assertThat(oneByOneFramesInAudioOnlyItemCount.get()).isTrue();
-  }
-
-  @Test
-  public void
-      playback_withThreeMediaItemsAndSecondMediaItemHavingNoVideo_inAudioVideoSequence_rendersOneByOneBlackFramesForSecondMediaItem()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long audioOnlyItemStartCompositionUs = AUDIO_VIDEO_MEDIA_ITEM_DURATION_US;
-    long audioOnlyItemEndCompositionUs =
-        audioOnlyItemStartCompositionUs + AUDIO_ONLY_MEDIA_ITEM_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_ONLY_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .build())
-            .build();
-    final AtomicBoolean incorrectFrameDimensionsInAudioOnlyItem = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInAudioOnlyItemCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
-    VideoFrameMetadataListener videoFrameMetadataListener =
-        (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= audioOnlyItemStartCompositionUs
-              && presentationTimeUs < audioOnlyItemEndCompositionUs) {
-            // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
-            // race condition (b/438435783), regardless of their timestamps.
-            if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
-              if (format.width == EXPECTED_GAP_WIDTH && format.height == EXPECTED_GAP_HEIGHT) {
-                oneByOneFramesInAudioOnlyItemCount.set(true);
-              } else {
-                // If we get a frame that is not a gap (has the expected size), that's an error.
-                incorrectFrameDimensionsInAudioOnlyItem.set(true);
-              }
-            }
-          }
-        };
-
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
-
-    listener.waitUntilPlayerEnded();
-
-    // If the device dropped so many frames that we couldn't even evaluate the gap,
-    // skip the test rather than failing it.
-    assumeTrue(
-        "Device dropped too many frames to evaluate the gap",
-        renderedGapFrames.get() > SKIP_FRAMES_COUNT);
-
-    assertThat(incorrectFrameDimensionsInAudioOnlyItem.get()).isFalse();
-    assertThat(oneByOneFramesInAudioOnlyItemCount.get()).isTrue();
-  }
-
-  @Test
-  public void
-      playback_withThreeMediaItemsAndLastMediaItemHavingNoVideo_inAudioVideoSequence_rendersOneByOneBlackFramesForLastMediaItem()
-          throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
-    long audioOnlyItemStartCompositionUs = 2 * AUDIO_VIDEO_MEDIA_ITEM_DURATION_US;
-    long audioOnlyItemEndCompositionUs =
-        audioOnlyItemStartCompositionUs + AUDIO_ONLY_MEDIA_ITEM_DURATION_US;
-    Composition composition =
-        new Composition.Builder(
-                new EditedMediaItemSequence.Builder(
-                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_VIDEO_MEDIA_ITEM)
-                    .addItem(AUDIO_ONLY_MEDIA_ITEM)
-                    .build())
-            .build();
-    final AtomicBoolean incorrectFrameDimensionsInAudioOnlyItem = new AtomicBoolean(false);
-    final AtomicBoolean oneByOneFramesInAudioOnlyItemCount = new AtomicBoolean(false);
-    final AtomicInteger renderedGapFrames = new AtomicInteger(0);
-    VideoFrameMetadataListener videoFrameMetadataListener =
-        (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
-          if (presentationTimeUs >= audioOnlyItemStartCompositionUs
-              && presentationTimeUs < audioOnlyItemEndCompositionUs) {
-            // Ignore the first SKIP_FRAMES_COUNT actually rendered frames to bypass the format
-            // race condition (b/438435783), regardless of their timestamps.
-            if (renderedGapFrames.incrementAndGet() > SKIP_FRAMES_COUNT) {
-              if (format.width == EXPECTED_GAP_WIDTH && format.height == EXPECTED_GAP_HEIGHT) {
-                oneByOneFramesInAudioOnlyItemCount.set(true);
-              } else {
-                // If we get a frame that is not a gap (has the expected size), that's an error.
-                incorrectFrameDimensionsInAudioOnlyItem.set(true);
-              }
-            }
-          }
-        };
-
-    instrumentation.runOnMainSync(
-        () -> {
-          compositionPlayer = new CompositionPlayer.Builder(context).build();
-          // Set a surface on the player even though there is no UI on this test. We need a surface
-          // otherwise the player will skip/drop video frames.
-          compositionPlayer.setVideoSurfaceView(surfaceView);
-          compositionPlayer.setVideoFrameMetadataListener(videoFrameMetadataListener);
-          compositionPlayer.addListener(listener);
-          compositionPlayer.setComposition(composition);
-          compositionPlayer.prepare();
-          compositionPlayer.play();
-        });
-
-    listener.waitUntilPlayerEnded();
-
-    // If the device dropped so many frames that we couldn't even evaluate the gap,
-    // skip the test rather than failing it.
-    assumeTrue(
-        "Device dropped too many frames to evaluate the gap",
-        renderedGapFrames.get() > SKIP_FRAMES_COUNT);
-
-    assertThat(incorrectFrameDimensionsInAudioOnlyItem.get()).isFalse();
-    assertThat(oneByOneFramesInAudioOnlyItemCount.get()).isTrue();
+    @Override
+    public String toString() {
+      return name;
+    }
   }
 }

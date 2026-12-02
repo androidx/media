@@ -17,7 +17,6 @@ package androidx.media3.extractor.ogg;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
@@ -31,16 +30,17 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
+import org.jspecify.annotations.Nullable;
 
 /** {@link StreamReader} to extract Vorbis data out of Ogg byte stream. */
 /* package */ final class VorbisReader extends StreamReader {
 
-  @Nullable private VorbisSetup vorbisSetup;
+  @VisibleForTesting /* package */ @Nullable VorbisSetup vorbisSetup;
   private int previousPacketBlockSize;
   private boolean seenFirstAudioPacket;
 
-  @Nullable private VorbisUtil.VorbisIdHeader vorbisIdHeader;
-  @Nullable private VorbisUtil.CommentHeader commentHeader;
+  private VorbisUtil.@Nullable VorbisIdHeader vorbisIdHeader;
+  private VorbisUtil.@Nullable CommentHeader commentHeader;
 
   public static boolean verifyBitstreamType(ParsableByteArray data) {
     try {
@@ -113,10 +113,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     codecInitializationData.add(idHeader.data);
     codecInitializationData.add(vorbisSetup.setupHeaderData);
 
-    @Nullable
-    Metadata metadata =
+    @Nullable Metadata metadata =
         androidx.media3.extractor.VorbisUtil.parseVorbisComments(
-            ImmutableList.copyOf(vorbisSetup.commentHeader.comments));
+            ImmutableList.copyOf(checkNotNull(vorbisSetup.commentHeader).comments));
 
     setupData.format =
         new Format.Builder()
@@ -129,12 +128,20 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
             .setInitializationData(codecInitializationData)
             .setMetadata(metadata)
             .build();
+
+    commentHeader = null;
+    this.vorbisSetup =
+        new VorbisSetup(
+            vorbisSetup.idHeader,
+            /* commentHeader= */ null,
+            vorbisSetup.setupHeaderData,
+            vorbisSetup.modes);
     return true;
   }
 
   @VisibleForTesting
-  @Nullable
-  /* package */ VorbisSetup readSetupHeaders(ParsableByteArray scratch) throws IOException {
+  /* package */ @Nullable VorbisSetup readSetupHeaders(ParsableByteArray scratch)
+      throws IOException {
 
     if (vorbisIdHeader == null) {
       vorbisIdHeader = VorbisUtil.readVorbisIdentificationHeader(scratch);
@@ -154,10 +161,8 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     System.arraycopy(scratch.getData(), 0, setupHeaderData, 0, scratch.limit());
     // partially decode setup header to get the modes
     Mode[] modes = VorbisUtil.readVorbisModes(scratch, vorbisIdHeader.channels);
-    // we need the ilog of modes all the time when extracting, so we compute it once
-    int iLogModes = VorbisUtil.iLog(modes.length - 1);
 
-    return new VorbisSetup(vorbisIdHeader, commentHeader, setupHeaderData, modes, iLogModes);
+    return new VorbisSetup(vorbisIdHeader, commentHeader, setupHeaderData, modes);
   }
 
   @VisibleForTesting
@@ -181,22 +186,19 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
   /* package */ static final class VorbisSetup {
 
     public final VorbisUtil.VorbisIdHeader idHeader;
-    public final VorbisUtil.CommentHeader commentHeader;
+    public final VorbisUtil.@Nullable CommentHeader commentHeader;
     public final byte[] setupHeaderData;
     public final Mode[] modes;
-    public final int iLogModes;
 
     public VorbisSetup(
         VorbisUtil.VorbisIdHeader idHeader,
-        VorbisUtil.CommentHeader commentHeader,
+        VorbisUtil.@Nullable CommentHeader commentHeader,
         byte[] setupHeaderData,
-        Mode[] modes,
-        int iLogModes) {
+        Mode[] modes) {
       this.idHeader = idHeader;
       this.commentHeader = commentHeader;
       this.setupHeaderData = setupHeaderData;
       this.modes = modes;
-      this.iLogModes = iLogModes;
     }
   }
 }

@@ -28,7 +28,6 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.DrmInitData.SchemeData;
@@ -62,6 +61,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link DrmSessionManager} that supports playbacks using {@link ExoMediaDrm}.
@@ -83,6 +83,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     private UUID uuid;
     private ExoMediaDrm.Provider exoMediaDrmProvider;
     private boolean multiSession;
+    private boolean forceSoftwareCrypto;
     private @C.TrackType int[] useDrmSessionsForClearContentTrackTypes;
     private boolean playClearSamplesWithoutKeys;
     private LoadErrorHandlingPolicy loadErrorHandlingPolicy;
@@ -97,6 +98,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
      *   <li>{@link #setUuidAndExoMediaDrmProvider ExoMediaDrm.Provider}: {@link
      *       FrameworkMediaDrm#DEFAULT_PROVIDER}.
      *   <li>{@link #setMultiSession multiSession}: {@code false}.
+     *   <li>{@link #setForceSoftwareCrypto forceSoftwareCrypto}: {@code false}.
      *   <li>{@link #setUseDrmSessionsForClearContent useDrmSessionsForClearContent}: No tracks.
      *   <li>{@link #setPlayClearSamplesWithoutKeys playClearSamplesWithoutKeys}: {@code true}.
      *   <li>{@link #setLoadErrorHandlingPolicy LoadErrorHandlingPolicy}: {@link
@@ -162,6 +164,35 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     @CanIgnoreReturnValue
     public Builder setMultiSession(boolean multiSession) {
       this.multiSession = multiSession;
+      return this;
+    }
+
+    /**
+     * Sets whether this session manager should force software crypto library mode, if supported by
+     * the DRM scheme.
+     *
+     * <p>Users should pass {@code true} if they wish to use the software crypto library on a device
+     * that supports hardware crypto.
+     *
+     * <p>This setting currently only applies to the {@link C#WIDEVINE_UUID} scheme: {@link
+     * DefaultDrmSessionManager#prepare()} sets the {@code securityLevel} property of the acquired
+     * {@link ExoMediaDrm} to {@code L3}, which makes Widevine use its software crypto library.
+     *
+     * <p>{@link android.media.MediaDrm#setPropertyString} will throw an {@link
+     * IllegalStateException} on the playback thread if a session has already been opened (e.g. by
+     * an {@link ExoMediaDrm.AppManagedProvider} that has shared sessions with either another player
+     * or with an {@link OfflineLicenseHelper}).
+     *
+     * <p>{@link FrameworkMediaDrm#DEFAULT_PROVIDER} always gets a new ExoMediaDrm instance, so it
+     * should be safe to use in that configuration.
+     *
+     * @param forceSoftwareCrypto Whether this session manager should force software crypto library
+     *     mode, if supported by the DRM scheme.
+     * @return This builder.
+     */
+    @CanIgnoreReturnValue
+    public Builder setForceSoftwareCrypto(boolean forceSoftwareCrypto) {
+      this.forceSoftwareCrypto = forceSoftwareCrypto;
       return this;
     }
 
@@ -246,6 +277,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
           mediaDrmCallback,
           keyRequestParameters,
           multiSession,
+          forceSoftwareCrypto,
           useDrmSessionsForClearContentTrackTypes,
           playClearSamplesWithoutKeys,
           loadErrorHandlingPolicy,
@@ -308,6 +340,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private final MediaDrmCallback callback;
   private final HashMap<String, String> keyRequestParameters;
   private final boolean multiSession;
+  private final boolean forceSoftwareCrypto;
   private final @C.TrackType int[] useDrmSessionsForClearContentTrackTypes;
   private final boolean playClearSamplesWithoutKeys;
   private final ProvisioningManagerImpl provisioningManagerImpl;
@@ -320,16 +353,16 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private final Set<DefaultDrmSession> keepaliveSessions;
 
   private int prepareCallsCount;
-  @Nullable private ExoMediaDrm exoMediaDrm;
-  @Nullable private DefaultDrmSession placeholderDrmSession;
-  @Nullable private DefaultDrmSession noMultiSessionDrmSession;
+  private @Nullable ExoMediaDrm exoMediaDrm;
+  private @Nullable DefaultDrmSession placeholderDrmSession;
+  private @Nullable DefaultDrmSession noMultiSessionDrmSession;
   private @MonotonicNonNull Looper playbackLooper;
   private @MonotonicNonNull Handler playbackHandler;
   private int mode;
-  @Nullable private byte[] offlineLicenseKeySetId;
+  private byte @Nullable [] offlineLicenseKeySetId;
   private @MonotonicNonNull PlayerId playerId;
 
-  /* package */ @Nullable volatile MediaDrmHandler mediaDrmHandler;
+  /* package */ volatile @Nullable MediaDrmHandler mediaDrmHandler;
 
   private DefaultDrmSessionManager(
       UUID uuid,
@@ -337,6 +370,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
       MediaDrmCallback callback,
       HashMap<String, String> keyRequestParameters,
       boolean multiSession,
+      boolean forceSoftwareCrypto,
       @C.TrackType int[] useDrmSessionsForClearContentTrackTypes,
       boolean playClearSamplesWithoutKeys,
       LoadErrorHandlingPolicy loadErrorHandlingPolicy,
@@ -348,6 +382,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     this.callback = callback;
     this.keyRequestParameters = keyRequestParameters;
     this.multiSession = multiSession;
+    this.forceSoftwareCrypto = forceSoftwareCrypto;
     this.useDrmSessionsForClearContentTrackTypes = useDrmSessionsForClearContentTrackTypes;
     this.playClearSamplesWithoutKeys = playClearSamplesWithoutKeys;
     this.loadErrorHandlingPolicy = loadErrorHandlingPolicy;
@@ -384,7 +419,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
    * @param mode The mode to be set.
    * @param offlineLicenseKeySetId The key set id of the license to be used with the given mode.
    */
-  public void setMode(@Mode int mode, @Nullable byte[] offlineLicenseKeySetId) {
+  public void setMode(@Mode int mode, byte @Nullable [] offlineLicenseKeySetId) {
     checkState(sessions.isEmpty());
     if (mode == MODE_QUERY || mode == MODE_RELEASE) {
       checkNotNull(offlineLicenseKeySetId);
@@ -403,6 +438,10 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
     if (exoMediaDrm == null) {
       exoMediaDrm = exoMediaDrmProvider.acquireExoMediaDrm(uuid);
+      // Forcing software crypto currently only works for the Widevine DRM scheme.
+      if (forceSoftwareCrypto && C.WIDEVINE_UUID.equals(uuid)) {
+        exoMediaDrm.setPropertyString("securityLevel", "L3");
+      }
       exoMediaDrm.setOnEventListener(new MediaDrmEventListener());
     } else if (sessionKeepaliveMs != C.TIME_UNSET) {
       // Re-acquire the keepalive references for any sessions that are still active.
@@ -440,7 +479,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
 
   @Override
   public DrmSessionReference preacquireSession(
-      @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher, Format format) {
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher, Format format) {
     // Don't verify the playback thread, preacquireSession can be called from any thread.
     checkState(prepareCallsCount > 0);
     checkNotNull(playbackLooper);
@@ -451,9 +490,8 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   }
 
   @Override
-  @Nullable
-  public DrmSession acquireSession(
-      @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher, Format format) {
+  public @Nullable DrmSession acquireSession(
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher, Format format) {
     verifyPlaybackThread(/* allowBeforeSetPlayer= */ false);
     checkState(prepareCallsCount > 0);
     checkNotNull(playbackLooper);
@@ -465,10 +503,9 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   }
 
   // Must be called on the playback thread.
-  @Nullable
-  private DrmSession acquireSession(
+  private @Nullable DrmSession acquireSession(
       Looper playbackLooper,
-      @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher,
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher,
       Format format,
       boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
     maybeCreateMediaDrmHandler(playbackLooper);
@@ -543,8 +580,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
 
   // Internal methods.
 
-  @Nullable
-  private DrmSession maybeAcquirePlaceholderSession(
+  private @Nullable DrmSession maybeAcquirePlaceholderSession(
       int trackType, boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
     ExoMediaDrm exoMediaDrm = checkNotNull(this.exoMediaDrm);
     boolean avoidPlaceholderDrmSessions =
@@ -627,7 +663,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private DefaultDrmSession createAndAcquireSessionWithRetry(
       @Nullable List<SchemeData> schemeDatas,
       boolean isPlaceholderSession,
-      @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher,
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher,
       boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
     DefaultDrmSession session =
         createAndAcquireSession(schemeDatas, isPlaceholderSession, eventDispatcher);
@@ -671,7 +707,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
    * DrmSessionEventListener.EventDispatcher)}.
    */
   private void undoAcquisition(
-      DrmSession session, @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher) {
+      DrmSession session, DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher) {
     session.release(eventDispatcher);
     if (sessionKeepaliveMs != C.TIME_UNSET) {
       session.release(/* eventDispatcher= */ null);
@@ -707,7 +743,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private DefaultDrmSession createAndAcquireSession(
       @Nullable List<SchemeData> schemeDatas,
       boolean isPlaceholderSession,
-      @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher) {
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher) {
     checkNotNull(exoMediaDrm);
     // Placeholder sessions should always play clear samples without keys.
     boolean playClearSamplesWithoutKeys = this.playClearSamplesWithoutKeys | isPlaceholderSession;
@@ -819,7 +855,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private class ProvisioningManagerImpl implements DefaultDrmSession.ProvisioningManager {
 
     private final Set<DefaultDrmSession> sessionsAwaitingProvisioning;
-    @Nullable private DefaultDrmSession provisioningSession;
+    private @Nullable DefaultDrmSession provisioningSession;
 
     public ProvisioningManagerImpl() {
       sessionsAwaitingProvisioning = new HashSet<>();
@@ -920,7 +956,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
 
     @Override
     public void onEvent(
-        ExoMediaDrm md, @Nullable byte[] sessionId, int event, int extra, @Nullable byte[] data) {
+        ExoMediaDrm md, byte @Nullable [] sessionId, int event, int extra, byte @Nullable [] data) {
       checkNotNull(mediaDrmHandler).obtainMessage(event, sessionId).sendToTarget();
     }
   }
@@ -937,9 +973,9 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
    */
   private class PreacquiredSessionReference implements DrmSessionReference {
 
-    @Nullable private final DrmSessionEventListener.EventDispatcher eventDispatcher;
+    private final DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher;
 
-    @Nullable private DrmSession session;
+    private @Nullable DrmSession session;
     private boolean isReleased;
 
     /**
@@ -949,7 +985,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
      *     #acquireSession(DrmSessionEventListener.EventDispatcher, Format)}.
      */
     public PreacquiredSessionReference(
-        @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher) {
+        DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher) {
       this.eventDispatcher = eventDispatcher;
     }
 
@@ -960,21 +996,20 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
      */
     public void acquire(Format format) {
       checkNotNull(playbackHandler)
-          .post(
-              () -> {
-                if (prepareCallsCount == 0 || isReleased) {
-                  // The manager has been fully released or this reference has already been
-                  // released. Abort the acquisition attempt.
-                  return;
-                }
-                this.session =
-                    acquireSession(
-                        checkNotNull(playbackLooper),
-                        eventDispatcher,
-                        format,
-                        /* shouldReleasePreacquiredSessionsBeforeRetrying= */ false);
-                preacquiredSessionReferences.add(this);
-              });
+          .post(() -> {
+            if (prepareCallsCount == 0 || isReleased) {
+              // The manager has been fully released or this reference has already been
+              // released. Abort the acquisition attempt.
+              return;
+            }
+            this.session =
+                acquireSession(
+                    checkNotNull(playbackLooper),
+                    eventDispatcher,
+                    format,
+                    /* shouldReleasePreacquiredSessionsBeforeRetrying= */ false);
+            preacquiredSessionReferences.add(this);
+          });
     }
 
     @Override

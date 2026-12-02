@@ -49,6 +49,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 
 /** {@link Muxer} implementation that uses a {@link MediaMuxer}. */
 @UnstableApi
@@ -124,6 +125,7 @@ public final class FrameworkMuxer implements Muxer {
 
   private boolean isStarted;
   private boolean isReleased;
+  private boolean suppressReleaseException;
 
   private FrameworkMuxer(MediaMuxer mediaMuxer, long videoDurationUs) {
     this.mediaMuxer = mediaMuxer;
@@ -135,6 +137,7 @@ public final class FrameworkMuxer implements Muxer {
 
   @Override
   public int addTrack(Format format) throws MuxerException {
+    checkState(!isReleased, "FrameworkMuxer is closed.");
     String sampleMimeType = checkNotNull(format.sampleMimeType);
     MediaFormat mediaFormat;
     boolean isVideo = MimeTypes.isVideo(sampleMimeType);
@@ -181,6 +184,7 @@ public final class FrameworkMuxer implements Muxer {
   @Override
   public void writeSampleData(int trackId, ByteBuffer data, BufferInfo bufferInfo)
       throws MuxerException {
+    checkState(!isReleased, "FrameworkMuxer is closed.");
     long presentationTimeUs = bufferInfo.presentationTimeUs;
     if (videoDurationUs != C.TIME_UNSET
         && trackId == videoTrackId
@@ -244,6 +248,7 @@ public final class FrameworkMuxer implements Muxer {
 
   @Override
   public void addMetadataEntry(Metadata.Entry metadataEntry) {
+    checkState(!isReleased, "FrameworkMuxer is closed.");
     if (metadataEntry instanceof Mp4LocationData) {
       mediaMuxer.setLocation(
           ((Mp4LocationData) metadataEntry).latitude, ((Mp4LocationData) metadataEntry).longitude);
@@ -252,6 +257,8 @@ public final class FrameworkMuxer implements Muxer {
 
   @Override
   public void close() throws MuxerException {
+    // TODO: b/578500878 - Release the muxer and treat it as closed if starting it or writing the
+    // end of stream sample fails.
     if (isReleased) {
       return;
     }
@@ -275,11 +282,25 @@ public final class FrameworkMuxer implements Muxer {
     try {
       stopMuxer(mediaMuxer);
     } catch (RuntimeException e) {
+      if (suppressReleaseException) {
+        // Suppress OS MediaMuxer.stop() errors on cancel.
+        // Platform muxer implementations throw if stopped without samples (b/488422335,
+        // b/243008015).
+        return;
+      }
       throw new MuxerException(MUXER_STOPPING_FAILED_ERROR_MESSAGE, e);
     } finally {
       mediaMuxer.release();
       isReleased = true;
     }
+  }
+
+  /**
+   * Configures the muxer to suppress stopping failures from the underlying {@link MediaMuxer} in
+   * {@link #close()}.
+   */
+  /* package */ void setSuppressReleaseException() {
+    this.suppressReleaseException = true;
   }
 
   private void startMuxer() throws MuxerException {
@@ -322,10 +343,11 @@ public final class FrameworkMuxer implements Muxer {
   private static ImmutableList<String> getSupportedVideoSampleMimeTypes() {
     ImmutableList.Builder<String> supportedMimeTypes =
         new ImmutableList.Builder<String>()
-            .add(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H263, MimeTypes.VIDEO_MP4V);
-    if (SDK_INT >= 24) {
-      supportedMimeTypes.add(MimeTypes.VIDEO_H265);
-    }
+            .add(
+                MimeTypes.VIDEO_H264,
+                MimeTypes.VIDEO_H263,
+                MimeTypes.VIDEO_MP4V,
+                MimeTypes.VIDEO_H265);
     if (SDK_INT >= 33) {
       supportedMimeTypes.add(MimeTypes.VIDEO_DOLBY_VISION);
     }
@@ -353,10 +375,15 @@ public final class FrameworkMuxer implements Muxer {
 
   /** Get Dolby Vision level. */
   @RequiresApi(33)
-  private static int getDvLevel(Format format) {
+  private static int getDvLevel(Format format) throws MuxerException {
     if (format.codecs != null) {
-      Pair<Integer, Integer> profileAndLevel = getCodecProfileAndLevel(format);
-      return checkNotNull(profileAndLevel).second;
+      @Nullable Pair<Integer, Integer> profileAndLevel = getCodecProfileAndLevel(format);
+      if (profileAndLevel == null) {
+        throw new MuxerException(
+            "Unsupported Dolby Vision profile and level for format=" + format,
+            new IllegalArgumentException("Unsupported Dolby Vision codecs: " + format.codecs));
+      }
+      return profileAndLevel.second;
     }
     return calculateMediaCodecDolbyVisionLevel(format.width, format.height, format.frameRate);
   }

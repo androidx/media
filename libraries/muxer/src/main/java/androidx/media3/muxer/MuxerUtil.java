@@ -34,6 +34,8 @@ import androidx.media3.container.Mp4LocationData;
 import androidx.media3.container.Mp4OrientationData;
 import androidx.media3.container.Mp4TimestampData;
 import androidx.media3.container.XmpData;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.primitives.Longs;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -43,6 +45,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /** Utility methods for muxer. */
 @UnstableApi
@@ -126,6 +129,11 @@ public final class MuxerUtil {
     videoFileChannel.transferTo(/* position= */ 0, videoFileChannel.size(), outputChannel);
   }
 
+  /** Returns whether the given sample contains no data. */
+  /* package */ static boolean isEmptySample(ByteBuffer byteBuffer, BufferInfo bufferInfo) {
+    return bufferInfo.size == 0 || !byteBuffer.hasRemaining();
+  }
+
   /**
    * Returns whether the given {@linkplain Format track format} is an auxiliary track.
    *
@@ -145,6 +153,56 @@ public final class MuxerUtil {
             || format.auxiliaryTrackType == C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR
             || format.auxiliaryTrackType == C.AUXILIARY_TRACK_TYPE_DEPTH_INVERSE
             || format.auxiliaryTrackType == C.AUXILIARY_TRACK_TYPE_DEPTH_METADATA);
+  }
+
+  /**
+   * Checks that a track with the given {@linkplain Format track format} can be written to an MP4
+   * file.
+   *
+   * <p>Missing {@linkplain Format#initializationData codec-specific data} does not throw as it
+   * might be obtained from the bitstream later.
+   *
+   * @param format The {@link Format} of the track.
+   * @throws MuxerException If the track format is not supported.
+   */
+  /* package */ static void checkMp4TrackFormatSupported(Format format) throws MuxerException {
+    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
+        && !Boxes.isDolbyVisionProfileSupported(format)) {
+      throw new MuxerException(
+          "Unsupported Dolby Vision profile for format: " + format,
+          new IllegalArgumentException("Unsupported Dolby Vision codecs: " + format.codecs));
+    }
+    try {
+      Boxes.checkFormatSupported(format);
+    } catch (IllegalArgumentException e) {
+      throw new MuxerException("Unsupported track format: " + format, e);
+    }
+  }
+
+  /** Returns the additional ftyp compatible brands that should be declared for the given tracks. */
+  /* package */ static ImmutableList<String> getFtypCompatibleBrands(List<Track> tracks) {
+    ImmutableSet.Builder<String> compatibleBrands = new ImmutableSet.Builder<>();
+    for (int i = 0; i < tracks.size(); i++) {
+      if (isDolbyTrack(tracks.get(i).format)) {
+        compatibleBrands.add("dby1");
+      }
+    }
+    return compatibleBrands.build().asList();
+  }
+
+  /**
+   * Returns whether the given {@linkplain Format track format} is a Dolby format (Dolby Vision
+   * video, or Dolby AC-3, EAC3, EAC3-JOC, AC-4 or TrueHD audio) that requires the {@code dby1}
+   * compatible brand in the ftyp box.
+   */
+  private static boolean isDolbyTrack(Format format) {
+    String sampleMimeType = format.sampleMimeType;
+    return Objects.equals(sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
+        || Objects.equals(sampleMimeType, MimeTypes.AUDIO_AC3)
+        || Objects.equals(sampleMimeType, MimeTypes.AUDIO_AC4)
+        || Objects.equals(sampleMimeType, MimeTypes.AUDIO_E_AC3)
+        || Objects.equals(sampleMimeType, MimeTypes.AUDIO_E_AC3_JOC)
+        || Objects.equals(sampleMimeType, MimeTypes.AUDIO_TRUEHD);
   }
 
   /** Returns a {@link MdtaMetadataEntry} for the auxiliary tracks offset metadata. */

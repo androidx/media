@@ -27,7 +27,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
@@ -45,6 +44,7 @@ import com.google.common.collect.ImmutableSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -492,6 +492,56 @@ public class DefaultDrmSessionManagerTest {
   }
 
   @Test(timeout = 10_000)
+  public void prepare_forceSoftwareCryptoTrueWithWidevine_setsSecurityLevelL3() {
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
+
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, uuid -> exoMediaDrm)
+            .setForceSoftwareCrypto(true)
+            .build(mock(MediaDrmCallback.class));
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+
+    assertThat(exoMediaDrm.getPropertyString("securityLevel")).isEqualTo("L3");
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void prepare_forceSoftwareCryptoTrueWithNonWidevine_doesNotSetSecurityLevel() {
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
+
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> exoMediaDrm)
+            .setForceSoftwareCrypto(true)
+            .build(mock(MediaDrmCallback.class));
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+
+    assertThrows(
+        IllegalArgumentException.class, () -> exoMediaDrm.getPropertyString("securityLevel"));
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void prepare_forceSoftwareCryptoDefaultWithWidevine_doesNotSetSecurityLevel() {
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
+
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, uuid -> exoMediaDrm)
+            // Default value for forceSoftwareCrypto is false.
+            .build(mock(MediaDrmCallback.class));
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+
+    assertThrows(
+        IllegalArgumentException.class, () -> exoMediaDrm.getPropertyString("securityLevel"));
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
   public void sessionReacquired_keepaliveTimeOutCancelled() throws Exception {
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
@@ -536,7 +586,7 @@ public class DefaultDrmSessionManagerTest {
           @Override
           public void onDrmKeysLoaded(
               int windowIndex,
-              @Nullable MediaSource.MediaPeriodId mediaPeriodId,
+              MediaSource.@Nullable MediaPeriodId mediaPeriodId,
               KeyRequestInfo keyRequestInfo) {
             keyLoadCount.incrementAndGet();
           }

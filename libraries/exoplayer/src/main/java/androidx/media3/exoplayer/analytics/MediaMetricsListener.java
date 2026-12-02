@@ -37,11 +37,12 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.OsConstants;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.C.ContentType;
 import androidx.media3.common.DrmInitData;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
@@ -53,7 +54,6 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.BackgroundExecutor;
 import androidx.media3.common.util.NetworkTypeObserver;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.FileDataSource;
@@ -81,6 +81,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An {@link AnalyticsListener} that interacts with the Android {@link MediaMetricsManager}.
@@ -100,10 +101,8 @@ public final class MediaMetricsListener
    * @return The {@link MediaMetricsListener}, or null if the {@link Context#MEDIA_METRICS_SERVICE
    *     media metrics service} isn't available.
    */
-  @Nullable
-  public static MediaMetricsListener create(Context context) {
-    @Nullable
-    MediaMetricsManager mediaMetricsManager =
+  public static @Nullable MediaMetricsListener create(Context context) {
+    @Nullable MediaMetricsManager mediaMetricsManager =
         (MediaMetricsManager) context.getSystemService(Context.MEDIA_METRICS_SERVICE);
     return mediaMetricsManager == null
         ? null
@@ -120,18 +119,18 @@ public final class MediaMetricsListener
   private final HashMap<String, Long> bandwidthTimeMs;
   private final HashMap<String, Long> bandwidthBytes;
 
-  @Nullable private String activeSessionId;
-  @Nullable private PlaybackMetrics.Builder metricsBuilder;
+  private @Nullable String activeSessionId;
+  private PlaybackMetrics.@Nullable Builder metricsBuilder;
   private @Player.DiscontinuityReason int discontinuityReason;
   private int currentPlaybackState;
   private int currentNetworkType;
-  @Nullable private PlaybackException pendingPlayerError;
-  @Nullable private PendingFormatUpdate pendingVideoFormat;
-  @Nullable private PendingFormatUpdate pendingAudioFormat;
-  @Nullable private PendingFormatUpdate pendingTextFormat;
-  @Nullable private Format currentVideoFormat;
-  @Nullable private Format currentAudioFormat;
-  @Nullable private Format currentTextFormat;
+  private @Nullable PlaybackException pendingPlayerError;
+  private @Nullable PendingFormatUpdate pendingVideoFormat;
+  private @Nullable PendingFormatUpdate pendingAudioFormat;
+  private @Nullable PendingFormatUpdate pendingTextFormat;
+  private @Nullable Format currentVideoFormat;
+  private @Nullable Format currentAudioFormat;
+  private @Nullable Format currentTextFormat;
   private boolean isSeeking;
   private int ioErrorType;
   private boolean hasFatalError;
@@ -139,6 +138,14 @@ public final class MediaMetricsListener
   private int playedFrames;
   private int audioUnderruns;
   private boolean reportedEventsForCurrentSession;
+
+  // Experiment ID encoding for reporting Media3 flag state via PlaybackMetrics.addExperimentId.
+  // Distinct, non-colliding base offsets are used to avoid collisions with other reporting systems.
+  // Only deviations from the default state are reported, keeping the footprint at zero for the vast
+  // majority of sessions running the default configuration.
+  private static final long CANARY_MODE_DISABLED_EXPERIMENT_ID = 7_000_000_000_000_000_000L;
+  private static final long FLAG_ENABLED_EXPERIMENT_ID_OFFSET = 7_001_000_000_000_000_000L;
+  private static final long FLAG_DISABLED_EXPERIMENT_ID_OFFSET = 7_002_000_000_000_000_000L;
 
   /**
    * Creates the listener.
@@ -183,6 +190,7 @@ public final class MediaMetricsListener
         new PlaybackMetrics.Builder()
             .setPlayerName(MediaLibraryInfo.TAG)
             .setPlayerVersion(MediaLibraryInfo.VERSION);
+    addFlagExperimentIds(metricsBuilder);
     maybeUpdateTimelineMetadata(eventTime.timeline, eventTime.mediaPeriodId);
   }
 
@@ -565,8 +573,7 @@ public final class MediaMetricsListener
         builder.setAudioSampleRate(format.sampleRate);
       }
       if (format.language != null) {
-        Pair<String, @NullableType String> languageAndRegion =
-            getLanguageAndRegion(format.language);
+        Pair<String, @Nullable String> languageAndRegion = getLanguageAndRegion(format.language);
         builder.setLanguage(languageAndRegion.first);
         if (languageAndRegion.second != null) {
           builder.setLanguageRegion(languageAndRegion.second);
@@ -585,7 +592,7 @@ public final class MediaMetricsListener
 
   @RequiresNonNull("metricsBuilder")
   private void maybeUpdateTimelineMetadata(
-      Timeline timeline, @Nullable MediaSource.MediaPeriodId mediaPeriodId) {
+      Timeline timeline, MediaSource.@Nullable MediaPeriodId mediaPeriodId) {
     PlaybackMetrics.Builder metricsBuilder = this.metricsBuilder;
     if (mediaPeriodId == null) {
       return;
@@ -637,6 +644,19 @@ public final class MediaMetricsListener
     reportedEventsForCurrentSession = false;
   }
 
+  @VisibleForTesting
+  /* package */ static void addFlagExperimentIds(PlaybackMetrics.Builder builder) {
+    if (!Flags.isCanaryModeEnabled()) {
+      builder = builder.addExperimentId(CANARY_MODE_DISABLED_EXPERIMENT_ID);
+    }
+    for (int flag : Flags.getEnabledOverrides()) {
+      builder = builder.addExperimentId(FLAG_ENABLED_EXPERIMENT_ID_OFFSET + flag);
+    }
+    for (int flag : Flags.getDisabledOverrides()) {
+      builder = builder.addExperimentId(FLAG_DISABLED_EXPERIMENT_ID_OFFSET + flag);
+    }
+  }
+
   private static int getTrackChangeReason(@C.SelectionReason int trackSelectionReason) {
     switch (trackSelectionReason) {
       case C.SELECTION_REASON_INITIAL:
@@ -652,7 +672,7 @@ public final class MediaMetricsListener
     }
   }
 
-  private static Pair<String, @NullableType String> getLanguageAndRegion(String languageCode) {
+  private static Pair<String, @Nullable String> getLanguageAndRegion(String languageCode) {
     String[] parts = Util.split(languageCode, "-");
     return Pair.create(parts[0], parts.length >= 2 ? parts[1] : null);
   }
@@ -804,8 +824,7 @@ public final class MediaMetricsListener
         && rendererFormatSupport == C.FORMAT_UNSUPPORTED_DRM) {
       return new ErrorInfo(PlaybackErrorEvent.ERROR_DRM_SCHEME_UNSUPPORTED, /* subErrorCode= */ 0);
     } else if (cause instanceof MediaCodecRenderer.DecoderInitializationException) {
-      @Nullable
-      String diagnosticsInfo =
+      @Nullable String diagnosticsInfo =
           ((MediaCodecRenderer.DecoderInitializationException) cause).diagnosticInfo;
       int subErrorCode = Util.getErrorCodeFromPlatformDiagnosticsInfo(diagnosticsInfo);
       return new ErrorInfo(PlaybackErrorEvent.ERROR_DECODER_INIT_FAILED, subErrorCode);
@@ -829,8 +848,7 @@ public final class MediaMetricsListener
     }
   }
 
-  @Nullable
-  private static DrmInitData getDrmInitData(ImmutableList<Tracks.Group> trackGroups) {
+  private static @Nullable DrmInitData getDrmInitData(ImmutableList<Tracks.Group> trackGroups) {
     for (Tracks.Group trackGroup : trackGroups) {
       for (int trackIndex = 0; trackIndex < trackGroup.length; trackIndex++) {
         if (trackGroup.isTrackSelected(trackIndex)) {

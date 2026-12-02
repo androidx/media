@@ -21,12 +21,13 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
@@ -63,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The default {@link MediaSource.Factory} implementation.
@@ -115,11 +117,11 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
 
   private DataSource.Factory dataSourceFactory;
   private SubtitleParser.Factory subtitleParserFactory;
-  @Nullable private MediaSource.Factory serverSideAdInsertionMediaSourceFactory;
-  @Nullable private ExternalLoader externalImageLoader;
-  @Nullable private AdsLoader.Provider adsLoaderProvider;
-  @Nullable private AdViewProvider adViewProvider;
-  @Nullable private LoadErrorHandlingPolicy loadErrorHandlingPolicy;
+  private MediaSource.@Nullable Factory serverSideAdInsertionMediaSourceFactory;
+  private @Nullable ExternalLoader externalImageLoader;
+  private AdsLoader.@Nullable Provider adsLoaderProvider;
+  private @Nullable AdViewProvider adViewProvider;
+  private @Nullable LoadErrorHandlingPolicy loadErrorHandlingPolicy;
   private long liveTargetOffsetMs;
   private long liveMinOffsetMs;
   private long liveMaxOffsetMs;
@@ -128,6 +130,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   private boolean parseSubtitlesDuringExtraction;
   private boolean loadOnlySelectedTracks;
   private boolean enableClippingInMediaPeriod;
+  private boolean alwaysWrapInClippingMediaSource;
 
   /**
    * Creates a new instance.
@@ -214,6 +217,8 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     liveMinSpeed = C.RATE_UNSET;
     liveMaxSpeed = C.RATE_UNSET;
     parseSubtitlesDuringExtraction = true;
+    loadOnlySelectedTracks = true;
+    enableClippingInMediaPeriod = Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
   }
 
   @CanIgnoreReturnValue
@@ -237,16 +242,6 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     return this;
   }
 
-  @CanIgnoreReturnValue
-  @Override
-  @UnstableApi
-  public DefaultMediaSourceFactory experimentalSetCodecsToParseWithinGopSampleDependencies(
-      @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-    delegateFactoryLoader.setCodecsToParseWithinGopSampleDependencies(
-        codecsToParseWithinGopSampleDependencies);
-    return this;
-  }
-
   /**
    * Sets the {@link AdsLoader.Provider} that provides {@link AdsLoader} instances for media items
    * that have {@link MediaItem.LocalConfiguration#adsConfiguration ads configurations}.
@@ -263,7 +258,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   @UnstableApi
   @Deprecated
   public DefaultMediaSourceFactory setAdsLoaderProvider(
-      @Nullable AdsLoader.Provider adsLoaderProvider) {
+      AdsLoader.@Nullable Provider adsLoaderProvider) {
     this.adsLoaderProvider = adsLoaderProvider;
     return this;
   }
@@ -348,7 +343,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
    */
   @CanIgnoreReturnValue
   public DefaultMediaSourceFactory setServerSideAdInsertionMediaSourceFactory(
-      @Nullable MediaSource.Factory serverSideAdInsertionMediaSourceFactory) {
+      MediaSource.@Nullable Factory serverSideAdInsertionMediaSourceFactory) {
     this.serverSideAdInsertionMediaSourceFactory = serverSideAdInsertionMediaSourceFactory;
     return this;
   }
@@ -482,10 +477,21 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   }
 
   /**
-   * Sets whether to load only the tracks selected by the track selection policy.
+   * Sets whether to load only the video and image tracks selected by the track selection policy.
    *
-   * @param loadOnlySelectedTracks Whether to load only the tracks selected by the track selection
-   *     policy, instead of loading all tracks.
+   * <p>Audio, text, and metadata tracks are always loaded regardless of track selection, as they
+   * have relatively low bitrate and are more likely to be toggled mid-playback (e.g., changing
+   * audio languages or subtitle tracks, or disabling audio during scrubbing mode). Always loading
+   * them allows seamlessly switching mid-playback without re-buffering or seeking.
+   *
+   * <p>Note that while this saves memory, it may cause additional buffering or latency if
+   * unselected video or image tracks are enabled mid-playback, as the player may need to perform
+   * additional network requests to fetch the newly selected track data.
+   *
+   * <p>The default is {@code true}.
+   *
+   * @param loadOnlySelectedTracks Whether to load only the video and image tracks selected by the
+   *     track selection policy, instead of loading all tracks.
    * @return This factory, for convenience.
    */
   @CanIgnoreReturnValue
@@ -497,13 +503,12 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   }
 
   /**
-   * Sets whether an experimental setting to delegate end position clipping to a wrapped {@link
-   * MediaPeriod} is enabled.
+   * Sets whether to delegate end-position clipping to {@link MediaPeriod} instances.
    *
-   * <p>The default value is {@code false}.
+   * <p>The default value is determined by {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD}.
    *
-   * @param enableClippingInMediaPeriod Whether the end clipping should be delegated to the wrapped
-   *     {@link MediaPeriod}.
+   * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
+   *     MediaPeriod} instances.
    * @return This factory, for convenience.
    */
   @ExperimentalApi // TODO: b/474538573 - Remove once clipping in media period is default.
@@ -511,6 +516,38 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   public DefaultMediaSourceFactory setEnableClippingInMediaPeriod(
       boolean enableClippingInMediaPeriod) {
     this.enableClippingInMediaPeriod = enableClippingInMediaPeriod;
+    return this;
+  }
+
+  /**
+   * Sets whether to always wrap created media sources in a {@link ClippingMediaSource}, even when
+   * the {@link MediaItem} has no clipping configuration.
+   *
+   * <p>By default a {@link ClippingMediaSource} is only added when {@link
+   * MediaItem#clippingConfiguration} is non-trivial. This means an item that starts unclipped has
+   * no {@link ClippingMediaSource} in its source structure, and a later {@link
+   * Player#replaceMediaItem} that adds a clipping configuration is silently ignored, because the
+   * existing media source reports that it can be updated in place. Enabling this ensures the
+   * wrapper is always present, so clipping configuration changes take effect. To apply them without
+   * re-preparing the media source, also enable {@link #setEnableClippingInMediaPeriod(boolean)}.
+   *
+   * <p>This applies to all media sources created by this factory, except for items with {@link
+   * C#SSAI_SCHEME} URIs, which are never clipped.
+   *
+   * <p><b>Note:</b> {@link ClippingMediaSource} only supports single-period content, so enabling
+   * this makes playback of multi-period content fail, even if it isn't clipped.
+   *
+   * <p>The default value is {@code false}.
+   *
+   * @param alwaysWrapInClippingMediaSource Whether to always wrap created media sources in a {@link
+   *     ClippingMediaSource}.
+   * @return This factory, for convenience.
+   */
+  @CanIgnoreReturnValue
+  @UnstableApi
+  public DefaultMediaSourceFactory setAlwaysWrapInClippingMediaSource(
+      boolean alwaysWrapInClippingMediaSource) {
+    this.alwaysWrapInClippingMediaSource = alwaysWrapInClippingMediaSource;
     return this;
   }
 
@@ -586,10 +623,9 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     List<MediaItem.SubtitleConfiguration> subtitleConfigurations =
         castNonNull(mediaItem.localConfiguration).subtitleConfigurations;
     if (!subtitleConfigurations.isEmpty()) {
-      MediaSource[] mediaSources = new MediaSource[subtitleConfigurations.size() + 1];
-      mediaSources[0] = mediaSource;
-      for (int i = 0; i < subtitleConfigurations.size(); i++) {
-        if (parseSubtitlesDuringExtraction) {
+      if (parseSubtitlesDuringExtraction) {
+        MediaSource[] subtitleMediaSources = new MediaSource[subtitleConfigurations.size()];
+        for (int i = 0; i < subtitleConfigurations.size(); i++) {
           Format format =
               new Format.Builder()
                   .setSampleMimeType(subtitleConfigurations.get(i).mimeType)
@@ -624,10 +660,17 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
           if (loadErrorHandlingPolicy != null) {
             progressiveMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy);
           }
-          mediaSources[i + 1] =
+          subtitleMediaSources[i] =
               progressiveMediaSourceFactory.createMediaSource(
                   MediaItem.fromUri(subtitleConfigurations.get(i).uri.toString()));
-        } else {
+        }
+        mediaSource =
+            new SideloadedSubtitlesMediaSource(
+                mediaSource, subtitleConfigurations, subtitleMediaSources);
+      } else {
+        MediaSource[] mediaSources = new MediaSource[subtitleConfigurations.size() + 1];
+        mediaSources[0] = mediaSource;
+        for (int i = 0; i < subtitleConfigurations.size(); i++) {
           SingleSampleMediaSource.Factory singleSampleMediaSourceFactory =
               new SingleSampleMediaSource.Factory(dataSourceFactory);
           if (loadErrorHandlingPolicy != null) {
@@ -637,19 +680,24 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
               singleSampleMediaSourceFactory.createMediaSource(
                   subtitleConfigurations.get(i), /* durationUs= */ C.TIME_UNSET);
         }
+        mediaSource = new MergingMediaSource(mediaSources);
       }
-
-      mediaSource = new MergingMediaSource(mediaSources);
     }
     return maybeWrapWithAdsMediaSource(
-        mediaItem, maybeClipMediaSource(mediaItem, mediaSource, enableClippingInMediaPeriod));
+        mediaItem,
+        maybeClipMediaSource(
+            mediaItem, mediaSource, enableClippingInMediaPeriod, alwaysWrapInClippingMediaSource));
   }
 
   // internal methods
 
   private static MediaSource maybeClipMediaSource(
-      MediaItem mediaItem, MediaSource mediaSource, boolean enableClippingInMediaPeriod) {
-    if (mediaItem.clippingConfiguration.startPositionUs == 0
+      MediaItem mediaItem,
+      MediaSource mediaSource,
+      boolean enableClippingInMediaPeriod,
+      boolean alwaysWrapInClippingMediaSource) {
+    if (!alwaysWrapInClippingMediaSource
+        && mediaItem.clippingConfiguration.startPositionUs == 0
         && mediaItem.clippingConfiguration.endPositionUs == C.TIME_END_OF_SOURCE
         && !mediaItem.clippingConfiguration.relativeToDefaultPosition) {
       return mediaSource;
@@ -662,12 +710,12 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
 
   private MediaSource maybeWrapWithAdsMediaSource(MediaItem mediaItem, MediaSource mediaSource) {
     checkNotNull(mediaItem.localConfiguration);
-    @Nullable
-    MediaItem.AdsConfiguration adsConfiguration = mediaItem.localConfiguration.adsConfiguration;
+    MediaItem.@Nullable AdsConfiguration adsConfiguration =
+        mediaItem.localConfiguration.adsConfiguration;
     if (adsConfiguration == null) {
       return mediaSource;
     }
-    @Nullable AdsLoader.Provider adsLoaderProvider = this.adsLoaderProvider;
+    AdsLoader.@Nullable Provider adsLoaderProvider = this.adsLoaderProvider;
     @Nullable AdViewProvider adViewProvider = this.adViewProvider;
     if (adsLoaderProvider == null || adViewProvider == null) {
       Log.w(
@@ -704,12 +752,11 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     private DataSource.@MonotonicNonNull Factory dataSourceFactory;
     private boolean parseSubtitlesDuringExtraction;
     private SubtitleParser.Factory subtitleParserFactory;
-    private @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies;
     private boolean loadOnlySelectedTracks;
-    @Nullable private CmcdConfiguration.Factory cmcdConfigurationFactory;
-    @Nullable private DrmSessionManagerProvider drmSessionManagerProvider;
-    @Nullable private LoadErrorHandlingPolicy loadErrorHandlingPolicy;
-    @Nullable private Supplier<ReleasableExecutor> downloadExecutorSupplier;
+    private CmcdConfiguration.@Nullable Factory cmcdConfigurationFactory;
+    private @Nullable DrmSessionManagerProvider drmSessionManagerProvider;
+    private @Nullable LoadErrorHandlingPolicy loadErrorHandlingPolicy;
+    private @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
     public DelegateFactoryLoader(
         ExtractorsFactory extractorsFactory, SubtitleParser.Factory subtitleParserFactory) {
@@ -718,7 +765,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       mediaSourceFactorySuppliers = new HashMap<>();
       mediaSourceFactories = new HashMap<>();
       parseSubtitlesDuringExtraction = true;
-      codecsToParseWithinGopSampleDependencies = C.VIDEO_CODEC_FLAG_H264 | C.VIDEO_CODEC_FLAG_H265;
+      loadOnlySelectedTracks = true;
     }
 
     public @C.ContentType int[] getSupportedTypes() {
@@ -729,7 +776,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     @SuppressWarnings("deprecation") // Forwarding to deprecated methods.
     public MediaSource.Factory getMediaSourceFactory(@C.ContentType int contentType)
         throws ClassNotFoundException {
-      @Nullable MediaSource.Factory mediaSourceFactory = mediaSourceFactories.get(contentType);
+      MediaSource.@Nullable Factory mediaSourceFactory = mediaSourceFactories.get(contentType);
       if (mediaSourceFactory != null) {
         return mediaSourceFactory;
       }
@@ -750,8 +797,6 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       }
       mediaSourceFactory.setSubtitleParserFactory(subtitleParserFactory);
       mediaSourceFactory.experimentalParseSubtitlesDuringExtraction(parseSubtitlesDuringExtraction);
-      mediaSourceFactory.experimentalSetCodecsToParseWithinGopSampleDependencies(
-          codecsToParseWithinGopSampleDependencies);
       mediaSourceFactories.put(contentType, mediaSourceFactory);
       return mediaSourceFactory;
     }
@@ -781,13 +826,6 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
         mediaSourceFactory.setSubtitleParserFactory(subtitleParserFactory);
       }
-    }
-
-    public void setCodecsToParseWithinGopSampleDependencies(
-        @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-      this.codecsToParseWithinGopSampleDependencies = codecsToParseWithinGopSampleDependencies;
-      extractorsFactory.experimentalSetCodecsToParseWithinGopSampleDependencies(
-          codecsToParseWithinGopSampleDependencies);
     }
 
     public void setCmcdConfigurationFactory(CmcdConfiguration.Factory cmcdConfigurationFactory) {
@@ -843,8 +881,8 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     }
 
     @CanIgnoreReturnValue
-    @Nullable
-    private Supplier<MediaSource.Factory> maybeLoadSupplier(@C.ContentType int contentType) {
+    private @Nullable Supplier<MediaSource.Factory> maybeLoadSupplier(
+        @C.ContentType int contentType) {
       try {
         return loadSupplier(contentType);
       } catch (ClassNotFoundException e) {
@@ -855,8 +893,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
 
     private Supplier<MediaSource.Factory> loadSupplier(@C.ContentType int contentType)
         throws ClassNotFoundException {
-      @Nullable
-      Supplier<MediaSource.Factory> mediaSourceFactorySupplier =
+      @Nullable Supplier<MediaSource.Factory> mediaSourceFactorySupplier =
           mediaSourceFactorySuppliers.get(contentType);
       if (mediaSourceFactorySupplier != null) {
         return mediaSourceFactorySupplier;

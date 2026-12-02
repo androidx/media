@@ -19,7 +19,10 @@ import static android.os.Build.VERSION.SDK_INT;
 
 import android.hardware.HardwareBuffer;
 import android.media.Image;
-import androidx.annotation.Nullable;
+import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
+import androidx.media3.common.video.ImagePlanesFrame;
+import com.google.common.collect.ImmutableList;
+import org.jspecify.annotations.Nullable;
 
 /** A default implementation of {@link ImageAdapter} that wraps an {@link Image}. */
 /* package */ final class DefaultImageAdapter implements ImageAdapter {
@@ -36,8 +39,7 @@ import androidx.annotation.Nullable;
   }
 
   @Override
-  @Nullable
-  public HardwareBuffer getHardwareBuffer() {
+  public @Nullable HardwareBuffer getHardwareBuffer() {
     if (SDK_INT >= 28) {
       return image.getHardwareBuffer();
     }
@@ -45,8 +47,19 @@ import androidx.annotation.Nullable;
   }
 
   @Override
-  @Nullable
-  public Image getInternalImage() {
+  public ImmutableList<ImagePlanesFrame.Plane> getPlanes() {
+    Image.Plane[] imagePlanes = image.getPlanes();
+    ImmutableList.Builder<ImagePlanesFrame.Plane> planes =
+        ImmutableList.builderWithExpectedSize(imagePlanes.length);
+    for (int i = 0; i < imagePlanes.length; i++) {
+      Image.Plane plane = imagePlanes[i];
+      planes.add(new DefaultPlane(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride()));
+    }
+    return planes.build();
+  }
+
+  @Override
+  public @Nullable Image getInternalImage() {
     return image;
   }
 

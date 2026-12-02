@@ -33,7 +33,6 @@ import android.util.SparseArray;
 import android.view.Surface;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
@@ -50,6 +49,7 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.GlUtil.GlException;
+import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
@@ -69,6 +69,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Processes input from {@link VideoSink} instances, plumbing the data through a {@link VideoGraph}
@@ -316,7 +317,7 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
   private boolean isInputSdrToneMapped;
   private long outputStreamStartPositionUs;
   private @VideoSink.FirstFrameReleaseInstruction int outputStreamFirstFrameReleaseInstruction;
-  @Nullable private Pair<Surface, Size> currentSurfaceAndSize;
+  private @Nullable Pair<Surface, Size> currentSurfaceAndSize;
   private int pendingFlushCount;
   private @State int state;
 
@@ -600,6 +601,8 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
         throw new VideoSink.VideoSinkException(e, sourceFormat);
       }
       handler = clock.createHandler(checkNotNull(Looper.myLooper()), /* callback= */ null);
+      Executor listenerExecutor =
+          new HandlerExecutor(handler, e -> onError(VideoFrameProcessingException.from(e)));
       try {
         // TODO: b/412585856 - Allow setting CompositorSetting and CompositionEffects dynamically.
         videoGraph =
@@ -608,7 +611,7 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
                 outputColorInfo,
                 DebugViewProvider.NONE,
                 /* listener= */ this,
-                /* listenerExecutor= */ handler::post,
+                listenerExecutor,
                 /* initialTimestampOffsetUs= */ 0,
                 /* renderFramesAutomatically= */ false);
         videoGraph.setCompositionEffects(compositionEffects);
@@ -623,7 +626,7 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
         maybeSetOutputSurfaceInfo(surface, size.getWidth(), size.getHeight());
       }
       defaultVideoSink.initialize(sourceFormat);
-      defaultVideoSink.setListener(new DefaultVideoSinkListener(), /* executor= */ handler::post);
+      defaultVideoSink.setListener(new DefaultVideoSinkListener(), listenerExecutor);
       state = STATE_INITIALIZED;
     } else {
       if (!isInitialized()) {
@@ -773,7 +776,7 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
     private final int inputIndex;
 
     private ImmutableList<Effect> videoEffects;
-    @Nullable private Format inputFormat;
+    private @Nullable Format inputFormat;
     private @InputType int inputType;
     private long inputBufferTimestampAdjustmentUs;
 
@@ -1138,11 +1141,10 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
     @Override
     public void onError(VideoFrameProcessingException videoFrameProcessingException) {
       VideoSink.Listener currentListener = listener;
-      listenerExecutor.execute(
-          () ->
-              currentListener.onError(
-                  new VideoSinkException(
-                      videoFrameProcessingException, checkNotNull(this.inputFormat))));
+      listenerExecutor.execute(() ->
+          currentListener.onError(
+              new VideoSinkException(
+                  videoFrameProcessingException, checkNotNull(this.inputFormat))));
     }
 
     // Private methods
@@ -1286,7 +1288,11 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
                     .newInstance(videoFrameProcessorFactory);
         // LINT.ThenChange(
         //     ../../../../../../../proguard-rules.txt,
-        //     ../ExoPlayerImpl.java:set_video_effects)
+        //     ../ExoPlayerImpl.java:set_video_effects,
+        //
+        // ../../../../../../../../test_proguard_minimal/src/androidTest/proguard-checkdiscard-rules.pgcfg,
+        //
+        // ../../../../../../../../test_proguard_minimal/src/androidTest/java/androidx/media3/test/proguard/minimal/ExoPlayerMinimalModuleProguardTest.java)
       } catch (Exception e) {
         throw new IllegalStateException(e);
       }
@@ -1314,24 +1320,28 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
       implements VideoFrameProcessor.Factory {
 
     private static final Supplier<Class<?>> DEFAULT_VIDEO_FRAME_PROCESSOR_FACTORY_BUILDER_CLASS =
-        Suppliers.memoize(
-            () -> {
-              try {
-                // LINT.IfChange
-                // b/463697143: Obfuscate class name to bypass R8/AppReduce static analysis.
-                @SuppressWarnings({"UnnecessaryStringBuilder", "RedundantStringBuilderAppend"})
-                String className =
-                    new StringBuilder()
-                        .append("androidx.media3.effect.")
-                        .append("DefaultVideoFrameProcessor")
-                        .append("$Factory$Builder")
-                        .toString();
-                return Class.forName(className);
-                // LINT.ThenChange(../../../../../../../proguard-rules.txt)
-              } catch (Exception e) {
-                throw new IllegalStateException(e);
-              }
-            });
+        Suppliers.memoize(() -> {
+          try {
+            // LINT.IfChange
+            // b/463697143: Obfuscate class name to bypass R8/AppReduce static analysis.
+            @SuppressWarnings({"UnnecessaryStringBuilder", "RedundantStringBuilderAppend"})
+            String className =
+                new StringBuilder()
+                    .append("androidx.media3.effect.")
+                    .append("DefaultVideoFrameProcessor")
+                    .append("$Factory$Builder")
+                    .toString();
+            return Class.forName(className);
+            // LINT.ThenChange(
+            //     ../../../../../../../proguard-rules.txt,
+            //
+            // ../../../../../../../../test_proguard_minimal/src/androidTest/proguard-checkdiscard-rules.pgcfg,
+            //
+            // ../../../../../../../../test_proguard_minimal/src/androidTest/java/androidx/media3/test/proguard/minimal/ExoPlayerMinimalModuleProguardTest.java)
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        });
 
     private final boolean enableReplayableCache;
 

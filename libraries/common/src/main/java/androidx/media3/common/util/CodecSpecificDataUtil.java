@@ -26,13 +26,13 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.os.Build.VERSION;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.UnsignedBytes;
+import com.google.common.primitives.UnsignedInts;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 
 /** Provides utilities for handling various types of codec-specific data. */
 @SuppressLint("InlinedApi")
@@ -168,37 +169,6 @@ public final class CodecSpecificDataUtil {
   // IAMF
   private static final String CODEC_ID_IAMF = "iamf";
 
-  // TODO(b/482032815): Replace VVC literal constants with MediaCodecInfo.CodecProfileLevel
-  // constants when compile SDK is updated to 37.
-  private static final int VVC_PROFILE_MAIN_8 = 0x01;
-  private static final int VVC_PROFILE_MAIN_10 = 0x02;
-  private static final int VVC_PROFILE_MAIN_10_STILL = 0x04;
-  private static final int VVC_PROFILE_MAIN_10_HDR10 = 0x1000;
-
-  private static final int VVC_MAIN_TIER_LEVEL_1_0 = 0x01;
-  private static final int VVC_MAIN_TIER_LEVEL_2_0 = 0x02;
-  private static final int VVC_MAIN_TIER_LEVEL_2_1 = 0x04;
-  private static final int VVC_MAIN_TIER_LEVEL_3_0 = 0x08;
-  private static final int VVC_MAIN_TIER_LEVEL_3_1 = 0x10;
-  private static final int VVC_MAIN_TIER_LEVEL_4_0 = 0x20;
-  private static final int VVC_HIGH_TIER_LEVEL_4_0 = 0x40;
-  private static final int VVC_MAIN_TIER_LEVEL_4_1 = 0x80;
-  private static final int VVC_HIGH_TIER_LEVEL_4_1 = 0x100;
-  private static final int VVC_MAIN_TIER_LEVEL_5_0 = 0x200;
-  private static final int VVC_HIGH_TIER_LEVEL_5_0 = 0x400;
-  private static final int VVC_MAIN_TIER_LEVEL_5_1 = 0x800;
-  private static final int VVC_HIGH_TIER_LEVEL_5_1 = 0x1000;
-  private static final int VVC_MAIN_TIER_LEVEL_5_2 = 0x2000;
-  private static final int VVC_HIGH_TIER_LEVEL_5_2 = 0x4000;
-  private static final int VVC_MAIN_TIER_LEVEL_6_0 = 0x8000;
-  private static final int VVC_HIGH_TIER_LEVEL_6_0 = 0x10000;
-  private static final int VVC_MAIN_TIER_LEVEL_6_1 = 0x20000;
-  private static final int VVC_HIGH_TIER_LEVEL_6_1 = 0x40000;
-  private static final int VVC_MAIN_TIER_LEVEL_6_2 = 0x80000;
-  private static final int VVC_HIGH_TIER_LEVEL_6_2 = 0x100000;
-  private static final int VVC_MAIN_TIER_LEVEL_6_3 = 0x200000;
-  private static final int VVC_HIGH_TIER_LEVEL_6_3 = 0x400000;
-
   private static final Pattern PROFILE_PATTERN = Pattern.compile("^\\D?(\\d+)$");
 
   private static final String TAG = "CodecSpecificDataUtil";
@@ -239,8 +209,7 @@ public final class CodecSpecificDataUtil {
    * href="https://aomediacodec.github.io/iamf/#codecsparameter">IAMF Codec Parameters String</a>
    * specification.
    */
-  @Nullable
-  public static String buildIamfCodecString(byte[] initializationData) {
+  public static @Nullable String buildIamfCodecString(byte[] initializationData) {
     ParsableByteArray parsableByteArray = new ParsableByteArray(initializationData);
 
     @Nullable String iaSequenceHeader = null;
@@ -366,8 +335,7 @@ public final class CodecSpecificDataUtil {
    * @param sample The first frame's data.
    * @return The CodecPrivate data for VP9 if parsing is successful, {@code null} otherwise.
    */
-  @Nullable
-  public static byte[] buildVp9CodecPrivateFromUncompressedHeader(ByteBuffer sample) {
+  public static byte @Nullable [] buildVp9CodecPrivateFromUncompressedHeader(ByteBuffer sample) {
     int headerSize = Math.min(sample.remaining(), VP9_MAX_UNCOMPRESSED_HEADER_SIZE_BYTES);
     byte[] data = new byte[headerSize];
     sample.get(data, /* offset= */ 0, headerSize);
@@ -468,8 +436,7 @@ public final class CodecSpecificDataUtil {
    * @return A {@link Pair} containing the bitdepth and subsampling, or {@code null} if parsing
    *     fails.
    */
-  @Nullable
-  private static Pair<Integer, Integer> getVp9BitdepthChromaSubSampling(
+  private static @Nullable Pair<Integer, Integer> getVp9BitdepthChromaSubSampling(
       ParsableBitArray bits, int profile) {
     int bitDepth;
     if (profile >= 2) {
@@ -852,8 +819,7 @@ public final class CodecSpecificDataUtil {
    *     well-formed and recognized, or null otherwise.
    */
   // TODO: b/492523731 - Consider moving this and related methods back to MediaCodecUtil.
-  @Nullable
-  public static Pair<Integer, Integer> getCodecProfileAndLevel(Format format) {
+  public static @Nullable Pair<Integer, Integer> getCodecProfileAndLevel(Format format) {
     MediaCodecProfileAndLevel mediaCodecProfileAndLevel = getMediaCodecProfileAndLevel(format);
     if (mediaCodecProfileAndLevel != null
         && mediaCodecProfileAndLevel.isSupportableByMediaCodec()) {
@@ -872,8 +838,7 @@ public final class CodecSpecificDataUtil {
    * @return {@link MediaCodecProfileAndLevel} if the codec of the {@code format} is well-formed, or
    *     null otherwise.
    */
-  @Nullable
-  public static MediaCodecProfileAndLevel getMediaCodecProfileAndLevel(Format format) {
+  public static @Nullable MediaCodecProfileAndLevel getMediaCodecProfileAndLevel(Format format) {
     if (format.codecs == null) {
       return null;
     }
@@ -921,8 +886,7 @@ public final class CodecSpecificDataUtil {
    * @return A pair (profile constant, level constant) if profile and level are recognized, or
    *     {@code null} otherwise.
    */
-  @Nullable
-  private static MediaCodecProfileAndLevel getVvcProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getVvcProfileAndLevel(
       String codec, String[] parts, @Nullable ColorInfo colorInfo) {
     if (parts.length < 3) {
       Log.w(TAG, "Ignoring malformed VVC codec string: " + codec);
@@ -940,14 +904,14 @@ public final class CodecSpecificDataUtil {
     int profile;
     if (profileIdc == 1) {
       if (colorInfo != null && colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084) {
-        profile = VVC_PROFILE_MAIN_10_HDR10;
+        profile = CodecProfileLevel.VVCProfileMain10HDR10;
       } else if (colorInfo != null && colorInfo.lumaBitdepth == 8) {
-        profile = VVC_PROFILE_MAIN_8;
+        profile = CodecProfileLevel.VVCProfileMain8;
       } else {
-        profile = VVC_PROFILE_MAIN_10;
+        profile = CodecProfileLevel.VVCProfileMain10;
       }
     } else if (profileIdc == 65) {
-      profile = VVC_PROFILE_MAIN_10_STILL;
+      profile = CodecProfileLevel.VVCProfileMain10Still;
     } else {
       Log.w(TAG, "Unknown VVC profile IDC: " + parts[1]);
       return MediaCodecProfileAndLevel.UNSUPPORTABLE;
@@ -973,55 +937,54 @@ public final class CodecSpecificDataUtil {
    * @return The VVC level constant, or {@code null} if the level is not recognized.
    * @see <a href="https://www.itu.int/rec/T-REC-H.266">ITU-T Rec. H.266, Annex A</a>
    */
-  @Nullable
-  private static Integer vvcCodecStringToProfileLevel(String codecString) {
+  private static @Nullable Integer vvcCodecStringToProfileLevel(String codecString) {
     switch (codecString) {
       case "L16":
-        return VVC_MAIN_TIER_LEVEL_1_0;
+        return CodecProfileLevel.VVCMainTierLevel10;
       case "L32":
-        return VVC_MAIN_TIER_LEVEL_2_0;
+        return CodecProfileLevel.VVCMainTierLevel20;
       case "L35":
-        return VVC_MAIN_TIER_LEVEL_2_1;
+        return CodecProfileLevel.VVCMainTierLevel21;
       case "L48":
-        return VVC_MAIN_TIER_LEVEL_3_0;
+        return CodecProfileLevel.VVCMainTierLevel30;
       case "L51":
-        return VVC_MAIN_TIER_LEVEL_3_1;
+        return CodecProfileLevel.VVCMainTierLevel31;
       case "L64":
-        return VVC_MAIN_TIER_LEVEL_4_0;
+        return CodecProfileLevel.VVCMainTierLevel40;
       case "H64":
-        return VVC_HIGH_TIER_LEVEL_4_0;
+        return CodecProfileLevel.VVCHighTierLevel40;
       case "L67":
-        return VVC_MAIN_TIER_LEVEL_4_1;
+        return CodecProfileLevel.VVCMainTierLevel41;
       case "H67":
-        return VVC_HIGH_TIER_LEVEL_4_1;
+        return CodecProfileLevel.VVCHighTierLevel41;
       case "L80":
-        return VVC_MAIN_TIER_LEVEL_5_0;
+        return CodecProfileLevel.VVCMainTierLevel50;
       case "H80":
-        return VVC_HIGH_TIER_LEVEL_5_0;
+        return CodecProfileLevel.VVCHighTierLevel50;
       case "L83":
-        return VVC_MAIN_TIER_LEVEL_5_1;
+        return CodecProfileLevel.VVCMainTierLevel51;
       case "H83":
-        return VVC_HIGH_TIER_LEVEL_5_1;
+        return CodecProfileLevel.VVCHighTierLevel51;
       case "L86":
-        return VVC_MAIN_TIER_LEVEL_5_2;
+        return CodecProfileLevel.VVCMainTierLevel52;
       case "H86":
-        return VVC_HIGH_TIER_LEVEL_5_2;
+        return CodecProfileLevel.VVCHighTierLevel52;
       case "L96":
-        return VVC_MAIN_TIER_LEVEL_6_0;
+        return CodecProfileLevel.VVCMainTierLevel60;
       case "H96":
-        return VVC_HIGH_TIER_LEVEL_6_0;
+        return CodecProfileLevel.VVCHighTierLevel60;
       case "L112":
-        return VVC_MAIN_TIER_LEVEL_6_1;
+        return CodecProfileLevel.VVCMainTierLevel61;
       case "H112":
-        return VVC_HIGH_TIER_LEVEL_6_1;
+        return CodecProfileLevel.VVCHighTierLevel61;
       case "L128":
-        return VVC_MAIN_TIER_LEVEL_6_2;
+        return CodecProfileLevel.VVCMainTierLevel62;
       case "H128":
-        return VVC_HIGH_TIER_LEVEL_6_2;
+        return CodecProfileLevel.VVCHighTierLevel62;
       case "L144":
-        return VVC_MAIN_TIER_LEVEL_6_3;
+        return CodecProfileLevel.VVCMainTierLevel63;
       case "H144":
-        return VVC_HIGH_TIER_LEVEL_6_3;
+        return CodecProfileLevel.VVCHighTierLevel63;
       default:
         return null;
     }
@@ -1037,8 +1000,7 @@ public final class CodecSpecificDataUtil {
    * @return A pair (profile constant, level constant) if profile and level are recognized, or
    *     {@code null} otherwise.
    */
-  @Nullable
-  public static MediaCodecProfileAndLevel getHevcProfileAndLevel(
+  public static @Nullable MediaCodecProfileAndLevel getHevcProfileAndLevel(
       String codec, String[] parts, @Nullable ColorInfo colorInfo) {
     if (parts.length < 4) {
       // The codec has fewer parts than required by the HEVC codec string format.
@@ -1051,11 +1013,38 @@ public final class CodecSpecificDataUtil {
       Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
       return null;
     }
-    @Nullable String profileString = matcher.group(1);
+    String profileString = checkNotNull(matcher.group(1));
+    int generalProfileIdc;
+    try {
+      generalProfileIdc = Integer.parseInt(profileString);
+    } catch (NumberFormatException e) {
+      Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
+      return null;
+    }
+    if (generalProfileIdc != 1 && generalProfileIdc != 2) {
+      // ITU-T H.265 Annex A.3.2 & A.3.3 define profile conformance via either general_profile_idc
+      // or general_profile_compatibility_flag[j]. Per ISO/IEC 14496-15 Annex E.3, parts[2] encodes
+      // general_profile_compatibility_flags in reverse bit order in hex, so bit j (1 << j)
+      // corresponds to general_profile_compatibility_flag[j].
+      int profileCompatibilityFlags;
+      try {
+        profileCompatibilityFlags = UnsignedInts.parseUnsignedInt(parts[2], /* radix= */ 16);
+      } catch (NumberFormatException e) {
+        Log.w(TAG, "Ignoring malformed HEVC codec string: " + codec);
+        return null;
+      }
+      // Check Main (flag[1]) before Main 10 (flag[2]) because Main-profile bitstreams typically
+      // also set flag[2] (ITU-T H.265 Annex A.3.2).
+      if ((profileCompatibilityFlags & (1 << 1)) != 0) {
+        generalProfileIdc = 1;
+      } else if ((profileCompatibilityFlags & (1 << 2)) != 0) {
+        generalProfileIdc = 2;
+      }
+    }
     int profile;
-    if ("1".equals(profileString)) {
+    if (generalProfileIdc == 1) {
       profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
-    } else if ("2".equals(profileString)) {
+    } else if (generalProfileIdc == 2) {
       if (colorInfo != null && colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084) {
         profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10;
       } else {
@@ -1066,7 +1055,9 @@ public final class CodecSpecificDataUtil {
         profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
       }
     } else {
-      Log.w(TAG, "Unknown HEVC profile string: " + profileString);
+      Log.w(
+          TAG,
+          "Unknown HEVC profile string: " + profileString + ", compatibility flags: " + parts[2]);
       return MediaCodecProfileAndLevel.UNSUPPORTABLE;
     }
     @Nullable String levelString = parts[3];
@@ -1104,8 +1095,7 @@ public final class CodecSpecificDataUtil {
    * @return The individual NAL units, or null if the input did not consist of NAL start code
    *     delimited units.
    */
-  @Nullable
-  public static byte[][] splitNalUnits(byte[] data) {
+  public static byte @Nullable [][] splitNalUnits(byte[] data) {
     if (!isNalStartCode(data, 0)) {
       // data does not consist of NAL start code delimited units.
       return null;
@@ -1294,8 +1284,7 @@ public final class CodecSpecificDataUtil {
     return true;
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getDolbyVisionProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getDolbyVisionProfileAndLevel(
       String codec, String[] parts) {
     if (parts.length < 3) {
       // The codec has fewer parts than required by the Dolby Vision codec string format.
@@ -1330,8 +1319,7 @@ public final class CodecSpecificDataUtil {
    * @return A Dolby Vision base layer MIME type, or {@code null} if a Dolby Vision profile is not
    *     identified.
    */
-  @Nullable
-  public static String getDolbyVisionBaseLayerMimeType(Format format) {
+  public static @Nullable String getDolbyVisionBaseLayerMimeType(Format format) {
     if (!Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
       return null;
     }
@@ -1342,6 +1330,7 @@ public final class CodecSpecificDataUtil {
     switch (codecProfileAndLevel.first) {
       case CodecProfileLevel.DolbyVisionProfileDvheDtr: // profile 4
       case CodecProfileLevel.DolbyVisionProfileDvheStn: // profile 5
+      case CodecProfileLevel.DolbyVisionProfileDvheDtb: // profile 7
       case CodecProfileLevel.DolbyVisionProfileDvheSt: // profile 8
         return MimeTypes.VIDEO_H265;
       case CodecProfileLevel.DolbyVisionProfileDvavSe: // profile 9
@@ -1354,8 +1343,8 @@ public final class CodecSpecificDataUtil {
   }
 
   /** Returns H263 profile and level from codec string. */
-  @Nullable
-  private static MediaCodecProfileAndLevel getH263ProfileAndLevel(String codec, String[] parts) {
+  private static @Nullable MediaCodecProfileAndLevel getH263ProfileAndLevel(
+      String codec, String[] parts) {
     if (parts.length < 3) {
       Log.w(TAG, "Ignoring malformed H263 codec string: " + codec);
       return null;
@@ -1383,8 +1372,8 @@ public final class CodecSpecificDataUtil {
     return new MediaCodecProfileAndLevel(profile, level);
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getAvcProfileAndLevel(String codec, String[] parts) {
+  private static @Nullable MediaCodecProfileAndLevel getAvcProfileAndLevel(
+      String codec, String[] parts) {
     if (parts.length < 2) {
       // The codec has fewer parts than required by the AVC codec string format.
       Log.w(TAG, "Ignoring malformed AVC codec string: " + codec);
@@ -1424,8 +1413,8 @@ public final class CodecSpecificDataUtil {
     return new MediaCodecProfileAndLevel(profile, level);
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getVp9ProfileAndLevel(String codec, String[] parts) {
+  private static @Nullable MediaCodecProfileAndLevel getVp9ProfileAndLevel(
+      String codec, String[] parts) {
     if (parts.length < 3) {
       Log.w(TAG, "Ignoring malformed VP9 codec string: " + codec);
       return null;
@@ -1453,8 +1442,7 @@ public final class CodecSpecificDataUtil {
     return new MediaCodecProfileAndLevel(profile, level);
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getAv1ProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getAv1ProfileAndLevel(
       String codec, String[] parts, @Nullable ColorInfo colorInfo) {
     if (parts.length < 4) {
       Log.w(TAG, "Ignoring malformed AV1 codec string: " + codec);
@@ -1500,8 +1488,8 @@ public final class CodecSpecificDataUtil {
     return new MediaCodecProfileAndLevel(profile, level);
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getApvProfileAndLevel(String codec, String[] parts) {
+  private static @Nullable MediaCodecProfileAndLevel getApvProfileAndLevel(
+      String codec, String[] parts) {
     if (parts.length < 4) {
       Log.w(TAG, "Ignoring malformed APV codec string: " + codec);
       return null;
@@ -1740,8 +1728,7 @@ public final class CodecSpecificDataUtil {
     }
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getAacCodecProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getAacCodecProfileAndLevel(
       String codec, String[] parts) {
     if (parts.length != 3) {
       Log.w(TAG, "Ignoring malformed MP4A codec string: " + codec);
@@ -1768,8 +1755,7 @@ public final class CodecSpecificDataUtil {
     return null;
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getAc4CodecProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getAc4CodecProfileAndLevel(
       String codec, String[] parts) {
     if (parts.length != 4) {
       Log.w(TAG, "Ignoring malformed AC-4 codec string: " + codec);
@@ -1804,8 +1790,7 @@ public final class CodecSpecificDataUtil {
     return new MediaCodecProfileAndLevel(profile, level);
   }
 
-  @Nullable
-  private static MediaCodecProfileAndLevel getIamfCodecProfileAndLevel(
+  private static @Nullable MediaCodecProfileAndLevel getIamfCodecProfileAndLevel(
       String codec, String[] parts) {
     if (parts.length < 4) {
       Log.w(TAG, "Ignoring malformed IAMF codec string: " + codec);
@@ -1991,8 +1976,7 @@ public final class CodecSpecificDataUtil {
     }
   }
 
-  @Nullable
-  private static Integer hevcCodecStringToProfileLevel(String codecString) {
+  private static @Nullable Integer hevcCodecStringToProfileLevel(String codecString) {
     switch (codecString) {
       case "L30":
         return MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel1;
@@ -2051,8 +2035,7 @@ public final class CodecSpecificDataUtil {
     }
   }
 
-  @Nullable
-  private static Integer dolbyVisionStringToProfile(String profileString) {
+  private static @Nullable Integer dolbyVisionStringToProfile(String profileString) {
     if (profileString == null) {
       return null;
     }
@@ -2084,8 +2067,7 @@ public final class CodecSpecificDataUtil {
     }
   }
 
-  @Nullable
-  private static Integer dolbyVisionStringToLevel(String levelString) {
+  private static @Nullable Integer dolbyVisionStringToLevel(String levelString) {
     // TODO (Internal: b/179261323): use framework constant for level 13.
     switch (levelString) {
       case "01":
@@ -2361,6 +2343,145 @@ public final class CodecSpecificDataUtil {
       default:
         return -1;
     }
+  }
+
+  // Expected magic bytes for HDR10+ metadata in AV1 OBU or HEVC SEI. Spec:
+  // https://aomediacodec.github.io/av1-hdr10plus/#hdr10plus-metadata
+  private static final byte[] expectedHdr10PlusPayloadPrefix = {
+    // itu_t_t35_country_code == 0xB5
+    (byte) 0xB5,
+    // itu_t_t35_terminal_provider_code == 0x003C
+    (byte) 0x00,
+    (byte) 0x3C,
+    // itu_t_t35_terminal_provider_oriented_code == 0x0001
+    (byte) 0x00,
+    (byte) 0x01,
+    // application_identifier == 0x04
+    (byte) 0x04,
+  };
+
+  // Expected magic bytes for HAGC (ST 2094-50) metadata in AV1 OBU or HEVC SEI.
+  private static final byte[] expectedHagcPayloadPrefix = {
+    // itu_t_t35_country_code == 0xB5
+    (byte) 0xB5,
+    // itu_t_t35_terminal_provider_code == 0x0090
+    (byte) 0x00,
+    (byte) 0x90,
+    // itu_t_t35_terminal_provider_oriented_code == 0x0001
+    (byte) 0x00,
+    (byte) 0x01,
+  };
+
+  /**
+   * The length in bytes of the ITU-T T.35 header that prefixes HAGC (ST 2094-50) metadata in AV1
+   * OBUs, HEVC SEIs and container metadata.
+   */
+  public static final int HAGC_T35_HEADER_LENGTH = expectedHagcPayloadPrefix.length;
+
+  /**
+   * Returns whether the given {@link ByteBuffer} contains HDR10+ metadata at the current position.
+   *
+   * @param payload The {@link ByteBuffer} to check.
+   * @return Whether the payload contains HDR10+ metadata.
+   */
+  public static boolean isHdr10PlusMetadata(ByteBuffer payload) {
+    return isHdr10PlusMetadata(payload, payload.position(), payload.limit());
+  }
+
+  /**
+   * Returns whether the given {@link ByteBuffer} contains HDR10+ metadata at the given offset.
+   *
+   * @param buffer The {@link ByteBuffer} to check.
+   * @param offset The offset in the buffer to start checking from.
+   * @param limit The limit in the buffer to stop checking at.
+   * @return Whether the payload contains HDR10+ metadata.
+   */
+  public static boolean isHdr10PlusMetadata(ByteBuffer buffer, int offset, int limit) {
+    if (limit - offset < expectedHdr10PlusPayloadPrefix.length) {
+      return false;
+    }
+    for (int i = 0; i < expectedHdr10PlusPayloadPrefix.length; i++) {
+      if (buffer.get(offset + i) != expectedHdr10PlusPayloadPrefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether the given {@code data} contains HAGC (ST 2094-50) ITU-T T.35 metadata.
+   *
+   * @param data The payload data.
+   * @param length The length of the payload data.
+   */
+  public static boolean isHagcMetadata(byte[] data, int length) {
+    if (length < expectedHagcPayloadPrefix.length) {
+      return false;
+    }
+    for (int i = 0; i < expectedHagcPayloadPrefix.length; i++) {
+      if (data[i] != expectedHagcPayloadPrefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether the given {@link ByteBuffer} contains HAGC (ST 2094-50) ITU-T T.35 metadata,
+   * without consuming any bytes.
+   *
+   * @param buffer The payload data.
+   */
+  public static boolean isHagcMetadata(ByteBuffer buffer) {
+    if (buffer.remaining() < expectedHagcPayloadPrefix.length) {
+      return false;
+    }
+    int pos = buffer.position();
+    for (int i = 0; i < expectedHagcPayloadPrefix.length; i++) {
+      if (buffer.get(pos + i) != expectedHagcPayloadPrefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether the given {@link Format} represents an HAGC (ST 2094-50) metadata track.
+   *
+   * @param format The format of the track.
+   */
+  public static boolean isHagcTrack(Format format) {
+    if (!Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ITUT_T35)) {
+      return false;
+    }
+    for (byte[] initData : format.initializationData) {
+      if (isHagcMetadata(initData, initData.length)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns a new copy of the ITU-T T.35 header that prefixes HAGC (ST 2094-50) metadata, which is
+   * {@link #HAGC_T35_HEADER_LENGTH} bytes long.
+   */
+  public static byte[] getHagcT35Header() {
+    return expectedHagcPayloadPrefix.clone();
+  }
+
+  /**
+   * Returns the {@link Format} of an MP4 {@code it35} track that carries HAGC (ST 2094-50)
+   * metadata.
+   *
+   * <p>The ITU-T T.35 header is the initialization data of the track, so the samples of the track
+   * hold only the payload that follows the header.
+   */
+  public static Format buildHagcMetadataFormat() {
+    return new Format.Builder()
+        .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
+        .setInitializationData(ImmutableList.of(getHagcT35Header()))
+        .build();
   }
 
   private CodecSpecificDataUtil() {}

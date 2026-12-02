@@ -27,7 +27,6 @@ import static org.robolectric.Shadows.shadowOf;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
@@ -39,6 +38,7 @@ import androidx.test.core.app.ApplicationProvider;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.Arrays;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -241,10 +241,8 @@ public class ExoPlayerCodecParametersTest {
     @Override
     public void simulateParametersChange(CodecParameters newParams) {
       if (eventHandler != null && eventListener != null) {
-        eventHandler.post(
-            () ->
-                ((AudioRendererEventListener) eventListener)
-                    .onAudioCodecParametersChanged(newParams));
+        eventHandler.post(() ->
+            ((AudioRendererEventListener) eventListener).onAudioCodecParametersChanged(newParams));
       }
     }
   }
@@ -268,10 +266,8 @@ public class ExoPlayerCodecParametersTest {
     @Override
     public void simulateParametersChange(CodecParameters newParams) {
       if (eventHandler != null && eventListener != null) {
-        eventHandler.post(
-            () ->
-                ((VideoRendererEventListener) eventListener)
-                    .onVideoCodecParametersChanged(newParams));
+        eventHandler.post(() ->
+            ((VideoRendererEventListener) eventListener).onVideoCodecParametersChanged(newParams));
       }
     }
   }

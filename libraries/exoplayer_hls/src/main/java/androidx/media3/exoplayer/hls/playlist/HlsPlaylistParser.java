@@ -27,7 +27,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.net.Uri;
 import android.text.TextUtils;
 import android.util.Base64;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
@@ -72,6 +71,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.checkerframework.checker.nullness.qual.PolyNull;
+import org.jspecify.annotations.Nullable;
 
 /** HLS playlists parsing logic. */
 @UnstableApi
@@ -157,6 +157,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
   private static final Pattern REGEX_BANDWIDTH = Pattern.compile("[^-]BANDWIDTH=(\\d+)\\b");
   private static final Pattern REGEX_CHANNELS =
       Pattern.compile("CHANNELS=" + ATTR_QUOTED_STRING_VALUE_PATTERN);
+  private static final Pattern REGEX_SAMPLE_RATE = Pattern.compile("SAMPLE-RATE=(\\d+)\\b");
   private static final Pattern REGEX_VIDEO_RANGE = Pattern.compile("VIDEO-RANGE=(SDR|PQ|HLG)");
   private static final Pattern REGEX_CODECS =
       Pattern.compile("CODECS=" + ATTR_QUOTED_STRING_VALUE_PATTERN);
@@ -307,11 +308,16 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       Pattern.compile("\\{\\$([a-zA-Z0-9\\-_]+)\\}");
   private static final Pattern REGEX_CLIENT_DEFINED_ATTRIBUTE_PREFIX =
       Pattern.compile("\\b(X-[A-Z0-9-]+)=");
+  private static final Pattern REGEX_CLIENT_DEFINED_QUOTED_STRING_VALUE =
+      Pattern.compile(ATTR_QUOTED_STRING_VALUE_PATTERN);
+  private static final Pattern REGEX_CLIENT_DEFINED_HEX_VALUE = Pattern.compile("(0[xX][A-F0-9]+)");
+  private static final Pattern REGEX_CLIENT_DEFINED_DECIMAL_VALUE =
+      Pattern.compile("([\\d\\.]+)\\b");
 
   private static final String DATERANGE_CLASS_INTERSTITIALS = "com.apple.hls.interstitial";
 
   private final HlsMultivariantPlaylist multivariantPlaylist;
-  @Nullable private final HlsMediaPlaylist previousMediaPlaylist;
+  private final @Nullable HlsMediaPlaylist previousMediaPlaylist;
 
   /**
    * Creates an instance where media playlists are parsed without inheriting attributes from a
@@ -434,6 +440,27 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     return true;
   }
 
+  /**
+   * Returns the {@link ColorInfo} implied by a {@code VIDEO-RANGE} attribute value, or {@code null}
+   * if the value does not identify a single transfer function.
+   *
+   * <p>{@code SDR} covers several transfer characteristics, so only {@code PQ} and {@code HLG} are
+   * mapped.
+   */
+  private static @Nullable ColorInfo getColorInfoForVideoRange(@Nullable String videoRange) {
+    if (videoRange == null) {
+      return null;
+    }
+    switch (videoRange) {
+      case "PQ":
+        return new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build();
+      case "HLG":
+        return new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build();
+      default:
+        return null;
+    }
+  }
+
   private static HlsMultivariantPlaylist parseMultivariantPlaylist(
       LineIterator iterator, Uri playlistUri, MatcherCache matcherCache) throws IOException {
     String baseUri = playlistUri.toString();
@@ -464,8 +491,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       boolean isIFrameOnlyVariant = line.startsWith(TAG_I_FRAME_STREAM_INF);
 
       if (line.startsWith(TAG_DEFINE)) {
-        @Nullable
-        String variableName =
+        @Nullable String variableName =
             parseOptionalStringAttr(line, REGEX_NAME, variableDefinitions, matcherCache);
         if (variableName != null) {
           verifyVariableNameNotContainedOrThrow(variableName, variableDefinitions);
@@ -510,8 +536,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         String serverUriString =
             parseStringAttr(line, REGEX_SERVER_URI, variableDefinitions, matcherCache);
         Uri serverUri = UriUtil.resolveToUri(baseUri, serverUriString);
-        @Nullable
-        String pathwayId =
+        @Nullable String pathwayId =
             parseOptionalStringAttr(line, REGEX_PATHWAY_ID, variableDefinitions, matcherCache);
         contentSteeringInfo = new ContentSteeringInfo(serverUri, pathwayId);
       } else if (line.startsWith(TAG_STREAM_INF) || isIFrameOnlyVariant) {
@@ -548,6 +573,9 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
           String nonVideoCodecs = Util.getCodecsWithoutType(codecs, C.TRACK_TYPE_VIDEO);
           codecs = nonVideoCodecs != null ? videoCodecs + "," + nonVideoCodecs : videoCodecs;
         }
+        if (colorInfo == null) {
+          colorInfo = getColorInfoForVideoRange(videoRange);
+        }
 
         String resolutionString =
             parseOptionalStringAttr(line, REGEX_RESOLUTION, variableDefinitions, matcherCache);
@@ -571,6 +599,11 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
             parseOptionalStringAttr(line, REGEX_FRAME_RATE, variableDefinitions, matcherCache);
         if (frameRateString != null) {
           frameRate = Float.parseFloat(frameRateString);
+          if (frameRate <= 0) {
+            // Some playlists (e.g. audio-only streams) advertise FRAME-RATE=0.000. Treat any
+            // non-positive value as unknown, as Format.frameRate must be positive.
+            frameRate = Format.NO_VALUE;
+          }
         }
         float selectionPriority = Format.NO_VALUE;
         String selectionPriorityString =
@@ -578,8 +611,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         if (selectionPriorityString != null) {
           selectionPriority = Float.parseFloat(selectionPriorityString);
         }
-        @Nullable
-        String pathwayId =
+        @Nullable String pathwayId =
             parseOptionalStringAttr(line, REGEX_PATHWAY_ID, variableDefinitions, matcherCache);
         String videoGroupId =
             parseOptionalStringAttr(line, REGEX_VIDEO, variableDefinitions, matcherCache);
@@ -589,8 +621,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
             parseOptionalStringAttr(line, REGEX_SUBTITLES, variableDefinitions, matcherCache);
         String closedCaptionsGroupId =
             parseOptionalStringAttr(line, REGEX_CLOSED_CAPTIONS, variableDefinitions, matcherCache);
-        @Nullable
-        String stableVariantId =
+        @Nullable String stableVariantId =
             parseOptionalStringAttr(
                 line, REGEX_STABLE_VARIANT_ID, variableDefinitions, matcherCache);
         Uri uri;
@@ -670,8 +701,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       line = mediaTags.get(i);
       String groupId = parseStringAttr(line, REGEX_GROUP_ID, variableDefinitions, matcherCache);
       String name = parseStringAttr(line, REGEX_NAME, variableDefinitions, matcherCache);
-      @Nullable
-      String stableRenditionId =
+      @Nullable String stableRenditionId =
           parseOptionalStringAttr(
               line, REGEX_STABLE_RENDITION_ID, variableDefinitions, matcherCache);
       Format.Builder formatBuilder =
@@ -684,8 +714,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
               .setLanguage(
                   parseOptionalStringAttr(line, REGEX_LANGUAGE, variableDefinitions, matcherCache));
 
-      @Nullable
-      String referenceUri =
+      @Nullable String referenceUri =
           parseOptionalStringAttr(line, REGEX_URI, variableDefinitions, matcherCache);
       @Nullable Uri uri = referenceUri == null ? null : UriUtil.resolveToUri(baseUri, referenceUri);
       Metadata metadata =
@@ -695,14 +724,15 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
           @Nullable Variant variant = getVariantWithVideoGroup(variants, groupId);
           if (variant != null) {
             Format variantFormat = variant.format;
-            @Nullable
-            String codecs = Util.getCodecsOfType(variantFormat.codecs, C.TRACK_TYPE_VIDEO);
+            @Nullable String codecs =
+                Util.getCodecsOfType(variantFormat.codecs, C.TRACK_TYPE_VIDEO);
             formatBuilder
                 .setCodecs(codecs)
                 .setSampleMimeType(MimeTypes.getMediaMimeType(codecs))
                 .setWidth(variantFormat.width)
                 .setHeight(variantFormat.height)
-                .setFrameRate(variantFormat.frameRate);
+                .setFrameRate(variantFormat.frameRate)
+                .setColorInfo(variantFormat.colorInfo);
           }
           if (uri == null) {
             // TODO: Remove this case and add a Rendition with a null uri to videos.
@@ -715,13 +745,12 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
           @Nullable String sampleMimeType = null;
           variant = getVariantWithAudioGroup(variants, groupId);
           if (variant != null) {
-            @Nullable
-            String codecs = Util.getCodecsOfType(variant.format.codecs, C.TRACK_TYPE_AUDIO);
+            @Nullable String codecs =
+                Util.getCodecsOfType(variant.format.codecs, C.TRACK_TYPE_AUDIO);
             formatBuilder.setCodecs(codecs);
             sampleMimeType = MimeTypes.getMediaMimeType(codecs);
           }
-          @Nullable
-          String channelsString =
+          @Nullable String channelsString =
               parseOptionalStringAttr(line, REGEX_CHANNELS, variableDefinitions, matcherCache);
           if (channelsString != null) {
             int channelCount = Integer.parseInt(Util.splitAtFirst(channelsString, "/")[0]);
@@ -730,6 +759,11 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
               sampleMimeType = MimeTypes.AUDIO_E_AC3_JOC;
               formatBuilder.setCodecs(MimeTypes.CODEC_E_AC3_JOC);
             }
+          }
+          int sampleRate =
+              parseOptionalIntAttr(line, REGEX_SAMPLE_RATE, Format.NO_VALUE, matcherCache);
+          if (sampleRate != Format.NO_VALUE) {
+            formatBuilder.setSampleRate(sampleRate);
           }
           formatBuilder.setSampleMimeType(sampleMimeType);
           if (uri != null) {
@@ -744,8 +778,8 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
           sampleMimeType = null;
           variant = getVariantWithSubtitleGroup(variants, groupId);
           if (variant != null) {
-            @Nullable
-            String codecs = Util.getCodecsOfType(variant.format.codecs, C.TRACK_TYPE_TEXT);
+            @Nullable String codecs =
+                Util.getCodecsOfType(variant.format.codecs, C.TRACK_TYPE_TEXT);
             formatBuilder.setCodecs(codecs);
             sampleMimeType = MimeTypes.getMediaMimeType(codecs);
           }
@@ -806,8 +840,8 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         contentSteeringInfo);
   }
 
-  @Nullable
-  private static Variant getVariantWithAudioGroup(ArrayList<Variant> variants, String groupId) {
+  private static @Nullable Variant getVariantWithAudioGroup(
+      ArrayList<Variant> variants, String groupId) {
     for (int i = 0; i < variants.size(); i++) {
       Variant variant = variants.get(i);
       if (groupId.equals(variant.audioGroupId)) {
@@ -817,8 +851,8 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     return null;
   }
 
-  @Nullable
-  private static Variant getVariantWithVideoGroup(ArrayList<Variant> variants, String groupId) {
+  private static @Nullable Variant getVariantWithVideoGroup(
+      ArrayList<Variant> variants, String groupId) {
     for (int i = 0; i < variants.size(); i++) {
       Variant variant = variants.get(i);
       if (groupId.equals(variant.videoGroupId)) {
@@ -828,8 +862,8 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     return null;
   }
 
-  @Nullable
-  private static Variant getVariantWithSubtitleGroup(ArrayList<Variant> variants, String groupId) {
+  private static @Nullable Variant getVariantWithSubtitleGroup(
+      ArrayList<Variant> variants, String groupId) {
     for (int i = 0; i < variants.size(); i++) {
       Variant variant = variants.get(i);
       if (groupId.equals(variant.subtitleGroupId)) {
@@ -855,8 +889,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     long partTargetDurationUs = C.TIME_UNSET;
     boolean hasIndependentSegmentsTag = multivariantPlaylist.hasIndependentSegments;
     boolean hasEndTag = false;
-    @Nullable
-    Segment initializationSegment =
+    @Nullable Segment initializationSegment =
         (previousMediaPlaylist != null) ? previousMediaPlaylist.lastSeenInitSegment : null;
     HashMap<String, String> variableDefinitions = new HashMap<>();
     HashMap<String, Segment> urlToInferredInitSegment = new HashMap<>();
@@ -869,6 +902,16 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
 
     long segmentDurationUs = 0;
     String segmentTitle = "";
+    String lastSegmentTitle = "";
+    if (previousMediaPlaylist != null) {
+      for (int i = previousMediaPlaylist.segments.size() - 1; i >= 0; i--) {
+        String previousTitle = previousMediaPlaylist.segments.get(i).title;
+        if (!previousTitle.isEmpty()) {
+          lastSegmentTitle = previousTitle;
+          break;
+        }
+      }
+    }
     boolean hasDiscontinuitySequence = false;
     int playlistDiscontinuitySequence = 0;
     int relativeDiscontinuitySequence = 0;
@@ -970,11 +1013,9 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       } else if (line.startsWith(TAG_VERSION)) {
         version = parseIntAttr(line, REGEX_VERSION, matcherCache);
       } else if (line.startsWith(TAG_DEFINE)) {
-        @Nullable
-        String variableName =
+        @Nullable String variableName =
             parseOptionalStringAttr(line, REGEX_NAME, variableDefinitions, matcherCache);
-        @Nullable
-        String queryParam =
+        @Nullable String queryParam =
             parseOptionalStringAttr(line, REGEX_QUERY_PARAM, variableDefinitions, matcherCache);
         if (variableName != null) {
           verifyVariableNameNotContainedOrThrow(variableName, variableDefinitions);
@@ -1003,6 +1044,24 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         segmentDurationUs = parseTimeSecondsToUs(line, REGEX_MEDIA_DURATION, matcherCache);
         segmentTitle =
             parseOptionalStringAttr(line, REGEX_MEDIA_TITLE, "", variableDefinitions, matcherCache);
+        if (segmentTitle.isEmpty()) {
+          // Variable substitution (e.g. an empty QUERYPARAM) can yield a non-interned empty
+          // string, and untitled segments intentionally do not reset lastSegmentTitle.
+          segmentTitle = "";
+        } else if (segmentTitle.equals(lastSegmentTitle)) {
+          segmentTitle = lastSegmentTitle;
+        } else {
+          if (previousMediaPlaylist != null) {
+            long previousIndex = segmentMediaSequence - previousMediaPlaylist.mediaSequence;
+            if (previousIndex >= 0 && previousIndex < previousMediaPlaylist.segments.size()) {
+              String previousTitle = previousMediaPlaylist.segments.get((int) previousIndex).title;
+              if (segmentTitle.equals(previousTitle)) {
+                segmentTitle = previousTitle;
+              }
+            }
+          }
+          lastSegmentTitle = segmentTitle;
+        }
       } else if (line.startsWith(TAG_SKIP)) {
         int skippedSegmentCount = parseIntAttr(line, REGEX_SKIPPED_SEGMENTS, matcherCache);
         checkState(previousMediaPlaylist != null && segments.isEmpty());
@@ -1124,8 +1183,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         long byteRangeLength =
             parseOptionalLongAttr(
                 line, REGEX_BYTERANGE_LENGTH, /* defaultValue= */ C.LENGTH_UNSET, matcherCache);
-        @Nullable
-        String segmentEncryptionIV =
+        @Nullable String segmentEncryptionIV =
             getSegmentEncryptionIV(
                 segmentMediaSequence, fullSegmentEncryptionKeyUri, fullSegmentEncryptionIV);
         if (cachedDrmInitData == null && !currentSchemeDatas.isEmpty()) {
@@ -1154,8 +1212,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
                   /* isPreload= */ true);
         }
       } else if (line.startsWith(TAG_PART)) {
-        @Nullable
-        String segmentEncryptionIV =
+        @Nullable String segmentEncryptionIV =
             getSegmentEncryptionIV(
                 segmentMediaSequence, fullSegmentEncryptionKeyUri, fullSegmentEncryptionIV);
         String url = parseStringAttr(line, REGEX_URI, variableDefinitions, matcherCache);
@@ -1168,8 +1225,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         isIndependent |= hasIndependentSegmentsTag && trailingParts.isEmpty();
         boolean isGap =
             parseOptionalBooleanAttribute(line, REGEX_GAP, /* defaultValue= */ false, matcherCache);
-        @Nullable
-        String byteRange =
+        @Nullable String byteRange =
             parseOptionalStringAttr(line, REGEX_ATTR_BYTERANGE, variableDefinitions, matcherCache);
         long partByteRangeLength = C.LENGTH_UNSET;
         if (byteRange != null) {
@@ -1226,15 +1282,13 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
           assetListUri = Uri.parse(assetListUriString);
         }
         long startDateUnixUs = C.TIME_UNSET;
-        @Nullable
-        String startDateUnixMsString =
+        @Nullable String startDateUnixMsString =
             parseOptionalStringAttr(line, REGEX_START_DATE, variableDefinitions, matcherCache);
         if (startDateUnixMsString != null) {
           startDateUnixUs = msToUs(parseXsDateTime(startDateUnixMsString));
         }
         long endDateUnixUs = C.TIME_UNSET;
-        @Nullable
-        String endDateUnixMsString =
+        @Nullable String endDateUnixMsString =
             parseOptionalStringAttr(line, REGEX_END_DATE, variableDefinitions, matcherCache);
         if (endDateUnixMsString != null) {
           endDateUnixUs = msToUs(parseXsDateTime(endDateUnixMsString));
@@ -1361,8 +1415,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         if (skipControlDurationSec >= 0) {
           skipControlDurationUs = (long) (skipControlDurationSec * C.MICROS_PER_SECOND);
         }
-        @Nullable
-        String skipControlLabelId =
+        @Nullable String skipControlLabelId =
             parseOptionalStringAttr(
                 line, REGEX_SKIP_CONTROL_LABEL_ID, variableDefinitions, matcherCache);
 
@@ -1371,29 +1424,26 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         Matcher matcher =
             matcherCache.obtainMatcher(REGEX_CLIENT_DEFINED_ATTRIBUTE_PREFIX, attributes);
         while (matcher.find()) {
-          String attributePrefix = matcher.group();
-          switch (attributePrefix) {
-            case "X-ASSET-URI=": // fall through
-            case "X-ASSET-LIST=": // fall through
-            case "X-RESUME-OFFSET=": // fall through
-            case "X-PLAYOUT-LIMIT=": // fall through
-            case "X-SNAP=": // fall through
-            case "X-RESTRICT=": // fall through
-            case "X-CONTENT-MAY-VARY=": // fall through
-            case "X-TIMELINE-OCCUPIES=": // fall through
-            case "X-TIMELINE-STYLE=": // fall through
-            case "X-SKIP-CONTROL-OFFSET=": // fall through
-            case "X-SKIP-CONTROL-DURATION=": // fall through
-            case "X-SKIP-CONTROL-LABEL-ID=":
+          String attributeName = checkNotNull(matcher.group(1));
+          switch (attributeName) {
+            case "X-ASSET-URI": // fall through
+            case "X-ASSET-LIST": // fall through
+            case "X-RESUME-OFFSET": // fall through
+            case "X-PLAYOUT-LIMIT": // fall through
+            case "X-SNAP": // fall through
+            case "X-RESTRICT": // fall through
+            case "X-CONTENT-MAY-VARY": // fall through
+            case "X-TIMELINE-OCCUPIES": // fall through
+            case "X-TIMELINE-STYLE": // fall through
+            case "X-SKIP-CONTROL-OFFSET": // fall through
+            case "X-SKIP-CONTROL-DURATION": // fall through
+            case "X-SKIP-CONTROL-LABEL-ID":
               // ignore interstitial attributes
               break;
             default:
               clientDefinedAttributes.add(
                   parseClientDefinedAttribute(
-                      attributes,
-                      attributePrefix.substring(0, attributePrefix.length() - 1),
-                      variableDefinitions,
-                      matcherCache));
+                      attributes, attributeName, matcher.end(), variableDefinitions, matcherCache));
               break;
           }
         }
@@ -1423,8 +1473,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
                 .setSkipControlLabelId(skipControlLabelId);
         interstitialBuilderMap.put(id, interstitialBuilder);
       } else if (!line.startsWith("#")) {
-        @Nullable
-        String segmentEncryptionIV =
+        @Nullable String segmentEncryptionIV =
             getSegmentEncryptionIV(
                 segmentMediaSequence, fullSegmentEncryptionKeyUri, fullSegmentEncryptionIV);
         segmentMediaSequence++;
@@ -1557,8 +1606,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     return new DrmInitData(encryptionScheme, playlistSchemeDatas);
   }
 
-  @Nullable
-  private static String getSegmentEncryptionIV(
+  private static @Nullable String getSegmentEncryptionIV(
       long segmentMediaSequence,
       @Nullable String fullSegmentEncryptionKeyUri,
       @Nullable String fullSegmentEncryptionIV) {
@@ -1608,8 +1656,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     return roleFlags;
   }
 
-  @Nullable
-  private static SchemeData parseDrmSchemeData(
+  private static @Nullable SchemeData parseDrmSchemeData(
       String line,
       String keyFormat,
       Map<String, String> variableDefinitions,
@@ -1729,8 +1776,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     }
   }
 
-  @Nullable
-  private static String parseOptionalStringAttr(
+  private static @Nullable String parseOptionalStringAttr(
       String line,
       Pattern pattern,
       Map<String, String> variableDefinitions,
@@ -1763,50 +1809,104 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
   private static HlsMediaPlaylist.ClientDefinedAttribute parseClientDefinedAttribute(
       String attributes,
       String clientAttribute,
+      int valueBeginIndex,
       Map<String, String> variableDefinitions,
       MatcherCache matcherCache)
       throws ParserException {
-    String prefix = clientAttribute + "=";
-    int index = attributes.indexOf(prefix);
-    int valueBeginIndex = index + prefix.length();
-    int valueBeginMaxLength = attributes.length() == valueBeginIndex + 1 ? 1 : 2;
-    String valueBegin =
-        attributes.substring(valueBeginIndex, valueBeginIndex + valueBeginMaxLength);
-    if (valueBegin.startsWith("\"")) {
-      // a quoted string value
-      Pattern pattern = Pattern.compile(clientAttribute + "=" + ATTR_QUOTED_STRING_VALUE_PATTERN);
-      String value = parseStringAttr(attributes, pattern, variableDefinitions, matcherCache);
+    if (valueBeginIndex < attributes.length() && attributes.charAt(valueBeginIndex) == '"') {
+      // A quoted-string value.
+      String value =
+          replaceVariableReferences(
+              matchClientDefinedAttributeValue(
+                  attributes,
+                  clientAttribute,
+                  valueBeginIndex,
+                  REGEX_CLIENT_DEFINED_QUOTED_STRING_VALUE,
+                  matcherCache),
+              variableDefinitions,
+              matcherCache);
       return new HlsMediaPlaylist.ClientDefinedAttribute(
           clientAttribute, value, HlsMediaPlaylist.ClientDefinedAttribute.TYPE_TEXT);
-    } else if (valueBegin.equals("0x") || valueBegin.equals("0X")) {
-      // a hexadecimal sequence value
-      Pattern pattern = Pattern.compile(clientAttribute + "=(0[xX][A-F0-9]+)");
-      String value = parseStringAttr(attributes, pattern, variableDefinitions, matcherCache);
+    } else if (attributes.startsWith("0x", valueBeginIndex)
+        || attributes.startsWith("0X", valueBeginIndex)) {
+      // A hexadecimal-sequence value.
+      String value =
+          matchClientDefinedAttributeValue(
+              attributes,
+              clientAttribute,
+              valueBeginIndex,
+              REGEX_CLIENT_DEFINED_HEX_VALUE,
+              matcherCache);
       return new HlsMediaPlaylist.ClientDefinedAttribute(
           clientAttribute, value, HlsMediaPlaylist.ClientDefinedAttribute.TYPE_HEX_TEXT);
     } else {
-      // a decimal-floating-point value
-      Pattern pattern = Pattern.compile(clientAttribute + "=([\\d\\.]+)\\b");
-      return new HlsMediaPlaylist.ClientDefinedAttribute(
-          clientAttribute, parseDoubleAttr(attributes, pattern, matcherCache));
+      // A decimal-floating-point value.
+      String value =
+          matchClientDefinedAttributeValue(
+              attributes,
+              clientAttribute,
+              valueBeginIndex,
+              REGEX_CLIENT_DEFINED_DECIMAL_VALUE,
+              matcherCache);
+      try {
+        return new HlsMediaPlaylist.ClientDefinedAttribute(
+            clientAttribute, Double.parseDouble(value));
+      } catch (NumberFormatException e) {
+        throw ParserException.createForMalformedManifest(
+            "Invalid decimal-floating-point value for " + clientAttribute + " in " + attributes, e);
+      }
     }
+  }
+
+  private static String matchClientDefinedAttributeValue(
+      String attributes,
+      String clientAttribute,
+      int valueBeginIndex,
+      Pattern valuePattern,
+      MatcherCache matcherCache)
+      throws ParserException {
+    Matcher matcher = matcherCache.obtainMatcher(valuePattern, attributes);
+    matcher.region(valueBeginIndex, attributes.length());
+    if (!matcher.lookingAt()) {
+      throw ParserException.createForMalformedManifest(
+          "Couldn't match "
+              + valuePattern.pattern()
+              + " for "
+              + clientAttribute
+              + " in "
+              + attributes,
+          /* cause= */ null);
+    }
+    return checkNotNull(matcher.group(1));
   }
 
   private static String replaceVariableReferences(
       String string, Map<String, String> variableDefinitions, MatcherCache matcherCache) {
+    if (variableDefinitions.isEmpty() || string.indexOf("{$") == -1) {
+      return string;
+    }
     Matcher matcher = matcherCache.obtainMatcher(REGEX_VARIABLE_REFERENCE, string);
-    StringBuffer stringWithReplacements = new StringBuffer();
+    @Nullable StringBuilder stringWithReplacements = null;
+    int lastAppendPosition = 0;
     while (matcher.find()) {
-      String groupName = matcher.group(1);
-      if (variableDefinitions.containsKey(groupName)) {
-        matcher.appendReplacement(
-            stringWithReplacements, Matcher.quoteReplacement(variableDefinitions.get(groupName)));
-      } else {
-        // The variable is not defined. Leave the reference unchanged.
+      String groupName = checkNotNull(matcher.group(1));
+      @Nullable String replacement = variableDefinitions.get(groupName);
+      if (replacement != null) {
+        if (stringWithReplacements == null) {
+          stringWithReplacements =
+              new StringBuilder(
+                  string.length() - (matcher.end() - matcher.start()) + replacement.length());
+        }
+        stringWithReplacements
+            .append(string, lastAppendPosition, matcher.start())
+            .append(replacement);
+        lastAppendPosition = matcher.end();
       }
     }
-    matcher.appendTail(stringWithReplacements);
-    return stringWithReplacements.toString();
+    if (stringWithReplacements == null) {
+      return string;
+    }
+    return stringWithReplacements.append(string, lastAppendPosition, string.length()).toString();
   }
 
   private static void verifyVariableNameNotContainedOrThrow(
@@ -1835,7 +1935,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     private final BufferedReader reader;
     private final Queue<String> extraLines;
 
-    @Nullable private String next;
+    private @Nullable String next;
 
     public LineIterator(Queue<String> extraLines, BufferedReader reader) {
       this.extraLines = extraLines;

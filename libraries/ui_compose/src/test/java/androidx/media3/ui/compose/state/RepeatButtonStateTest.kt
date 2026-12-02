@@ -27,6 +27,8 @@ import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.testutils.createReadyPlayerWithTwoItems
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.AdditionalAnswers.delegatesTo
@@ -215,5 +217,60 @@ class RepeatButtonStateTest {
 
     assertThat(state.isEnabled).isTrue()
     assertThat(state.repeatModeState).isEqualTo(Player.REPEAT_MODE_OFF)
+  }
+
+  @Test
+  fun rememberRepeatButtonState_toggleModeSequenceChanged_updatesSequence() = runComposeUiTest {
+    val player = createReadyPlayerWithTwoItems()
+    lateinit var state: RepeatButtonState
+    val toggleModeSequence =
+      mutableStateOf(listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL))
+    setContent {
+      state =
+        rememberRepeatButtonState(player = player, toggleModeSequence = toggleModeSequence.value)
+    }
+
+    toggleModeSequence.value = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
+    waitForIdle()
+    state.onClick()
+    waitForIdle()
+
+    assertThat(player.repeatMode).isEqualTo(Player.REPEAT_MODE_ALL)
+    assertThat(state.repeatModeState).isEqualTo(Player.REPEAT_MODE_ALL)
+  }
+
+  @Test
+  fun rememberRepeatButtonState_toggleModeSequenceChangedToEmpty_disablesButton() =
+    runComposeUiTest {
+      val player = createReadyPlayerWithTwoItems()
+      lateinit var state: RepeatButtonState
+      val toggleModeSequence =
+        mutableStateOf(
+          listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL)
+        )
+      setContent {
+        state =
+          rememberRepeatButtonState(player = player, toggleModeSequence = toggleModeSequence.value)
+      }
+
+      toggleModeSequence.value = emptyList()
+      waitForIdle()
+
+      assertThat(state.isEnabled).isFalse()
+    }
+
+  @Test
+  fun observe_nullPlayer_suspendsUntilCancelled() = runTest {
+    val state = RepeatButtonState(player = null)
+
+    val job = backgroundScope.launch { state.observe() }
+    testScheduler.runCurrent()
+
+    assertThat(job.isActive).isTrue()
+
+    job.cancel()
+    testScheduler.runCurrent()
+
+    assertThat(job.isCompleted).isTrue()
   }
 }

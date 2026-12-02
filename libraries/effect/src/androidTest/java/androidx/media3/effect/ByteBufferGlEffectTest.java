@@ -18,6 +18,7 @@ package androidx.media3.effect;
 import static androidx.media3.effect.EffectsTestUtil.generateAndProcessFrames;
 import static androidx.media3.effect.EffectsTestUtil.getAndAssertOutputBitmaps;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
@@ -30,9 +31,7 @@ import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.TypefaceSpan;
 import androidx.media3.common.GlTextureInfo;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.GlRect;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.Util;
@@ -45,6 +44,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.junit.Before;
 import org.junit.Rule;
@@ -67,7 +67,7 @@ public class ByteBufferGlEffectTest {
   private static final int EFFECT_OUTPUT_FRAME_WIDTH = 50;
   private static final int EFFECT_OUTPUT_FRAME_HEIGHT = 20;
   private static final Consumer<SpannableString> TEXT_SPAN_CONSUMER =
-      (text) -> {
+      text -> {
         text.setSpan(
             new ForegroundColorSpan(Color.BLACK),
             /* start= */ 0,
@@ -79,7 +79,7 @@ public class ByteBufferGlEffectTest {
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(
-            new TypefaceSpan(/* family= */ "sans-serif"),
+            createRobotoTypefaceSpan(),
             /* start= */ 0,
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -153,13 +153,12 @@ public class ByteBufferGlEffectTest {
           image.pixelBuffer.capacity() == EFFECT_INPUT_FRAME_WIDTH * EFFECT_INPUT_FRAME_HEIGHT * 4);
       Bitmap inputBitmap = image.copyToBitmap();
       inputBitmaps.add(inputBitmap);
-      return drawingService.submit(
-          () ->
-              Bitmap.createScaledBitmap(
-                  inputBitmap,
-                  EFFECT_OUTPUT_FRAME_WIDTH,
-                  EFFECT_OUTPUT_FRAME_HEIGHT,
-                  /* filter= */ true));
+      return drawingService.submit(() ->
+          Bitmap.createScaledBitmap(
+              inputBitmap,
+              EFFECT_OUTPUT_FRAME_WIDTH,
+              EFFECT_OUTPUT_FRAME_HEIGHT,
+              /* filter= */ true));
     }
 
     @Override

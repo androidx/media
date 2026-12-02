@@ -19,13 +19,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.res.Resources;
 import android.text.TextUtils;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.common.util.Util;
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 
 /** A default {@link TrackNameProvider}. */
 @UnstableApi
@@ -117,7 +116,7 @@ public class DefaultTrackNameProvider implements TrackNameProvider {
       return "";
     }
     Locale languageLocale = Locale.forLanguageTag(language);
-    Locale displayLocale = Util.getDefaultDisplayLocale();
+    Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
     String languageName = languageLocale.getDisplayName(displayLocale);
     if (TextUtils.isEmpty(languageName)) {
       return "";

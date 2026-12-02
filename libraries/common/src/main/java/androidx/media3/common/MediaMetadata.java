@@ -28,7 +28,6 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.collect.ImmutableList;
@@ -41,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Metadata of a {@link MediaItem}, playlist, or a combination of multiple sources of {@link
@@ -51,50 +51,52 @@ public final class MediaMetadata {
   /** A builder for {@link MediaMetadata} instances. */
   public static final class Builder {
 
-    @Nullable private CharSequence title;
-    @Nullable private CharSequence artist;
-    @Nullable private CharSequence albumTitle;
-    @Nullable private CharSequence albumArtist;
-    @Nullable private CharSequence displayTitle;
-    @Nullable private CharSequence subtitle;
-    @Nullable private CharSequence description;
-    @Nullable private Long durationMs;
-    @Nullable private Rating userRating;
-    @Nullable private Rating overallRating;
-    @Nullable private byte[] artworkData;
-    @Nullable private BundleableByteArray bundleableArtworkData;
-    @Nullable private @PictureType Integer artworkDataType;
-    @Nullable private Uri artworkUri;
-    @Nullable private Integer trackNumber;
-    @Nullable private Integer totalTrackCount;
+    private @Nullable CharSequence title;
+    private @Nullable CharSequence artist;
+    private @Nullable CharSequence albumTitle;
+    private @Nullable CharSequence albumArtist;
+    private @Nullable CharSequence displayTitle;
+    private @Nullable CharSequence subtitle;
+    private @Nullable CharSequence description;
+    private @Nullable Long durationMs;
+    private @Nullable Rating userRating;
+    private @Nullable Rating overallRating;
+    private byte @Nullable [] artworkData;
+    private @Nullable BundleableByteArray bundleableArtworkData;
+    private @PictureType @Nullable Integer artworkDataType;
+    private @Nullable Uri artworkUri;
+    private @Nullable Integer trackNumber;
+    private @Nullable Integer totalTrackCount;
 
     @SuppressWarnings("deprecation") // Builder for deprecated field.
-    @Nullable
-    private @FolderType Integer folderType;
+    private @FolderType @Nullable Integer folderType;
 
-    @Nullable private Boolean isBrowsable;
-    @Nullable private Boolean isPlayable;
-    @Nullable private Integer recordingYear;
-    @Nullable private Integer recordingMonth;
-    @Nullable private Integer recordingDay;
-    @Nullable private Integer releaseYear;
-    @Nullable private Integer releaseMonth;
-    @Nullable private Integer releaseDay;
-    @Nullable private CharSequence writer;
-    @Nullable private CharSequence author;
-    @Nullable private CharSequence composer;
-    @Nullable private CharSequence conductor;
-    @Nullable private CharSequence discSubtitle;
-    @Nullable private Integer discNumber;
-    @Nullable private Integer totalDiscCount;
-    @Nullable private CharSequence genre;
-    @Nullable private CharSequence compilation;
-    @Nullable private CharSequence station;
-    @Nullable private @MediaType Integer mediaType;
-    @Nullable private Bundle extras;
+    private @Nullable Boolean isBrowsable;
+    private @Nullable Boolean isPlayable;
+    private @Nullable Integer recordingYear;
+    private @Nullable Integer recordingMonth;
+    private @Nullable Integer recordingDay;
+    private @Nullable Integer releaseYear;
+    private @Nullable Integer releaseMonth;
+    private @Nullable Integer releaseDay;
+    private @Nullable CharSequence writer;
+    private @Nullable CharSequence author;
+    private @Nullable CharSequence composer;
+    private @Nullable CharSequence conductor;
+    private @Nullable CharSequence discSubtitle;
+    private @Nullable Integer discNumber;
+    private @Nullable Integer totalDiscCount;
+    private @Nullable CharSequence genre;
+    private @Nullable CharSequence compilation;
+    private @Nullable CharSequence station;
+    private @MediaType @Nullable Integer mediaType;
+    private @Nullable String playlistId;
+    private ImmutableList<String> categories;
+    private @Nullable Bundle extras;
     private ImmutableList<String> supportedCommands;
 
     public Builder() {
+      categories = ImmutableList.of();
       supportedCommands = ImmutableList.of();
     }
 
@@ -136,6 +138,8 @@ public final class MediaMetadata {
       this.compilation = mediaMetadata.compilation;
       this.station = mediaMetadata.station;
       this.mediaType = mediaMetadata.mediaType;
+      this.playlistId = mediaMetadata.playlistId;
+      this.categories = mediaMetadata.categories;
       this.supportedCommands = mediaMetadata.supportedCommands;
       this.extras = mediaMetadata.extras;
     }
@@ -230,7 +234,7 @@ public final class MediaMetadata {
     @CanIgnoreReturnValue
     @UnstableApi
     @Deprecated
-    public Builder setArtworkData(@Nullable byte[] artworkData) {
+    public Builder setArtworkData(byte @Nullable [] artworkData) {
       return setArtworkData(artworkData, /* artworkDataType= */ null);
     }
 
@@ -240,7 +244,7 @@ public final class MediaMetadata {
      */
     @CanIgnoreReturnValue
     public Builder setArtworkData(
-        @Nullable byte[] artworkData, @Nullable @PictureType Integer artworkDataType) {
+        byte @Nullable [] artworkData, @PictureType @Nullable Integer artworkDataType) {
       this.artworkData = artworkData == null ? null : artworkData.clone();
       this.bundleableArtworkData = null;
       this.artworkDataType = artworkDataType;
@@ -297,7 +301,7 @@ public final class MediaMetadata {
     @SuppressWarnings("deprecation") // Using deprecated type.
     @Deprecated
     @CanIgnoreReturnValue
-    public Builder setFolderType(@Nullable @FolderType Integer folderType) {
+    public Builder setFolderType(@FolderType @Nullable Integer folderType) {
       this.folderType = folderType;
       return this;
     }
@@ -340,7 +344,7 @@ public final class MediaMetadata {
      */
     @CanIgnoreReturnValue
     public Builder setRecordingMonth(
-        @Nullable @IntRange(from = 1, to = 12) Integer recordingMonth) {
+        @IntRange(from = 1, to = 12) @Nullable Integer recordingMonth) {
       this.recordingMonth = recordingMonth;
       return this;
     }
@@ -351,7 +355,7 @@ public final class MediaMetadata {
      * <p>Value should be between 1 and 31.
      */
     @CanIgnoreReturnValue
-    public Builder setRecordingDay(@Nullable @IntRange(from = 1, to = 31) Integer recordingDay) {
+    public Builder setRecordingDay(@IntRange(from = 1, to = 31) @Nullable Integer recordingDay) {
       this.recordingDay = recordingDay;
       return this;
     }
@@ -369,7 +373,7 @@ public final class MediaMetadata {
      * <p>Value should be between 1 and 12.
      */
     @CanIgnoreReturnValue
-    public Builder setReleaseMonth(@Nullable @IntRange(from = 1, to = 12) Integer releaseMonth) {
+    public Builder setReleaseMonth(@IntRange(from = 1, to = 12) @Nullable Integer releaseMonth) {
       this.releaseMonth = releaseMonth;
       return this;
     }
@@ -380,7 +384,7 @@ public final class MediaMetadata {
      * <p>Value should be between 1 and 31.
      */
     @CanIgnoreReturnValue
-    public Builder setReleaseDay(@Nullable @IntRange(from = 1, to = 31) Integer releaseDay) {
+    public Builder setReleaseDay(@IntRange(from = 1, to = 31) @Nullable Integer releaseDay) {
       this.releaseDay = releaseDay;
       return this;
     }
@@ -459,8 +463,29 @@ public final class MediaMetadata {
 
     /** Sets the {@link MediaType}. */
     @CanIgnoreReturnValue
-    public Builder setMediaType(@Nullable @MediaType Integer mediaType) {
+    public Builder setMediaType(@MediaType @Nullable Integer mediaType) {
       this.mediaType = mediaType;
+      return this;
+    }
+
+    /**
+     * Sets the playlist ID.
+     *
+     * @throws IllegalArgumentException if {@code playlistId} is empty.
+     */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Builder setPlaylistId(@Nullable String playlistId) {
+      checkArgument(playlistId == null || !playlistId.isEmpty());
+      this.playlistId = playlistId;
+      return this;
+    }
+
+    /** Sets the list of categories or category tokens of the media. */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Builder setCategories(List<String> categories) {
+      this.categories = ImmutableList.copyOf(categories);
       return this;
     }
 
@@ -637,6 +662,12 @@ public final class MediaMetadata {
       }
       if (mediaMetadata.mediaType != null) {
         setMediaType(mediaMetadata.mediaType);
+      }
+      if (mediaMetadata.playlistId != null) {
+        setPlaylistId(mediaMetadata.playlistId);
+      }
+      if (!mediaMetadata.categories.isEmpty()) {
+        setCategories(mediaMetadata.categories);
       }
       if (mediaMetadata.extras != null) {
         setExtras(mediaMetadata.extras);
@@ -1027,29 +1058,29 @@ public final class MediaMetadata {
   public static final MediaMetadata EMPTY = new MediaMetadata.Builder().build();
 
   /** Optional title. */
-  @Nullable public final CharSequence title;
+  public final @Nullable CharSequence title;
 
   /** Optional artist. */
-  @Nullable public final CharSequence artist;
+  public final @Nullable CharSequence artist;
 
   /** Optional album title. */
-  @Nullable public final CharSequence albumTitle;
+  public final @Nullable CharSequence albumTitle;
 
   /** Optional album artist. */
-  @Nullable public final CharSequence albumArtist;
+  public final @Nullable CharSequence albumArtist;
 
   /** Optional display title. */
-  @Nullable public final CharSequence displayTitle;
+  public final @Nullable CharSequence displayTitle;
 
   /**
    * Optional subtitle.
    *
    * <p>This is the secondary title of the media, unrelated to closed captions.
    */
-  @Nullable public final CharSequence subtitle;
+  public final @Nullable CharSequence subtitle;
 
   /** Optional description. */
-  @Nullable public final CharSequence description;
+  public final @Nullable CharSequence description;
 
   /**
    * Optional duration, non-negative and in milliseconds.
@@ -1058,31 +1089,31 @@ public final class MediaMetadata {
    * informational purpose only. For retrieving the duration of the media item currently being
    * played, use {@link Player#getDuration()} instead.
    */
-  @Nullable public final Long durationMs;
+  public final @Nullable Long durationMs;
 
   /** Optional user {@link Rating}. */
-  @Nullable public final Rating userRating;
+  public final @Nullable Rating userRating;
 
   /** Optional overall {@link Rating}. */
-  @Nullable public final Rating overallRating;
+  public final @Nullable Rating overallRating;
 
   /** Optional artwork data as a compressed byte array. */
-  @Nullable public final byte[] artworkData;
+  public final byte @Nullable [] artworkData;
 
   /** Lazily initialized bundleable version of {@link #artworkData}. */
-  @Nullable private BundleableByteArray bundleableArtworkData;
+  private @Nullable BundleableByteArray bundleableArtworkData;
 
   /** Optional {@link PictureType} of the artwork data. */
-  @Nullable public final @PictureType Integer artworkDataType;
+  public final @PictureType @Nullable Integer artworkDataType;
 
   /** Optional artwork {@link Uri}. */
-  @Nullable public final Uri artworkUri;
+  public final @Nullable Uri artworkUri;
 
   /** Optional track number. */
-  @Nullable public final Integer trackNumber;
+  public final @Nullable Integer trackNumber;
 
   /** Optional total number of tracks. */
-  @Nullable public final Integer totalTrackCount;
+  public final @Nullable Integer totalTrackCount;
 
   /**
    * Optional {@link FolderType}.
@@ -1092,86 +1123,91 @@ public final class MediaMetadata {
    */
   @SuppressWarnings("deprecation") // Defining field of deprecated type.
   @Deprecated
-  @Nullable
-  public final @FolderType Integer folderType;
+  public final @FolderType @Nullable Integer folderType;
 
   /** Optional boolean to indicate that the media is a browsable folder. */
-  @Nullable public final Boolean isBrowsable;
+  public final @Nullable Boolean isBrowsable;
 
   /** Optional boolean to indicate that the media is playable. */
-  @Nullable public final Boolean isPlayable;
+  public final @Nullable Boolean isPlayable;
 
   /**
    * @deprecated Use {@link #recordingYear} instead.
    */
-  @UnstableApi @Deprecated @Nullable public final Integer year;
+  @UnstableApi @Deprecated public final @Nullable Integer year;
 
   /** Optional year of the recording date. */
-  @Nullable public final Integer recordingYear;
+  public final @Nullable Integer recordingYear;
 
   /**
    * Optional month of the recording date.
    *
    * <p>Note that there is no guarantee that the month and day are a valid combination.
    */
-  @Nullable public final Integer recordingMonth;
+  public final @Nullable Integer recordingMonth;
 
   /**
    * Optional day of the recording date.
    *
    * <p>Note that there is no guarantee that the month and day are a valid combination.
    */
-  @Nullable public final Integer recordingDay;
+  public final @Nullable Integer recordingDay;
 
   /** Optional year of the release date. */
-  @Nullable public final Integer releaseYear;
+  public final @Nullable Integer releaseYear;
 
   /**
    * Optional month of the release date.
    *
    * <p>Note that there is no guarantee that the month and day are a valid combination.
    */
-  @Nullable public final Integer releaseMonth;
+  public final @Nullable Integer releaseMonth;
 
   /**
    * Optional day of the release date.
    *
    * <p>Note that there is no guarantee that the month and day are a valid combination.
    */
-  @Nullable public final Integer releaseDay;
+  public final @Nullable Integer releaseDay;
 
   /** Optional writer. */
-  @Nullable public final CharSequence writer;
+  public final @Nullable CharSequence writer;
 
   /** Optional author. */
-  @UnstableApi @Nullable public final CharSequence author;
+  @UnstableApi public final @Nullable CharSequence author;
 
   /** Optional composer. */
-  @Nullable public final CharSequence composer;
+  public final @Nullable CharSequence composer;
 
   /** Optional conductor. */
-  @Nullable public final CharSequence conductor;
+  public final @Nullable CharSequence conductor;
 
   /** Optional disc subtitle. */
-  @UnstableApi @Nullable public final CharSequence discSubtitle;
+  @UnstableApi public final @Nullable CharSequence discSubtitle;
 
   /** Optional disc number. */
-  @Nullable public final Integer discNumber;
+  public final @Nullable Integer discNumber;
 
   /** Optional total number of discs. */
-  @Nullable public final Integer totalDiscCount;
+  public final @Nullable Integer totalDiscCount;
 
   /** Optional genre. */
-  @Nullable public final CharSequence genre;
+  public final @Nullable CharSequence genre;
 
   /** Optional compilation. */
-  @Nullable public final CharSequence compilation;
+  public final @Nullable CharSequence compilation;
 
   /** Optional name of the station streaming the media. */
-  @Nullable public final CharSequence station;
+  public final @Nullable CharSequence station;
 
   /** Optional {@link MediaType}. */
-  @Nullable public final @MediaType Integer mediaType;
+  public final @MediaType @Nullable Integer mediaType;
+
+  /** Optional playlist ID. */
+  @UnstableApi public final @Nullable String playlistId;
+
+  /** The list of categories or category tokens of the media. */
+  @UnstableApi public final ImmutableList<String> categories;
 
   /**
    * Optional extras {@link Bundle}.
@@ -1180,7 +1216,7 @@ public final class MediaMetadata {
    * contents of these extras are not considered in the {@link #equals(Object)} and {@link
    * #hashCode()} implementation.
    */
-  @Nullable public final Bundle extras;
+  public final @Nullable Bundle extras;
 
   /**
    * The IDs of the supported commands of this media item (see for instance {@code
@@ -1243,6 +1279,8 @@ public final class MediaMetadata {
     this.compilation = builder.compilation;
     this.station = builder.station;
     this.mediaType = mediaType;
+    this.playlistId = builder.playlistId;
+    this.categories = builder.categories;
     this.supportedCommands = builder.supportedCommands;
     this.extras = builder.extras;
   }
@@ -1297,6 +1335,8 @@ public final class MediaMetadata {
         && TextUtils.equals(compilation, that.compilation)
         && TextUtils.equals(station, that.station)
         && Objects.equals(mediaType, that.mediaType)
+        && Objects.equals(playlistId, that.playlistId)
+        && Objects.equals(categories, that.categories)
         && Objects.equals(supportedCommands, that.supportedCommands)
         && ((extras == null) == (that.extras == null));
   }
@@ -1340,7 +1380,9 @@ public final class MediaMetadata {
         station,
         mediaType,
         extras == null,
-        supportedCommands);
+        supportedCommands,
+        playlistId,
+        categories);
   }
 
   private static final String FIELD_TITLE = Util.intToStringMaxRadix(0);
@@ -1379,6 +1421,8 @@ public final class MediaMetadata {
   private static final String FIELD_DURATION_MS = Util.intToStringMaxRadix(33);
   private static final String FIELD_SUPPORTED_COMMANDS = Util.intToStringMaxRadix(34);
   private static final String FIELD_DISC_SUBTITLE = Util.intToStringMaxRadix(35);
+  private static final String FIELD_PLAYLIST_ID = Util.intToStringMaxRadix(36);
+  private static final String FIELD_CATEGORIES = Util.intToStringMaxRadix(37);
   private static final String FIELD_EXTRAS = Util.intToStringMaxRadix(1000);
 
   // Use a fairly lenient threshold for sending byte array to legacy processes that don't support
@@ -1516,6 +1560,12 @@ public final class MediaMetadata {
     if (mediaType != null) {
       bundle.putInt(FIELD_MEDIA_TYPE, mediaType);
     }
+    if (playlistId != null) {
+      bundle.putString(FIELD_PLAYLIST_ID, playlistId);
+    }
+    if (!categories.isEmpty()) {
+      bundle.putStringArrayList(FIELD_CATEGORIES, new ArrayList<>(categories));
+    }
     if (!supportedCommands.isEmpty()) {
       bundle.putStringArrayList(FIELD_SUPPORTED_COMMANDS, new ArrayList<>(supportedCommands));
     }
@@ -1561,11 +1611,11 @@ public final class MediaMetadata {
         .setGenre(bundle.getCharSequence(FIELD_GENRE))
         .setCompilation(bundle.getCharSequence(FIELD_COMPILATION))
         .setStation(bundle.getCharSequence(FIELD_STATION))
+        .setPlaylistId(bundle.getString(FIELD_PLAYLIST_ID))
         .setExtras(convertToNullIfInvalid(bundle.getBundle(FIELD_EXTRAS)));
 
     if (bundle.containsKey(FIELD_ARTWORK_DATA)) {
-      @Nullable
-      Integer artworkDataType =
+      @Nullable Integer artworkDataType =
           bundle.containsKey(FIELD_ARTWORK_DATA_TYPE)
               ? bundle.getInt(FIELD_ARTWORK_DATA_TYPE)
               : null;
@@ -1637,8 +1687,12 @@ public final class MediaMetadata {
     if (bundle.containsKey(FIELD_MEDIA_TYPE)) {
       builder.setMediaType(bundle.getInt(FIELD_MEDIA_TYPE));
     }
-    @Nullable
-    ArrayList<String> supportedCommands = bundle.getStringArrayList(FIELD_SUPPORTED_COMMANDS);
+    @Nullable ArrayList<String> categories = bundle.getStringArrayList(FIELD_CATEGORIES);
+    if (categories != null) {
+      builder.setCategories(categories);
+    }
+    @Nullable ArrayList<String> supportedCommands =
+        bundle.getStringArrayList(FIELD_SUPPORTED_COMMANDS);
     if (supportedCommands != null) {
       builder.setSupportedCommands(supportedCommands);
     }

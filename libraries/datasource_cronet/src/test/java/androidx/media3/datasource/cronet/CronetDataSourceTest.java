@@ -69,6 +69,7 @@ import org.chromium.net.CronetEngine;
 import org.chromium.net.NetworkException;
 import org.chromium.net.UrlRequest;
 import org.chromium.net.UrlResponseInfo;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -110,6 +111,7 @@ public final class CronetDataSourceTest {
   private ExecutorService executorService;
   private CronetDataSource dataSourceUnderTest;
   private boolean redirectCalled;
+  private @Nullable MockWebServer mockWebServer;
 
   @Before
   public void setUp() {
@@ -141,8 +143,11 @@ public final class CronetDataSourceTest {
   }
 
   @After
-  public void tearDown() {
+  public void tearDown() throws Exception {
     executorService.shutdown();
+    if (mockWebServer != null) {
+      mockWebServer.shutdown();
+    }
   }
 
   private UrlResponseInfo createUrlResponseInfo(int statusCode) {
@@ -274,7 +279,7 @@ public final class CronetDataSourceTest {
   public void requestHeadersSet() throws HttpDataSourceException {
     Map<String, String> headersSet = new HashMap<>();
     doAnswer(
-            (invocation) -> {
+            invocation -> {
               String key = invocation.getArgument(0);
               String value = invocation.getArgument(1);
               headersSet.put(key, value);
@@ -432,11 +437,10 @@ public final class CronetDataSourceTest {
     dataSourceUnderTest =
         (CronetDataSource)
             createCronetDataSourceFactory()
-                .setContentTypePredicate(
-                    (String input) -> {
-                      testedContentTypes.add(input);
-                      return false;
-                    })
+                .setContentTypePredicate((String input) -> {
+                  testedContentTypes.add(input);
+                  return false;
+                })
                 .createDataSource();
     mockResponseStartSuccess();
 
@@ -1474,7 +1478,7 @@ public final class CronetDataSourceTest {
   @Test
   public void factorySetFallbackHttpDataSourceFactory_cronetNotAvailable_usesFallbackFactory()
       throws HttpDataSourceException, InterruptedException {
-    MockWebServer mockWebServer = new MockWebServer();
+    mockWebServer = new MockWebServer();
     mockWebServer.enqueue(new MockResponse());
     CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
     DefaultHttpDataSource.Factory fallbackFactory =
@@ -1496,7 +1500,7 @@ public final class CronetDataSourceTest {
   public void
       factory_noFallbackFactoryCronetNotAvailable_delegateTransferListenerToInternalFallbackFactory()
           throws HttpDataSourceException {
-    MockWebServer mockWebServer = new MockWebServer();
+    mockWebServer = new MockWebServer();
     mockWebServer.enqueue(new MockResponse());
     CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
     HttpDataSource dataSourceUnderTest =
@@ -1519,7 +1523,7 @@ public final class CronetDataSourceTest {
   public void
       factory_noFallbackFactoryCronetNotAvailable_delegateDefaultRequestPropertiesToInternalFallbackFactory()
           throws HttpDataSourceException, InterruptedException {
-    MockWebServer mockWebServer = new MockWebServer();
+    mockWebServer = new MockWebServer();
     mockWebServer.enqueue(new MockResponse());
     CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
     Map<String, String> defaultRequestProperties = new HashMap<>();
@@ -1542,7 +1546,7 @@ public final class CronetDataSourceTest {
   public void
       factory_noFallbackFactoryCronetNotAvailable_delegateDefaultRequestPropertiesToInternalFallbackFactoryAfterCreation()
           throws HttpDataSourceException, InterruptedException {
-    MockWebServer mockWebServer = new MockWebServer();
+    mockWebServer = new MockWebServer();
     mockWebServer.enqueue(new MockResponse());
     CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
     Map<String, String> defaultRequestProperties = new HashMap<>();

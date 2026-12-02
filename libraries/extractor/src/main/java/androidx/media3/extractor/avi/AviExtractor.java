@@ -20,7 +20,6 @@ import static java.lang.Math.max;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -44,6 +43,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.ArrayList;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts data from the AVI container format.
@@ -150,12 +150,13 @@ public final class AviExtractor implements Extractor {
 
   private @State int state;
   private ExtractorOutput extractorOutput;
+  private @Nullable SubtitleTranscodingExtractorOutput subtitleTranscodingExtractorOutput;
   private @MonotonicNonNull AviMainHeaderChunk aviHeader;
   private long durationUs;
   private ChunkReader[] chunkReaders;
 
   private long pendingReposition;
-  @Nullable private ChunkReader currentChunkReader;
+  private @Nullable ChunkReader currentChunkReader;
   private int hdrlSize;
   private long moviStart;
   private long moviEnd;
@@ -195,10 +196,13 @@ public final class AviExtractor implements Extractor {
   @Override
   public void init(ExtractorOutput output) {
     this.state = STATE_SKIPPING_TO_HDRL;
-    this.extractorOutput =
-        parseSubtitlesDuringExtraction
-            ? new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory)
-            : output;
+    if (parseSubtitlesDuringExtraction) {
+      subtitleTranscodingExtractorOutput =
+          new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory);
+      this.extractorOutput = subtitleTranscodingExtractorOutput;
+    } else {
+      this.extractorOutput = output;
+    }
     pendingReposition = C.INDEX_UNSET;
   }
 
@@ -323,6 +327,9 @@ public final class AviExtractor implements Extractor {
     for (ChunkReader chunkReader : chunkReaders) {
       chunkReader.seekToPosition(position);
     }
+    if (subtitleTranscodingExtractorOutput != null) {
+      subtitleTranscodingExtractorOutput.resetSubtitleParsers();
+    }
     if (position == 0) {
       if (chunkReaders.length == 0) {
         // Still unprepared.
@@ -446,8 +453,7 @@ public final class AviExtractor implements Extractor {
     return seekOffset;
   }
 
-  @Nullable
-  private ChunkReader getChunkReader(int chunkId) {
+  private @Nullable ChunkReader getChunkReader(int chunkId) {
     for (ChunkReader chunkReader : chunkReaders) {
       if (chunkReader.handlesChunkId(chunkId)) {
         return chunkReader;
@@ -495,8 +501,7 @@ public final class AviExtractor implements Extractor {
     return RESULT_CONTINUE;
   }
 
-  @Nullable
-  private ChunkReader processStreamList(ListChunk streamList, int streamId) {
+  private @Nullable ChunkReader processStreamList(ListChunk streamList, int streamId) {
     AviStreamHeaderChunk aviStreamHeaderChunk = streamList.getChild(AviStreamHeaderChunk.class);
     StreamFormatChunk streamFormatChunk = streamList.getChild(StreamFormatChunk.class);
     if (aviStreamHeaderChunk == null) {
@@ -522,10 +527,15 @@ public final class AviExtractor implements Extractor {
     int trackType = MimeTypes.getTrackType(streamFormat.sampleMimeType);
     if (trackType == C.TRACK_TYPE_AUDIO || trackType == C.TRACK_TYPE_VIDEO) {
       TrackOutput trackOutput = extractorOutput.track(streamId, trackType);
-      trackOutput.format(builder.build());
+      Format format = builder.build();
+      trackOutput.format(format);
       trackOutput.durationUs(durationUs);
       this.durationUs = max(this.durationUs, durationUs);
-      return new ChunkReader(streamId, aviStreamHeaderChunk, trackOutput);
+      return new ChunkReader(
+          streamId,
+          aviStreamHeaderChunk,
+          trackOutput,
+          MimeTypes.allSamplesAreSyncSamples(format.sampleMimeType, format.codecs));
     } else {
       // We don't currently support tracks other than video and audio.
       return null;

@@ -25,15 +25,20 @@ import static androidx.media3.common.Player.COMMAND_GET_TRACKS;
 import static androidx.media3.common.Player.COMMAND_PREPARE;
 import static androidx.media3.common.Player.COMMAND_RELEASE;
 import static androidx.media3.common.Player.COMMAND_SEEK_BACK;
+import static androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK;
 import static androidx.media3.common.Player.EVENT_AVAILABLE_COMMANDS_CHANGED;
 import static androidx.media3.common.Player.EVENT_IS_PLAYING_CHANGED;
+import static androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION;
 import static androidx.media3.common.Player.EVENT_PLAYBACK_STATE_CHANGED;
 import static androidx.media3.common.Player.EVENT_PLAYER_ERROR;
 import static androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED;
 import static androidx.media3.common.Player.EVENT_RENDERED_FIRST_FRAME;
+import static androidx.media3.common.Player.EVENT_TIMELINE_CHANGED;
 import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_AUTO;
+import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED;
 import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT;
 import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_SEEK;
+import static androidx.media3.common.Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED;
 import static androidx.media3.session.MediaTestUtils.createMediaItem;
 import static androidx.media3.session.MediaTestUtils.createTimeline;
 import static androidx.media3.session.MediaUtils.createPlayerCommandsWith;
@@ -66,7 +71,6 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.RemoteException;
 import android.text.SpannedString;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
@@ -109,6 +113,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -202,11 +207,10 @@ public class MediaControllerListenerTest {
 
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              availablePlayerCommands.set(controller.getAvailableCommands());
-              availableSessionCommands.set(controller.getAvailableSessionCommands());
-            });
+        .postAndSync(() -> {
+          availablePlayerCommands.set(controller.getAvailableCommands());
+          availableSessionCommands.set(controller.getAvailableSessionCommands());
+        });
     session.cleanUp();
 
     assertThat(availablePlayerCommands.get())
@@ -369,24 +373,23 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onPlayerError(PlaybackException error) {
-                        playerErrorParamRef.set(error);
-                        playerErrorGetterRef.set(controller.getPlayerError());
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onPlayerError(PlaybackException error) {
+                    playerErrorParamRef.set(error);
+                    playerErrorGetterRef.set(controller.getPlayerError());
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        playerErrorOnEventsRef.set(player.getPlayerError());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    playerErrorOnEventsRef.set(player.getPlayerError());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.getMockPlayer().notifyPlayerError(testPlayerError);
 
@@ -428,24 +431,23 @@ public class MediaControllerListenerTest {
     CountDownLatch latch = new CountDownLatch(/* count= */ 6);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
 
-                      @Override
-                      public void onPlayerError(PlaybackException error) {
-                        playerErrors.add(error);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onPlayerError(PlaybackException error) {
+                    playerErrors.add(error);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onPlayerErrorChanged(@Nullable PlaybackException error) {
-                        playerErrorsChanged.add(error);
-                        playbackStates.add(controller.getPlaybackState());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onPlayerErrorChanged(@Nullable PlaybackException error) {
+                    playerErrorsChanged.add(error);
+                    playbackStates.add(controller.getPlaybackState());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.setPlaybackException("ctrl-1", testPlayerError1);
     remoteSession.setPlaybackException("ctrl-1", null);
@@ -493,22 +495,21 @@ public class MediaControllerListenerTest {
     CountDownLatch latch = new CountDownLatch(/* count= */ 5);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onPlayerErrorChanged(@Nullable PlaybackException error) {
-                        playerErrorsChanged.add(error);
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onPlayerErrorChanged(@Nullable PlaybackException error) {
+                    playerErrorsChanged.add(error);
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        receivedEvents.add(events);
-                        playbackStates.add(player.getPlaybackState());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    receivedEvents.add(events);
+                    playbackStates.add(player.getPlaybackState());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.setPlaybackException(/* controllerKey= */ null, sessionPlaybackException);
     remoteSession
@@ -566,17 +567,16 @@ public class MediaControllerListenerTest {
     CountDownLatch latch = new CountDownLatch(/* count= */ 3);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onAvailableCommandsChanged(Commands availableCommands) {
-                        playerCommandsFromParameter.add(availableCommands);
-                        playerCommandsFromController.add(controller.getAvailableCommands());
-                        latch.countDown();
-                      }
-                    }));
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onAvailableCommandsChanged(Commands availableCommands) {
+                    playerCommandsFromParameter.add(availableCommands);
+                    playerCommandsFromController.add(controller.getAvailableCommands());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.setAvailableCommands(SessionCommands.EMPTY, declaredCommands);
     remoteSession.setPlaybackException(/* controllerKey= */ null, testPlayerError);
@@ -616,28 +616,27 @@ public class MediaControllerListenerTest {
     CountDownLatch latch = new CountDownLatch(/* count= */ 13);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              controller1.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onEvents(Player player, Player.Events events) {
-                      controller1Events.add(events);
-                      controller1PlaybackStates.add(player.getPlaybackState());
-                      latch.countDown();
-                    }
-                  });
+        .postAndSync(() -> {
+          controller1.addListener(
+              new Player.Listener() {
+                @Override
+                public void onEvents(Player player, Player.Events events) {
+                  controller1Events.add(events);
+                  controller1PlaybackStates.add(player.getPlaybackState());
+                  latch.countDown();
+                }
+              });
 
-              controller2.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onEvents(Player player, Player.Events events) {
-                      controller2Events.add(events);
-                      controller2PlaybackStates.add(player.getPlaybackState());
-                      latch.countDown();
-                    }
-                  });
-            });
+          controller2.addListener(
+              new Player.Listener() {
+                @Override
+                public void onEvents(Player player, Player.Events events) {
+                  controller2Events.add(events);
+                  controller2PlaybackStates.add(player.getPlaybackState());
+                  latch.countDown();
+                }
+              });
+        });
 
     remoteSession.getMockPlayer().notifyPlaybackStateChanged(Player.STATE_READY);
     remoteSession.setPlaybackException("ctrl-1", testPlayerError1);
@@ -717,28 +716,27 @@ public class MediaControllerListenerTest {
     CountDownLatch latch = new CountDownLatch(/* count= */ 9);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              controller1.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onEvents(Player player, Player.Events events) {
-                      controller1Events.add(events);
-                      controller1PlaybackStates.add(player.getPlaybackState());
-                      latch.countDown();
-                    }
-                  });
+        .postAndSync(() -> {
+          controller1.addListener(
+              new Player.Listener() {
+                @Override
+                public void onEvents(Player player, Player.Events events) {
+                  controller1Events.add(events);
+                  controller1PlaybackStates.add(player.getPlaybackState());
+                  latch.countDown();
+                }
+              });
 
-              controller2.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onEvents(Player player, Player.Events events) {
-                      controller2Events.add(events);
-                      controller2PlaybackStates.add(player.getPlaybackState());
-                      latch.countDown();
-                    }
-                  });
-            });
+          controller2.addListener(
+              new Player.Listener() {
+                @Override
+                public void onEvents(Player player, Player.Events events) {
+                  controller2Events.add(events);
+                  controller2PlaybackStates.add(player.getPlaybackState());
+                  latch.countDown();
+                }
+              });
+        });
 
     remoteSession.getMockPlayer().notifyPlaybackStateChanged(Player.STATE_READY);
     remoteSession.setPlaybackException("ctrl-1", testPlayerError1);
@@ -807,10 +805,9 @@ public class MediaControllerListenerTest {
         () ->
             threadTestRule
                 .getHandler()
-                .postAndSync(
-                    () ->
-                        controller2.getCurrentPosition() >= 120L
-                            && controller1.getPlayerError() != null));
+                .postAndSync(() ->
+                    controller2.getCurrentPosition() >= 120L
+                        && controller1.getPlayerError() != null));
     assertThat(threadTestRule.getHandler().postAndSync(() -> controller1.getCurrentPosition()))
         .isEqualTo(0L);
   }
@@ -931,74 +928,64 @@ public class MediaControllerListenerTest {
     AtomicReference<Timeline> timelineRef = new AtomicReference<>();
     AtomicReference<MediaMetadata> playlistMetadataRef = new AtomicReference<>();
     AtomicReference<AudioAttributes> audioAttributesRef = new AtomicReference<>();
-    AtomicBoolean isPlayingAdRef = new AtomicBoolean();
     AtomicInteger currentAdGroupIndexRef = new AtomicInteger();
     AtomicInteger currentAdIndexInAdGroupRef = new AtomicInteger();
     AtomicBoolean shuffleModeEnabledRef = new AtomicBoolean();
     AtomicInteger repeatModeRef = new AtomicInteger();
     AtomicReference<Commands> commandsRef = new AtomicReference<>();
-    CountDownLatch latch = new CountDownLatch(8);
+    CountDownLatch latch = new CountDownLatch(7);
+    // Connect to session with empty player.
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onAvailableCommandsChanged(Commands availableCommands) {
-                        commandsRef.set(availableCommands);
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onAvailableCommandsChanged(Commands availableCommands) {
+                    commandsRef.set(availableCommands);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onAudioAttributesChanged(AudioAttributes attributes) {
-                        audioAttributesRef.set(attributes);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onAudioAttributesChanged(AudioAttributes attributes) {
+                    audioAttributesRef.set(attributes);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onPlaybackStateChanged(@Player.State int playbackState) {
-                        stateRef.set(playbackState);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onPlaybackStateChanged(@Player.State int playbackState) {
+                    stateRef.set(playbackState);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onTimelineChanged(
-                          Timeline timeline, @Player.TimelineChangeReason int reason) {
-                        timelineRef.set(timeline);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onTimelineChanged(
+                      Timeline timeline, @Player.TimelineChangeReason int reason) {
+                    currentAdGroupIndexRef.set(controller.getCurrentAdGroupIndex());
+                    currentAdIndexInAdGroupRef.set(controller.getCurrentAdIndexInAdGroup());
+                    timelineRef.set(timeline);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onPlaylistMetadataChanged(MediaMetadata playlistMetadata) {
-                        playlistMetadataRef.set(playlistMetadata);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onPlaylistMetadataChanged(MediaMetadata playlistMetadata) {
+                    playlistMetadataRef.set(playlistMetadata);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onPositionDiscontinuity(
-                          PositionInfo oldPosition,
-                          PositionInfo newPosition,
-                          @Player.DiscontinuityReason int reason) {
-                        isPlayingAdRef.set(controller.isPlayingAd());
-                        currentAdGroupIndexRef.set(newPosition.adGroupIndex);
-                        currentAdIndexInAdGroupRef.set(newPosition.adIndexInAdGroup);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onShuffleModeEnabledChanged(boolean shuffleModeEnabled) {
+                    shuffleModeEnabledRef.set(shuffleModeEnabled);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onShuffleModeEnabledChanged(boolean shuffleModeEnabled) {
-                        shuffleModeEnabledRef.set(shuffleModeEnabled);
-                        latch.countDown();
-                      }
-
-                      @Override
-                      public void onRepeatModeChanged(@Player.RepeatMode int repeatMode) {
-                        repeatModeRef.set(repeatMode);
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onRepeatModeChanged(@Player.RepeatMode int repeatMode) {
+                    repeatModeRef.set(repeatMode);
+                    latch.countDown();
+                  }
+                }));
     Bundle playerConfig =
         new RemoteMediaSession.MockPlayerConfigBuilder()
             .setPlaybackState(testState)
@@ -1076,53 +1063,49 @@ public class MediaControllerListenerTest {
     AtomicInteger onEventsCurrentPeriodIndexRef = new AtomicInteger();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onPositionDiscontinuity(
-                          PositionInfo oldPosition,
-                          PositionInfo newPosition,
-                          @Player.DiscontinuityReason int reason) {
-                        currentPositionMsRef.set(controller.getCurrentPosition());
-                        contentPositionMsRef.set(controller.getContentPosition());
-                        durationMsRef.set(controller.getDuration());
-                        bufferedPositionMsRef.set(controller.getBufferedPosition());
-                        bufferedPercentageRef.set(controller.getBufferedPercentage());
-                        totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
-                        currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
-                        contentDurationMsRef.set(controller.getContentDuration());
-                        contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
-                        isPlayingAdRef.set(controller.isPlayingAd());
-                        currentAdGroupIndexRef.set(controller.getCurrentAdGroupIndex());
-                        currentAdIndexInAdGroupRef.set(controller.getCurrentAdIndexInAdGroup());
-                        currentMediaItemIndexRef.set(controller.getCurrentMediaItemIndex());
-                        currentPeriodIndexRef.set(controller.getCurrentPeriodIndex());
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTimelineChanged(
+                      Timeline timeline, @Player.TimelineChangeReason int reason) {
+                    currentPositionMsRef.set(controller.getCurrentPosition());
+                    contentPositionMsRef.set(controller.getContentPosition());
+                    durationMsRef.set(controller.getDuration());
+                    bufferedPositionMsRef.set(controller.getBufferedPosition());
+                    bufferedPercentageRef.set(controller.getBufferedPercentage());
+                    totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
+                    currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
+                    contentDurationMsRef.set(controller.getContentDuration());
+                    contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
+                    isPlayingAdRef.set(controller.isPlayingAd());
+                    currentAdGroupIndexRef.set(controller.getCurrentAdGroupIndex());
+                    currentAdIndexInAdGroupRef.set(controller.getCurrentAdIndexInAdGroup());
+                    currentMediaItemIndexRef.set(controller.getCurrentMediaItemIndex());
+                    currentPeriodIndexRef.set(controller.getCurrentPeriodIndex());
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
-                        onEventsContentPositionMsRef.set(player.getContentPosition());
-                        onEventsDurationMsRef.set(player.getDuration());
-                        onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
-                        onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
-                        onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
-                        onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
-                        onEventsContentDurationMsRef.set(player.getContentDuration());
-                        onEventsContentBufferedPositionMsRef.set(
-                            player.getContentBufferedPosition());
-                        onEventsIsPlayingAdRef.set(player.isPlayingAd());
-                        onEventsCurrentAdGroupIndexRef.set(player.getCurrentAdGroupIndex());
-                        onEventsCurrentAdIndexInAdGroupRef.set(player.getCurrentAdIndexInAdGroup());
-                        onEventsCurrentMediaItemIndexRef.set(player.getCurrentMediaItemIndex());
-                        onEventsCurrentPeriodIndexRef.set(player.getCurrentPeriodIndex());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
+                    onEventsContentPositionMsRef.set(player.getContentPosition());
+                    onEventsDurationMsRef.set(player.getDuration());
+                    onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
+                    onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
+                    onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
+                    onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
+                    onEventsContentDurationMsRef.set(player.getContentDuration());
+                    onEventsContentBufferedPositionMsRef.set(player.getContentBufferedPosition());
+                    onEventsIsPlayingAdRef.set(player.isPlayingAd());
+                    onEventsCurrentAdGroupIndexRef.set(player.getCurrentAdGroupIndex());
+                    onEventsCurrentAdIndexInAdGroupRef.set(player.getCurrentAdIndexInAdGroup());
+                    onEventsCurrentMediaItemIndexRef.set(player.getCurrentMediaItemIndex());
+                    onEventsCurrentPeriodIndexRef.set(player.getCurrentPeriodIndex());
+                    latch.countDown();
+                  }
+                }));
 
     Bundle playerConfig =
         new RemoteMediaSession.MockPlayerConfigBuilder()
@@ -1177,7 +1160,9 @@ public class MediaControllerListenerTest {
     assertThat(onEventsCurrentMediaItemIndexRef.get()).isEqualTo(testMediaItemIndex);
     assertThat(currentPeriodIndexRef.get()).isEqualTo(testPeriodIndex);
     assertThat(onEventsCurrentPeriodIndexRef.get()).isEqualTo(testPeriodIndex);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_POSITION_DISCONTINUITY);
+    assertThat(getEventsAsList(eventsRef.get()))
+        .containsExactly(
+            EVENT_TIMELINE_CHANGED, EVENT_MEDIA_ITEM_TRANSITION, EVENT_PLAYBACK_STATE_CHANGED);
   }
 
   @Test
@@ -1187,9 +1172,7 @@ public class MediaControllerListenerTest {
     Timeline timeline =
         MediaTestUtils.createTimeline(/* windowCount= */ 5, /* buildWithUri= */ false);
     remoteSession.getMockPlayer().setTimeline(timeline);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(currentIndex);
     remoteSession
         .getMockPlayer()
@@ -1204,29 +1187,27 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onMediaItemTransition(
-                          @Nullable MediaItem mediaItem,
-                          @Player.MediaItemTransitionReason int reason) {
-                        if (reason == MEDIA_ITEM_TRANSITION_REASON_SEEK) {
-                          mediaItemFromParamRef.set(mediaItem);
-                          mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
-                          reasonRef.set(reason);
-                          latch.countDown();
-                        }
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    if (reason == MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                      mediaItemFromParamRef.set(mediaItem);
+                      mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
+                      reasonRef.set(reason);
+                      latch.countDown();
+                    }
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
+                    latch.countDown();
+                  }
+                }));
     int testIndex = 3;
     int testReason = Player.MEDIA_ITEM_TRANSITION_REASON_SEEK;
 
@@ -1241,7 +1222,7 @@ public class MediaControllerListenerTest {
     assertThat(mediaItemFromGetterRef.get()).isEqualTo(currentMediaItem);
     assertThat(mediaItemFromOnEventsRef.get()).isEqualTo(currentMediaItem);
     assertThat(reasonRef.get()).isEqualTo(testReason);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_MEDIA_ITEM_TRANSITION);
   }
 
   @Test
@@ -1260,42 +1241,38 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onTimelineChanged(Timeline timeline, int reason) {
-                        timelineLatch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTimelineChanged(Timeline timeline, int reason) {
+                    timelineLatch.countDown();
+                  }
 
-                      @Override
-                      public void onMediaItemTransition(
-                          @Nullable MediaItem mediaItem,
-                          @Player.MediaItemTransitionReason int reason) {
-                        if (reason == MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                          mediaItemFromParamRef.set(mediaItem);
-                          mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
-                          reasonRef.set(reason);
-                          latch.countDown();
-                        }
-                      }
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    if (reason == MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                      mediaItemFromParamRef.set(mediaItem);
+                      mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
+                      reasonRef.set(reason);
+                      latch.countDown();
+                    }
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                          eventsRef.set(events);
-                          mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
-                          latch.countDown();
-                        }
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    if (events.contains(EVENT_MEDIA_ITEM_TRANSITION)) {
+                      eventsRef.set(events);
+                      mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
+                      latch.countDown();
+                    }
+                  }
+                }));
     remoteSession.getMockPlayer().setTimeline(timeline);
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 0);
     remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 0);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 1);
     remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 1);
@@ -1327,7 +1304,7 @@ public class MediaControllerListenerTest {
             Player.DISCONTINUITY_REASON_AUTO_TRANSITION);
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_MEDIA_ITEM_TRANSITION);
     assertThat(mediaItemFromParamRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(mediaItemFromGetterRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(mediaItemFromOnEventsRef.get()).isEqualTo(expectedMediaItemWithoutUri);
@@ -1350,40 +1327,36 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onTimelineChanged(Timeline timeline, int reason) {
-                        timelineLatch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTimelineChanged(Timeline timeline, int reason) {
+                    timelineLatch.countDown();
+                  }
 
-                      @Override
-                      public void onMediaItemTransition(
-                          @Nullable MediaItem mediaItem,
-                          @Player.MediaItemTransitionReason int reason) {
-                        mediaItemFromParamRef.set(mediaItem);
-                        mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
-                        reasonRef.set(reason);
-                        latch.countDown();
-                      }
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    mediaItemFromParamRef.set(mediaItem);
+                    mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
+                    reasonRef.set(reason);
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                          eventsRef.set(events);
-                          mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
-                          latch.countDown();
-                        }
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    if (events.contains(EVENT_MEDIA_ITEM_TRANSITION)) {
+                      eventsRef.set(events);
+                      mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
+                      latch.countDown();
+                    }
+                  }
+                }));
     remoteSession.getMockPlayer().setTimeline(timeline);
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 0);
     remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 0);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 0);
     remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 0);
@@ -1421,7 +1394,7 @@ public class MediaControllerListenerTest {
     assertThat(mediaItemFromGetterRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(mediaItemFromOnEventsRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(reasonRef.get()).isEqualTo(MEDIA_ITEM_TRANSITION_REASON_REPEAT);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_MEDIA_ITEM_TRANSITION);
   }
 
   @Test
@@ -1440,49 +1413,45 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onTimelineChanged(Timeline timeline, int reason) {
-                        timelineLatch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTimelineChanged(Timeline timeline, int reason) {
+                    timelineLatch.countDown();
+                  }
 
-                      @Override
-                      public void onMediaItemTransition(
-                          @Nullable MediaItem mediaItem,
-                          @Player.MediaItemTransitionReason int reason) {
-                        if (reason == MEDIA_ITEM_TRANSITION_REASON_SEEK) {
-                          mediaItemFromParamRef.set(mediaItem);
-                          mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
-                          reasonRef.set(reason);
-                          latch.countDown();
-                        }
-                      }
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    if (reason == MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                      mediaItemFromParamRef.set(mediaItem);
+                      mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
+                      reasonRef.set(reason);
+                      latch.countDown();
+                    }
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    mediaItemFromOnEventsRef.set(player.getCurrentMediaItem());
+                    latch.countDown();
+                  }
+                }));
     remoteSession.getMockPlayer().setTimeline(timeline);
     remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 0);
     remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 0);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
-    remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 0);
-    remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 0);
+    remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 1);
+    remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 1);
     MediaItem expectedMediaItemWithoutUri = createMediaItem("mediaId", /* buildWithUri= */ false);
 
     remoteSession
         .getMockPlayer()
         .notifyPositionDiscontinuity(
-            new PositionInfo(
+            /* oldPosition= */ new PositionInfo(
                 /* windowUid= */ new Object(),
                 /* mediaItemIndex= */ 0,
                 mediaItem,
@@ -1492,7 +1461,7 @@ public class MediaControllerListenerTest {
                 /* contentPositionMs= */ 10_000L,
                 /* adGroupIndex= */ C.INDEX_UNSET,
                 /* adIndexInAdGroup= */ C.INDEX_UNSET),
-            new PositionInfo(
+            /* newPosition= */ new PositionInfo(
                 /* windowUid= */ new Object(),
                 /* mediaItemIndex= */ 1,
                 mediaItem,
@@ -1509,7 +1478,123 @@ public class MediaControllerListenerTest {
     assertThat(mediaItemFromGetterRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(mediaItemFromOnEventsRef.get()).isEqualTo(expectedMediaItemWithoutUri);
     assertThat(reasonRef.get()).isEqualTo(MEDIA_ITEM_TRANSITION_REASON_SEEK);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_MEDIA_ITEM_TRANSITION);
+  }
+
+  @Test
+  public void onMediaItemTransition_seekDiscontinuitySameItemWithEmptyTimeline_callbackNotCalled()
+      throws Exception {
+    MediaItem mediaItem2 = createMediaItem("mediaId2", /* buildWithUri= */ true);
+    Timeline timeline =
+        MediaTestUtils.createTimeline(
+            ImmutableList.of(createMediaItem("mediaId1", /* buildWithUri= */ true), mediaItem2));
+    CountDownLatch timelineLatch = new CountDownLatch(1);
+    CountDownLatch expectedTransitionLatch = new CountDownLatch(1);
+    AtomicBoolean unexpectedTransitionDetected = new AtomicBoolean(false);
+    CountDownLatch discontinuityLatch = new CountDownLatch(2);
+    // Connect the controller before there are media items in the player.
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    threadTestRule
+        .getHandler()
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTimelineChanged(
+                      Timeline timeline, @Player.TimelineChangeReason int reason) {
+                    if (reason == TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                      timelineLatch.countDown();
+                    }
+                  }
+
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    if (reason == MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                      expectedTransitionLatch.countDown();
+                      return;
+                    }
+                    unexpectedTransitionDetected.set(true);
+                  }
+
+                  @Override
+                  public void onPositionDiscontinuity(
+                      PositionInfo oldPosition,
+                      PositionInfo newPosition,
+                      @Player.DiscontinuityReason int reason) {
+                    if (reason == DISCONTINUITY_REASON_SEEK) {
+                      discontinuityLatch.countDown();
+                    }
+                  }
+                }));
+    // Move to index 1 (initial state).
+    remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 1);
+    remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 1);
+    // Set the timeline to support a call to setMediaItems(items, 1)
+    remoteSession.getMockPlayer().setTimeline(timeline);
+    // Trigger timeline change and media item transitions in a single listener iteration.
+    remoteSession.getMockPlayer().notifyTimelineChangedWithMediaItemTransition();
+    // Wait for the timeline update. That overrides the new position as well that was 0 in the ctrl.
+    assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(expectedTransitionLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    remoteSession.getMockPlayer().setCurrentPosition(20_000L);
+
+    // Trigger seek discontinuities inside index 1.
+    remoteSession
+        .getMockPlayer()
+        .notifyPositionDiscontinuity(
+            /* oldPosition= */ new PositionInfo(
+                /* windowUid= */ new Object(),
+                /* mediaItemIndex= */ 1,
+                mediaItem2,
+                /* periodUid= */ new Object(),
+                /* periodIndex= */ 1,
+                /* positionMs= */ 10_000L,
+                /* contentPositionMs= */ 10_000L,
+                /* adGroupIndex= */ C.INDEX_UNSET,
+                /* adIndexInAdGroup= */ C.INDEX_UNSET),
+            /* newPosition= */ new PositionInfo(
+                /* windowUid= */ new Object(),
+                /* mediaItemIndex= */ 1,
+                mediaItem2,
+                /* periodUid= */ new Object(),
+                /* periodIndex= */ 1,
+                /* positionMs= */ 20_000L,
+                /* contentPositionMs= */ 20_000L,
+                /* adGroupIndex= */ C.INDEX_UNSET,
+                /* adIndexInAdGroup= */ C.INDEX_UNSET),
+            DISCONTINUITY_REASON_SEEK);
+    remoteSession.getMockPlayer().setCurrentPosition(30_000L);
+    // Trigger again to make sure we would see the media item transition in between.
+    remoteSession
+        .getMockPlayer()
+        .notifyPositionDiscontinuity(
+            /* oldPosition= */ new PositionInfo(
+                /* windowUid= */ new Object(),
+                /* mediaItemIndex= */ 1,
+                mediaItem2,
+                /* periodUid= */ new Object(),
+                /* periodIndex= */ 1,
+                /* positionMs= */ 20_000L,
+                /* contentPositionMs= */ 20_000L,
+                /* adGroupIndex= */ C.INDEX_UNSET,
+                /* adIndexInAdGroup= */ C.INDEX_UNSET),
+            /* newPosition= */ new PositionInfo(
+                /* windowUid= */ new Object(),
+                /* mediaItemIndex= */ 1,
+                mediaItem2,
+                /* periodUid= */ new Object(),
+                /* periodIndex= */ 1,
+                /* positionMs= */ 30_000L,
+                /* contentPositionMs= */ 30_000L,
+                /* adGroupIndex= */ C.INDEX_UNSET,
+                /* adIndexInAdGroup= */ C.INDEX_UNSET),
+            DISCONTINUITY_REASON_SEEK);
+
+    // Wait for two discontinuities to be processed.
+    assertThat(discontinuityLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    // Verify that media item transition was NOT called for reasons other than playlist change.
+    assertThat(unexpectedTransitionDetected.get()).isFalse();
   }
 
   @Test
@@ -1529,31 +1614,27 @@ public class MediaControllerListenerTest {
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onMediaItemTransition(
-                          @Nullable MediaItem mediaItem,
-                          @Player.MediaItemTransitionReason int reason) {
-                        mediaItemFromParamRef.set(mediaItem);
-                        mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onMediaItemTransition(
+                      @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+                    mediaItemFromParamRef.set(mediaItem);
+                    mediaItemFromGetterRef.set(controller.getCurrentMediaItem());
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        mediaItemOnEventsRef.set(player.getCurrentMediaItem());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    mediaItemOnEventsRef.set(player.getCurrentMediaItem());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.getMockPlayer().setTimeline(Timeline.EMPTY);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     remoteSession
         .getMockPlayer()
         .notifyMediaItemTransition(
@@ -1563,7 +1644,7 @@ public class MediaControllerListenerTest {
     assertThat(mediaItemFromParamRef.get()).isNull();
     assertThat(mediaItemFromGetterRef.get()).isNull();
     assertThat(mediaItemOnEventsRef.get()).isNull();
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_MEDIA_ITEM_TRANSITION);
   }
 
   /** This also tests {@link MediaController#getPlaybackParameters()}. */
@@ -1638,39 +1719,36 @@ public class MediaControllerListenerTest {
     AtomicLong onEventsContentBufferedPositionMsRef = new AtomicLong();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onPlaybackParametersChanged(
-                          PlaybackParameters playbackParameters) {
-                        playbackParametersRef.set(controller.getPlaybackParameters());
-                        currentPositionMsRef.set(controller.getCurrentPosition());
-                        contentPositionMsRef.set(controller.getContentPosition());
-                        bufferedPositionMsRef.set(controller.getBufferedPosition());
-                        bufferedPercentageRef.set(controller.getBufferedPercentage());
-                        totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
-                        currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
-                        contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onPlaybackParametersChanged(PlaybackParameters playbackParameters) {
+                    playbackParametersRef.set(controller.getPlaybackParameters());
+                    currentPositionMsRef.set(controller.getCurrentPosition());
+                    contentPositionMsRef.set(controller.getContentPosition());
+                    bufferedPositionMsRef.set(controller.getBufferedPosition());
+                    bufferedPercentageRef.set(controller.getBufferedPercentage());
+                    totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
+                    currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
+                    contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        onEventsPlaybackParametersRef.set(player.getPlaybackParameters());
-                        onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
-                        onEventsContentPositionMsRef.set(player.getContentPosition());
-                        onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
-                        onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
-                        onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
-                        onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
-                        onEventsContentBufferedPositionMsRef.set(
-                            player.getContentBufferedPosition());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    onEventsPlaybackParametersRef.set(player.getPlaybackParameters());
+                    onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
+                    onEventsContentPositionMsRef.set(player.getContentPosition());
+                    onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
+                    onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
+                    onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
+                    onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
+                    onEventsContentBufferedPositionMsRef.set(player.getContentBufferedPosition());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.getMockPlayer().setCurrentPosition(testCurrentPositionMs);
     remoteSession.getMockPlayer().setContentPosition(testContentPositionMs);
@@ -1743,7 +1821,7 @@ public class MediaControllerListenerTest {
     MediaTestUtils.assertMediaIdEquals(timeline, timelineFromGetterRef.get());
     MediaTestUtils.assertMediaIdEquals(timeline, timelineFromOnEventsRef.get());
     assertThat(reasonRef.get()).isEqualTo(reason);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_TIMELINE_CHANGED);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_TIMELINE_CHANGED);
   }
 
   @Test
@@ -1790,7 +1868,7 @@ public class MediaControllerListenerTest {
       assertThat(timelineFromOnEventsRef.get().getWindow(i, window).mediaItem.mediaId)
           .isEqualTo(TestUtils.getMediaIdInFakeTimeline(i));
     }
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_TIMELINE_CHANGED);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_TIMELINE_CHANGED);
   }
 
   @Test
@@ -1822,9 +1900,7 @@ public class MediaControllerListenerTest {
     threadTestRule.getHandler().postAndSync(() -> controller.addListener(listener));
 
     remoteSession.getMockPlayer().setTimeline(Timeline.EMPTY);
-    remoteSession
-        .getMockPlayer()
-        .notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(timelineFromParamRef.get().getWindowCount()).isEqualTo(0);
@@ -1833,7 +1909,7 @@ public class MediaControllerListenerTest {
     assertThat(timelineFromGetterRef.get().getPeriodCount()).isEqualTo(0);
     assertThat(timelineFromOnEventsRef.get().getWindowCount()).isEqualTo(0);
     assertThat(timelineFromOnEventsRef.get().getPeriodCount()).isEqualTo(0);
-    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_TIMELINE_CHANGED);
+    assertThat(getEventsAsList(eventsRef.get())).contains(EVENT_TIMELINE_CHANGED);
   }
 
   /** This also tests {@link MediaController#getPlaylistMetadata()}. */
@@ -1956,11 +2032,10 @@ public class MediaControllerListenerTest {
     AtomicReference<Tracks> initialCurrentTracksRef = new AtomicReference<>();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              initialCurrentTracksRef.set(controller.getCurrentTracks());
-              controller.addListener(listener);
-            });
+        .postAndSync(() -> {
+          initialCurrentTracksRef.set(controller.getCurrentTracks());
+          controller.addListener(listener);
+        });
 
     player.notifyTracksChanged(currentTracks);
     player.notifyIsLoadingChanged(true);
@@ -2018,14 +2093,13 @@ public class MediaControllerListenerTest {
     AtomicReference<Tracks> initialCurrentTracksWithCommandAvailable = new AtomicReference<>();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              initialCurrentTracks.set(controller.getCurrentTracks());
-              initialCurrentTracksWithCommandAvailable.set(
-                  controllerWithCommandAvailable.getCurrentTracks());
-              controller.addListener(listener);
-              controllerWithCommandAvailable.addListener(listenerWithCommandAvailable);
-            });
+        .postAndSync(() -> {
+          initialCurrentTracks.set(controller.getCurrentTracks());
+          initialCurrentTracksWithCommandAvailable.set(
+              controllerWithCommandAvailable.getCurrentTracks());
+          controller.addListener(listener);
+          controllerWithCommandAvailable.addListener(listenerWithCommandAvailable);
+        });
 
     player.notifyIsLoadingChanged(true);
 
@@ -2066,11 +2140,10 @@ public class MediaControllerListenerTest {
     AtomicReference<Commands> availableCommands = new AtomicReference<>();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              availableCommands.set(controller.getAvailableCommands());
-              controller.addListener(listener);
-            });
+        .postAndSync(() -> {
+          availableCommands.set(controller.getAvailableCommands());
+          controller.addListener(listener);
+        });
 
     player.notifyAvailableCommandsChanged(
         availableCommands.get().buildUpon().remove(COMMAND_GET_TRACKS).build());
@@ -2090,7 +2163,7 @@ public class MediaControllerListenerTest {
             MediaTestUtils.createMediaItems(/* size= */ 3, /* buildWithUri= */ true),
             /* shuffledIndices= */ new int[] {0, 2, 1});
     player.setTimeline(timeline);
-    player.notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    player.notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     player.setCurrentMediaItemIndex(2);
     player.setCurrentPeriodIndex(2);
     player.setShuffleModeEnabled(false);
@@ -2149,7 +2222,7 @@ public class MediaControllerListenerTest {
     Timeline timeline =
         MediaTestUtils.createTimeline(/* windowCount= */ 3, /* buildWithUri= */ true);
     player.setTimeline(timeline);
-    player.notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    player.notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     player.setCurrentMediaItemIndex(2);
     player.setCurrentPeriodIndex(2);
     player.setRepeatMode(Player.REPEAT_MODE_OFF);
@@ -2423,42 +2496,39 @@ public class MediaControllerListenerTest {
     AtomicLong onEventsContentBufferedPositionMsRef = new AtomicLong();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onPlayWhenReadyChanged(
-                          boolean playWhenReady, @Player.PlayWhenReadyChangeReason int reason) {
-                        playWhenReadyRef.set(controller.getPlayWhenReady());
-                        playbackSuppressionReasonRef.set(controller.getPlaybackSuppressionReason());
-                        currentPositionMsRef.set(controller.getCurrentPosition());
-                        contentPositionMsRef.set(controller.getContentPosition());
-                        bufferedPositionMsRef.set(controller.getBufferedPosition());
-                        bufferedPercentageRef.set(controller.getBufferedPercentage());
-                        totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
-                        currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
-                        contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
-                        latch.countDown();
-                      }
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onPlayWhenReadyChanged(
+                      boolean playWhenReady, @Player.PlayWhenReadyChangeReason int reason) {
+                    playWhenReadyRef.set(controller.getPlayWhenReady());
+                    playbackSuppressionReasonRef.set(controller.getPlaybackSuppressionReason());
+                    currentPositionMsRef.set(controller.getCurrentPosition());
+                    contentPositionMsRef.set(controller.getContentPosition());
+                    bufferedPositionMsRef.set(controller.getBufferedPosition());
+                    bufferedPercentageRef.set(controller.getBufferedPercentage());
+                    totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
+                    currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
+                    contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
+                    latch.countDown();
+                  }
 
-                      @Override
-                      public void onEvents(Player player, Player.Events events) {
-                        eventsRef.set(events);
-                        onEventsPlayWhenReadyRef.set(player.getPlayWhenReady());
-                        onEventsPlaybackSuppressionReasonRef.set(
-                            player.getPlaybackSuppressionReason());
-                        onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
-                        onEventsContentPositionMsRef.set(player.getContentPosition());
-                        onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
-                        onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
-                        onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
-                        onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
-                        onEventsContentBufferedPositionMsRef.set(
-                            player.getContentBufferedPosition());
-                        latch.countDown();
-                      }
-                    }));
+                  @Override
+                  public void onEvents(Player player, Player.Events events) {
+                    eventsRef.set(events);
+                    onEventsPlayWhenReadyRef.set(player.getPlayWhenReady());
+                    onEventsPlaybackSuppressionReasonRef.set(player.getPlaybackSuppressionReason());
+                    onEventsCurrentPositionMsRef.set(player.getCurrentPosition());
+                    onEventsContentPositionMsRef.set(player.getContentPosition());
+                    onEventsBufferedPositionMsRef.set(player.getBufferedPosition());
+                    onEventsBufferedPercentageRef.set(player.getBufferedPercentage());
+                    onEventsTotalBufferedDurationMsRef.set(player.getTotalBufferedDuration());
+                    onEventsCurrentLiveOffsetMsRef.set(player.getCurrentLiveOffset());
+                    onEventsContentBufferedPositionMsRef.set(player.getContentBufferedPosition());
+                    latch.countDown();
+                  }
+                }));
 
     remoteSession.getMockPlayer().setCurrentPosition(testCurrentPositionMs);
     remoteSession.getMockPlayer().setContentPosition(testContentPositionMs);
@@ -2935,12 +3005,19 @@ public class MediaControllerListenerTest {
     @Player.DiscontinuityReason int testReason = Player.DISCONTINUITY_REASON_INTERNAL;
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
     CountDownLatch latch = new CountDownLatch(2);
+    CountDownLatch timelineLatch = new CountDownLatch(/* count= */ 1);
     AtomicReference<PositionInfo> oldPositionRef = new AtomicReference<>();
     AtomicReference<PositionInfo> newPositionRef = new AtomicReference<>();
     AtomicInteger positionDiscontinuityReasonRef = new AtomicInteger();
     AtomicReference<Player.Events> eventsRef = new AtomicReference<>();
     Player.Listener listener =
         new Player.Listener() {
+
+          @Override
+          public void onTimelineChanged(Timeline timeline, int reason) {
+            timelineLatch.countDown();
+          }
+
           @Override
           public void onPositionDiscontinuity(
               PositionInfo oldPosition,
@@ -2954,11 +3031,23 @@ public class MediaControllerListenerTest {
 
           @Override
           public void onEvents(Player player, Player.Events events) {
-            eventsRef.set(events);
-            latch.countDown();
+            if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+              // Count down only after the discontinuity event.
+              eventsRef.set(events);
+              latch.countDown();
+            }
           }
         };
     threadTestRule.getHandler().postAndSync(() -> controller.addListener(listener));
+    // Send down and await a timeline first. Discontinuity events are only emitted when the timeline
+    // is not empty.
+    remoteSession
+        .getMockPlayer()
+        .setTimeline(MediaTestUtils.createTimeline(/* windowCount= */ 4, /* buildWithUri= */ true));
+    remoteSession.getMockPlayer().notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 3);
+    remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 3);
 
     remoteSession
         .getMockPlayer()
@@ -2969,7 +3058,8 @@ public class MediaControllerListenerTest {
     assertThat(oldPositionRef.get()).isEqualTo(testOldPosition);
     assertThat(newPositionRef.get()).isEqualTo(testNewPosition);
     assertThat(getEventsAsList(eventsRef.get()))
-        .containsExactly(Player.EVENT_POSITION_DISCONTINUITY);
+        .containsExactly(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY)
+        .inOrder();
   }
 
   @Test
@@ -2997,8 +3087,8 @@ public class MediaControllerListenerTest {
             testContentPositionMs,
             testCurrentAdGroupIndex,
             testCurrentAdIndexInAdGroup);
-
     MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    CountDownLatch timelineLatch = new CountDownLatch(1);
     CountDownLatch latch = new CountDownLatch(2);
     AtomicLong currentPositionMsRef = new AtomicLong();
     AtomicLong contentPositionMsRef = new AtomicLong();
@@ -3015,6 +3105,12 @@ public class MediaControllerListenerTest {
     AtomicReference<Player.Events> eventsRef = new AtomicReference<>();
     Player.Listener listener =
         new Player.Listener() {
+
+          @Override
+          public void onTimelineChanged(Timeline timeline, int reason) {
+            timelineLatch.countDown();
+          }
+
           @Override
           public void onPositionDiscontinuity(
               PositionInfo oldPosition,
@@ -3037,13 +3133,22 @@ public class MediaControllerListenerTest {
 
           @Override
           public void onEvents(Player player, Player.Events events) {
-            eventsRef.set(events);
-            latch.countDown();
+            if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+              // Count down only after the discontinuity event.
+              eventsRef.set(events);
+              latch.countDown();
+            }
           }
         };
     threadTestRule.getHandler().postAndSync(() -> controller.addListener(listener));
-
     RemoteMockPlayer remoteMockPlayer = remoteSession.getMockPlayer();
+    // We need to set an initial non-empty timeline and await the timeline changed or the
+    // discontinuity event will not be emited.
+    remoteMockPlayer.setTimeline(
+        new PlaylistTimeline(
+            ImmutableList.of(new MediaItem.Builder().setUri("http://example.com").build())));
+    remoteMockPlayer.notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    assertThat(timelineLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     remoteMockPlayer.setCurrentPosition(testCurrentPositionMs);
     remoteMockPlayer.setContentPosition(testContentPositionMs);
     remoteMockPlayer.setDuration(testDurationMs);
@@ -3056,6 +3161,7 @@ public class MediaControllerListenerTest {
     remoteMockPlayer.setIsPlayingAd(testIsPlayingAd);
     remoteMockPlayer.setCurrentAdGroupIndex(testCurrentAdGroupIndex);
     remoteMockPlayer.setCurrentAdIndexInAdGroup(testCurrentAdIndexInAdGroup);
+
     remoteMockPlayer.notifyPositionDiscontinuity(
         /* oldPosition= */ SessionPositionInfo.DEFAULT_POSITION_INFO,
         newPositionInfo,
@@ -3074,8 +3180,7 @@ public class MediaControllerListenerTest {
     assertThat(isPlayingAdRef.get()).isEqualTo(testIsPlayingAd);
     assertThat(currentAdGroupIndexRef.get()).isEqualTo(testCurrentAdGroupIndex);
     assertThat(currentAdIndexInAdGroupRef.get()).isEqualTo(testCurrentAdIndexInAdGroup);
-    assertThat(getEventsAsList(eventsRef.get()))
-        .containsExactly(Player.EVENT_POSITION_DISCONTINUITY);
+    assertThat(getEventsAsList(eventsRef.get())).contains(Player.EVENT_POSITION_DISCONTINUITY);
   }
 
   /** This also tests {@link MediaController#getAvailableSessionCommands()}. */
@@ -3107,6 +3212,66 @@ public class MediaControllerListenerTest {
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(sessionCommandsFromParamRef.get()).isEqualTo(commands);
     assertThat(sessionCommandsFromGetterRef.get()).isEqualTo(commands);
+  }
+
+  @Test
+  public void onPositionDiscontinuity_seekToWithEmptyTimeline_emitsPositionDiscontinuityEvent()
+      throws Exception {
+    PositionInfo testOldPosition =
+        new PositionInfo(
+            /* windowUid= */ null,
+            /* mediaItemIndex= */ 0,
+            new MediaItem.Builder().setMediaId("media-id").build(),
+            /* periodUid= */ null,
+            /* periodIndex= */ 0,
+            /* positionMs= */ 0L,
+            /* contentPositionMs= */ 0L,
+            /* adGroupIndex= */ C.INDEX_UNSET,
+            /* adIndexInAdGroup= */ C.INDEX_UNSET);
+    PositionInfo testNewPosition =
+        new PositionInfo(
+            /* windowUid= */ null,
+            /* mediaItemIndex= */ 0,
+            new MediaItem.Builder().setMediaId("media-id").build(),
+            /* periodUid= */ null,
+            /* periodIndex= */ 0,
+            /* positionMs= */ 10L,
+            /* contentPositionMs= */ 10L,
+            /* adGroupIndex= */ C.INDEX_UNSET,
+            /* adIndexInAdGroup= */ C.INDEX_UNSET);
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    CountDownLatch latch = new CountDownLatch(1);
+    AtomicReference<PositionInfo> oldPositionRef = new AtomicReference<>();
+    AtomicReference<PositionInfo> newPositionRef = new AtomicReference<>();
+    AtomicInteger positionDiscontinuityReasonRef = new AtomicInteger();
+    threadTestRule
+        .getHandler()
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+
+                  @Override
+                  public void onPositionDiscontinuity(
+                      PositionInfo oldPosition,
+                      PositionInfo newPosition,
+                      @Player.DiscontinuityReason int reason) {
+                    oldPositionRef.set(oldPosition);
+                    newPositionRef.set(newPosition);
+                    positionDiscontinuityReasonRef.set(reason);
+                    latch.countDown();
+                  }
+                }));
+    remoteSession.getMockPlayer().setCurrentMediaItemIndex(/* index= */ 3);
+    remoteSession.getMockPlayer().setCurrentPeriodIndex(/* index= */ 3);
+
+    remoteSession
+        .getMockPlayer()
+        .notifyPositionDiscontinuity(testOldPosition, testNewPosition, DISCONTINUITY_REASON_SEEK);
+
+    assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(positionDiscontinuityReasonRef.get()).isEqualTo(DISCONTINUITY_REASON_SEEK);
+    assertThat(oldPositionRef.get()).isEqualTo(testOldPosition);
+    assertThat(newPositionRef.get()).isEqualTo(testNewPosition);
   }
 
   /** This also tests {@link MediaController#getAvailableCommands()}. */
@@ -3196,7 +3361,7 @@ public class MediaControllerListenerTest {
     assertThat(eventsList).hasSize(2);
     assertThat(getEventsAsList(eventsList.get(0)))
         .containsExactly(EVENT_AVAILABLE_COMMANDS_CHANGED);
-    assertThat(getEventsAsList(eventsList.get(1))).containsExactly(Player.EVENT_TIMELINE_CHANGED);
+    assertThat(getEventsAsList(eventsList.get(1))).containsExactly(EVENT_TIMELINE_CHANGED);
   }
 
   @Test
@@ -3244,7 +3409,7 @@ public class MediaControllerListenerTest {
     assertThat(eventsList).hasSize(2);
     assertThat(getEventsAsList(eventsList.get(0)))
         .containsExactly(EVENT_AVAILABLE_COMMANDS_CHANGED);
-    assertThat(getEventsAsList(eventsList.get(1))).containsExactly(Player.EVENT_TIMELINE_CHANGED);
+    assertThat(getEventsAsList(eventsList.get(1))).containsExactly(EVENT_TIMELINE_CHANGED);
   }
 
   /** This also tests {@link MediaController#getAvailableCommands()}. */
@@ -3370,12 +3535,11 @@ public class MediaControllerListenerTest {
     ListenableFuture<SessionResult> customCommandFuture =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () ->
-                    controller.sendCustomCommand(
-                        new SessionCommand(MediaConstants.CUSTOM_COMMAND_DOWNLOAD, Bundle.EMPTY),
-                        Bundle.EMPTY,
-                        /* progressListener= */ null));
+            .postAndSync(() ->
+                controller.sendCustomCommand(
+                    new SessionCommand(MediaConstants.CUSTOM_COMMAND_DOWNLOAD, Bundle.EMPTY),
+                    Bundle.EMPTY,
+                    /* progressListener= */ null));
 
     assertThat(customCommandFuture.get().resultCode).isEqualTo(SessionResult.RESULT_SUCCESS);
   }
@@ -3624,12 +3788,11 @@ public class MediaControllerListenerTest {
         };
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              controller.addListener(listener);
-              // Verify initial controller state.
-              assertThat(controller.getVideoSize()).isEqualTo(defaultVideoSize);
-            });
+        .postAndSync(() -> {
+          controller.addListener(listener);
+          // Verify initial controller state.
+          assertThat(controller.getVideoSize()).isEqualTo(defaultVideoSize);
+        });
 
     session.getMockPlayer().notifyVideoSizeChanged(VideoSize.UNKNOWN);
     session.getMockPlayer().notifyVideoSizeChanged(defaultVideoSize);
@@ -4714,24 +4877,23 @@ public class MediaControllerListenerTest {
     AtomicReference<Timeline> receivedTimeline = new AtomicReference<>();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              controller.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onPositionDiscontinuity(
-                        PositionInfo oldPositionInfo, PositionInfo newPositionInfo, int reason) {
-                      receivedNewPosition.set(newPositionInfo);
-                      discontinuityLatch.countDown();
-                    }
+        .postAndSync(() -> {
+          controller.addListener(
+              new Player.Listener() {
+                @Override
+                public void onPositionDiscontinuity(
+                    PositionInfo oldPositionInfo, PositionInfo newPositionInfo, int reason) {
+                  receivedNewPosition.set(newPositionInfo);
+                  discontinuityLatch.countDown();
+                }
 
-                    @Override
-                    public void onTimelineChanged(Timeline timeline, int reason) {
-                      receivedTimeline.set(timeline);
-                      timelineLatch.countDown();
-                    }
-                  });
-            });
+                @Override
+                public void onTimelineChanged(Timeline timeline, int reason) {
+                  receivedTimeline.set(timeline);
+                  timelineLatch.countDown();
+                }
+              });
+        });
 
     remotePlayer.notifyPositionDiscontinuity(
         oldPosition, newPosition, Player.DISCONTINUITY_REASON_AUTO_TRANSITION);
@@ -4739,7 +4901,7 @@ public class MediaControllerListenerTest {
     assertThat(discontinuityReceived).isTrue();
     assertThat(receivedNewPosition.get().mediaItemIndex).isEqualTo(targetIndex);
 
-    remotePlayer.notifyTimelineChanged(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
+    remotePlayer.notifyTimelineChanged(TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     boolean timelineReceived = timelineLatch.await(TIMEOUT_MS, MILLISECONDS);
     assertThat(timelineReceived).isTrue();
     assertThat(receivedTimeline.get().getWindowCount()).isEqualTo(newTimelineSize);

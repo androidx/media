@@ -44,9 +44,9 @@ import android.os.SystemClock;
 import androidx.annotation.CallSuper;
 import androidx.annotation.CheckResult;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
@@ -61,6 +61,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.decoder.CryptoConfig;
+import androidx.media3.decoder.DecoderException;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.DecoderInputBuffer.InsufficientCapacityException;
 import androidx.media3.exoplayer.BaseRenderer;
@@ -97,6 +98,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** An abstract renderer that uses {@link MediaCodec} to decode samples for rendering. */
 //
@@ -139,7 +141,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     private static final int DECODER_QUERY_ERROR = CUSTOM_ERROR_CODE_BASE + 2;
 
     /** The MIME type for which a decoder was being initialized. */
-    @Nullable public final String mimeType;
+    public final @Nullable String mimeType;
 
     /** Whether it was required that the decoder support a secure output path. */
     public final boolean secureDecoderRequired;
@@ -148,17 +150,17 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
      * The {@link MediaCodecInfo} of the decoder that failed to initialize. Null if no suitable
      * decoder was found.
      */
-    @Nullable public final MediaCodecInfo codecInfo;
+    public final @Nullable MediaCodecInfo codecInfo;
 
     /** An optional developer-readable diagnostic information string. May be null. */
-    @Nullable public final String diagnosticInfo;
+    public final @Nullable String diagnosticInfo;
 
     /**
      * If the decoder failed to initialize and another decoder being used as a fallback also failed
      * to initialize, the {@link DecoderInitializationException} for the fallback decoder. Null if
      * there was no fallback decoder or no suitable decoders were found.
      */
-    @Nullable public final DecoderInitializationException fallbackDecoderInitializationException;
+    public final @Nullable DecoderInitializationException fallbackDecoderInitializationException;
 
     public DecoderInitializationException(
         Format format, @Nullable Throwable cause, boolean secureDecoderRequired, int errorCode) {
@@ -299,32 +301,11 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   /** The codec should be reinitialized. */
   private static final int DRAIN_ACTION_REINITIALIZE = 3;
 
-  @Documented
-  @Retention(RetentionPolicy.SOURCE)
-  @Target(TYPE_USE)
-  @IntDef({
-    ADAPTATION_WORKAROUND_MODE_NEVER,
-    ADAPTATION_WORKAROUND_MODE_SAME_RESOLUTION,
-    ADAPTATION_WORKAROUND_MODE_ALWAYS
-  })
-  private @interface AdaptationWorkaroundMode {}
-
-  /** The adaptation workaround is never used. */
-  private static final int ADAPTATION_WORKAROUND_MODE_NEVER = 0;
-
-  /**
-   * The adaptation workaround is used when adapting between formats of the same resolution only.
-   */
-  private static final int ADAPTATION_WORKAROUND_MODE_SAME_RESOLUTION = 1;
-
-  /** The adaptation workaround is always used when adapting between formats. */
-  private static final int ADAPTATION_WORKAROUND_MODE_ALWAYS = 2;
-
   /**
    * H.264/AVC buffer to queue when using the adaptation workaround (see {@link
-   * #codecAdaptationWorkaroundMode(String)}. Consists of three NAL units with start codes: Baseline
-   * sequence/picture parameter sets and a 32 * 32 pixel IDR slice. This stream can be queued to
-   * force a resolution change when adapting to a new format.
+   * #codecNeedsAdaptationWorkaround(String)}). Consists of three NAL units with start codes:
+   * Baseline sequence/picture parameter sets and a 32 * 32 pixel IDR slice. This stream can be
+   * queued to force a resolution change when adapting to a new format.
    */
   private static final byte[] ADAPTATION_WORKAROUND_BUFFER =
       new byte[] {
@@ -340,19 +321,20 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private final boolean enableDecoderFallback;
   private final float assumedMinimumCodecOperatingRate;
   private final DecoderInputBuffer noDataBuffer;
-  private final DecoderInputBuffer buffer;
-  private final DecoderInputBuffer bypassSampleBuffer;
-  private final BatchBuffer bypassBatchBuffer;
+  private final DecoderInputBuffer mediaCodecBuffer;
+  private @Nullable DecoderInputBuffer bypassSampleBuffer;
+  private @Nullable BatchBuffer bypassBatchBuffer;
   private final MediaCodec.BufferInfo outputBufferInfo;
   private final ArrayDeque<OutputStreamInfo> pendingOutputStreamChanges;
-  private final OggOpusAudioPacketizer oggOpusAudioPacketizer;
+  private @Nullable OggOpusAudioPacketizer oggOpusAudioPacketizer;
   private final AtomicInteger readDataResultHolder;
 
-  @Nullable private Format inputFormat;
+  private DecoderInputBuffer buffer;
+  private @Nullable Format inputFormat;
   private @MonotonicNonNull Format outputFormat;
-  @Nullable private DrmSession codecDrmSession;
-  @Nullable private DrmSession sourceDrmSession;
-  private @MonotonicNonNull WakeupListener wakeupListener;
+  private @Nullable DrmSession codecDrmSession;
+  private @Nullable DrmSession sourceDrmSession;
+  private volatile @MonotonicNonNull WakeupListener wakeupListener;
 
   /**
    * A framework {@link MediaCrypto} for use with {@link MediaCodec#queueSecureInputBuffer(int, int,
@@ -365,22 +347,21 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    * {@link #sourceDrmSession} will also be null), or if decryption is happening without framework
    * support ({@link #codecDrmSession} and {@link #sourceDrmSession} will be non-null).
    */
-  @Nullable private MediaCrypto mediaCrypto;
+  private @Nullable MediaCrypto mediaCrypto;
 
   private long renderTimeLimitMs;
   private float currentPlaybackSpeed;
   private float targetPlaybackSpeed;
-  @Nullable private MediaCodecAdapter codec;
-  @Nullable private Format codecInputFormat;
-  @Nullable private MediaFormat codecOutputMediaFormat;
+  private @Nullable MediaCodecAdapter codec;
+  private @Nullable Format codecInputFormat;
+  private @Nullable MediaFormat codecOutputMediaFormat;
   private boolean codecOutputMediaFormatChanged;
   private float codecOperatingRate;
-  @Nullable private ArrayDeque<MediaCodecInfo> availableCodecInfos;
-  @Nullable private DecoderInitializationException preferredDecoderInitializationException;
-  @Nullable private MediaCodecInfo codecInfo;
-  private @AdaptationWorkaroundMode int codecAdaptationWorkaroundMode;
+  private @Nullable ArrayDeque<MediaCodecInfo> availableCodecInfos;
+  private @Nullable DecoderInitializationException preferredDecoderInitializationException;
+  private @Nullable MediaCodecInfo codecInfo;
+  private boolean codecNeedsAdaptationWorkaround;
   private boolean codecNeedsSosFlushWorkaround;
-  private boolean codecNeedsEosFlushWorkaround;
   private boolean codecNeedsAdaptationWorkaroundBuffer;
   private boolean shouldSkipAdaptationWorkaroundOutputBuffer;
   private boolean codecNeedsEosPropagation;
@@ -389,8 +370,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private long codecHotswapDeadlineMs;
   private int inputIndex;
   private int outputIndex;
-  @Nullable private ByteBuffer outputBuffer;
+  private @Nullable ByteBuffer outputBuffer;
   private boolean isDecodeOnlyOutputBuffer;
+  private boolean isOutputBufferStale;
   private boolean bypassEnabled;
   private boolean bypassSampleBufferPending;
   private boolean bypassDrainAndReinitialize;
@@ -407,14 +389,14 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private boolean outputStreamEnded;
   private boolean waitingForFirstSampleInFormat;
   private boolean pendingOutputEndOfStream;
-  @Nullable private ExoPlaybackException pendingPlaybackException;
+  private @Nullable ExoPlaybackException pendingPlaybackException;
   protected DecoderCounters decoderCounters;
   private OutputStreamInfo outputStreamInfo;
   private long lastProcessedOutputBufferTimeUs;
   private boolean needToNotifyOutputFormatChangeAfterStreamChange;
-  private boolean experimentalEnableProcessedStreamChangedAtStart;
   private boolean hasSkippedFlushAndWaitingForQueueInputBuffer;
   private long skippedFlushOffsetUs;
+  private long largestStaleModifiedPresentationTimeUs;
   private CodecParameters activeCodecParameters;
   private CodecParameters lastDispatchedCodecParameters;
   private ImmutableSet<String> subscribedCodecParameterKeys;
@@ -446,26 +428,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     this.assumedMinimumCodecOperatingRate = assumedMinimumCodecOperatingRate;
     readDataResultHolder = new AtomicInteger();
     noDataBuffer = DecoderInputBuffer.newNoDataInstance();
-    buffer = new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DISABLED);
-    bypassSampleBuffer = new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DIRECT);
-    bypassBatchBuffer = new BatchBuffer();
+    mediaCodecBuffer = new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DISABLED);
+    buffer = mediaCodecBuffer;
     outputBufferInfo = new MediaCodec.BufferInfo();
     currentPlaybackSpeed = 1f;
     targetPlaybackSpeed = 1f;
     renderTimeLimitMs = C.TIME_UNSET;
     pendingOutputStreamChanges = new ArrayDeque<>();
     outputStreamInfo = OutputStreamInfo.UNSET;
-    // MediaCodec outputs audio buffers in native endian:
-    // https://developer.android.com/reference/android/media/MediaCodec#raw-audio-buffers
-    // and code called from MediaCodecAudioRenderer.processOutputBuffer expects this endianness.
-    // Call ensureSpaceForWrite to make sure the buffer has non-null data, and set the expected
-    // endianness.
-    bypassBatchBuffer.ensureSpaceForWrite(/* length= */ 0);
-    bypassBatchBuffer.data.order(ByteOrder.nativeOrder());
-    oggOpusAudioPacketizer = new OggOpusAudioPacketizer();
 
     codecOperatingRate = CODEC_OPERATING_RATE_UNSET;
-    codecAdaptationWorkaroundMode = ADAPTATION_WORKAROUND_MODE_NEVER;
     codecReconfigurationState = RECONFIGURATION_STATE_NONE;
     inputIndex = C.INDEX_UNSET;
     outputIndex = C.INDEX_UNSET;
@@ -479,6 +451,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     decoderCounters = new DecoderCounters();
     hasSkippedFlushAndWaitingForQueueInputBuffer = false;
     skippedFlushOffsetUs = 0;
+    largestStaleModifiedPresentationTimeUs = C.TIME_UNSET;
     this.subscribedCodecParameterKeys = ImmutableSet.of();
     this.activeCodecParameters = CodecParameters.EMPTY;
     this.lastDispatchedCodecParameters = CodecParameters.EMPTY;
@@ -528,17 +501,6 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         positionUs,
         elapsedRealtimeUs,
         /* isOnBufferAvailableListenerRegistered= */ codecRegisteredOnBufferAvailableListener);
-  }
-
-  /**
-   * Enables the renderer to invoke {@link #onProcessedStreamChange()} on the first stream.
-   *
-   * <p>When not enabled, {@link #onProcessedStreamChange()} is invoked from the second stream
-   * onwards.
-   */
-  @ExperimentalApi // TODO: b/470373575 - Enable this feature by default.
-  public void experimentalEnableProcessedStreamChangedAtStart() {
-    this.experimentalEnableProcessedStreamChangedAtStart = true;
   }
 
   /**
@@ -719,23 +681,19 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
   }
 
-  @Nullable
-  protected final MediaCodecAdapter getCodec() {
+  protected final @Nullable MediaCodecAdapter getCodec() {
     return codec;
   }
 
-  @Nullable
-  protected final Format getCodecInputFormat() {
+  protected final @Nullable Format getCodecInputFormat() {
     return codecInputFormat;
   }
 
-  @Nullable
-  protected final MediaFormat getCodecOutputMediaFormat() {
+  protected final @Nullable MediaFormat getCodecOutputMediaFormat() {
     return codecOutputMediaFormat;
   }
 
-  @Nullable
-  protected final MediaCodecInfo getCodecInfo() {
+  protected final @Nullable MediaCodecInfo getCodecInfo() {
     return codecInfo;
   }
 
@@ -773,7 +731,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               offsetUs,
               durationUs,
               streamFlags));
-      if (experimentalEnableProcessedStreamChangedAtStart) {
+      if (shouldProcessStreamChangeAtStart()
+          || Flags.isEnabled(Flags.FLAG_PROCESSED_STREAM_CHANGED_AT_START)) {
         onProcessedStreamChange();
       }
     } else if (pendingOutputStreamChanges.isEmpty()
@@ -792,9 +751,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         onProcessedStreamChange();
       }
     } else {
+      @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+      int previousStreamQueuedInputCount =
+          extensionCodec != null ? extensionCodec.getQueuedNonEosInputCount() : C.INDEX_UNSET;
       pendingOutputStreamChanges.add(
           new OutputStreamInfo(
               /* previousStreamLastBufferTimeUs= */ largestQueuedPresentationTimeUs,
+              previousStreamQueuedInputCount,
               startPositionUs,
               offsetUs,
               durationUs,
@@ -814,6 +777,11 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     if (!sampleStreamIsResetToKeyFrame) {
       // onPositionReset is not resetting the sample stream and so codec-related state will not
       // be reset.
+      @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+      if (extensionCodec != null) {
+        extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+        extensionCodec.setOutputStreamOffsetUs(outputStreamInfo.streamOffsetUs);
+      }
       return;
     }
     inputStreamEnded = false;
@@ -832,6 +800,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
     outputStreamInfo.formatQueue.clear();
     outputStreamInfo.queuedBufferAfterReset = false;
+    if (outputStreamInfo != OutputStreamInfo.UNSET) {
+      outputStreamInfo.resetPositionUs = positionUs;
+      outputStreamInfo.hasQueuedFirstSample = false;
+    }
   }
 
   @Override
@@ -873,21 +845,34 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private void disableBypass() {
     bypassEnabled = false;
     resetBypassState();
+    bypassBatchBuffer = null;
+    bypassSampleBuffer = null;
+    oggOpusAudioPacketizer = null;
   }
 
   private void resetBypassState() {
     resetCommonStateForFlush();
     bypassDrainAndReinitialize = false;
-    bypassBatchBuffer.clear();
-    bypassSampleBuffer.clear();
+    if (bypassBatchBuffer != null) {
+      bypassBatchBuffer.clear();
+      checkNotNull(bypassSampleBuffer).clear();
+      checkNotNull(oggOpusAudioPacketizer).reset();
+    }
     bypassSampleBufferPending = false;
-    oggOpusAudioPacketizer.reset();
   }
 
   protected void releaseCodec() {
+    bypassBatchBuffer = null;
+    bypassSampleBuffer = null;
+    oggOpusAudioPacketizer = null;
     try {
+      @Nullable MediaCodecAdapter codec = this.codec;
       if (codec != null) {
-        codec.release();
+        try {
+          maybeHarvestSkippedOutputBuffers();
+        } finally {
+          codec.release();
+        }
         decoderCounters.decoderReleaseCount++;
         onCodecReleased(checkNotNull(codecInfo).name);
       }
@@ -973,6 +958,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         while (bypassRender(positionUs, elapsedRealtimeUs)) {}
         TraceUtil.endSection();
       } else if (codec != null) {
+        if (Flags.isEnabled(Flags.FLAG_WAKE_UP_RENDERER_ON_MEDIACODEC_ERROR)) {
+          codec.maybeThrowError();
+        }
         long renderStartTimeMs = getClock().elapsedRealtime();
         TraceUtil.beginSection("drainAndFeed");
         while (drainOutputBuffer(positionUs, elapsedRealtimeUs)
@@ -992,7 +980,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       throw createRendererException(
           e, inputFormat, Util.getErrorCodeForMediaDrmErrorCode(e.getErrorCode()));
     } catch (IllegalStateException e) {
-      if (isMediaCodecException(e)) {
+      if (isMediaCodecException(e) || e.getCause() instanceof DecoderException) {
         onCodecError(e);
         boolean isRecoverable =
             (e instanceof CodecException) && ((CodecException) e).isRecoverable();
@@ -1057,9 +1045,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    */
   protected boolean shouldReleaseCodecInsteadOfFlushing() {
     if (codecDrainAction == DRAIN_ACTION_REINITIALIZE
-        || (codecNeedsSosFlushWorkaround && !codecHasOutputMediaFormat)
-        || (codecNeedsEosFlushWorkaround
-            && (codecReceivedEos || codecDrainState == DRAIN_STATE_SIGNAL_END_OF_STREAM))) {
+        || (codecNeedsSosFlushWorkaround && !codecHasOutputMediaFormat)) {
       return true;
     }
     if (codecDrainAction == DRAIN_ACTION_FLUSH_AND_UPDATE_DRM_SESSION) {
@@ -1077,12 +1063,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   /**
    * Returns whether the codec should be flushed in cases such that the codec was not released.
    *
-   * <p>The default implementation returns whether buffers have been received by the codec.
+   * <p>The default implementation returns whether buffers have been received by the codec or the
+   * codec is an {@link ExtensionCodecAdapter}.
    *
    * @see #flushOrReleaseCodec
    */
   protected boolean shouldFlushCodec() {
-    return codecReceivedBuffers;
+    return codecReceivedBuffers || ExtensionCodecAdapter.maybeUnwrap(codec) != null;
   }
 
   /**
@@ -1101,7 +1088,14 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       Log.d(DEBUG_LOG_TAG, Util.getTrackTypeString(getTrackType()) + ", flush codec");
     }
     try {
-      checkNotNull(codec).flush();
+      MediaCodecAdapter codec = checkNotNull(this.codec);
+      maybeHarvestSkippedOutputBuffers();
+      codec.flush();
+      @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+      if (extensionCodec != null) {
+        extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+        extensionCodec.setOutputStreamOffsetUs(getLastOutputStreamInfo().streamOffsetUs);
+      }
     } finally {
       resetCodecStateForFlush();
     }
@@ -1111,7 +1105,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private void resetCommonStateForFlush() {
     largestQueuedPresentationTimeUs = C.TIME_UNSET;
     largestQueuedPresentationTimeWithinDurationUs = C.TIME_UNSET;
-    getLastOutputStreamInfo().lastBufferTimeUs = C.TIME_UNSET;
+    OutputStreamInfo lastOutputStreamInfo = getLastOutputStreamInfo();
+    lastOutputStreamInfo.lastBufferTimeUs = C.TIME_UNSET;
     lastProcessedOutputBufferTimeUs = C.TIME_UNSET;
   }
 
@@ -1127,6 +1122,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     codecReceivedBuffers = false;
     codecNeedsAdaptationWorkaroundBuffer = false;
     shouldSkipAdaptationWorkaroundOutputBuffer = false;
+    isOutputBufferStale = false;
     isDecodeOnlyOutputBuffer = false;
     codecDrainState = DRAIN_STATE_NONE;
     codecDrainAction = DRAIN_ACTION_NONE;
@@ -1137,6 +1133,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         codecReconfigured ? RECONFIGURATION_STATE_WRITE_PENDING : RECONFIGURATION_STATE_NONE;
     hasSkippedFlushAndWaitingForQueueInputBuffer = false;
     skippedFlushOffsetUs = 0;
+    largestStaleModifiedPresentationTimeUs = C.TIME_UNSET;
   }
 
   /**
@@ -1157,9 +1154,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     codecOutputMediaFormatChanged = false;
     codecHasOutputMediaFormat = false;
     codecOperatingRate = CODEC_OPERATING_RATE_UNSET;
-    codecAdaptationWorkaroundMode = ADAPTATION_WORKAROUND_MODE_NEVER;
+    codecNeedsAdaptationWorkaround = false;
     codecNeedsSosFlushWorkaround = false;
-    codecNeedsEosFlushWorkaround = false;
     codecNeedsEosPropagation = false;
     codecRegisteredOnBufferAvailableListener = false;
     codecReconfigured = false;
@@ -1384,66 +1380,98 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
   /** Configures rendering where no codec is used. */
   private void initBypass(Format format) {
-    disableBypass(); // In case of transition between 2 bypass formats.
+    bypassEnabled = false;
+    resetBypassState(); // In case of transition between 2 bypass formats.
+
+    if (bypassBatchBuffer == null) {
+      bypassSampleBuffer =
+          new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DIRECT);
+      bypassBatchBuffer = new BatchBuffer();
+      // MediaCodec outputs audio buffers in native endian:
+      // https://developer.android.com/reference/android/media/MediaCodec#raw-audio-buffers
+      // and code called from MediaCodecAudioRenderer.processOutputBuffer expects this endianness.
+      // Call ensureSpaceForWrite to make sure the buffer has non-null data, and set the expected
+      // endianness.
+      bypassBatchBuffer.ensureSpaceForWrite(/* length= */ 0);
+      bypassBatchBuffer.data.order(ByteOrder.nativeOrder());
+      oggOpusAudioPacketizer = new OggOpusAudioPacketizer();
+    }
 
     String mimeType = format.sampleMimeType;
     if (!MimeTypes.AUDIO_AAC.equals(mimeType)
         && !MimeTypes.AUDIO_MPEG.equals(mimeType)
         && !MimeTypes.AUDIO_OPUS.equals(mimeType)) {
       // TODO(b/154746451): Batching provokes frame drops in non offload.
-      bypassBatchBuffer.setMaxSampleCount(1);
+      checkNotNull(bypassBatchBuffer).setMaxSampleCount(1);
     } else {
-      bypassBatchBuffer.setMaxSampleCount(BatchBuffer.DEFAULT_MAX_SAMPLE_COUNT);
+      checkNotNull(bypassBatchBuffer).setMaxSampleCount(BatchBuffer.DEFAULT_MAX_SAMPLE_COUNT);
     }
     bypassEnabled = true;
   }
 
   private void initCodec(MediaCodecInfo codecInfo, @Nullable MediaCrypto crypto) throws Exception {
     this.codecInfo = codecInfo;
-    Format inputFormat = checkNotNull(this.inputFormat);
-    long codecInitializingTimestamp;
-    long codecInitializedTimestamp;
+    Format codecInputFormat =
+        maybeStripInitializationDataForMediaCodec(checkNotNull(this.inputFormat), codecInfo);
     String codecName = codecInfo.name;
     float codecOperatingRate =
-        getCodecOperatingRateV23(targetPlaybackSpeed, inputFormat, getStreamFormats());
+        getCodecOperatingRateV23(targetPlaybackSpeed, codecInputFormat, getStreamFormats());
     if (codecOperatingRate <= assumedMinimumCodecOperatingRate) {
       codecOperatingRate = CODEC_OPERATING_RATE_UNSET;
     }
-    codecInitializingTimestamp = getClock().elapsedRealtime();
+    long codecInitializingTimestamp = getClock().elapsedRealtime();
     MediaCodecAdapter.Configuration configuration =
-        getMediaCodecConfiguration(codecInfo, inputFormat, crypto, codecOperatingRate);
+        getMediaCodecConfiguration(codecInfo, codecInputFormat, crypto, codecOperatingRate);
     if (SDK_INT >= 31) {
       Api31.setLogSessionIdToMediaCodecFormat(configuration, getPlayerId());
     }
     try {
       TraceUtil.beginSection("createCodec:" + codecName);
-      codec = codecAdapterFactory.createAdapter(configuration);
-      codecRegisteredOnBufferAvailableListener =
-          codec.registerOnBufferAvailableListener(new MediaCodecRendererCodecAdapterListener());
+      MediaCodecAdapter codec = codecAdapterFactory.createAdapter(configuration);
+      boolean initialized = false;
+      try {
+        @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+        if (codecInfo instanceof ExtensionCodecInfo && extensionCodec == null) {
+          throw new IllegalStateException(
+              "Adapter for ExtensionCodecInfo must be an ExtensionCodecAdapter (or wrapped only"
+                  + " with ForwardingMediaCodecAdapter): "
+                  + codec.getClass().getName());
+        }
+        if (extensionCodec != null) {
+          extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+          extensionCodec.setOutputStreamOffsetUs(getLastOutputStreamInfo().streamOffsetUs);
+        }
+        codecRegisteredOnBufferAvailableListener =
+            codec.registerOnBufferAvailableListener(new MediaCodecRendererCodecAdapterListener());
+        this.codec = codec;
+        initialized = true;
+      } finally {
+        if (!initialized) {
+          codec.release();
+        }
+      }
     } finally {
       TraceUtil.endSection();
     }
-    codecInitializedTimestamp = getClock().elapsedRealtime();
+    long codecInitializedTimestamp = getClock().elapsedRealtime();
 
-    if (!codecInfo.isFormatSupported(context, inputFormat)) {
+    if (!codecInfo.isFormatSupported(context, codecInputFormat)) {
       Log.w(
           TAG,
           Util.formatInvariant(
               "Format exceeds selected codec's capabilities [%s, %s]",
-              Format.toLogString(inputFormat), codecName));
+              Format.toLogString(codecInputFormat), codecName));
     }
 
     this.codecOperatingRate = codecOperatingRate;
-    codecInputFormat = inputFormat;
-    codecAdaptationWorkaroundMode = codecAdaptationWorkaroundMode(codecName);
+    this.codecInputFormat = codecInputFormat;
+    codecNeedsAdaptationWorkaround = codecNeedsAdaptationWorkaround(codecName);
     codecNeedsSosFlushWorkaround = codecNeedsSosFlushWorkaround(codecName);
-    codecNeedsEosFlushWorkaround = codecNeedsEosFlushWorkaround(codecName);
     codecNeedsEosPropagation = codecNeedsEosPropagationWorkaround(codecInfo);
     if (checkNotNull(codec).needsReconfiguration()) {
       this.codecReconfigured = true;
       this.codecReconfigurationState = RECONFIGURATION_STATE_WRITE_PENDING;
-      this.codecNeedsAdaptationWorkaroundBuffer =
-          codecAdaptationWorkaroundMode != ADAPTATION_WORKAROUND_MODE_NEVER;
+      this.codecNeedsAdaptationWorkaroundBuffer = codecNeedsAdaptationWorkaround;
     }
 
     if (getState() == STATE_STARTED) {
@@ -1477,7 +1505,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
   private void resetInputBuffer() {
     inputIndex = C.INDEX_UNSET;
-    buffer.data = null;
+    mediaCodecBuffer.data = null;
+    mediaCodecBuffer.format = null;
+    buffer = mediaCodecBuffer;
   }
 
   private void resetOutputBuffer() {
@@ -1509,12 +1539,18 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
 
     MediaCodecAdapter codec = checkNotNull(this.codec);
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
     if (inputIndex < 0) {
       inputIndex = codec.dequeueInputBufferIndex();
       if (inputIndex < 0) {
         return false;
       }
-      buffer.data = codec.getInputBuffer(inputIndex);
+      if (extensionCodec != null) {
+        buffer = extensionCodec.getDequeuedInputBuffer();
+      } else {
+        buffer = mediaCodecBuffer;
+        buffer.data = codec.getInputBuffer(inputIndex);
+      }
       buffer.clear();
     }
 
@@ -1549,15 +1585,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     if (codecReconfigurationState == RECONFIGURATION_STATE_WRITE_PENDING) {
       for (int i = 0; i < checkNotNull(codecInputFormat).initializationData.size(); i++) {
         byte[] data = codecInputFormat.initializationData.get(i);
+        buffer.ensureSpaceForWrite(data.length);
         checkNotNull(buffer.data).put(data);
       }
       codecReconfigurationState = RECONFIGURATION_STATE_QUEUE_PENDING;
     }
-    int adaptiveReconfigurationBytes = checkNotNull(buffer.data).position();
+    int adaptiveReconfigurationBytes = buffer.data != null ? buffer.data.position() : 0;
 
     FormatHolder formatHolder = getFormatHolder();
     try {
-      codec.useInputBuffer(
+      codec.useBuffer(
           () -> readDataResultHolder.set(readSource(formatHolder, buffer, /* readFlags= */ 0)));
     } catch (InsufficientCapacityException e) {
       onCodecError(e);
@@ -1645,6 +1682,11 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
             DEBUG_LOG_TAG,
             Util.getTrackTypeString(getTrackType()) + ", discard input, pts=" + presentationTimeUs);
       }
+      if (!hasReadStreamToEnd() && !buffer.isLastSample()) {
+        // The previous last sample isn't the last one anymore, for example because the read end
+        // time was extended.
+        getLastOutputStreamInfo().lastBufferTimeUs = C.TIME_UNSET;
+      }
       return true;
     }
 
@@ -1655,33 +1697,56 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
     if (waitingForFirstSampleInFormat) {
       OutputStreamInfo lastStreamInfo = getLastOutputStreamInfo();
-      lastStreamInfo.formatQueue.add(presentationTimeUs, checkNotNull(inputFormat));
+      lastStreamInfo.formatQueue.add(presentationTimeUs, checkNotNull(codecInputFormat));
       lastStreamInfo.queuedBufferAfterReset = true;
       waitingForFirstSampleInFormat = false;
     }
-    largestQueuedPresentationTimeUs = max(largestQueuedPresentationTimeUs, presentationTimeUs);
-    long streamEndPositionUs = getStreamEndPositionUs();
-    if (streamEndPositionUs == C.TIME_UNSET
-        || presentationTimeUs - getLastOutputStreamInfo().streamOffsetUs < streamEndPositionUs) {
-      largestQueuedPresentationTimeWithinDurationUs =
-          max(largestQueuedPresentationTimeWithinDurationUs, presentationTimeUs);
-    }
-    if (hasReadStreamToEnd() || buffer.isLastSample()) {
-      // Notify output queue of the last buffer's timestamp.
-      getLastOutputStreamInfo().lastBufferTimeUs = getLargestValidQueuedPresentationTimeUs();
-    }
-    buffer.flip();
-    if (buffer.hasSupplementalData()) {
-      handleInputBufferSupplementalData(buffer);
-    }
 
     if (hasSkippedFlushAndWaitingForQueueInputBuffer) {
+      largestStaleModifiedPresentationTimeUs =
+          largestQueuedPresentationTimeUs + skippedFlushOffsetUs;
       if (presentationTimeUs <= largestQueuedPresentationTimeUs) {
         skippedFlushOffsetUs += largestQueuedPresentationTimeUs - presentationTimeUs + 1;
       }
       largestQueuedPresentationTimeUs = presentationTimeUs;
       largestQueuedPresentationTimeWithinDurationUs = presentationTimeUs;
       hasSkippedFlushAndWaitingForQueueInputBuffer = false;
+    }
+
+    largestQueuedPresentationTimeUs = max(largestQueuedPresentationTimeUs, presentationTimeUs);
+    OutputStreamInfo lastOutputStreamInfo = getLastOutputStreamInfo();
+    long streamEndPositionUs = getStreamEndPositionUs();
+    if (streamEndPositionUs == C.TIME_UNSET
+        || presentationTimeUs - lastOutputStreamInfo.streamOffsetUs < streamEndPositionUs) {
+      largestQueuedPresentationTimeWithinDurationUs =
+          max(largestQueuedPresentationTimeWithinDurationUs, presentationTimeUs);
+    }
+    if (!lastOutputStreamInfo.hasQueuedFirstSample) {
+      lastOutputStreamInfo.hasQueuedFirstSample = true;
+      if (extensionCodec != null
+          && lastOutputStreamInfo.streamOffsetUs != C.TIME_UNSET
+          && (presentationTimeUs <= lastOutputStreamInfo.streamOffsetUs
+              || (lastOutputStreamInfo.resetPositionUs != C.TIME_UNSET
+                  && lastOutputStreamInfo.resetPositionUs
+                      <= lastOutputStreamInfo.streamOffsetUs))) {
+        buffer.addFlag(C.BUFFER_FLAG_FIRST_SAMPLE);
+      }
+    }
+    if (hasReadStreamToEnd() || buffer.isLastSample()) {
+      // Notify output queue of the last buffer's timestamp.
+      lastOutputStreamInfo.lastBufferTimeUs = getLargestValidQueuedPresentationTimeUs();
+      if (extensionCodec != null) {
+        buffer.addFlag(C.BUFFER_FLAG_LAST_SAMPLE);
+      }
+    } else {
+      // The previous last sample isn't the last one anymore, for example because the read end
+      // time was extended.
+      lastOutputStreamInfo.lastBufferTimeUs = C.TIME_UNSET;
+    }
+    buffer.flip();
+    buffer.format = codecInputFormat;
+    if (buffer.hasSupplementalData()) {
+      handleInputBufferSupplementalData(buffer);
     }
 
     onQueueInputBuffer(buffer);
@@ -1788,8 +1853,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    *     reused for the new format, or {@code null} if the renderer did not have a decoder.
    */
   @CallSuper
-  @Nullable
-  protected DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
+  protected @Nullable DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
       throws ExoPlaybackException {
     if (DEBUG_LOG_ENABLED) {
       Log.d(
@@ -1809,21 +1873,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
           PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED);
     }
 
-    // Remove the initialization data (CSD) when decoding AV1 or VP9, as it is not required by
-    // MediaCodec for these encodings, and some codec implementations fail if it's present.
-    // * https://developer.android.com/reference/android/media/MediaCodec#CSD
-    // * b/229399008#comment9
-    // * https://github.com/androidx/media/issues/2408
-    if ((Objects.equals(newFormat.sampleMimeType, MimeTypes.VIDEO_AV1)
-            || Objects.equals(newFormat.sampleMimeType, MimeTypes.VIDEO_VP9)
-            || (Objects.equals(newFormat.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
-                && Objects.equals(
-                    CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(newFormat),
-                    MimeTypes.VIDEO_AV1)))
-        && !newFormat.initializationData.isEmpty()) {
-      newFormat = newFormat.buildUpon().setInitializationData(null).build();
+    if (!Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)) {
+      newFormat = maybeStripInitializationDataForMediaCodec(newFormat, /* codecInfo= */ null);
     }
-
     setSourceDrmSession(formatHolder.drmSession);
     inputFormat = newFormat;
 
@@ -1846,14 +1898,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     // member variables are updated during the logic below.
     MediaCodecAdapter codec = this.codec;
     MediaCodecInfo codecInfo = checkNotNull(this.codecInfo);
+    Format newCodecInputFormat = maybeStripInitializationDataForMediaCodec(newFormat, codecInfo);
 
     Format oldFormat = checkNotNull(codecInputFormat);
-    if (drmNeedsCodecReinitialization(codecInfo, newFormat, codecDrmSession, sourceDrmSession)) {
+    if (drmNeedsCodecReinitialization(
+        codecInfo, newCodecInputFormat, codecDrmSession, sourceDrmSession)) {
       drainAndReinitializeCodec();
       return new DecoderReuseEvaluation(
           codecInfo.name,
           oldFormat,
-          newFormat,
+          newCodecInputFormat,
           REUSE_RESULT_NO,
           DISCARD_REASON_DRM_SESSION_CHANGED);
     }
@@ -1863,7 +1917,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         canReuseCodec(
             codecInfo,
             oldFormat,
-            newFormat,
+            newCodecInputFormat,
             /* isAdaptiveFormatChange= */ getLastOutputStreamInfo().queuedBufferAfterReset);
     @DecoderDiscardReasons int overridingDiscardReasons = 0;
     switch (evaluation.result) {
@@ -1871,8 +1925,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         drainAndReinitializeCodec();
         break;
       case REUSE_RESULT_YES_WITH_FLUSH:
-        updateCodecOperatingRate(newFormat);
-        codecInputFormat = newFormat;
+        updateCodecOperatingRate(newCodecInputFormat);
+        codecInputFormat = newCodecInputFormat;
         if (drainAndUpdateCodecDrmSession) {
           if (!drainAndUpdateCodecDrmSession()) {
             overridingDiscardReasons |= DISCARD_REASON_WORKAROUND;
@@ -1882,22 +1936,18 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         }
         break;
       case REUSE_RESULT_YES_WITH_RECONFIGURATION:
-        updateCodecOperatingRate(newFormat);
+        updateCodecOperatingRate(newCodecInputFormat);
         codecReconfigured = true;
         codecReconfigurationState = RECONFIGURATION_STATE_WRITE_PENDING;
-        codecNeedsAdaptationWorkaroundBuffer =
-            codecAdaptationWorkaroundMode == ADAPTATION_WORKAROUND_MODE_ALWAYS
-                || (codecAdaptationWorkaroundMode == ADAPTATION_WORKAROUND_MODE_SAME_RESOLUTION
-                    && newFormat.width == oldFormat.width
-                    && newFormat.height == oldFormat.height);
-        codecInputFormat = newFormat;
+        codecNeedsAdaptationWorkaroundBuffer = codecNeedsAdaptationWorkaround;
+        codecInputFormat = newCodecInputFormat;
         if (drainAndUpdateCodecDrmSession && !drainAndUpdateCodecDrmSession()) {
           overridingDiscardReasons |= DISCARD_REASON_WORKAROUND;
         }
         break;
       case REUSE_RESULT_YES_WITHOUT_RECONFIGURATION:
-        updateCodecOperatingRate(newFormat);
-        codecInputFormat = newFormat;
+        updateCodecOperatingRate(newCodecInputFormat);
+        codecInputFormat = newCodecInputFormat;
         if (drainAndUpdateCodecDrmSession && !drainAndUpdateCodecDrmSession()) {
           overridingDiscardReasons |= DISCARD_REASON_WORKAROUND;
         }
@@ -1911,7 +1961,11 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       // Initial evaluation indicated reuse was possible, but codec re-initialization was triggered.
       // The reasons are indicated by overridingDiscardReasons.
       return new DecoderReuseEvaluation(
-          codecInfo.name, oldFormat, newFormat, REUSE_RESULT_NO, overridingDiscardReasons);
+          codecInfo.name,
+          oldFormat,
+          newCodecInputFormat,
+          REUSE_RESULT_NO,
+          overridingDiscardReasons);
     }
 
     return evaluation;
@@ -2028,19 +2082,47 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    */
   @CallSuper
   protected void onProcessedOutputBuffer(long presentationTimeUs) {
-    // Use max even though lastProcessedOutputBufferTimeUs should be increasing for tests because
-    // test codecs do not reorder samples.
-    lastProcessedOutputBufferTimeUs = max(presentationTimeUs, lastProcessedOutputBufferTimeUs);
-    while (!pendingOutputStreamChanges.isEmpty()
-        && presentationTimeUs >= pendingOutputStreamChanges.peek().previousStreamLastBufferTimeUs) {
-      setOutputStreamInfo(checkNotNull(pendingOutputStreamChanges.poll()));
-      onProcessedStreamChange();
+    onProcessedOutputBufferTimeUs(presentationTimeUs);
+  }
+
+  /**
+   * Called when output buffers are skipped by an {@link ExtensionCodecAdapter}.
+   *
+   * @param skippedBufferCount The number of skipped output buffers.
+   */
+  @CallSuper
+  protected void onSkippedOutputBuffers(int skippedBufferCount) {
+    decoderCounters.skippedOutputBufferCount += skippedBufferCount;
+  }
+
+  /**
+   * Harvests any output buffers skipped internally by an {@link ExtensionCodecAdapter} and forwards
+   * the count to {@link #onSkippedOutputBuffers(int)}.
+   */
+  protected final void maybeHarvestSkippedOutputBuffers() {
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+    if (extensionCodec != null) {
+      int skippedCount = extensionCodec.getAndResetSkippedOutputBufferCount();
+      if (skippedCount > 0) {
+        onSkippedOutputBuffers(skippedCount);
+      }
     }
   }
 
   /** Called after the last output buffer before a stream change has been processed. */
   protected void onProcessedStreamChange() {
     // Do nothing.
+  }
+
+  /**
+   * Returns whether {@link #onProcessedStreamChange()} should be invoked on the first stream.
+   *
+   * <p>Subclasses can override this method if they need stream change processing for the initial
+   * stream even when {@linkplain Flags#FLAG_PROCESSED_STREAM_CHANGED_AT_START} is disabled.
+   */
+  @ExperimentalApi // TODO: b/470373575 - Remove this method.
+  protected boolean shouldProcessStreamChangeAtStart() {
+    return false;
   }
 
   /**
@@ -2130,8 +2212,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   }
 
   /** Returns listener used to signal that {@link #render(long, long)} should be called. */
-  @Nullable
-  protected final WakeupListener getWakeupListener() {
+  protected final @Nullable WakeupListener getWakeupListener() {
     return wakeupListener;
   }
 
@@ -2243,6 +2324,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     MediaCodecAdapter codec = checkNotNull(this.codec);
     if (!hasOutputBuffer()) {
       int outputIndex = codec.dequeueOutputBufferIndex(outputBufferInfo);
+      maybeHarvestSkippedOutputBuffers();
       if (outputIndex < 0) {
         if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED /* (-2) */) {
           processOutputMediaFormatChanged();
@@ -2264,6 +2346,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       }
 
       // We've dequeued a buffer.
+      isOutputBufferStale =
+          largestStaleModifiedPresentationTimeUs != C.TIME_UNSET
+              && outputBufferInfo.presentationTimeUs <= largestStaleModifiedPresentationTimeUs;
       outputBufferInfo.presentationTimeUs -= skippedFlushOffsetUs;
       if (shouldSkipAdaptationWorkaroundOutputBuffer) {
         shouldSkipAdaptationWorkaroundOutputBuffer = false;
@@ -2272,6 +2357,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       } else if (outputBufferInfo.size == 0
           && (outputBufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
         // The dequeued buffer indicates the end of the stream. Process it immediately.
+        if (ExtensionCodecAdapter.maybeUnwrap(codec) != null
+            && largestQueuedPresentationTimeUs != C.TIME_UNSET) {
+          onProcessedOutputBufferTimeUs(largestQueuedPresentationTimeUs);
+        }
         processEndOfStream();
         return false;
       }
@@ -2285,6 +2374,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         outputBuffer.position(outputBufferInfo.offset);
         outputBuffer.limit(outputBufferInfo.offset + outputBufferInfo.size);
       }
+      maybeAdvancePendingOutputStreamChangesForExtensionCodec(outputBufferInfo.presentationTimeUs);
       updateOutputFormatForTime(outputBufferInfo.presentationTimeUs);
       if (DEBUG_LOG_ENABLED) {
         Log.d(
@@ -2301,7 +2391,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
             && outputBufferInfo.presentationTimeUs - getOutputStreamOffsetUs()
                 >= outputStreamInfo.durationUs;
     isDecodeOnlyOutputBuffer =
-        hasSkippedFlushAndWaitingForQueueInputBuffer
+        isOutputBufferStale
+            || hasSkippedFlushAndWaitingForQueueInputBuffer
             || outputBufferInfo.presentationTimeUs < getLastResetPositionUs()
             || isStrictDurationExceeded;
     boolean isLastOutputBuffer =
@@ -2342,7 +2433,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private void processOutputMediaFormatChanged() {
     codecHasOutputMediaFormat = true;
     MediaFormat mediaFormat = checkNotNull(codec).getOutputFormat();
-    if (codecAdaptationWorkaroundMode != ADAPTATION_WORKAROUND_MODE_NEVER
+    if (codecNeedsAdaptationWorkaround
         && mediaFormat.getInteger(MediaFormat.KEY_WIDTH) == ADAPTATION_WORKAROUND_SLICE_WIDTH_HEIGHT
         && mediaFormat.getInteger(MediaFormat.KEY_HEIGHT)
             == ADAPTATION_WORKAROUND_SLICE_WIDTH_HEIGHT) {
@@ -2355,6 +2446,45 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
     codecOutputMediaFormat = mediaFormat;
     codecOutputMediaFormatChanged = true;
+  }
+
+  private void maybeAdvancePendingOutputStreamChangesForExtensionCodec(long presentationTimeUs) {
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+    if (extensionCodec == null) {
+      return;
+    }
+    while (!pendingOutputStreamChanges.isEmpty() && hasQueuedSampleInPendingOutputStreams()) {
+      OutputStreamInfo nextStreamInfo = checkNotNull(pendingOutputStreamChanges.peek());
+      if (presentationTimeUs <= nextStreamInfo.previousStreamLastBufferTimeUs) {
+        break;
+      }
+      if (nextStreamInfo.previousStreamQueuedInputCount != C.INDEX_UNSET
+          && extensionCodec.getDequeuedOrSkippedNonEosOutputCount()
+              <= nextStreamInfo.previousStreamQueuedInputCount) {
+        break;
+      }
+      onProcessedOutputBufferTimeUs(nextStreamInfo.previousStreamLastBufferTimeUs);
+    }
+  }
+
+  private boolean hasQueuedSampleInPendingOutputStreams() {
+    for (OutputStreamInfo pendingStreamInfo : pendingOutputStreamChanges) {
+      if (pendingStreamInfo.hasQueuedFirstSample) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void onProcessedOutputBufferTimeUs(long presentationTimeUs) {
+    // Use max even though lastProcessedOutputBufferTimeUs should be increasing for tests because
+    // test codecs do not reorder samples.
+    lastProcessedOutputBufferTimeUs = max(presentationTimeUs, lastProcessedOutputBufferTimeUs);
+    while (!pendingOutputStreamChanges.isEmpty()
+        && presentationTimeUs >= pendingOutputStreamChanges.peek().previousStreamLastBufferTimeUs) {
+      setOutputStreamInfo(checkNotNull(pendingOutputStreamChanges.poll()));
+      onProcessedStreamChange();
+    }
   }
 
   /**
@@ -2520,6 +2650,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               + outputStreamInfo.streamOffsetUs);
     }
     this.outputStreamInfo = outputStreamInfo;
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+    if (extensionCodec != null) {
+      extensionCodec.setOutputStreamOffsetUs(outputStreamInfo.streamOffsetUs);
+    }
     if (outputStreamInfo.streamOffsetUs != C.TIME_UNSET) {
       needToNotifyOutputFormatChangeAfterStreamChange = true;
       onOutputStreamOffsetUsChanged(outputStreamInfo.streamOffsetUs);
@@ -2552,6 +2686,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     if (oldSession == newSession) {
       // No need to re-initialize if the old and new sessions are the same.
       return false;
+    }
+
+    if (codecInfo instanceof ExtensionCodecInfo) {
+      return true;
     }
 
     // Note: At least one of oldSession and newSession are non-null.
@@ -2651,6 +2789,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
     // Process any batched data.
     checkState(!outputStreamEnded);
+    BatchBuffer bypassBatchBuffer = checkNotNull(this.bypassBatchBuffer);
+    DecoderInputBuffer bypassSampleBuffer = checkNotNull(this.bypassSampleBuffer);
     if (bypassBatchBuffer.hasSamples()) {
       if (processOutputBuffer(
           positionUs,
@@ -2691,8 +2831,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         return true;
       }
       // The new format might require using a codec rather than bypass.
-      disableBypass();
       bypassDrainAndReinitialize = false;
+      if (inputFormat != null && isBypassPossible(inputFormat)) {
+        bypassEnabled = false;
+        resetBypassState();
+      } else {
+        disableBypass();
+      }
       maybeInitCodecOrBypass();
       if (!bypassEnabled) {
         // We're no longer in bypass mode.
@@ -2714,6 +2859,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
   private void bypassRead() throws ExoPlaybackException {
     checkState(!inputStreamEnded);
+    BatchBuffer bypassBatchBuffer = checkNotNull(this.bypassBatchBuffer);
+    DecoderInputBuffer bypassSampleBuffer = checkNotNull(this.bypassSampleBuffer);
+    OggOpusAudioPacketizer oggOpusAudioPacketizer = checkNotNull(this.oggOpusAudioPacketizer);
     FormatHolder formatHolder = getFormatHolder();
     bypassSampleBuffer.clear();
     while (true) {
@@ -2737,13 +2885,19 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
           }
           largestQueuedPresentationTimeUs =
               max(largestQueuedPresentationTimeUs, bypassSampleBuffer.timeUs);
-          if (hasReadStreamToEnd() || buffer.isLastSample()) {
+          if (hasReadStreamToEnd() || bypassSampleBuffer.isLastSample()) {
             // Notify output queue of the last buffer's timestamp.
             getLastOutputStreamInfo().lastBufferTimeUs = largestQueuedPresentationTimeUs;
+          } else {
+            // The previous last sample isn't the last one anymore, for example because the read
+            // end time was extended.
+            getLastOutputStreamInfo().lastBufferTimeUs = C.TIME_UNSET;
           }
           if (waitingForFirstSampleInFormat) {
             // This is the first buffer in a new format, the output format must be updated.
-            outputFormat = checkNotNull(inputFormat);
+            outputFormat =
+                maybeStripInitializationDataForMediaCodec(
+                    checkNotNull(inputFormat), /* codecInfo= */ null);
             if (Objects.equals(outputFormat.sampleMimeType, MimeTypes.AUDIO_OPUS)
                 && !outputFormat.initializationData.isEmpty()) {
               // Format mimetype is Opus so format should be updated with preSkip data.
@@ -2785,6 +2939,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   }
 
   private boolean haveBypassBatchBufferAndNewSampleSameDecodeOnlyState() {
+    BatchBuffer bypassBatchBuffer = checkNotNull(this.bypassBatchBuffer);
+    DecoderInputBuffer bypassSampleBuffer = checkNotNull(this.bypassSampleBuffer);
     // TODO: b/295800114 - Splitting the batch buffer by decode-only state isn't safe for formats
     // where not every sample is a keyframe because the downstream component may receive encoded
     // data starting from a non-keyframe sample.
@@ -2826,7 +2982,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   }
 
   /**
-   * Returns a mode that specifies when the adaptation workaround should be enabled.
+   * Returns whether the adaptation workaround should be enabled.
    *
    * <p>When enabled, the workaround queues and discards a blank frame with a resolution whose width
    * and height both equal {@link #ADAPTATION_WORKAROUND_SLICE_WIDTH_HEIGHT}, to reset the decoder's
@@ -2836,29 +2992,18 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    * href="https://github.com/google/ExoPlayer/issues/3257">GitHub issue #3257</a>.
    *
    * @param name The name of the decoder.
-   * @return The mode specifying when the adaptation workaround should be enabled.
+   * @return Whether the adaptation workaround should be enabled.
    */
-  private @AdaptationWorkaroundMode int codecAdaptationWorkaroundMode(String name) {
+  private static boolean codecNeedsAdaptationWorkaround(String name) {
     if (!MediaLibraryInfo.enableWorkarounds()) {
-      return ADAPTATION_WORKAROUND_MODE_NEVER;
+      return false;
     }
-    if (SDK_INT <= 25
+    return SDK_INT <= 25
         && "OMX.Exynos.avc.dec.secure".equals(name)
         && (Build.MODEL.startsWith("SM-T585")
             || Build.MODEL.startsWith("SM-A510")
             || Build.MODEL.startsWith("SM-A520")
-            || Build.MODEL.startsWith("SM-J700"))) {
-      return ADAPTATION_WORKAROUND_MODE_ALWAYS;
-    } else if (SDK_INT < 24
-        && ("OMX.Nvidia.h264.decode".equals(name) || "OMX.Nvidia.h264.decode.secure".equals(name))
-        && ("flounder".equals(Build.DEVICE)
-            || "flounder_lte".equals(Build.DEVICE)
-            || "grouper".equals(Build.DEVICE)
-            || "tilapia".equals(Build.DEVICE))) {
-      return ADAPTATION_WORKAROUND_MODE_SAME_RESOLUTION;
-    } else {
-      return ADAPTATION_WORKAROUND_MODE_NEVER;
-    }
+            || Build.MODEL.startsWith("SM-J700"));
   }
 
   /**
@@ -2893,42 +3038,48 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    * @return True if the decoder is known to handle {@link MediaCodec#BUFFER_FLAG_END_OF_STREAM}
    *     propagation incorrectly on the host device. False otherwise.
    */
-  // TODO: b/416719590 - Remove this suppression when the false positive is fixed.
-  @SuppressWarnings("ObsoleteSdkInt")
   private static boolean codecNeedsEosPropagationWorkaround(MediaCodecInfo codecInfo) {
     if (!MediaLibraryInfo.enableWorkarounds()) {
       return false;
     }
     String name = codecInfo.name;
-    return (SDK_INT <= 25 && "OMX.rk.video_decoder.avc".equals(name))
+    return (SDK_INT <= 25 && name.equals("OMX.rk.video_decoder.avc"))
         || (SDK_INT <= 29
-            && ("OMX.broadcom.video_decoder.tunnel".equals(name)
-                || "OMX.broadcom.video_decoder.tunnel.secure".equals(name)
-                || "OMX.bcm.vdec.avc.tunnel".equals(name)
-                || "OMX.bcm.vdec.avc.tunnel.secure".equals(name)
-                || "OMX.bcm.vdec.hevc.tunnel".equals(name)
-                || "OMX.bcm.vdec.hevc.tunnel.secure".equals(name)))
-        || ("Amazon".equals(Build.MANUFACTURER) && "AFTS".equals(Build.MODEL) && codecInfo.secure);
+            && (name.equals("OMX.broadcom.video_decoder.tunnel")
+                || name.equals("OMX.broadcom.video_decoder.tunnel.secure")
+                || name.equals("OMX.bcm.vdec.avc.tunnel")
+                || name.equals("OMX.bcm.vdec.avc.tunnel.secure")
+                || name.equals("OMX.bcm.vdec.hevc.tunnel")
+                || name.equals("OMX.bcm.vdec.hevc.tunnel.secure")
+                || (Build.MANUFACTURER.equals("Amazon")
+                    && Build.MODEL.startsWith("AFT")
+                    && name.equals("OMX.dolby.ac3.decoder"))))
+        || (Build.MANUFACTURER.equals("Amazon") && Build.MODEL.equals("AFTS") && codecInfo.secure);
   }
 
-  /**
-   * Returns whether the decoder is known to behave incorrectly if flushed after receiving an input
-   * buffer with {@link MediaCodec#BUFFER_FLAG_END_OF_STREAM} set.
-   *
-   * <p>If true is returned, the renderer will work around the issue by instantiating a new decoder
-   * when this case occurs.
-   *
-   * <p>See [Internal: b/8578467, b/23361053].
-   *
-   * @param name The name of the decoder.
-   * @return True if the decoder is known to behave incorrectly if flushed after receiving an input
-   *     buffer with {@link MediaCodec#BUFFER_FLAG_END_OF_STREAM} set. False otherwise.
-   */
-  private static boolean codecNeedsEosFlushWorkaround(String name) {
-    if (!MediaLibraryInfo.enableWorkarounds()) {
-      return false;
+  private static Format maybeStripInitializationDataForMediaCodec(
+      Format format, @Nullable MediaCodecInfo codecInfo) {
+    if (codecInfo instanceof ExtensionCodecInfo) {
+      return format;
     }
-    return SDK_INT == 23 && "OMX.google.vorbis.decoder".equals(name);
+    // Remove the initialization data (CSD) when decoding AV1, VP9, E-AC-3, or E-AC-3 JOC with
+    // platform MediaCodec, as it is not required by MediaCodec for these encodings, and some codec
+    // implementations fail if it's present.
+    // * https://developer.android.com/reference/android/media/MediaCodec#CSD
+    // * b/229399008#comment9
+    // * https://github.com/androidx/media/issues/2408
+    if ((Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_AV1)
+            || Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_VP9)
+            || Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_E_AC3)
+            || Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_E_AC3_JOC)
+            || (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
+                && Objects.equals(
+                    CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(format),
+                    MimeTypes.VIDEO_AV1)))
+        && !format.initializationData.isEmpty()) {
+      return format.buildUpon().setInitializationData(null).build();
+    }
+    return format;
   }
 
   private static final class OutputStreamInfo {
@@ -2942,13 +3093,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
             /* streamFlags= */ 0);
 
     private final long previousStreamLastBufferTimeUs;
+    private final int previousStreamQueuedInputCount;
     private final long startPositionUs;
     private final long streamOffsetUs;
     private final TimedValueQueue<Format> formatQueue;
 
     private long durationUs;
+    private long resetPositionUs;
     private @SampleStream.Flags int streamFlags;
     private boolean queuedBufferAfterReset;
+    private boolean hasQueuedFirstSample;
     private long lastBufferTimeUs;
 
     private OutputStreamInfo(
@@ -2957,8 +3111,26 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         long streamOffsetUs,
         long durationUs,
         @SampleStream.Flags int streamFlags) {
+      this(
+          previousStreamLastBufferTimeUs,
+          /* previousStreamQueuedInputCount= */ C.INDEX_UNSET,
+          startPositionUs,
+          streamOffsetUs,
+          durationUs,
+          streamFlags);
+    }
+
+    private OutputStreamInfo(
+        long previousStreamLastBufferTimeUs,
+        int previousStreamQueuedInputCount,
+        long startPositionUs,
+        long streamOffsetUs,
+        long durationUs,
+        @SampleStream.Flags int streamFlags) {
       this.previousStreamLastBufferTimeUs = previousStreamLastBufferTimeUs;
+      this.previousStreamQueuedInputCount = previousStreamQueuedInputCount;
       this.startPositionUs = startPositionUs;
+      this.resetPositionUs = startPositionUs;
       this.streamOffsetUs = streamOffsetUs;
       this.durationUs = durationUs;
       this.streamFlags = streamFlags;
@@ -2988,6 +3160,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       implements MediaCodecAdapter.OnBufferAvailableListener {
     @Override
     public void onInputBufferAvailable() {
+      @Nullable WakeupListener wakeupListener = MediaCodecRenderer.this.wakeupListener;
       if (wakeupListener != null) {
         wakeupListener.onWakeup();
       }
@@ -2995,7 +3168,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
 
     @Override
     public void onOutputBufferAvailable() {
+      @Nullable WakeupListener wakeupListener = MediaCodecRenderer.this.wakeupListener;
       if (wakeupListener != null) {
+        wakeupListener.onWakeup();
+      }
+    }
+
+    @Override
+    public void onCodecError() {
+      if (wakeupListener != null
+          && Flags.isEnabled(Flags.FLAG_WAKE_UP_RENDERER_ON_MEDIACODEC_ERROR)) {
         wakeupListener.onWakeup();
       }
     }

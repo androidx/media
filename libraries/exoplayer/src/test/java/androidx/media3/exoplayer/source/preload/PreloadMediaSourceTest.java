@@ -35,7 +35,6 @@ import android.net.Uri;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -89,6 +88,8 @@ import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -102,7 +103,7 @@ import org.mockito.junit.MockitoRule;
 public final class PreloadMediaSourceTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
 
-  private static final int LOADING_CHECK_INTERVAL_BYTES = 32;
+  private static final int LOADING_CHECK_INTERVAL_BYTES = 1024;
   private static final int TARGET_PRELOAD_DURATION_US = 10000;
   private static final int LARGE_TARGET_BUFFER_BYTES_FOR_PRELOAD = Integer.MAX_VALUE;
   private static final int SMALL_TARGET_BUFFER_BYTES_FOR_PRELOAD = 1024;
@@ -112,6 +113,7 @@ public final class PreloadMediaSourceTest {
   private RenderersFactory renderersFactory;
   private MediaItem mediaItem;
   @Mock private PreloadMediaSource.PreloadControl mockPreloadControl;
+  private @Nullable PreloadMediaSource preloadMediaSource;
 
   @Before
   public void setUp() {
@@ -144,26 +146,32 @@ public final class PreloadMediaSourceTest {
     when(mockPreloadControl.onContinueLoadingRequested(any(), anyLong())).thenReturn(true);
   }
 
+  @After
+  public void tearDown() {
+    if (preloadMediaSource != null) {
+      preloadMediaSource.releasePreloadMediaSource();
+    }
+  }
+
   @Test
   public void preload_loadPeriodToTargetPreloadPosition() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
     when(mockPreloadControl.onContinueLoadingRequested(any(), anyLong()))
-        .thenAnswer(
-            invocation -> {
-              long bufferedDurationUs = invocation.getArgument(1);
-              if (bufferedDurationUs >= TARGET_PRELOAD_DURATION_US) {
-                preloadTerminated.set(true);
-                return false;
-              }
-              return true;
-            });
+        .thenAnswer(invocation -> {
+          long bufferedDurationUs = invocation.getArgument(1);
+          if (bufferedDurationUs >= TARGET_PRELOAD_DURATION_US) {
+            preloadTerminated.set(true);
+            return false;
+          }
+          return true;
+        });
     ProgressiveMediaSource.Factory mediaSourceFactory =
         new ProgressiveMediaSource.Factory(
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     mediaSourceFactory.setContinueLoadingCheckIntervalBytes(LOADING_CHECK_INTERVAL_BYTES);
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -173,7 +181,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(preloadTerminated::get);
@@ -192,18 +200,17 @@ public final class PreloadMediaSourceTest {
   public void preload_stopWhenTracksSelectedByPreloadControl() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
     when(mockPreloadControl.onTracksSelected(any()))
-        .thenAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return false;
-            });
+        .thenAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return false;
+        });
     ProgressiveMediaSource.Factory mediaSourceFactory =
         new ProgressiveMediaSource.Factory(
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     mediaSourceFactory.setContinueLoadingCheckIntervalBytes(LOADING_CHECK_INTERVAL_BYTES);
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -213,7 +220,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(preloadTerminated::get);
@@ -232,17 +239,16 @@ public final class PreloadMediaSourceTest {
   public void preload_stopWhenSourcePreparedByPreloadControl() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
     when(mockPreloadControl.onSourcePrepared(any()))
-        .thenAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return false;
-            });
+        .thenAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return false;
+        });
     ProgressiveMediaSource.Factory mediaSourceFactory =
         new ProgressiveMediaSource.Factory(
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -252,7 +258,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(preloadTerminated::get);
@@ -270,7 +276,7 @@ public final class PreloadMediaSourceTest {
   @Test
   public void preload_whileSourceIsAccessedByExternalCaller_notProceedWithPreloading() {
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             new FakeMediaSourceFactory(),
@@ -280,7 +286,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     MediaSource.MediaSourceCaller externalCaller = mock(MediaSource.MediaSourceCaller.class);
     preloadMediaSource.prepareSource(externalCaller, PlayerId.UNSET, bandwidthMeter);
@@ -311,7 +317,7 @@ public final class PreloadMediaSourceTest {
     mediaSourceFactory.setContinueLoadingCheckIntervalBytes(LOADING_CHECK_INTERVAL_BYTES);
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -321,7 +327,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(preloadTerminated::get);
@@ -343,22 +349,23 @@ public final class PreloadMediaSourceTest {
   }
 
   @Test
-  public void preload_withSmallTargetBufferBytesThreshold_onLoadingUnableToContinueCalled() {
+  public void preload_withSmallTargetBufferBytesThreshold_onLoadingUnableToContinueCalled()
+      throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
     doAnswer(
             invocation -> {
               preloadTerminated.set(true);
-              return null;
+              return false;
             })
         .when(mockPreloadControl)
-        .onLoadedToTheEndOfSource(any());
+        .onLoadingUnableToContinue(any());
     ProgressiveMediaSource.Factory mediaSourceFactory =
         new ProgressiveMediaSource.Factory(
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     mediaSourceFactory.setContinueLoadingCheckIntervalBytes(LOADING_CHECK_INTERVAL_BYTES);
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     LoadControl loadControl =
         mock(
             LoadControl.class,
@@ -376,11 +383,11 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
 
-    assertThrows(TimeoutException.class, () -> runMainLooperUntil(preloadTerminated::get));
+    runMainLooperUntil(preloadTerminated::get);
     verify(loadControl).onPrepared(PlayerId.PRELOAD);
     verify(mockPreloadControl).onSourcePrepared(eq(preloadMediaSource));
     verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
@@ -439,7 +446,7 @@ public final class PreloadMediaSourceTest {
         };
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -449,7 +456,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(() -> preloadExceptionReference.get() != null);
@@ -463,6 +470,33 @@ public final class PreloadMediaSourceTest {
         .onContinueLoadingRequested(eq(preloadMediaSource), anyLong());
     verify(mockPreloadControl, never()).onUsedByPlayer(eq(preloadMediaSource));
     verify(mockPreloadControl, never()).onLoadingUnableToContinue(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_calledMultipleTimes_loadControlOnPreparedCalledOnce() {
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    PreloadMediaSource.Factory preloadMediaSourceFactory =
+        new PreloadMediaSource.Factory(
+            new FakeMediaSourceFactory(),
+            mockPreloadControl,
+            trackSelector,
+            bandwidthMeter,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            Util.getCurrentOrMainLooper());
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.preload(/* startPositionUs= */ 1000L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.releasePreloadMediaSource();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(loadControl).onPrepared(PlayerId.PRELOAD);
+    verify(loadControl).onReleased(PlayerId.PRELOAD);
+    preloadMediaSource = null; // Prevent double release in tearDown
   }
 
   @Test
@@ -524,7 +558,7 @@ public final class PreloadMediaSourceTest {
         };
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -534,7 +568,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(() -> preloadExceptionReference.get() != null);
@@ -611,7 +645,7 @@ public final class PreloadMediaSourceTest {
                   @Override
                   protected FakeSampleStream createSampleStream(
                       Allocator allocator,
-                      @Nullable MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+                      MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
                       DrmSessionManager drmSessionManager,
                       DrmSessionEventListener.EventDispatcher drmEventDispatcher,
                       Format initialFormat,
@@ -636,7 +670,7 @@ public final class PreloadMediaSourceTest {
         };
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -646,7 +680,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     runMainLooperUntil(() -> preloadExceptionReference.get() != null);
@@ -667,7 +701,7 @@ public final class PreloadMediaSourceTest {
     HandlerThread preloadThread = new HandlerThread("preload");
     preloadThread.start();
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             new FakeMediaSourceFactory(),
@@ -677,7 +711,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             preloadThread.getLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     assertThrows(
         IllegalStateException.class,
@@ -693,7 +727,7 @@ public final class PreloadMediaSourceTest {
     HandlerThread preloadThread = new HandlerThread("preload");
     preloadThread.start();
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             new FakeMediaSourceFactory(),
@@ -703,7 +737,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             preloadThread.getLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     preloadMediaSource.preload(/* startPositionUs= */ C.TIME_UNSET);
     shadowOf(preloadThread.getLooper()).idle();
 
@@ -721,7 +755,7 @@ public final class PreloadMediaSourceTest {
       prepareSource_beforeSourceInfoRefreshedForPreloading_onlyInvokeExternalCallerOnSourceInfoRefreshed() {
     FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -731,7 +765,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     FakeMediaSource wrappedMediaSource = mediaSourceFactory.getLastCreatedSource();
     wrappedMediaSource.setAllowPreparation(false);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
@@ -751,7 +785,7 @@ public final class PreloadMediaSourceTest {
   public void prepareSource_afterPreload_immediatelyInvokeExternalCallerOnSourceInfoRefreshed() {
     FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mediaSourceFactory,
@@ -761,7 +795,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
@@ -780,36 +814,34 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              doAnswer(
-                      createPeriodInvocation -> {
-                        MediaPeriod mediaPeriod = mock(MediaPeriod.class);
-                        doAnswer(
-                                prepareInvocation -> {
-                                  MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
-                                  callback.onPrepared(mediaPeriod);
-                                  return null;
-                                })
-                            .when(mediaPeriod)
-                            .prepare(any(), anyLong());
-                        return mediaPeriod;
-                      })
-                  .when(mockMediaSource)
-                  .createPeriod(any(), any(), anyLong());
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          doAnswer(
+                  createPeriodInvocation -> {
+                    MediaPeriod mediaPeriod = mock(MediaPeriod.class);
+                    doAnswer(
+                            prepareInvocation -> {
+                              MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
+                              callback.onPrepared(mediaPeriod);
+                              return null;
+                            })
+                        .when(mediaPeriod)
+                        .prepare(any(), anyLong());
+                    return mediaPeriod;
+                  })
+              .when(mockMediaSource)
+              .createPeriod(any(), any(), anyLong());
+          return mockMediaSource;
+        });
     TrackSelector mockTrackSelector = mock(TrackSelector.class);
     when(mockTrackSelector.selectTracks(any(), any(), any(), any()))
         .thenReturn(
@@ -818,7 +850,7 @@ public final class PreloadMediaSourceTest {
                 new ExoTrackSelection[0],
                 Tracks.EMPTY,
                 /* info= */ null));
-    mockTrackSelector.init(() -> {}, bandwidthMeter);
+    mockTrackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -828,7 +860,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
@@ -857,36 +889,34 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              doAnswer(
-                      createPeriodInvocation -> {
-                        MediaPeriod mediaPeriod = mock(MediaPeriod.class);
-                        doAnswer(
-                                prepareInvocation -> {
-                                  MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
-                                  callback.onPrepared(mediaPeriod);
-                                  return null;
-                                })
-                            .when(mediaPeriod)
-                            .prepare(any(), anyLong());
-                        return mediaPeriod;
-                      })
-                  .when(mockMediaSource)
-                  .createPeriod(any(), any(), anyLong());
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          doAnswer(
+                  createPeriodInvocation -> {
+                    MediaPeriod mediaPeriod = mock(MediaPeriod.class);
+                    doAnswer(
+                            prepareInvocation -> {
+                              MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
+                              callback.onPrepared(mediaPeriod);
+                              return null;
+                            })
+                        .when(mediaPeriod)
+                        .prepare(any(), anyLong());
+                    return mediaPeriod;
+                  })
+              .when(mockMediaSource)
+              .createPeriod(any(), any(), anyLong());
+          return mockMediaSource;
+        });
     TrackSelector mockTrackSelector = mock(TrackSelector.class);
     when(mockTrackSelector.selectTracks(any(), any(), any(), any()))
         .thenReturn(
@@ -895,7 +925,7 @@ public final class PreloadMediaSourceTest {
                 new ExoTrackSelection[0],
                 Tracks.EMPTY,
                 /* info= */ null));
-    mockTrackSelector.init(() -> {}, bandwidthMeter);
+    mockTrackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -905,7 +935,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
 
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
@@ -959,7 +989,7 @@ public final class PreloadMediaSourceTest {
             });
     TrackSelector trackSelector =
         new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -969,7 +999,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
 
@@ -1010,7 +1040,7 @@ public final class PreloadMediaSourceTest {
               }
             });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1020,7 +1050,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
 
@@ -1067,7 +1097,7 @@ public final class PreloadMediaSourceTest {
               }
             });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1077,7 +1107,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
 
@@ -1094,25 +1124,23 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              when(mockMediaSource.createPeriod(any(), any(), anyLong()))
-                  .thenReturn(mock(MediaPeriod.class));
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          when(mockMediaSource.createPeriod(any(), any(), anyLong()))
+              .thenReturn(mock(MediaPeriod.class));
+          return mockMediaSource;
+        });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1122,16 +1150,17 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     AtomicBoolean externalCallerSourceInfoRefreshedCalled = new AtomicBoolean();
     MediaSource.MediaSourceCaller externalCaller =
         (source, timeline) -> externalCallerSourceInfoRefreshedCalled.set(true);
     preloadMediaSource.prepareSource(externalCaller, PlayerId.UNSET, bandwidthMeter);
-    shadowOf(Looper.getMainLooper()).idle();
     preloadMediaSource.releaseSource(externalCaller);
+    shadowOf(Looper.getMainLooper()).idle();
 
     verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
     verify(loadControl, never()).onReleased(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(any());
     assertThat(externalCallerSourceInfoRefreshedCalled.get()).isTrue();
     MediaSource internalSource = internalSourceReference.get();
     assertThat(internalSource).isNotNull();
@@ -1143,25 +1172,23 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              when(mockMediaSource.createPeriod(any(), any(), anyLong()))
-                  .thenReturn(mock(MediaPeriod.class));
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          when(mockMediaSource.createPeriod(any(), any(), anyLong()))
+              .thenReturn(mock(MediaPeriod.class));
+          return mockMediaSource;
+        });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1171,7 +1198,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     MediaSource.MediaSourceCaller externalCaller = mock(MediaSource.MediaSourceCaller.class);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
@@ -1193,25 +1220,23 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              when(mockMediaSource.createPeriod(any(), any(), anyLong()))
-                  .thenReturn(mock(MediaPeriod.class));
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          when(mockMediaSource.createPeriod(any(), any(), anyLong()))
+              .thenReturn(mock(MediaPeriod.class));
+          return mockMediaSource;
+        });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1221,7 +1246,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     AtomicBoolean externalCaller1SourceInfoRefreshedCalled = new AtomicBoolean();
     AtomicBoolean externalCaller2SourceInfoRefreshedCalled = new AtomicBoolean();
     MediaSource.MediaSourceCaller externalCaller1 =
@@ -1247,25 +1272,23 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              when(mockMediaSource.createPeriod(any(), any(), anyLong()))
-                  .thenReturn(mock(MediaPeriod.class));
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          when(mockMediaSource.createPeriod(any(), any(), anyLong()))
+              .thenReturn(mock(MediaPeriod.class));
+          return mockMediaSource;
+        });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1275,7 +1298,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();
     preloadMediaSource.releasePreloadMediaSource();
@@ -1294,25 +1317,23 @@ public final class PreloadMediaSourceTest {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              MediaSource mockMediaSource = mock(MediaSource.class);
-              internalSourceReference.set(mockMediaSource);
-              doAnswer(
-                      prepareSourceInvocation -> {
-                        MediaSource.MediaSourceCaller caller =
-                            prepareSourceInvocation.getArgument(0);
-                        caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                        return null;
-                      })
-                  .when(mockMediaSource)
-                  .prepareSource(any(), any(), any(BandwidthMeter.class));
-              when(mockMediaSource.createPeriod(any(), any(), anyLong()))
-                  .thenReturn(mock(MediaPeriod.class));
-              return mockMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          MediaSource mockMediaSource = mock(MediaSource.class);
+          internalSourceReference.set(mockMediaSource);
+          doAnswer(
+                  prepareSourceInvocation -> {
+                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                    return null;
+                  })
+              .when(mockMediaSource)
+              .prepareSource(any(), any(), any(BandwidthMeter.class));
+          when(mockMediaSource.createPeriod(any(), any(), anyLong()))
+              .thenReturn(mock(MediaPeriod.class));
+          return mockMediaSource;
+        });
     TrackSelector trackSelector = new FakeTrackSelector();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(unused -> {}, bandwidthMeter);
     PreloadMediaSource.Factory preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
             mockMediaSourceFactory,
@@ -1322,7 +1343,7 @@ public final class PreloadMediaSourceTest {
             getRendererCapabilities(renderersFactory),
             loadControl,
             Util.getCurrentOrMainLooper());
-    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
     MediaSource.MediaSourceCaller externalCaller = mock(MediaSource.MediaSourceCaller.class);
     preloadMediaSource.preload(/* startPositionUs= */ 0L);
     shadowOf(Looper.getMainLooper()).idle();

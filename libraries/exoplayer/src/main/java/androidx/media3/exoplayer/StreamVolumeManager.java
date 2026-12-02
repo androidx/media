@@ -24,13 +24,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.audio.AudioManagerCompat;
 import androidx.media3.common.util.BackgroundThreadStateHandler;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A manager that wraps {@link AudioManager} to control/listen audio stream volume. */
 /* package */ final class StreamVolumeManager {
@@ -56,7 +56,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final BackgroundThreadStateHandler<StreamVolumeState> stateHandler;
 
   private @MonotonicNonNull AudioManager audioManager;
-  @Nullable private VolumeChangeReceiver receiver;
+  private @Nullable VolumeChangeReceiver receiver;
   private int volumeBeforeMute;
 
   /**
@@ -93,21 +93,19 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             listenerLooper,
             clock,
             this::onStreamVolumeStateChanged);
-    stateHandler.runInBackground(
-        () -> {
-          audioManager =
-              checkNotNull(
-                  (AudioManager) applicationContext.getSystemService(Context.AUDIO_SERVICE));
-          VolumeChangeReceiver receiver = new VolumeChangeReceiver();
-          IntentFilter filter = new IntentFilter(VOLUME_CHANGED_ACTION);
-          try {
-            applicationContext.registerReceiver(receiver, filter);
-            this.receiver = receiver;
-          } catch (RuntimeException e) {
-            Log.w(TAG, "Error registering stream volume receiver", e);
-          }
-          stateHandler.setStateInBackground(generateState(streamType));
-        });
+    stateHandler.runInBackground(() -> {
+      audioManager =
+          checkNotNull((AudioManager) applicationContext.getSystemService(Context.AUDIO_SERVICE));
+      VolumeChangeReceiver receiver = new VolumeChangeReceiver();
+      IntentFilter filter = new IntentFilter(VOLUME_CHANGED_ACTION);
+      try {
+        applicationContext.registerReceiver(receiver, filter);
+        this.receiver = receiver;
+      } catch (RuntimeException e) {
+        Log.w(TAG, "Error registering stream volume receiver", e);
+      }
+      stateHandler.setStateInBackground(generateState(streamType));
+    });
   }
 
   /** Sets the audio stream type. */
@@ -316,15 +314,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     @Override
     public void onReceive(Context context, Intent intent) {
       // BroadcastReceivers are called on the main thread.
-      stateHandler.runInBackground(
-          () -> {
-            if (receiver == null) {
-              // Stale event. StreamVolumeManager is already released.
-              return;
-            }
-            int streamType = stateHandler.get().streamType;
-            stateHandler.setStateInBackground(generateState(streamType));
-          });
+      stateHandler.runInBackground(() -> {
+        if (receiver == null) {
+          // Stale event. StreamVolumeManager is already released.
+          return;
+        }
+        int streamType = stateHandler.get().streamType;
+        stateHandler.setStateInBackground(generateState(streamType));
+      });
     }
   }
 }

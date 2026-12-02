@@ -17,79 +17,72 @@ package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.C.TRACK_TYPE_VIDEO;
-import static androidx.media3.effect.HardwareBufferFrame.END_OF_STREAM_FRAME;
+import static androidx.media3.transformer.FrameAggregator.STRATEGY_EXPECT_NO_FRAMES;
+import static androidx.media3.transformer.FrameAggregator.STRATEGY_MATCH_FRAME_AT_OR_AFTER_TARGET;
+import static androidx.media3.transformer.FrameAggregator.STRATEGY_MATCH_FRAME_CLOSEST_TO_TARGET;
+import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
-import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.common.util.concurrent.MoreExecutors.listeningDecorator;
 
 import android.content.Context;
-import android.hardware.HardwareBuffer;
 import android.media.MediaCodec.BufferInfo;
 import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.Looper;
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
+import android.util.LongSparseArray;
+import androidx.annotation.GuardedBy;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
-import androidx.media3.common.SurfaceInfo;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.VideoFrameProcessor;
-import androidx.media3.common.util.Consumer;
+import androidx.media3.common.util.CodecSpecificDataUtil;
+import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Util;
 import androidx.media3.common.video.AsyncFrame;
-import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.decoder.DecoderInputBuffer;
-import androidx.media3.effect.BitmapToHardwareBufferProcessor;
-import androidx.media3.effect.GlTextureFrameRenderer;
-import androidx.media3.effect.HardwareBufferFrame;
+import androidx.media3.effect.DefaultGlObjectsProvider;
 import androidx.media3.effect.HardwareBufferJniWrapper;
-import androidx.media3.effect.HardwareBufferSurfaceRenderer;
-import androidx.media3.effect.PacketConsumerHardwareBufferFrameQueue;
 import androidx.media3.transformer.Codec.EncoderFactory;
+import androidx.media3.transformer.FrameAggregator.AggregationStrategy;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import org.checkerframework.checker.initialization.qual.Initialized;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Processes, encodes and muxes raw video frames. */
-@RequiresApi(26)
 /* package */ final class PacketConsumerVideoSampleExporter extends SampleExporter {
 
   private static final String DEFAULT_OUTPUT_MIME_TYPE = MimeTypes.VIDEO_H265;
+  private static final byte[] hagcT35Header = CodecSpecificDataUtil.getHagcT35Header();
 
   private final DecoderInputBuffer encoderOutputBuffer;
-
   private final Consumer<ExportException> errorConsumer;
   private final FrameProcessor frameProcessor;
   private final FrameAggregator frameAggregator;
   private final FrameWriter frameWriter;
   private final ImmutableList<HardwareBufferSampleConsumer> sampleConsumers;
 
-  private final Codec.EncoderFactory encoderFactory;
-  private final ImmutableList<Integer> allowedEncodingRotationDegrees;
-  private final MuxerWrapper muxerWrapper;
-  private final FallbackListener fallbackListener;
-  private final TransformationRequest transformationRequest;
-  private final Format firstInputFormat;
-  @Nullable private final LogSessionId logSessionId;
-  @Nullable private final BitmapToHardwareBufferProcessor hardwareBufferPostProcessor;
+  private final Queue<ImmutableList<AsyncFrame>> pendingPackets;
+  private final InFlightFrameManager inFlightFrameManager;
+  private final Object lock;
 
-  private final Queue<PendingQueueCall> pendingQueueCalls;
-  private final Map<Frame, HardwareBufferFrame> inFlightFrames;
+  @GuardedBy("lock")
+  private final LongSparseArray<byte[]> hagcPayloadsByPresentationTimeUs;
+
   private boolean hasPendingEos;
-  private int outputRotationDegrees;
   private volatile boolean released;
 
   /**
@@ -100,11 +93,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   private long lastMuxerInputBufferTimestampUs;
   private boolean hasMuxedTimestampZero;
-  private boolean hasProducedFrameWithTimestampZero;
+  private volatile boolean hasProducedFrameWithTimestampZero;
   private boolean hasSignaledEndOfStream;
-  // TODO: b/512067741 - Remove once HardwareBufferSurfaceRenderer is converted to a FrameWriter.
-  private @MonotonicNonNull VideoEncoderWrapper encoderWrapper;
-  private @MonotonicNonNull Codec encoder;
+
+  // Written on the frame processor thread (in FrameWriterEncoderFactory.createForVideoEncoding)
+  // and read on the playback thread.
+  private volatile int outputRotationDegrees;
+  private volatile @MonotonicNonNull Codec encoder;
 
   public PacketConsumerVideoSampleExporter(
       Context context,
@@ -112,11 +107,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       Format firstInputFormat,
       TransformationRequest transformationRequest,
       FrameProcessor.Factory frameProcessorFactory,
-      @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper,
+      HardwareBufferJniWrapper hardwareBufferJniWrapper,
       EncoderFactory encoderFactory,
       MuxerWrapper muxerWrapper,
       Consumer<ExportException> errorConsumer,
       FallbackListener fallbackListener,
+      long initialTimestampOffsetUs,
       ImmutableList<Integer> allowedEncodingRotationDegrees,
       @Nullable LogSessionId logSessionId,
       Looper playbackLooper,
@@ -124,16 +120,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     // TODO: b/278259383 - Consider delaying configuration of VideoSampleExporter to use the decoder
     //  output format instead of the extractor output format, to match AudioSampleExporter behavior.
     super(firstInputFormat, muxerWrapper);
-    this.transformationRequest = transformationRequest;
     this.errorConsumer = errorConsumer;
-    this.encoderFactory = encoderFactory;
-    this.allowedEncodingRotationDegrees = allowedEncodingRotationDegrees;
-    this.muxerWrapper = muxerWrapper;
-    this.fallbackListener = fallbackListener;
-    this.firstInputFormat = firstInputFormat;
-    this.logSessionId = logSessionId;
-    this.pendingQueueCalls = new ArrayDeque<>();
-    this.inFlightFrames = new HashMap<>();
+    this.pendingPackets = new ArrayDeque<>();
+    this.inFlightFrameManager = new InFlightFrameManager();
+    this.lock = new Object();
+    this.hagcPayloadsByPresentationTimeUs = new LongSparseArray<>();
     finalFramePresentationTimeUs = C.TIME_UNSET;
     lastMuxerInputBufferTimestampUs = C.TIME_UNSET;
     encoderOutputBuffer =
@@ -147,114 +138,112 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     Executor listenerExecutor = new HandlerExecutor(handlerWrapper, componentListener);
 
     // TODO: b/484926720 - add executor to the Listener callbacks.
+    Handler playbackHandler = new Handler(playbackLooper);
+    Codec.EncoderFactory strictEncoderFactory = encoderFactory;
+    if (encoderFactory instanceof DefaultEncoderFactory) {
+      strictEncoderFactory =
+          ((DefaultEncoderFactory) encoderFactory)
+              .buildUpon()
+              .setEnableFormatFallback(false)
+              .build();
+    }
+
+    Codec.EncoderFactory frameWriterEncoderFactory =
+        thisRef
+        .new FrameWriterEncoderFactory(
+            strictEncoderFactory,
+            getRequestedOutputMimeType(firstInputFormat, transformationRequest),
+            muxerWrapper.getSupportedSampleMimeTypes(TRACK_TYPE_VIDEO));
+
+    Executor playbackExecutor = new HandlerExecutor(playbackHandler, componentListener);
     if (SDK_INT >= 33) {
-      Codec.EncoderFactory strictEncoderFactory = encoderFactory;
-      if (encoderFactory instanceof DefaultEncoderFactory) {
-        strictEncoderFactory =
-            ((DefaultEncoderFactory) encoderFactory)
-                .buildUpon()
-                .setEnableFormatFallback(false)
-                .build();
-      }
-      Handler playbackHandler = new Handler(playbackLooper);
       frameWriter =
           new EncoderFrameWriter(
-              strictEncoderFactory,
+              frameWriterEncoderFactory,
               componentListener,
-              playbackHandler::post,
+              playbackExecutor,
               playbackHandler,
               logSessionId);
-    } else if (hardwareBufferJniWrapper != null) {
-      // Convert CPU Bitmaps to HardwareBuffers when the native helpers are available.
-      HardwareBufferSurfaceRenderer packetRenderer =
-          HardwareBufferSurfaceRenderer.create(
-              context,
-              hardwareBufferJniWrapper,
-              GlTextureFrameRenderer.Listener.NO_OP.INSTANCE,
-              (e) ->
-                  errorConsumer.accept(
-                      ExportException.createForVideoFrameProcessingException(
-                          VideoFrameProcessingException.from(e))));
-      PacketConsumerHardwareBufferFrameQueue queue =
-          new PacketConsumerHardwareBufferFrameQueue(packetRenderer, componentListener);
-      frameWriter = new HardwareBufferFrameQueueToFrameWriterAdapter(queue);
     } else {
-      throw new UnsupportedOperationException();
+      frameWriter =
+          new GlEncoderFrameWriter(
+              context,
+              frameWriterEncoderFactory,
+              componentListener,
+              playbackExecutor,
+              new DefaultGlObjectsProvider(),
+              listeningDecorator(Util.newSingleThreadExecutor("GlEncoderFrameWriter::Thread")),
+              hardwareBufferJniWrapper,
+              logSessionId);
     }
     frameProcessor =
         frameProcessorFactory.create(
-            frameWriter, listenerExecutor, /* listener= */ componentListener);
-    if (hardwareBufferJniWrapper != null) {
-      hardwareBufferPostProcessor =
-          new BitmapToHardwareBufferProcessor(
-              hardwareBufferJniWrapper,
-              /* internalExecutor= */ Util.newSingleThreadExecutor(
-                  "BitmapToHardwareBufferProcessor::Thread"),
-              /* errorExecutor= */ directExecutor(),
-              /* errorCallback= */ (e) ->
-                  errorConsumer.accept(
-                      ExportException.createForVideoFrameProcessingException(
-                          VideoFrameProcessingException.from(e))));
-    } else {
-      hardwareBufferPostProcessor = null;
-    }
+            thisRef.new MetadataRecordingFrameWriter(frameWriter),
+            listenerExecutor,
+            /* listener= */ componentListener);
 
     frameAggregator =
         new FrameAggregator(
             composition.sequences.size(),
+            composition.videoFrameAggregationParameters.frameRate,
             thisRef::queueAggregatedFrames,
-            /* onFlush= */ (unused) -> {});
+            /* onFlush= */ unused -> {});
     // Create the per sequence consumers that feed buffers from the decoders into the
     // FrameAggregator.
     ImmutableList.Builder<HardwareBufferSampleConsumer> sampleConsumerBuilder =
         new ImmutableList.Builder<>();
     for (int i = 0; i < composition.sequences.size(); i++) {
       int sequenceIndex = i;
-      Consumer<HardwareBufferFrame> frameConsumer =
+      Consumer<AsyncFrame> frameConsumer =
           // TODO: b/478781219 - Remove the handlerWrapper.post once HardwareBufferSampleConsumer is
           // only accessed from a single thread.
-          (frame) ->
-              handlerWrapper.post(
-                  () -> {
-                    // Frames may be produced by the underlying players after Transformer has been
-                    // canceled. Immediately release these frames.
-                    if (released) {
-                      if (frame != HardwareBufferFrame.END_OF_STREAM_FRAME) {
-                        frame.release(/* releaseFence= */ null);
-                      }
-                      return;
-                    }
-                    if (frame == HardwareBufferFrame.END_OF_STREAM_FRAME) {
-                      checkNotNull(frameAggregator).queueEndOfStream(sequenceIndex);
-                    } else if (hardwareBufferPostProcessor != null) {
-                      HardwareBufferFrame processedFrame =
-                          hardwareBufferPostProcessor.process(frame);
-                      checkNotNull(frameAggregator).queueFrame(processedFrame, sequenceIndex);
-                    } else {
-                      checkNotNull(frameAggregator).queueFrame(frame, sequenceIndex);
-                    }
-                  });
+          asyncFrame ->
+              handlerWrapper.post(() -> {
+                // Frames may be produced by the underlying players after Transformer has been
+                // canceled. Immediately release these frames.
+                if (released) {
+                  TransformerUtil.releaseIfNeeded(asyncFrame.frame, /* releaseFence= */ null);
+                  return;
+                }
+                if (asyncFrame == END_OF_STREAM_ASYNC_FRAME) {
+                  checkNotNull(frameAggregator).queueEndOfStream(sequenceIndex);
+                } else {
+                  checkNotNull(frameAggregator).queueFrame(asyncFrame, sequenceIndex);
+                }
+              });
       HardwareBufferSampleConsumer sampleConsumer =
           new HardwareBufferSampleConsumer(
               composition,
               sequenceIndex,
+              initialTimestampOffsetUs,
               playbackLooper,
               handlerWrapper,
               frameConsumer,
-              errorConsumer);
+              errorConsumer,
+              hardwareBufferJniWrapper);
       sampleConsumerBuilder.add(sampleConsumer);
       // TODO: b/496585841 - Handle single asset items with TRACK_TYPE_NONE.
-      // Ensure the FrameAggregator ignores audio only sequences.
-      boolean shouldAggregateSequence =
+      boolean sequenceContainsVideo =
           composition.sequences.get(sequenceIndex).trackTypes.contains(TRACK_TYPE_VIDEO);
-      frameAggregator.registerSequence(sequenceIndex, shouldAggregateSequence);
+      @AggregationStrategy int aggregationStrategy;
+      if (!sequenceContainsVideo) {
+        // Audio only sequences never produce video frames.
+        aggregationStrategy = STRATEGY_EXPECT_NO_FRAMES;
+      } else if (SequenceFrameReader.CAPACITY >= 3) {
+        // Retaining the previous frame in FrameAggregator requires reader capacity >= 3 since
+        // InFlightFrameManager also holds a frame in flight downstream.
+        aggregationStrategy = STRATEGY_MATCH_FRAME_CLOSEST_TO_TARGET;
+      } else {
+        aggregationStrategy = STRATEGY_MATCH_FRAME_AT_OR_AFTER_TARGET;
+      }
+      frameAggregator.registerSequence(sequenceIndex, aggregationStrategy);
     }
     sampleConsumers = sampleConsumerBuilder.build();
   }
 
-  private void queueAggregatedFrames(ImmutableList<HardwareBufferFrame> frames) {
-    if (frames.get(0) == END_OF_STREAM_FRAME) {
-      if (pendingQueueCalls.isEmpty()) {
+  private void queueAggregatedFrames(ImmutableList<AsyncFrame> frames) {
+    if (frames.get(0) == END_OF_STREAM_ASYNC_FRAME) {
+      if (pendingPackets.isEmpty()) {
         frameProcessor.signalEndOfStream();
       } else {
         hasPendingEos = true;
@@ -262,36 +251,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       return;
     }
 
-    ImmutableList.Builder<AsyncFrame> asyncFrameListBuilder = ImmutableList.builder();
-    for (int i = 0; i < frames.size(); i++) {
-      HardwareBufferFrame effectFrame = frames.get(i);
-      // When encoding, releaseTime and contentTime are the same.
-      checkState(effectFrame.releaseTimeNs == effectFrame.sequencePresentationTimeUs * 1000);
-
-      ImmutableMap.Builder<String, Object> metadataBuilder = ImmutableMap.builder();
-      metadataBuilder
-          .put(Frame.KEY_PRESENTATION_TIME_US, effectFrame.presentationTimeUs)
-          .put(Frame.KEY_DISPLAY_TIME_NS, effectFrame.releaseTimeNs);
-      if (effectFrame.getMetadata() instanceof CompositionFrameMetadata) {
-        metadataBuilder.put(
-            CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA, effectFrame.getMetadata());
-      }
-
-      HardwareBuffer hardwareBuffer = checkNotNull(effectFrame.hardwareBuffer);
-      DefaultHardwareBufferFrame commonFrame =
-          new DefaultHardwareBufferFrame.Builder(hardwareBuffer)
-              .setFormat(effectFrame.format)
-              .setContentTimeUs(effectFrame.sequencePresentationTimeUs)
-              .setMetadata(metadataBuilder.buildOrThrow())
-              .setInternalImage(effectFrame.internalFrame)
-              .build();
-
-      asyncFrameListBuilder.add(new AsyncFrame(commonFrame, effectFrame.acquireFence));
-    }
-
-    PendingQueueCall call = new PendingQueueCall(asyncFrameListBuilder.build(), frames);
-    pendingQueueCalls.add(call);
-    drainPendingQueueCalls();
+    pendingPackets.add(frames);
+    drainPendingPackets();
   }
 
   @Override
@@ -305,12 +266,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       return;
     }
     released = true;
-    releasePendingQueueCalls();
+    releasePendingPackets();
+    inFlightFrameManager.releaseAll();
+    synchronized (lock) {
+      hagcPayloadsByPresentationTimeUs.clear();
+    }
     for (int i = 0; i < sampleConsumers.size(); i++) {
       sampleConsumers.get(i).release();
-    }
-    if (hardwareBufferPostProcessor != null) {
-      hardwareBufferPostProcessor.close();
     }
     frameAggregator.close();
     try {
@@ -319,20 +281,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     } catch (RuntimeException e) {
       errorConsumer.accept(ExportException.createForUnexpected(e));
     }
-    if (encoderWrapper != null) {
-      encoderWrapper.release();
-    }
     if (encoder != null) {
       encoder.release();
     }
   }
 
   @Override
-  @Nullable
-  protected Format getMuxerInputFormat() throws ExportException {
-    if (encoderWrapper != null) {
-      return encoderWrapper.getOutputFormat();
-    }
+  protected @Nullable Format getMuxerInputFormat() throws ExportException {
     if (encoder != null) {
       @Nullable Format outputFormat = encoder.getOutputFormat();
       if (outputFormat != null && outputRotationDegrees != 0) {
@@ -344,23 +299,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   @Override
-  @Nullable
-  protected DecoderInputBuffer getMuxerInputBuffer() throws ExportException {
-    if (encoderWrapper != null) {
-      encoderOutputBuffer.data = encoderWrapper.getOutputBuffer();
-    } else if (encoder != null) {
-      encoderOutputBuffer.data = encoder.getOutputBuffer();
-    } else {
+  protected @Nullable DecoderInputBuffer getMuxerInputBuffer() throws ExportException {
+    if (encoder == null) {
       return null;
     }
+    encoderOutputBuffer.data = encoder.getOutputBuffer();
     if (encoderOutputBuffer.data == null) {
       return null;
     }
-    BufferInfo bufferInfo =
-        checkNotNull(
-            encoderWrapper != null
-                ? encoderWrapper.getOutputBufferInfo()
-                : checkNotNull(encoder).getOutputBufferInfo());
+    BufferInfo bufferInfo = checkNotNull(encoder.getOutputBufferInfo());
     if (bufferInfo.presentationTimeUs == 0) {
       // Internal ref b/235045165: Some encoder incorrectly set a zero presentation time on the
       // penultimate buffer (before EOS), and sets the actual timestamp on the EOS buffer. Use the
@@ -374,6 +321,18 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     encoderOutputBuffer.timeUs = bufferInfo.presentationTimeUs;
     encoderOutputBuffer.setFlags(bufferInfo.flags);
     lastMuxerInputBufferTimestampUs = bufferInfo.presentationTimeUs;
+
+    byte @Nullable [] payload;
+    synchronized (lock) {
+      // Removed in releaseMuxerInputBuffer() once the muxer accepts the sample.
+      payload = hagcPayloadsByPresentationTimeUs.get(bufferInfo.presentationTimeUs);
+    }
+    if (payload != null) {
+      encoderOutputBuffer.resetSupplementalData(hagcT35Header.length + payload.length);
+      checkNotNull(encoderOutputBuffer.supplementalData).put(hagcT35Header).put(payload).flip();
+      encoderOutputBuffer.addFlag(C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA);
+    }
+
     return encoderOutputBuffer;
   }
 
@@ -382,18 +341,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     if (lastMuxerInputBufferTimestampUs == 0) {
       hasMuxedTimestampZero = true;
     }
-    if (encoderWrapper != null) {
-      encoderWrapper.releaseOutputBuffer(/* render= */ false);
-    } else if (encoder != null) {
+    synchronized (lock) {
+      hagcPayloadsByPresentationTimeUs.remove(lastMuxerInputBufferTimestampUs);
+    }
+    if (encoder != null) {
       encoder.releaseOutputBuffer(/* render= */ false);
     }
   }
 
   @Override
   protected boolean isMuxerInputEnded() {
-    if (encoderWrapper != null) {
-      return encoderWrapper.isEnded();
-    }
     if (encoder != null) {
       return encoder.isEnded();
     }
@@ -401,73 +358,30 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private final class ComponentListener
-      implements PacketConsumerHardwareBufferFrameQueue.Listener,
+      implements GlEncoderFrameWriter.Listener,
           EncoderFrameWriter.Listener,
-          FrameProcessor.Listener {
-
-    @Override
-    public SurfaceInfo getRendererSurfaceInfo(Format format) throws VideoFrameProcessingException {
-      try {
-        checkState(encoderWrapper == null);
-        VideoEncoderWrapper encoderWrapper =
-            new VideoEncoderWrapper(
-                encoderFactory,
-                format,
-                allowedEncodingRotationDegrees,
-                muxerWrapper.getSupportedSampleMimeTypes(TRACK_TYPE_VIDEO),
-                transformationRequest,
-                fallbackListener,
-                logSessionId);
-
-        PacketConsumerVideoSampleExporter.this.encoderWrapper = encoderWrapper;
-        hasProducedFrameWithTimestampZero = true;
-        return checkNotNull(
-            encoderWrapper.getFixedRotationSurfaceInfo(
-                format.width, format.height, format.rotationDegrees));
-      } catch (ExportException e) {
-        throw VideoFrameProcessingException.from(e);
-      }
-    }
-
-    @Override
-    public Format onConfigure(Format requestedFormat) {
-      Format.Builder formatBuilder = requestedFormat.buildUpon();
-      // This matches the original behavior in Transformer where MimeType is set on Transformer.
-      formatBuilder.setSampleMimeType(
-          getRequestedOutputMimeType(firstInputFormat, transformationRequest));
-      // Rotation is handled by the muxer, update the encoder format so rotation is always 0.
-      if (requestedFormat.rotationDegrees != 0) {
-        outputRotationDegrees = requestedFormat.rotationDegrees;
-        formatBuilder.setRotationDegrees(0);
-      }
-      formatBuilder.setSampleMimeType(
-          findSupportedMimeTypeForEncoderAndMuxer(
-              formatBuilder.build(), muxerWrapper.getSupportedSampleMimeTypes(TRACK_TYPE_VIDEO)));
-      return formatBuilder.build();
-    }
-
-    @Override
-    public void onEncoderCreated(Codec encoder) {
-      checkState(PacketConsumerVideoSampleExporter.this.encoder == null);
-      PacketConsumerVideoSampleExporter.this.encoder = encoder;
-    }
+          FrameProcessor.Listener,
+          HandlerExecutor.Listener {
 
     @Override
     public void onEndOfStream() {
       checkState(!hasSignaledEndOfStream);
-      if (encoderWrapper != null || encoder != null) {
+      if (encoder != null) {
         hasSignaledEndOfStream = true;
-        if (encoderWrapper != null) {
-          try {
-            // TODO: b/475744934 - Update this to only end the encoder once the renderer has
-            // received the EOS.
-            encoderWrapper.signalEndOfInputStream();
-          } catch (ExportException e) {
-            errorConsumer.accept(e);
-          }
-        }
       }
       finalFramePresentationTimeUs = C.TIME_UNSET;
+    }
+
+    // FrameProcessor.Listener methods
+
+    @Override
+    public void onWakeup() {
+      drainPendingPackets();
+    }
+
+    @Override
+    public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper releaseFence) {
+      inFlightFrameManager.onFrameProcessed(frame, releaseFence);
     }
 
     @Override
@@ -475,47 +389,46 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       errorConsumer.accept(ExportException.createForVideoFrameProcessingException(e));
     }
 
-    // FrameProcessor.Listener methods
+    // HandlerExecutor.Listener methods
 
     @Override
-    public void onWakeup() {
-      drainPendingQueueCalls();
-    }
-
-    @Override
-    public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper releaseFence) {
-      checkNotNull(inFlightFrames.remove(frame)).release(releaseFence);
+    public void onError(RuntimeException e) {
+      onError(VideoFrameProcessingException.from(e));
     }
   }
 
-  private void drainPendingQueueCalls() {
-    while (!pendingQueueCalls.isEmpty()) {
-      PendingQueueCall call = pendingQueueCalls.peek();
-      if (call == null) {
+  private void drainPendingPackets() {
+    while (!pendingPackets.isEmpty()) {
+      ImmutableList<AsyncFrame> packet = pendingPackets.peek();
+      if (packet == null) {
         break;
       }
-      boolean queued = frameProcessor.queue(call.asyncFrames);
+      boolean queued = inFlightFrameManager.trackIfSuccessful(frameProcessor::queue, packet);
       if (queued) {
-        for (int i = 0; i < call.asyncFrames.size(); i++) {
-          inFlightFrames.put(call.asyncFrames.get(i).frame, call.hardwareBufferFrames.get(i));
-        }
-        pendingQueueCalls.poll();
+        pendingPackets.poll();
       } else {
         break;
       }
     }
-    if (pendingQueueCalls.isEmpty() && hasPendingEos) {
+    if (pendingPackets.isEmpty() && hasPendingEos) {
       frameProcessor.signalEndOfStream();
       hasPendingEos = false;
     }
   }
 
-  private void releasePendingQueueCalls() {
-    PendingQueueCall call;
-    while ((call = pendingQueueCalls.poll()) != null) {
-      for (HardwareBufferFrame frame : call.hardwareBufferFrames) {
-        frame.release(/* releaseFence= */ null);
-      }
+  private void releasePendingPackets() {
+    @Nullable ImmutableList<AsyncFrame> packet;
+    while ((packet = pendingPackets.poll()) != null) {
+      releasePacket(packet);
+    }
+  }
+
+  private static void releasePacket(@Nullable List<AsyncFrame> packet) {
+    if (packet == null) {
+      return;
+    }
+    for (int i = 0; i < packet.size(); i++) {
+      TransformerUtil.releaseIfNeeded(packet.get(i).frame, /* releaseFence= */ null);
     }
   }
 
@@ -531,37 +444,137 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
   }
 
-  private static final class PendingQueueCall {
-    final ImmutableList<AsyncFrame> asyncFrames;
-    final ImmutableList<HardwareBufferFrame> hardwareBufferFrames;
+  /**
+   * A {@link Codec.EncoderFactory} for the {@link FrameWriter} implementation that writes to an
+   * encoder. Encoders are created by the wrapped factory.
+   *
+   * <p>The caller of the {@link FrameWriter} sets the size, {@link ColorInfo}, frame rate, pixel
+   * format and rotation of the frames. For the output {@linkplain Format#sampleMimeType MIME type},
+   * this factory uses the MIME type requested at construction when the muxer and a device encoder
+   * support it, or falls back to a MIME type that is supported by the muxer, for example, {@link
+   * MimeTypes#VIDEO_H264}. The MIME type choice doesn't depend on the size. For HDR, only encoders
+   * that support the {@link ColorInfo} count. The encoder created by {@link
+   * #createForVideoEncoding} is configured with a rotation of 0, and the frame rotation is saved on
+   * the outer {@link PacketConsumerVideoSampleExporter} to be written as container metadata.
+   */
+  /* package */ final class FrameWriterEncoderFactory extends ForwardingEncoderFactory {
 
-    PendingQueueCall(
-        ImmutableList<AsyncFrame> asyncFrames,
-        ImmutableList<HardwareBufferFrame> hardwareBufferFrames) {
-      this.asyncFrames = asyncFrames;
-      this.hardwareBufferFrames = hardwareBufferFrames;
-    }
-  }
+    private final String requestedSampleMimeType;
+    private final ImmutableList<String> muxerSupportedSampleMimeTypes;
 
-  private static final class HandlerExecutor implements Executor {
-    private final HandlerWrapper handler;
-    private final ComponentListener componentListener;
-
-    private HandlerExecutor(HandlerWrapper handler, ComponentListener componentListener) {
-      this.handler = handler;
-      this.componentListener = componentListener;
+    /**
+     * Creates an instance.
+     *
+     * @param encoderFactory The {@link Codec.EncoderFactory} to forward to.
+     * @param requestedSampleMimeType The preferred output {@linkplain MimeTypes MIME type}.
+     * @param muxerSupportedSampleMimeTypes The video {@linkplain MimeTypes MIME types} that the
+     *     muxer supports.
+     */
+    public FrameWriterEncoderFactory(
+        Codec.EncoderFactory encoderFactory,
+        String requestedSampleMimeType,
+        List<String> muxerSupportedSampleMimeTypes) {
+      super(encoderFactory);
+      this.requestedSampleMimeType = requestedSampleMimeType;
+      this.muxerSupportedSampleMimeTypes = ImmutableList.copyOf(muxerSupportedSampleMimeTypes);
     }
 
     @Override
-    public void execute(Runnable command) {
-      handler.post(
-          () -> {
-            try {
-              command.run();
-            } catch (RuntimeException e) {
-              componentListener.onError(VideoFrameProcessingException.from(e));
-            }
-          });
+    public boolean isVideoFormatSupported(Format format) {
+      Format encoderFormat = getEncoderFormat(format);
+      return encoderFormat.sampleMimeType != null && super.isVideoFormatSupported(encoderFormat);
+    }
+
+    @Override
+    public Codec createForVideoEncoding(Format format, @Nullable LogSessionId logSessionId)
+        throws ExportException {
+      checkState(PacketConsumerVideoSampleExporter.this.encoder == null);
+      Codec encoder = super.createForVideoEncoding(getEncoderFormat(format), logSessionId);
+      // TODO: b/523216171 - Check allowedEncodingRotationDegrees and prioritise landscape.
+      // The encoder doesn't rotate frames, so the muxer writes the rotation as metadata.
+      outputRotationDegrees = format.rotationDegrees;
+      hasProducedFrameWithTimestampZero = true;
+      PacketConsumerVideoSampleExporter.this.encoder = encoder;
+      return encoder;
+    }
+
+    /**
+     * Returns the {@link Format} to configure the encoder with for frames in the given {@link
+     * Format}.
+     *
+     * <p>The returned format's {@linkplain Format#sampleMimeType MIME type} is null if no MIME type
+     * is supported.
+     */
+    private Format getEncoderFormat(Format format) {
+      // Create a new Format to control exactly which fields are passed into the encoder, which
+      // avoids encoder failures if an app sets an unsupported field on the format.
+      Format.Builder formatBuilder =
+          new Format.Builder()
+              .setWidth(format.width)
+              .setHeight(format.height)
+              .setFrameRate(format.frameRate)
+              .setPixelFormat(format.pixelFormat)
+              .setColorInfo(format.colorInfo)
+              // The encoder doesn't rotate frames, so the encoder's rotation is set to 0. The
+              // requested rotation will be applied as container metadata.
+              .setRotationDegrees(0);
+      @Nullable String sampleMimeType =
+          findSupportedMimeTypeForEncoderAndMuxer(
+              formatBuilder.setSampleMimeType(requestedSampleMimeType).build(),
+              muxerSupportedSampleMimeTypes);
+      return formatBuilder.setSampleMimeType(sampleMimeType).build();
+    }
+  }
+
+  /**
+   * A {@link FrameWriter} that records {@linkplain Frame#KEY_HDR_ST2094_50_INFO HAGC (ST 2094-50)
+   * payloads} by presentation time on the GL thread in {@link #queueInputFrame} before forwarding
+   * frames to the wrapped {@link FrameWriter}, so {@link #getMuxerInputBuffer()} can attach them on
+   * the Transformer internal thread.
+   */
+  /* package */ final class MetadataRecordingFrameWriter implements FrameWriter {
+
+    private final FrameWriter frameWriter;
+
+    /* package */ MetadataRecordingFrameWriter(FrameWriter frameWriter) {
+      this.frameWriter = frameWriter;
+    }
+
+    @Override
+    public Info getInfo() {
+      return frameWriter.getInfo();
+    }
+
+    @Override
+    public void configure(Format format, @Frame.Usage long usage) {
+      frameWriter.configure(format, usage);
+    }
+
+    @Override
+    public @Nullable AsyncFrame dequeueInputFrame(
+        Executor wakeupExecutor, Runnable wakeupListener) {
+      return frameWriter.dequeueInputFrame(wakeupExecutor, wakeupListener);
+    }
+
+    @Override
+    public void queueInputFrame(Frame frame, @Nullable SyncFenceWrapper writeCompleteFence) {
+      @Nullable Object hagcPayload = frame.getMetadata().get(Frame.KEY_HDR_ST2094_50_INFO);
+      if (hagcPayload instanceof byte[]) {
+        synchronized (lock) {
+          hagcPayloadsByPresentationTimeUs.put(frame.getContentTimeUs(), (byte[]) hagcPayload);
+        }
+      }
+      frameWriter.queueInputFrame(frame, writeCompleteFence);
+    }
+
+    @Override
+    public void signalEndOfStream() {
+      frameWriter.signalEndOfStream();
+    }
+
+    @Override
+    public void close() {
+      frameWriter.close();
     }
   }
 }

@@ -17,14 +17,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-  <uses-sdk/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
 
   <application
       android:allowBackup="false"
-      tools:ignore="MissingApplicationIcon,HardcodedDebugMode"/>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.decoder.av1.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
+      tools:ignore="MissingApplicationIcon,HardcodedDebugMode">
+    <activity android:name="androidx.media3.test.utils.HostActivity"
+        android:configChanges="keyboardHidden|orientation|screenSize"
+        android:label="ExoPlayerTest"/>
+  </application>
 
 </manifest>

@@ -27,7 +27,6 @@ import android.content.res.AssetFileDescriptor;
 import android.content.res.Resources;
 import android.net.Uri;
 import android.text.TextUtils;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
@@ -37,6 +36,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.FileChannel;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link DataSource} for reading a raw resource.
@@ -77,14 +77,6 @@ public final class RawResourceDataSource extends BaseDataSource {
      * @deprecated Use {@link #RawResourceDataSourceException(String, Throwable, int)}.
      */
     @Deprecated
-    public RawResourceDataSourceException(String message) {
-      super(message, /* cause= */ null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
-    }
-
-    /**
-     * @deprecated Use {@link #RawResourceDataSourceException(String, Throwable, int)}.
-     */
-    @Deprecated
     public RawResourceDataSourceException(Throwable cause) {
       super(cause, PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
     }
@@ -116,9 +108,9 @@ public final class RawResourceDataSource extends BaseDataSource {
 
   private final Context applicationContext;
 
-  @Nullable private DataSpec dataSpec;
-  @Nullable private AssetFileDescriptor assetFileDescriptor;
-  @Nullable private InputStream inputStream;
+  private @Nullable DataSpec dataSpec;
+  private @Nullable AssetFileDescriptor assetFileDescriptor;
+  private @Nullable InputStream inputStream;
   private long bytesRemaining;
   private boolean opened;
 
@@ -220,7 +212,9 @@ public final class RawResourceDataSource extends BaseDataSource {
         throw new RawResourceDataSourceException(
             RAW_RESOURCE_SCHEME
                 + ":// URI must have exactly one path element, found "
-                + pathSegments.size());
+                + pathSegments.size(),
+            /* cause= */ null,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
       }
     } else if (TextUtils.equals(
         ContentResolver.SCHEME_ANDROID_RESOURCE, normalizedUri.getScheme())) {
@@ -339,8 +333,7 @@ public final class RawResourceDataSource extends BaseDataSource {
   }
 
   @Override
-  @Nullable
-  public Uri getUri() {
+  public @Nullable Uri getUri() {
     return dataSpec != null ? dataSpec.uri : null;
   }
 

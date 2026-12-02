@@ -29,7 +29,6 @@ import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.text.Cue;
@@ -48,6 +47,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link SubtitleDecoder} for CEA-708 (also known as "EIA-708"). */
 @UnstableApi
@@ -159,10 +159,10 @@ public final class Cea708Decoder extends CeaDecoder {
   private final CueInfoBuilder[] cueInfoBuilders;
 
   private CueInfoBuilder currentCueInfoBuilder;
-  @Nullable private List<Cue> cues;
-  @Nullable private List<Cue> lastCues;
+  private @Nullable List<Cue> cues;
+  private @Nullable List<Cue> lastCues;
 
-  @Nullable private DtvCcPacket currentDtvCcPacket;
+  private @Nullable DtvCcPacket currentDtvCcPacket;
   private int currentWindow;
 
   /**
@@ -229,8 +229,8 @@ public final class Cea708Decoder extends CeaDecoder {
 
       int ccType = ccTypeAndValid & (DTVCC_PACKET_DATA | DTVCC_PACKET_START);
       boolean ccValid = (ccTypeAndValid & CC_VALID_FLAG) == CC_VALID_FLAG;
-      byte ccData1 = (byte) ccData.readUnsignedByte();
-      byte ccData2 = (byte) ccData.readUnsignedByte();
+      byte ccData1 = ccData.readByte();
+      byte ccData2 = ccData.readByte();
 
       // Ignore any non-CEA-708 data
       if (ccType != DTVCC_PACKET_DATA && ccType != DTVCC_PACKET_START) {
@@ -824,7 +824,7 @@ public final class Cea708Decoder extends CeaDecoder {
         }
       }
     }
-    Collections.sort(displayCueInfos, Cea708CueInfo.LEAST_IMPORTANT_FIRST);
+    displayCueInfos.sort(Cea708CueInfo.LEAST_IMPORTANT_FIRST);
     List<Cue> displayCues = new ArrayList<>(displayCueInfos.size());
     for (int i = 0; i < displayCueInfos.size(); i++) {
       displayCues.add(displayCueInfos.get(i).cue);
@@ -1278,8 +1278,7 @@ public final class Cea708Decoder extends CeaDecoder {
       return new SpannableString(spannableStringBuilder);
     }
 
-    @Nullable
-    public Cea708CueInfo build() {
+    public @Nullable Cea708CueInfo build() {
       if (isEmpty()) {
         // The cue is empty.
         return null;

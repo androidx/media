@@ -27,7 +27,6 @@ import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.CallSuper;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
@@ -37,8 +36,8 @@ import androidx.media3.common.Label;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -75,6 +74,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -87,6 +87,7 @@ import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts data from the Matroska and WebM container formats. */
 @UnstableApi
@@ -109,7 +110,7 @@ public class MatroskaExtractor implements Extractor {
   @Target(TYPE_USE)
   @IntDef(
       flag = true,
-      value = {FLAG_DISABLE_SEEK_FOR_CUES, FLAG_EMIT_RAW_SUBTITLE_DATA})
+      value = {FLAG_DISABLE_SEEK_FOR_CUES, FLAG_EMIT_RAW_SUBTITLE_DATA, FLAG_DISABLE_HAGC_METADATA})
   public @interface Flags {}
 
   /**
@@ -127,6 +128,9 @@ public class MatroskaExtractor implements Extractor {
    * transcoded to {@link MimeTypes#APPLICATION_MEDIA3_CUES} during extraction.
    */
   public static final int FLAG_EMIT_RAW_SUBTITLE_DATA = 1 << 1; // 2
+
+  /** Flag to disable parsing of HAGC (ST 2094-50) metadata. */
+  public static final int FLAG_DISABLE_HAGC_METADATA = 1 << 2; // 4
 
   /**
    * @deprecated Use {@link #newFactory(SubtitleParser.Factory)} instead.
@@ -453,6 +457,7 @@ public class MatroskaExtractor implements Extractor {
   private final SparseArray<Track> tracks;
   private final LongSparseArray<ChapterEntry> chapters;
   private final boolean seekForCuesEnabled;
+  private final boolean parseHagcMetadata;
   private final boolean parseSubtitlesDuringExtraction;
   private final SubtitleParser.Factory subtitleParserFactory;
 
@@ -477,11 +482,11 @@ public class MatroskaExtractor implements Extractor {
   private boolean isWebm;
   private boolean pendingEndTracks;
 
-  // The chapter corresponding to the current EditionEntry element, or null.
-  @Nullable private ChapterEntry currentChapter;
+  // Stack of ChapterAtom elements currently being parsed (to support nested ChapterAtom elements).
+  private final ArrayDeque<ChapterEntry> currentChapters;
 
   // The track corresponding to the current TrackEntry element, or null.
-  @Nullable private Track currentTrack;
+  private @Nullable Track currentTrack;
 
   // Whether a seek map has been sent to the output.
   private boolean sentSeekMap;
@@ -537,6 +542,7 @@ public class MatroskaExtractor implements Extractor {
 
   // Extractor outputs.
   private @MonotonicNonNull ExtractorOutput extractorOutput;
+  private @Nullable SubtitleTranscodingExtractorOutput subtitleTranscodingExtractorOutput;
 
   /**
    * @deprecated Use {@link #MatroskaExtractor(SubtitleParser.Factory)} instead.
@@ -586,8 +592,10 @@ public class MatroskaExtractor implements Extractor {
     this.perTrackCues = new SparseArray<>();
     seekForCuesEnabled = (flags & FLAG_DISABLE_SEEK_FOR_CUES) == 0;
     parseSubtitlesDuringExtraction = (flags & FLAG_EMIT_RAW_SUBTITLE_DATA) == 0;
+    parseHagcMetadata = (flags & FLAG_DISABLE_HAGC_METADATA) == 0;
     varintReader = new VarintReader();
     chapters = new LongSparseArray<>();
+    currentChapters = new ArrayDeque<>();
     tracks = new SparseArray<>();
     scratch = new ParsableByteArray(4);
     vorbisNumPageSamples = new ParsableByteArray(ByteBuffer.allocate(4).putInt(-1).array());
@@ -610,10 +618,13 @@ public class MatroskaExtractor implements Extractor {
 
   @Override
   public final void init(ExtractorOutput output) {
-    extractorOutput =
-        parseSubtitlesDuringExtraction
-            ? new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory)
-            : output;
+    if (parseSubtitlesDuringExtraction) {
+      subtitleTranscodingExtractorOutput =
+          new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory);
+      extractorOutput = subtitleTranscodingExtractorOutput;
+    } else {
+      extractorOutput = output;
+    }
   }
 
   @CallSuper
@@ -624,6 +635,7 @@ public class MatroskaExtractor implements Extractor {
     reader.reset();
     varintReader.reset();
     resetWriteSampleData();
+    currentChapters.clear();
     inCuesElement = false;
     currentCueTimeUs = C.TIME_UNSET;
     currentCueTrackNumber = C.INDEX_UNSET;
@@ -637,6 +649,9 @@ public class MatroskaExtractor implements Extractor {
     }
     for (int i = 0; i < tracks.size(); i++) {
       tracks.valueAt(i).reset();
+    }
+    if (subtitleTranscodingExtractorOutput != null) {
+      subtitleTranscodingExtractorOutput.resetSubtitleParsers();
     }
   }
 
@@ -671,18 +686,27 @@ public class MatroskaExtractor implements Extractor {
   /**
    * Maps an element ID to a corresponding type.
    *
+   * <p>The returned type may depend on the current parsing state.
+   *
    * @see EbmlProcessor#getElementType(int)
    */
   @CallSuper
   protected @EbmlProcessor.ElementType int getElementType(int id) {
     switch (id) {
+      case ID_CHAPTER_DISPLAY:
+        // libmkv 0.6.4 (used in HandBrake 0.9.4) writes MuxingApp (0x4D80) in Segment/Info as 0x80
+        // with a UTF-8 string payload
+        // (https://github.com/saintdev/libmkv/issues/5#issuecomment-3146904494). Treat 0x80 as
+        // unknown outside ChapterAtom so its bytes are skipped.
+        return currentChapters.isEmpty()
+            ? EbmlProcessor.ELEMENT_TYPE_UNKNOWN
+            : EbmlProcessor.ELEMENT_TYPE_MASTER;
       case ID_EBML:
       case ID_SEGMENT:
       case ID_CHAPTERS:
       case ID_EDITION_ENTRY:
       case ID_CHAPTER_ATOM:
       case ID_CHAPTER_TRACK:
-      case ID_CHAPTER_DISPLAY:
       case ID_SEEK_HEAD:
       case ID_SEEK:
       case ID_INFO:
@@ -852,18 +876,8 @@ public class MatroskaExtractor implements Extractor {
       case ID_CLUSTER:
         if (tracksContentPosition != C.INDEX_UNSET && !readTracks) {
           seekForTracks = true;
-        }
-        if (!sentSeekMap) {
-          // We need to build cues before parsing the cluster.
-          if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
-            // We know where the Cues element is located. Seek to request it.
-            seekForCues = true;
-          } else {
-            // We don't know where the Cues element is located. It's most likely omitted. Allow
-            // playback, but disable seeking.
-            extractorOutput.seekMap(new SeekMap.Unseekable(durationUs));
-            sentSeekMap = true;
-          }
+        } else {
+          maybePrepareSeekMap();
         }
         break;
       case ID_BLOCK_GROUP:
@@ -877,7 +891,7 @@ public class MatroskaExtractor implements Extractor {
         getCurrentTrack(id).hasContentEncryption = true;
         break;
       case ID_CHAPTER_ATOM:
-        currentChapter = new ChapterEntry();
+        currentChapters.push(new ChapterEntry());
         break;
       case ID_CHAPTER_DISPLAY:
         getCurrentChapter(id).currentDisplayString = null;
@@ -979,14 +993,13 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_CHAPTER_ATOM:
-        ChapterEntry chapter = checkNotNull(currentChapter);
+        ChapterEntry chapter = checkNotNull(currentChapters.poll());
         if (chapter.uid != 0) {
           chapters.put(chapter.uid, chapter);
         }
-        currentChapter = null;
         break;
       case ID_CHAPTER_DISPLAY:
-        ChapterEntry chapterEntry = checkNotNull(currentChapter);
+        ChapterEntry chapterEntry = getCurrentChapter(id);
         if (chapterEntry.chapString == null && chapterEntry.currentDisplayString != null) {
           chapterEntry.chapString = chapterEntry.currentDisplayString;
           if (chapterEntry.currentDisplayLanguage != null) {
@@ -1127,6 +1140,9 @@ public class MatroskaExtractor implements Extractor {
         }
 
         readTracks = true;
+        if (seekPositionAfterReadingTracks != C.INDEX_UNSET) {
+          maybePrepareSeekMap();
+        }
         if (maybeSendFormatsEarly) {
           maybeEndTracks();
         }
@@ -1719,17 +1735,15 @@ public class MatroskaExtractor implements Extractor {
         && CODEC_ID_VP9.equals(track.codecId)) {
       supplementalData.reset(contentSize);
       input.readFully(supplementalData.getData(), 0, contentSize);
+      if (!parseHagcMetadata) {
+        byte[] data = supplementalData.getData();
+        if (CodecSpecificDataUtil.isHagcMetadata(data, contentSize)) {
+          supplementalData.reset(0);
+        }
+      }
     } else {
       // Unhandled block additional data.
       input.skipFully(contentSize);
-    }
-  }
-
-  @EnsuresNonNull("currentChapter")
-  private void assertInEditionEntry(int id) throws ParserException {
-    if (currentChapter == null) {
-      throw ParserException.createForMalformedContainer(
-          "Element " + id + " must be in an EditionEntry", /* cause= */ null);
     }
   }
 
@@ -1749,12 +1763,16 @@ public class MatroskaExtractor implements Extractor {
   }
 
   /**
-   * Returns the chapter corresponding to the current EditionEntry element.
+   * Returns the chapter corresponding to the current ChapterAtom element.
    *
-   * @throws ParserException if the element id is not in an EditionEntry.
+   * @throws ParserException if the element id is not in a ChapterAtom.
    */
   protected ChapterEntry getCurrentChapter(int currentElementId) throws ParserException {
-    assertInEditionEntry(currentElementId);
+    @Nullable ChapterEntry currentChapter = currentChapters.peek();
+    if (currentChapter == null) {
+      throw ParserException.createForMalformedContainer(
+          "Element " + currentElementId + " must be in a ChapterAtom", /* cause= */ null);
+    }
     return currentChapter;
   }
 
@@ -2273,7 +2291,7 @@ public class MatroskaExtractor implements Extractor {
    * Returns an array that can store (at least) {@code length} elements, which will be either a new
    * array or {@code array} if it's not null and large enough.
    */
-  private static int[] ensureArrayCapacity(@Nullable int[] array, int length) {
+  private static int[] ensureArrayCapacity(int @Nullable [] array, int length) {
     if (array == null) {
       return new int[length];
     } else if (array.length >= length) {
@@ -2287,6 +2305,22 @@ public class MatroskaExtractor implements Extractor {
   @EnsuresNonNull("extractorOutput")
   private void assertInitialized() {
     checkNotNull(extractorOutput);
+  }
+
+  private void maybePrepareSeekMap() {
+    if (sentSeekMap) {
+      return; // Already evaluated
+    }
+    // We need to build cues before parsing the cluster.
+    if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
+      // We know where the Cues element is located. Seek to request it.
+      seekForCues = true;
+    } else {
+      // We don't know where the Cues element is located. It's most likely omitted. Allow
+      // playback, but disable seeking.
+      checkNotNull(extractorOutput).seekMap(new SeekMap.Unseekable(durationUs));
+      sentSeekMap = true;
+    }
   }
 
   private void maybeEndTracks() {
@@ -2365,8 +2399,8 @@ public class MatroskaExtractor implements Extractor {
     public long trackUid;
     public @MonotonicNonNull String chapString;
     public @MonotonicNonNull String chapLanguage;
-    @Nullable public String currentDisplayString;
-    @Nullable public String currentDisplayLanguage;
+    public @Nullable String currentDisplayString;
+    public @Nullable String currentDisplayLanguage;
 
     public ChapterEntry() {
       timeStartNs = C.TIME_UNSET;
@@ -2529,7 +2563,7 @@ public class MatroskaExtractor implements Extractor {
           bitstreamChromaBitdepth = hevcConfig.bitdepthChroma;
           break;
         case CODEC_ID_FOURCC:
-          Pair<String, @NullableType List<byte[]>> pair =
+          Pair<String, @Nullable List<byte[]>> pair =
               parseFourCcPrivate(new ParsableByteArray(getCodecPrivate(codecId)));
           mimeType = pair.first;
           initializationData = pair.second;
@@ -2700,13 +2734,10 @@ public class MatroskaExtractor implements Extractor {
       }
 
       if (dolbyVisionConfigBytes != null) {
-        @Nullable
         DolbyVisionConfig dolbyVisionConfig =
             DolbyVisionConfig.parse(new ParsableByteArray(this.dolbyVisionConfigBytes));
-        if (dolbyVisionConfig != null) {
-          codecs = dolbyVisionConfig.codecs;
-          mimeType = MimeTypes.VIDEO_DOLBY_VISION;
-        }
+        codecs = dolbyVisionConfig.codecs;
+        mimeType = MimeTypes.VIDEO_DOLBY_VISION;
       }
 
       @C.SelectionFlags int selectionFlags = 0;
@@ -2762,7 +2793,7 @@ public class MatroskaExtractor implements Extractor {
                 ? bitstreamChromaBitdepth
                 : (this.bitsPerChannel != Format.NO_VALUE ? this.bitsPerChannel : 8);
 
-        @Nullable byte[] hdrStaticInfo = getHdrStaticInfo();
+        byte @Nullable [] hdrStaticInfo = getHdrStaticInfo();
         ColorInfo colorInfo =
             new ColorInfo.Builder()
                 .setColorSpace(colorSpace)
@@ -2772,11 +2803,10 @@ public class MatroskaExtractor implements Extractor {
                 .setLumaBitdepth(lumaBitdepth)
                 .setChromaBitdepth(chromaBitdepth)
                 .build();
-        int rotationDegrees = Format.NO_VALUE;
-
-        if (name != null && TRACK_NAME_TO_ROTATION_DEGREES.containsKey(name)) {
-          rotationDegrees = TRACK_NAME_TO_ROTATION_DEGREES.get(name);
-        }
+        int rotationDegrees =
+            name != null
+                ? TRACK_NAME_TO_ROTATION_DEGREES.getOrDefault(name, Format.NO_VALUE)
+                : Format.NO_VALUE;
         if (projectionType == C.PROJECTION_RECTANGULAR
             && Float.compare(projectionPoseYaw, 0f) == 0
             && Float.compare(projectionPosePitch, 0f) == 0) {
@@ -2860,8 +2890,7 @@ public class MatroskaExtractor implements Extractor {
     }
 
     /** Returns the HDR Static Info as defined in CTA-861.3. */
-    @Nullable
-    private byte[] getHdrStaticInfo() {
+    private byte @Nullable [] getHdrStaticInfo() {
       // Are all fields present.
       if (primaryRChromaticityX == Format.NO_VALUE
           || primaryRChromaticityY == Format.NO_VALUE
@@ -3027,8 +3056,8 @@ public class MatroskaExtractor implements Extractor {
      *     is {@code null}.
      * @throws ParserException If the initialization data could not be built.
      */
-    private static Pair<String, @NullableType List<byte[]>> parseFourCcPrivate(
-        ParsableByteArray buffer) throws ParserException {
+    private static Pair<String, @Nullable List<byte[]>> parseFourCcPrivate(ParsableByteArray buffer)
+        throws ParserException {
       try {
         buffer.skipBytes(16); // size(4), width(4), height(4), planes(2), bitcount(2).
         long compression = buffer.readLittleEndianUnsignedInt();
@@ -3171,7 +3200,7 @@ public class MatroskaExtractor implements Extractor {
 
   private static final class MatroskaSeekMap implements TrackAwareSeekMap, ChunkIndexProvider {
 
-    @Nullable private final ChunkIndex chunkIndex;
+    private final @Nullable ChunkIndex chunkIndex;
     private final SparseArray<List<CuePointData>> perTrackCues;
     private final long durationUs;
     private final int primarySeekTrackNumber;
@@ -3254,13 +3283,11 @@ public class MatroskaExtractor implements Extractor {
     }
 
     @Override
-    @Nullable
-    public ChunkIndex getChunkIndex() {
+    public @Nullable ChunkIndex getChunkIndex() {
       return chunkIndex;
     }
 
-    @Nullable
-    private static ChunkIndex buildChunkIndex(
+    private static @Nullable ChunkIndex buildChunkIndex(
         SparseArray<List<CuePointData>> perTrackCues,
         long durationUs,
         int primarySeekTrackNumber,

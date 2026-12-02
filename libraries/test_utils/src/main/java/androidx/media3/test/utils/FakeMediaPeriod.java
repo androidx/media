@@ -26,11 +26,9 @@ import static java.lang.Math.min;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.SystemClock;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
@@ -52,9 +50,9 @@ import com.google.common.collect.Sets;
 import com.google.common.math.DoubleMath;
 import java.io.IOException;
 import java.math.RoundingMode;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /** Fake {@link MediaPeriod} that provides tracks from the given {@link TrackGroupArray}. */
 @UnstableApi
@@ -118,20 +116,21 @@ public class FakeMediaPeriod implements MediaPeriod {
   private final TrackGroupArray trackGroupArray;
   private final Set<FakeSampleStream> sampleStreams;
   private final TrackDataFactory trackDataFactory;
-  @Nullable private final long[] syncSampleTimestampsUs;
+  private final long @Nullable [] syncSampleTimestampsUs;
   private final MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher;
   private final Allocator allocator;
   private final DrmSessionManager drmSessionManager;
   private final DrmSessionEventListener.EventDispatcher drmEventDispatcher;
   private final long fakePreparationLoadTaskId;
 
-  @Nullable private Handler playerHandler;
-  @Nullable private Callback prepareCallback;
+  private @Nullable Handler playerHandler;
+  private @Nullable Callback prepareCallback;
 
   private boolean deferOnPrepared;
   private boolean prepared;
   private long seekOffsetUs;
   private long pendingDiscontinuityUs;
+  private boolean supportsStreamPrerollFlags;
   private boolean usesStreamPrerollFlags;
   private long lastSeekPositionUs;
 
@@ -243,7 +242,7 @@ public class FakeMediaPeriod implements MediaPeriod {
       TrackGroupArray trackGroupArray,
       Allocator allocator,
       TrackDataFactory trackDataFactory,
-      @Nullable long[] syncSampleTimestampsUs,
+      long @Nullable [] syncSampleTimestampsUs,
       MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
       DrmSessionManager drmSessionManager,
       DrmSessionEventListener.EventDispatcher drmEventDispatcher,
@@ -262,7 +261,16 @@ public class FakeMediaPeriod implements MediaPeriod {
     this.drmEventDispatcher = drmEventDispatcher;
     sampleStreams = Sets.newIdentityHashSet();
     pendingDiscontinuityUs = C.TIME_UNSET;
+    supportsStreamPrerollFlags = true;
     fakePreparationLoadTaskId = LoadEventInfo.getNewId();
+  }
+
+  /**
+   * Sets whether this period returns {@code true} from {@link #supportsStreamPrerollFlags()}.
+   * Defaults to {@code true}.
+   */
+  public void setSupportsStreamPrerollFlags(boolean supportsStreamPrerollFlags) {
+    this.supportsStreamPrerollFlags = supportsStreamPrerollFlags;
   }
 
   /**
@@ -304,7 +312,9 @@ public class FakeMediaPeriod implements MediaPeriod {
   @Override
   public synchronized void prepare(Callback callback, long positionUs) {
     mediaSourceEventDispatcher.loadStarted(
-        new LoadEventInfo(fakePreparationLoadTaskId, FAKE_DATA_SPEC, SystemClock.elapsedRealtime()),
+        new LoadEventInfo.Builder(
+                fakePreparationLoadTaskId, FAKE_DATA_SPEC, SystemClock.elapsedRealtime())
+            .build(),
         C.DATA_TYPE_MEDIA,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,
@@ -334,9 +344,9 @@ public class FakeMediaPeriod implements MediaPeriod {
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     assertThat(prepared).isTrue();
@@ -367,7 +377,7 @@ public class FakeMediaPeriod implements MediaPeriod {
                 drmEventDispatcher,
                 selection.getSelectedFormat(),
                 sampleStreamItems);
-        if (pendingDiscontinuityUs != C.TIME_UNSET) {
+        if (supportsStreamPrerollFlags && pendingDiscontinuityUs != C.TIME_UNSET) {
           sampleStream.setFlags(SampleStream.FLAG_HAS_PREROLL);
         }
         sampleStreams.add(sampleStream);
@@ -395,7 +405,16 @@ public class FakeMediaPeriod implements MediaPeriod {
 
   @Override
   public void setUsesStreamPrerollFlags() {
+    checkState(supportsStreamPrerollFlags);
     this.usesStreamPrerollFlags = true;
+    if (!sampleStreams.isEmpty()) {
+      pendingDiscontinuityUs = C.TIME_UNSET;
+    }
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return supportsStreamPrerollFlags;
   }
 
   @Override
@@ -500,7 +519,7 @@ public class FakeMediaPeriod implements MediaPeriod {
    */
   protected FakeSampleStream createSampleStream(
       Allocator allocator,
-      @Nullable MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+      MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
       DrmSessionManager drmSessionManager,
       DrmSessionEventListener.EventDispatcher drmEventDispatcher,
       Format initialFormat,
@@ -518,14 +537,10 @@ public class FakeMediaPeriod implements MediaPeriod {
     prepared = true;
     Util.castNonNull(prepareCallback).onPrepared(this);
     mediaSourceEventDispatcher.loadCompleted(
-        new LoadEventInfo(
-            fakePreparationLoadTaskId,
-            FAKE_DATA_SPEC,
-            FAKE_DATA_SPEC.uri,
-            /* responseHeaders= */ Collections.emptyMap(),
-            SystemClock.elapsedRealtime(),
-            /* loadDurationMs= */ 0,
-            /* bytesLoaded= */ 100),
+        new LoadEventInfo.Builder(
+                fakePreparationLoadTaskId, FAKE_DATA_SPEC, SystemClock.elapsedRealtime())
+            .setBytesLoaded(100)
+            .build(),
         C.DATA_TYPE_MEDIA,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,

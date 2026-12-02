@@ -35,7 +35,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -76,16 +75,15 @@ public class AudioPositionAdvancingTest {
     AtomicReference<ExoPlayer> player = new AtomicReference<>();
     AtomicLong playbackTriggeredSystemTimeMs = new AtomicLong(C.TIME_UNSET);
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new ExoPlayer.Builder(getInstrumentation().getContext()).build());
-              player.get().addAnalyticsListener(analyticsListener);
-              player.get().addListener(playerListener);
-              player.get().setMediaItem(mediaItem);
-              player.get().prepare();
-              playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
-              player.get().play();
-            });
+        .runOnMainSync(() -> {
+          player.set(new ExoPlayer.Builder(getInstrumentation().getContext()).build());
+          player.get().addAnalyticsListener(analyticsListener);
+          player.get().addListener(playerListener);
+          player.get().setMediaItem(mediaItem);
+          player.get().prepare();
+          playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
+          player.get().play();
+        });
 
     assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
     assertWithMessage("Unexpected playback exception thrown: ")
@@ -106,11 +104,10 @@ public class AudioPositionAdvancingTest {
         .isNull();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
-              player.get().play();
-            });
+        .runOnMainSync(() -> {
+          playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
+          player.get().play();
+        });
     assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
     assertWithMessage("Unexpected playback exception thrown: ")
         .that(playbackException.get())
@@ -147,15 +144,14 @@ public class AudioPositionAdvancingTest {
         };
     AtomicReference<ExoPlayer> player = new AtomicReference<>();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new ExoPlayer.Builder(getInstrumentation().getContext()).build());
-              player.get().addAnalyticsListener(analyticsListener);
-              player.get().addListener(playerListener);
-              player.get().setMediaItem(mediaItem);
-              player.get().prepare();
-              player.get().play();
-            });
+        .runOnMainSync(() -> {
+          player.set(new ExoPlayer.Builder(getInstrumentation().getContext()).build());
+          player.get().addAnalyticsListener(analyticsListener);
+          player.get().addListener(playerListener);
+          player.get().setMediaItem(mediaItem);
+          player.get().prepare();
+          player.get().play();
+        });
 
     assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
     assertWithMessage("Unexpected playback exception thrown: ")
@@ -165,12 +161,11 @@ public class AudioPositionAdvancingTest {
 
     AtomicLong playbackTriggeredSystemTimeMs = new AtomicLong(C.TIME_UNSET);
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().pause();
-              playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
-              player.get().play();
-            });
+        .runOnMainSync(() -> {
+          player.get().pause();
+          playbackTriggeredSystemTimeMs.set(System.currentTimeMillis());
+          player.get().play();
+        });
 
     assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
     assertWithMessage("Unexpected playback exception thrown: ")
@@ -185,15 +180,14 @@ public class AudioPositionAdvancingTest {
     getInstrumentation().runOnMainSync(() -> player.get().release());
   }
 
-  @Ignore("Flaky: b/493133077")
   @Test
   public void playFromStart_reportedStartTimeEventuallyMatchesPlaybackPosition() throws Exception {
-    // Try up to two times as the audio track behavior is not fully reliable and can't be
-    // controlled, which results in a 1-2% flakiness rate.
+    // Try up to 5 times (retrying 4 times) as looper message dispatch delay between the internal
+    // playback thread and the main looper on slow emulators can occasionally exceed 50 ms.
     repeatFlakyTest(
-        /* maxRepetitions= */ 2,
+        /* maxRepetitions= */ 5,
         () -> {
-          MediaItem mediaItem = MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3");
+          MediaItem mediaItem = MediaItem.fromUri("asset:///media/mp4/sample_audio_only_15s.mp4");
           AtomicLong reportedStartSystemTimeMs = new AtomicLong();
           ConditionVariable onAdvancingCalled = new ConditionVariable();
           AnalyticsListener analyticsListener =
@@ -218,40 +212,45 @@ public class AudioPositionAdvancingTest {
           AtomicLong calculatedStartSystemTimeMs = new AtomicLong();
           ConditionVariable calculationMessageHandled = new ConditionVariable();
           getInstrumentation()
-              .runOnMainSync(
-                  () -> {
-                    ExoPlayer player =
-                        new ExoPlayer.Builder(getInstrumentation().getContext()).build();
-                    playerRef.set(player);
-                    player.addAnalyticsListener(analyticsListener);
-                    player.addListener(playerListener);
-                    player.setMediaItem(mediaItem);
-                    player.prepare();
-                    // Assume that after 1 second, the playback position is reliable enough to
-                    // calculate the actual start time manually.
-                    player
-                        .createMessage(
-                            (type, message) -> {
-                              calculatedStartSystemTimeMs.set(
-                                  System.currentTimeMillis() - player.getCurrentPosition());
-                              calculationMessageHandled.open();
-                            })
-                        .setLooper(Looper.getMainLooper())
-                        .setPosition(1000)
-                        .send();
-                    player.play();
-                  });
+              .runOnMainSync(() -> {
+                ExoPlayer player = new ExoPlayer.Builder(getInstrumentation().getContext()).build();
+                playerRef.set(player);
+                player.addAnalyticsListener(analyticsListener);
+                player.addListener(playerListener);
+                player.setMediaItem(mediaItem);
+                player.prepare();
+                // Wait until 4 seconds so AudioTrackPositionTracker's 10% position smoothing
+                // converges after the initial AudioTrack.getTimestamp() lock-in before
+                // calculating the actual start time manually.
+                player
+                    .createMessage((type, message) -> {
+                      calculatedStartSystemTimeMs.set(
+                          System.currentTimeMillis() - player.getCurrentPosition());
+                      calculationMessageHandled.open();
+                    })
+                    .setLooper(Looper.getMainLooper())
+                    .setPosition(4000)
+                    .send();
+                player.play();
+              });
 
-          assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
-          assertWithMessage("Unexpected playback exception thrown: ")
-              .that(playbackException.get())
-              .isNull();
-          assertThat(calculationMessageHandled.block(TIMEOUT_MS)).isTrue();
-          assertThat(reportedStartSystemTimeMs.get())
-              .isWithin(10)
-              .of(calculatedStartSystemTimeMs.get());
-
-          getInstrumentation().runOnMainSync(() -> playerRef.get().release());
+          try {
+            assertThat(onAdvancingCalled.block(TIMEOUT_MS)).isTrue();
+            assertWithMessage("Unexpected playback exception thrown: ")
+                .that(playbackException.get())
+                .isNull();
+            assertThat(calculationMessageHandled.block(TIMEOUT_MS)).isTrue();
+            // The message callback runs on the main looper, where System.currentTimeMillis() is
+            // evaluated after looper scheduling delay, while player.getCurrentPosition() returns
+            // the position sampled when the message was scheduled on the internal playback thread.
+            // This looper dispatch delay can easily exceed tens of milliseconds on slow emulators,
+            // so we use 50 ms.
+            assertThat(reportedStartSystemTimeMs.get())
+                .isWithin(50)
+                .of(calculatedStartSystemTimeMs.get());
+          } finally {
+            getInstrumentation().runOnMainSync(() -> playerRef.get().release());
+          }
         });
   }
 }

@@ -17,6 +17,7 @@
 package androidx.media3.test.utils
 
 import android.os.Looper
+import android.util.Pair
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
@@ -26,12 +27,13 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.common.util.Util.getAvailableCommands
 import androidx.media3.common.util.Util.msToUs
-import com.google.common.base.Preconditions.checkState
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -45,9 +47,13 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
  * @param playWhenReady Whether playback should start automatically when ready.
  * @param playlist The initial list of media items to play.
  * @param playbackSpeed The initial playback speed.
+ * @param trackSelectionParameters The initial track selection parameters.
  * @param bufferingDelayMs The time spent in [Player#STATE_BUFFERING] when preparing or seeking, in
  *   milliseconds. A value of zero will result in the player transitioning directly to
  *   [Player#STATE_READY] without entering [Player#STATE_BUFFERING]. Must not be negative.
+ * @param throwWhenCommandUnavailable Whether calling a state-modifying player method when its
+ *   corresponding [Player.Command] is not available throws an [IllegalStateException] instead of
+ *   being ignored.
  */
 @UnstableApi
 class FakePlayer(
@@ -55,7 +61,9 @@ class FakePlayer(
   playWhenReady: Boolean = false,
   playlist: List<MediaItemData> = ImmutableList.of(),
   playbackSpeed: Float = 1f,
+  trackSelectionParameters: TrackSelectionParameters = TrackSelectionParameters.DEFAULT,
   private val bufferingDelayMs: Long = 100,
+  throwWhenCommandUnavailable: Boolean = false,
 ) : SimpleBasePlayer(Looper.myLooper()!!) {
   private val handler = Util.createHandlerForCurrentLooper()
 
@@ -66,6 +74,7 @@ class FakePlayer(
       .setPlayWhenReady(playWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
       .setPlaylist(playlist)
       .setPlaybackParameters(PlaybackParameters(playbackSpeed))
+      .setTrackSelectionParameters(trackSelectionParameters)
       .setDeviceInfo(DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_LOCAL).build())
       .build()
 
@@ -78,6 +87,7 @@ class FakePlayer(
 
   init {
     require(bufferingDelayMs >= 0)
+    setThrowWhenCommandUnavailable(throwWhenCommandUnavailable)
     updateAvailableSeekCommands()
     invalidateState()
   }
@@ -130,23 +140,42 @@ class FakePlayer(
       setPlaybackState(STATE_ENDED)
     }
 
-    setPlaylist(mediaItems.map { MediaItemData.Builder(it.mediaId).setMediaItem(it).build() })
+    setPlaylist(mediaItems.map { MediaItemData.Builder(Any()).setMediaItem(it).build() })
       .setContentPositionMs(startPositionMs)
       .setCurrentMediaItemIndex(startIndex)
   }
 
+  override fun handleReplaceMediaItems(
+    fromIndex: Int,
+    toIndex: Int,
+    mediaItems: MutableList<MediaItem>,
+  ) = handleStateUpdate {
+    require(toIndex - fromIndex == mediaItems.size) {
+      "FakePlayer only supports 1-to-1 item replacement."
+    }
+    val modifiedPlaylist = state.playlist.toMutableList()
+    for (i in mediaItems.indices) {
+      modifiedPlaylist[fromIndex + i] =
+        modifiedPlaylist[fromIndex + i].buildUpon().setMediaItem(mediaItems[i]).build()
+    }
+    setPlaylist(modifiedPlaylist)
+  }
+
   override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: @Player.Command Int) =
     handleStateUpdate {
-      val resultingState: @Player.State Int
-      if (bufferingDelayMs > 0) {
-        resultingState = STATE_BUFFERING
-        handler.postDelayed({ updateState { setPlaybackState(STATE_READY) } }, bufferingDelayMs)
-      } else {
-        resultingState = STATE_READY
+      if (playbackState != STATE_IDLE) {
+        val resultingState: @Player.State Int
+        if (state.timeline.isEmpty) {
+          resultingState = STATE_ENDED
+        } else if (bufferingDelayMs > 0) {
+          resultingState = STATE_BUFFERING
+          handler.postDelayed({ updateState { setPlaybackState(STATE_READY) } }, bufferingDelayMs)
+        } else {
+          resultingState = STATE_READY
+        }
+        setPlaybackState(resultingState)
       }
-      setPlaybackState(resultingState)
-        .setCurrentMediaItemIndex(mediaItemIndex)
-        .setContentPositionMs(positionMs)
+      setCurrentMediaItemIndex(mediaItemIndex).setContentPositionMs(positionMs)
     }
 
   override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean) = handleStateUpdate {
@@ -221,8 +250,8 @@ class FakePlayer(
    * * assuming the playback speed does not change after the supplier is set
    */
   fun setPositionSupplierDrivenBy(testScheduler: TestCoroutineScheduler) {
-    checkState(state.playlist.size == 1, "Playlist must contain exactly one item")
-    checkState(isPlaying, "Player must be playing")
+    check(state.playlist.size == 1) { "Playlist must contain exactly one item" }
+    check(isPlaying) { "Player must be playing" }
     val startTime = testScheduler.timeSource.markNow()
     val currentPositionMs = currentPosition
     val positionSupplier = {
@@ -244,21 +273,92 @@ class FakePlayer(
   }
 
   /**
+   * Sets the current cues.
+   *
+   * @param cues The current cues.
+   */
+  fun setCurrentCues(cues: CueGroup) {
+    state = state.buildUpon().setCurrentCues(cues).build()
+    invalidateState()
+  }
+
+  /**
    * Sets the duration of the media item in the playlist, in milliseconds.
    *
-   * @param uid Unique id of the media item whose duration is being set.
-   * @param durationMs The duration of the media item, in milliseconds, or {@link C#TIME_UNSET} if
+   * If the media item has a single explicit period (see [setOriginalDuration]), the period's
+   * duration is updated accordingly while its original duration is kept.
+   *
+   * @param uid Unique id of the media item whose duration is being set, its single period's
+   *   [androidx.media3.common.Timeline.getUidOfPeriod], or its [MediaItem.mediaId] if the item was
+   *   added without an explicit [MediaItemData.uid].
+   * @param durationMs The duration of the media item, in milliseconds, or [C.TIME_UNSET] if
    *   unknown.
    */
-  fun setDuration(uid: String, durationMs: Long) {
-    val index = state.playlist.indexOfFirst { it.uid == uid }
+  fun setDuration(uid: Any, durationMs: Long) {
+    updateSinglePeriodMediaItemData(uid) { mediaItemData ->
+      val durationUs = msToUs(durationMs)
+      val builder = mediaItemData.buildUpon().setDurationUs(durationUs)
+      if (mediaItemData.periods.size == 1) {
+        val periodDurationUs =
+          getPeriodDurationUs(mediaItemData.positionInFirstPeriodUs, durationUs)
+        builder.setPeriods(
+          listOf(mediaItemData.periods[0].buildUpon().setDurationUs(periodDurationUs).build())
+        )
+      }
+      builder.build()
+    }
+  }
+
+  /**
+   * Sets the original duration of the single period of the media item in the playlist, in
+   * milliseconds, as reported by [androidx.media3.common.Timeline.Period.originalDurationUs].
+   *
+   * This models a media item that is played through a `ClippingMediaSource`: the duration of the
+   * media item (see [setDuration]) is the clipped duration, whereas the original duration is the
+   * duration of the whole underlying media before any clipping. The duration of the media item is
+   * not changed by this method.
+   *
+   * @param uid Unique id of the media item whose original duration is being set, its single
+   *   period's [androidx.media3.common.Timeline.getUidOfPeriod], or its [MediaItem.mediaId] if the
+   *   item was added without an explicit [MediaItemData.uid].
+   * @param originalDurationMs The original duration of the media item's single period before any
+   *   clipping, in milliseconds, or [C.TIME_UNSET] if unknown.
+   */
+  fun setOriginalDuration(uid: Any, originalDurationMs: Long) {
+    updateSinglePeriodMediaItemData(uid) { mediaItemData ->
+      val periodDurationUs =
+        getPeriodDurationUs(mediaItemData.positionInFirstPeriodUs, mediaItemData.durationUs)
+      val periodBuilder =
+        mediaItemData.periods.singleOrNull()?.buildUpon()
+          ?: PeriodData.Builder(mediaItemData.uid)
+            .setDurationUs(periodDurationUs)
+            .setIsPlaceholder(mediaItemData.isPlaceholder)
+      mediaItemData
+        .buildUpon()
+        .setPeriods(listOf(periodBuilder.setOriginalDurationUs(msToUs(originalDurationMs)).build()))
+        .build()
+    }
+  }
+
+  private fun getPeriodDurationUs(positionInFirstPeriodUs: Long, durationUs: Long): Long =
+    if (durationUs == C.TIME_UNSET) C.TIME_UNSET else positionInFirstPeriodUs + durationUs
+
+  private fun updateSinglePeriodMediaItemData(uid: Any, update: (MediaItemData) -> MediaItemData) {
+    val index =
+      state.playlist
+        .indexOfFirst {
+          it.uid == uid || (it.periods.size == 1 && Pair.create(it.uid, it.periods[0].uid) == uid)
+        }
+        .takeIf { it != -1 } ?: state.playlist.indexOfFirst { it.mediaItem.mediaId == uid }
     if (index == -1) {
       throw IllegalArgumentException("Playlist does not contain item with uid: $uid")
     }
-    val modifiedPlaylist = buildList {
-      addAll(state.playlist)
-      set(index, state.playlist[index].buildUpon().setDurationUs(msToUs(durationMs)).build())
+    val mediaItemData = state.playlist[index]
+    require(mediaItemData.periods.size <= 1) {
+      "Media item with uid $uid must have at most one period"
     }
+    val modifiedPlaylist = state.playlist.toMutableList()
+    modifiedPlaylist[index] = update(mediaItemData)
     state = state.buildUpon().setPlaylist(modifiedPlaylist).build()
     invalidateState()
   }
@@ -312,6 +412,18 @@ class FakePlayer(
   }
 
   /**
+   * Sets the playback suppression reason.
+   *
+   * @param playbackSuppressionReason The playback suppression reason.
+   */
+  fun setPlaybackSuppressionReason(
+    playbackSuppressionReason: @Player.PlaybackSuppressionReason Int
+  ) {
+    state = state.buildUpon().setPlaybackSuppressionReason(playbackSuppressionReason).build()
+    invalidateState()
+  }
+
+  /**
    * Sets whether a frame has been rendered for the first time since setting the surface, a
    * rendering reset, or since the stream being rendered was changed.
    */
@@ -344,6 +456,39 @@ class FakePlayer(
         .buildUpon()
         .setAvailableCommands(state.availableCommands.buildUpon().addAll(*commands).build())
         .build()
+    invalidateState()
+  }
+
+  /**
+   * Sets the [Tracks] of the current media item.
+   *
+   * @param tracks The [Tracks] to set.
+   */
+  fun setTracks(tracks: Tracks) {
+    val index = currentMediaItemIndex
+    if (index < 0 || index >= state.playlist.size) {
+      return
+    }
+    val modifiedPlaylist = state.playlist.toMutableList()
+    modifiedPlaylist[index] = modifiedPlaylist[index].buildUpon().setTracks(tracks).build()
+    state = state.buildUpon().setPlaylist(modifiedPlaylist).build()
+    invalidateState()
+  }
+
+  /** Sets the [DeviceInfo] of the player. */
+  fun setDeviceInfo(deviceInfo: DeviceInfo) {
+    state = state.buildUpon().setDeviceInfo(deviceInfo).build()
+    invalidateState()
+  }
+
+  /**
+   * Sets the current ad being played.
+   *
+   * @param adGroupIndex The index of the ad group being played.
+   * @param adIndexInAdGroup The index of the ad within the ad group being played.
+   */
+  fun setCurrentAd(adGroupIndex: Int, adIndexInAdGroup: Int) {
+    state = state.buildUpon().setCurrentAd(adGroupIndex, adIndexInAdGroup).build()
     invalidateState()
   }
 

@@ -18,6 +18,7 @@ package androidx.media3.ui.compose.state
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Remembers the value of [PlaylistState] created based on the passed [Player] and launch a
@@ -63,11 +65,9 @@ fun rememberPlaylistState(player: Player?): PlaylistState {
  * @property playlistMetadata The [MediaMetadata] of the entire playlist. [MediaMetadata.EMPTY] if
  *   not set or command is not available.
  */
+@Stable
 @UnstableApi
 class PlaylistState(private val player: Player?) {
-  private var canGetTimeline: Boolean = false
-  private var canGetMetadata: Boolean = false
-
   var timeline: Timeline by mutableStateOf(Timeline.EMPTY)
     private set
 
@@ -75,10 +75,12 @@ class PlaylistState(private val player: Player?) {
     private set
 
   val mediaItemCount: Int
-    get() = if (canGetTimeline) timeline.windowCount else 0
+    get() = timeline.windowCount
 
   var playlistMetadata: MediaMetadata by mutableStateOf(MediaMetadata.EMPTY)
     private set
+
+  private val window = Timeline.Window()
 
   private val playerStateObserver =
     player?.observeState(
@@ -87,8 +89,8 @@ class PlaylistState(private val player: Player?) {
       Player.EVENT_PLAYLIST_METADATA_CHANGED,
       Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
     ) { player ->
-      canGetTimeline = player.isCommandAvailable(Player.COMMAND_GET_TIMELINE)
-      canGetMetadata = player.isCommandAvailable(Player.COMMAND_GET_METADATA)
+      val canGetTimeline = player.isCommandAvailable(Player.COMMAND_GET_TIMELINE)
+      val canGetMetadata = player.isCommandAvailable(Player.COMMAND_GET_METADATA)
 
       playlistMetadata = if (canGetMetadata) player.playlistMetadata else MediaMetadata.EMPTY
       timeline = if (canGetTimeline) player.currentTimeline else Timeline.EMPTY
@@ -101,10 +103,9 @@ class PlaylistState(private val player: Player?) {
    * @throws IndexOutOfBoundsException if the index is out of bounds.
    */
   fun getMediaItemAt(index: Int): MediaItem {
-    if (!canGetTimeline || index < 0 || index >= timeline.windowCount)
-      throw IndexOutOfBoundsException()
-    val window = Timeline.Window()
-    return timeline.getWindow(index, window).mediaItem
+    val currentTimeline = timeline
+    if (index < 0 || index >= currentTimeline.windowCount) throw IndexOutOfBoundsException()
+    return synchronized(window) { currentTimeline.getWindow(index, window).mediaItem }
   }
 
   /**
@@ -131,8 +132,9 @@ class PlaylistState(private val player: Player?) {
    * * [Player.EVENT_POSITION_DISCONTINUITY]
    * * [Player.EVENT_PLAYLIST_METADATA_CHANGED]
    * * [Player.EVENT_AVAILABLE_COMMANDS_CHANGED]
+   *
+   * @return Nothing This function never returns normally. It will either continue indefinitely or
+   *   terminate due to an exception or cancellation, also when the player is `null`.
    */
-  suspend fun observe() {
-    playerStateObserver?.observe()
-  }
+  suspend fun observe(): Nothing = (playerStateObserver ?: awaitCancellation()).observe()
 }

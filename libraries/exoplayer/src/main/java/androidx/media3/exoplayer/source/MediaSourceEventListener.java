@@ -21,16 +21,16 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Handler;
 import androidx.annotation.CheckResult;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.C.DataType;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import java.io.IOException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /** Interface for callbacks to be notified of {@link MediaSource} events. */
 @UnstableApi
@@ -145,13 +145,13 @@ public interface MediaSourceEventListener {
       int windowIndex, @Nullable MediaPeriodId mediaPeriodId, MediaLoadData mediaLoadData) {}
 
   /** Dispatches events to {@link MediaSourceEventListener MediaSourceEventListeners}. */
-  class EventDispatcher {
+  final class EventDispatcher {
 
     /** The timeline window index reported with the events. */
     public final int windowIndex;
 
     /** The {@link MediaPeriodId} reported with the events. */
-    @Nullable public final MediaPeriodId mediaPeriodId;
+    public final @Nullable MediaPeriodId mediaPeriodId;
 
     private final CopyOnWriteArrayList<ListenerAndHandler> listenerAndHandlers;
 
@@ -269,7 +269,8 @@ public interface MediaSourceEventListener {
               trackSelectionReason,
               trackSelectionData,
               usToMs(mediaStartTimeUs),
-              usToMs(mediaEndTimeUs)));
+              usToMs(mediaEndTimeUs)),
+          /* retryCount= */ 0);
     }
 
     /** Dispatches {@link #onLoadStarted(int, MediaPeriodId, LoadEventInfo, MediaLoadData, int)}. */
@@ -296,22 +297,12 @@ public interface MediaSourceEventListener {
           retryCount);
     }
 
-    /**
-     * @deprecated Use {link {@link #loadStarted(LoadEventInfo, MediaLoadData, int)} instead to pass
-     *     {@code retryCount}.
-     */
-    @Deprecated
-    public void loadStarted(LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData) {
-      loadStarted(loadEventInfo, mediaLoadData, /* retryCount= */ 0);
-    }
-
     /** Dispatches {@link #onLoadStarted(int, MediaPeriodId, LoadEventInfo, MediaLoadData, int)}. */
     public void loadStarted(
         LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData, int retryCount) {
-      dispatchEvent(
-          (listener) ->
-              listener.onLoadStarted(
-                  windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData, retryCount));
+      dispatchEvent(listener ->
+          listener.onLoadStarted(
+              windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData, retryCount));
     }
 
     /** Dispatches {@link #onLoadCompleted(int, MediaPeriodId, LoadEventInfo, MediaLoadData)}. */
@@ -351,9 +342,8 @@ public interface MediaSourceEventListener {
 
     /** Dispatches {@link #onLoadCompleted(int, MediaPeriodId, LoadEventInfo, MediaLoadData)}. */
     public void loadCompleted(LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData) {
-      dispatchEvent(
-          (listener) ->
-              listener.onLoadCompleted(windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData));
+      dispatchEvent(listener ->
+          listener.onLoadCompleted(windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData));
     }
 
     /** Dispatches {@link #onLoadCanceled(int, MediaPeriodId, LoadEventInfo, MediaLoadData)}. */
@@ -393,9 +383,8 @@ public interface MediaSourceEventListener {
 
     /** Dispatches {@link #onLoadCanceled(int, MediaPeriodId, LoadEventInfo, MediaLoadData)}. */
     public void loadCanceled(LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData) {
-      dispatchEvent(
-          (listener) ->
-              listener.onLoadCanceled(windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData));
+      dispatchEvent(listener ->
+          listener.onLoadCanceled(windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData));
     }
 
     /**
@@ -458,10 +447,9 @@ public interface MediaSourceEventListener {
         MediaLoadData mediaLoadData,
         IOException error,
         boolean wasCanceled) {
-      dispatchEvent(
-          (listener) ->
-              listener.onLoadError(
-                  windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData, error, wasCanceled));
+      dispatchEvent(listener ->
+          listener.onLoadError(
+              windowIndex, mediaPeriodId, loadEventInfo, mediaLoadData, error, wasCanceled));
     }
 
     /** Dispatches {@link #onUpstreamDiscarded(int, MediaPeriodId, MediaLoadData)}. */
@@ -481,7 +469,7 @@ public interface MediaSourceEventListener {
     public void upstreamDiscarded(MediaLoadData mediaLoadData) {
       MediaPeriodId mediaPeriodId = checkNotNull(this.mediaPeriodId);
       dispatchEvent(
-          (listener) -> listener.onUpstreamDiscarded(windowIndex, mediaPeriodId, mediaLoadData));
+          listener -> listener.onUpstreamDiscarded(windowIndex, mediaPeriodId, mediaLoadData));
     }
 
     /** Dispatches {@link #onDownstreamFormatChanged(int, MediaPeriodId, MediaLoadData)}. */
@@ -504,9 +492,8 @@ public interface MediaSourceEventListener {
 
     /** Dispatches {@link #onDownstreamFormatChanged(int, MediaPeriodId, MediaLoadData)}. */
     public void downstreamFormatChanged(MediaLoadData mediaLoadData) {
-      dispatchEvent(
-          (listener) ->
-              listener.onDownstreamFormatChanged(windowIndex, mediaPeriodId, mediaLoadData));
+      dispatchEvent(listener ->
+          listener.onDownstreamFormatChanged(windowIndex, mediaPeriodId, mediaLoadData));
     }
 
     /** Dispatches to a function that supplies a {@link MediaSourceEventListener}. */

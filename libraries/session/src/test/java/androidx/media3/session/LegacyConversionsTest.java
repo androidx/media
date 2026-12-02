@@ -15,10 +15,14 @@
  */
 package androidx.media3.session;
 
+import static androidx.media3.session.MediaConstants.EXTRAS_KEY_CATEGORIES;
 import static androidx.media3.session.MediaConstants.EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT;
 import static androidx.media3.session.MediaConstants.EXTRAS_KEY_COMMAND_BUTTON_ICON_URI_COMPAT;
 import static androidx.media3.session.MediaConstants.EXTRAS_KEY_COMPLETION_STATUS;
 import static androidx.media3.session.MediaConstants.EXTRAS_KEY_MEDIA_TYPE_COMPAT;
+import static androidx.media3.session.MediaConstants.EXTRAS_KEY_PLAYLIST_ARTWORK_URI;
+import static androidx.media3.session.MediaConstants.EXTRAS_KEY_PLAYLIST_ID;
+import static androidx.media3.session.MediaConstants.EXTRAS_KEY_PLAYLIST_TITLE;
 import static androidx.media3.session.MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED;
 import static androidx.media3.session.MediaConstants.EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY;
 import static androidx.media3.session.legacy.MediaBrowserCompat.MediaItem.FLAG_BROWSABLE;
@@ -29,17 +33,22 @@ import static androidx.media3.test.utils.TestUtil.getCommandsAsList;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.fail;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.session.MediaController;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.service.media.MediaBrowserService;
 import android.text.SpannableString;
 import android.text.SpannedString;
-import androidx.annotation.Nullable;
+import android.text.TextUtils;
 import androidx.media3.common.C;
+import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.HeartRating;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -51,12 +60,14 @@ import androidx.media3.common.ThumbRating;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.session.legacy.MediaBrowserCompat;
+import androidx.media3.session.legacy.MediaControllerCompat;
 import androidx.media3.session.legacy.MediaDescriptionCompat;
 import androidx.media3.session.legacy.MediaMetadataCompat;
 import androidx.media3.session.legacy.MediaSessionCompat;
 import androidx.media3.session.legacy.PlaybackStateCompat;
 import androidx.media3.session.legacy.RatingCompat;
 import androidx.media3.session.legacy.VolumeProviderCompat;
+import androidx.media3.test.utils.MalformedParcelable;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -64,10 +75,11 @@ import com.google.common.util.concurrent.ListenableFuture;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
+import org.robolectric.shadows.PlaybackInfoBuilder;
 
 /** Tests for {@link LegacyConversions}. */
 @RunWith(AndroidJUnit4.class)
@@ -163,6 +175,8 @@ public final class LegacyConversionsTest {
             .setAlbumTitle("testAlbumTitle")
             .setWriter("testWriter")
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setPlaylistId("testPlaylistId")
+            .setCategories(ImmutableList.of("cat1", "cat2"))
             .setDurationMs(10_000L)
             .setExtras(extras)
             .build();
@@ -180,6 +194,10 @@ public final class LegacyConversionsTest {
         .isEqualTo(MediaMetadata.MEDIA_TYPE_MUSIC);
     assertThat(descriptionCompat.getExtras().getInt(EXTRAS_KEY_COMPLETION_STATUS))
         .isEqualTo(EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED);
+    assertThat(descriptionCompat.getExtras().getString(EXTRAS_KEY_PLAYLIST_ID))
+        .isEqualTo("testPlaylistId");
+    assertThat(descriptionCompat.getExtras().getString(EXTRAS_KEY_CATEGORIES))
+        .isEqualTo("cat1,cat2");
   }
 
   @Test
@@ -420,8 +438,8 @@ public final class LegacyConversionsTest {
             "testZZZ", /* durationMs= */ 10_000L, /* useSpannableString= */ true);
     MediaMetadata testMediaMetadata = testMediaItem.mediaMetadata;
     @Nullable Bitmap testArtworkBitmap = null;
-    @Nullable
-    ListenableFuture<Bitmap> bitmapFuture = bitmapLoader.loadBitmapFromMetadata(testMediaMetadata);
+    @Nullable ListenableFuture<Bitmap> bitmapFuture =
+        bitmapLoader.loadBitmapFromMetadata(testMediaMetadata);
     if (bitmapFuture != null) {
       testArtworkBitmap = bitmapFuture.get(10, SECONDS);
     }
@@ -469,7 +487,7 @@ public final class LegacyConversionsTest {
     assertThat(mediaMetadata.title.toString()).isEqualTo("displayTitle");
     assertThat(mediaMetadata.description.toString()).isEqualTo("displayDescription");
     assertThat(mediaMetadata.subtitle.toString()).isEqualTo("displaySubtitle");
-    assertThat(mediaMetadata.displayTitle).isEqualTo("displayTitle");
+    assertThat(TextUtils.equals(mediaMetadata.displayTitle, "displayTitle")).isTrue();
   }
 
   @Test
@@ -489,7 +507,7 @@ public final class LegacyConversionsTest {
     assertThat(mediaMetadata.title.toString()).isEqualTo("title");
     assertThat(mediaMetadata.subtitle.toString()).isEqualTo("artist");
     assertThat(mediaMetadata.description.toString()).isEqualTo("album");
-    assertThat(mediaMetadata.displayTitle).isEqualTo("title");
+    assertThat(TextUtils.equals(mediaMetadata.displayTitle, "title")).isTrue();
   }
 
   @Test
@@ -504,8 +522,8 @@ public final class LegacyConversionsTest {
             "testZZZ", /* durationMs= */ C.TIME_UNSET, /* useSpannableString= */ true);
     MediaMetadata testMediaMetadata = testMediaItem.mediaMetadata;
     @Nullable Bitmap testArtworkBitmap = null;
-    @Nullable
-    ListenableFuture<Bitmap> bitmapFuture = bitmapLoader.loadBitmapFromMetadata(testMediaMetadata);
+    @Nullable ListenableFuture<Bitmap> bitmapFuture =
+        bitmapLoader.loadBitmapFromMetadata(testMediaMetadata);
     if (bitmapFuture != null) {
       testArtworkBitmap = bitmapFuture.get(10, SECONDS);
     }
@@ -517,6 +535,160 @@ public final class LegacyConversionsTest {
 
     assertThat(mediaMetadata).isEqualTo(testMediaItemWithSpannableStrings.mediaMetadata);
     assertThat(mediaMetadata.artworkData).isNotNull();
+  }
+
+  @Test
+  public void convertToMediaMetadata_withPlaylistIdInMediaMetadataCompat_assignedToPlaylistId() {
+    MediaMetadataCompat testMediaMetadataCompat =
+        new MediaMetadataCompat.Builder().putString(EXTRAS_KEY_PLAYLIST_ID, "playlist123").build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(testMediaMetadataCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.playlistId).isEqualTo("playlist123");
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void convertToMediaMetadata_withEmptyPlaylistIdInMediaMetadataCompat_ignoresPlaylistId() {
+    MediaMetadataCompat testMediaMetadataCompat =
+        new MediaMetadataCompat.Builder().putString(EXTRAS_KEY_PLAYLIST_ID, "").build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(testMediaMetadataCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.playlistId).isNull();
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void convertToMediaMetadata_withPlaylistIdInMediaDescriptionCompat_assignedToPlaylistId() {
+    Bundle extras = new Bundle();
+    extras.putString(EXTRAS_KEY_PLAYLIST_ID, "playlist123");
+    MediaDescriptionCompat descriptionCompat =
+        new MediaDescriptionCompat.Builder().setExtras(extras).build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(descriptionCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.playlistId).isEqualTo("playlist123");
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void
+      convertToMediaMetadata_withEmptyPlaylistIdInMediaDescriptionCompat_ignoresPlaylistId() {
+    Bundle extras = new Bundle();
+    extras.putString(EXTRAS_KEY_PLAYLIST_ID, "");
+    MediaDescriptionCompat descriptionCompat =
+        new MediaDescriptionCompat.Builder().setExtras(extras).build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(descriptionCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.playlistId).isNull();
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void convertToMediaMetadata_withCategoriesInMediaMetadataCompat_assignedToCategories() {
+    MediaMetadataCompat testMediaMetadataCompat =
+        new MediaMetadataCompat.Builder().putString(EXTRAS_KEY_CATEGORIES, "rock,indie").build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(testMediaMetadataCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.categories).containsExactly("rock", "indie").inOrder();
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void convertToMediaMetadata_withCategoriesInMediaDescriptionCompat_assignedToCategories() {
+    Bundle extras = new Bundle();
+    extras.putString(EXTRAS_KEY_CATEGORIES, "rock,indie");
+    MediaDescriptionCompat descriptionCompat =
+        new MediaDescriptionCompat.Builder().setExtras(extras).build();
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(descriptionCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata.categories).containsExactly("rock", "indie").inOrder();
+    assertThat(mediaMetadata.extras).isNull();
+  }
+
+  @Test
+  public void
+      convertToPlaylistMetadata_withPlaylistFallbacksInMediaMetadataCompat_setsTitleAndArtworkUri() {
+    MediaMetadataCompat metadataCompat =
+        new MediaMetadataCompat.Builder()
+            .putString(EXTRAS_KEY_PLAYLIST_TITLE, "Fallback Playlist Title")
+            .putString(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, "https://example.com/playlist.jpg")
+            .build();
+
+    MediaMetadata playlistMetadata =
+        LegacyConversions.convertToPlaylistMetadata(
+            /* queueTitle= */ null, metadataCompat, /* descriptionCompat= */ null);
+
+    assertThat(playlistMetadata.title.toString()).isEqualTo("Fallback Playlist Title");
+    assertThat(playlistMetadata.artworkUri)
+        .isEqualTo(Uri.parse("https://example.com/playlist.jpg"));
+  }
+
+  @Test
+  public void
+      convertToPlaylistMetadata_withPlaylistFallbacksInMediaDescriptionCompat_setsTitleAndArtworkUri() {
+    Bundle extras = new Bundle();
+    extras.putString(EXTRAS_KEY_PLAYLIST_TITLE, "Description Playlist Title");
+    extras.putString(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, "https://example.com/desc_playlist.jpg");
+    MediaDescriptionCompat descriptionCompat =
+        new MediaDescriptionCompat.Builder().setExtras(extras).build();
+
+    MediaMetadata playlistMetadata =
+        LegacyConversions.convertToPlaylistMetadata(
+            /* queueTitle= */ null, /* metadataCompat= */ null, descriptionCompat);
+
+    assertThat(playlistMetadata.title.toString()).isEqualTo("Description Playlist Title");
+    assertThat(playlistMetadata.artworkUri)
+        .isEqualTo(Uri.parse("https://example.com/desc_playlist.jpg"));
+  }
+
+  @Test
+  public void convertToPlaylistMetadata_withQueueTitleAndFallbackTitle_prefersQueueTitle() {
+    MediaMetadataCompat metadataCompat =
+        new MediaMetadataCompat.Builder()
+            .putString(EXTRAS_KEY_PLAYLIST_TITLE, "Fallback Playlist Title")
+            .putString(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, "https://example.com/playlist.jpg")
+            .build();
+
+    MediaMetadata playlistMetadata =
+        LegacyConversions.convertToPlaylistMetadata(
+            "Session Queue Title", metadataCompat, /* descriptionCompat= */ null);
+
+    assertThat(playlistMetadata.title.toString()).isEqualTo("Session Queue Title");
+    assertThat(playlistMetadata.artworkUri)
+        .isEqualTo(Uri.parse("https://example.com/playlist.jpg"));
+  }
+
+  @Test
+  public void convertToMediaMetadata_withPlaylistFallbacksInItemMetadata_removesFromItemExtras() {
+    MediaMetadataCompat metadataCompat =
+        new MediaMetadataCompat.Builder()
+            .putString(EXTRAS_KEY_PLAYLIST_TITLE, "Fallback Playlist Title")
+            .putString(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, "https://example.com/playlist.jpg")
+            .build();
+    Bundle extras = new Bundle();
+    extras.putString(EXTRAS_KEY_PLAYLIST_TITLE, "Description Playlist Title");
+    extras.putString(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, "https://example.com/desc_playlist.jpg");
+    MediaDescriptionCompat descriptionCompat =
+        new MediaDescriptionCompat.Builder().setExtras(extras).build();
+
+    MediaMetadata fromMetadataCompat =
+        LegacyConversions.convertToMediaMetadata(metadataCompat, RatingCompat.RATING_NONE);
+    MediaMetadata fromDescriptionCompat =
+        LegacyConversions.convertToMediaMetadata(descriptionCompat, RatingCompat.RATING_NONE);
+
+    assertThat(fromMetadataCompat.extras).isNull();
+    assertThat(fromDescriptionCompat.extras).isNull();
   }
 
   @Test
@@ -537,6 +709,47 @@ public final class LegacyConversionsTest {
 
     assertThat(mediaMetadataCompat.getLong(EXTRAS_KEY_MEDIA_TYPE_COMPAT))
         .isEqualTo(MediaMetadata.MEDIA_TYPE_MUSIC);
+  }
+
+  @Test
+  public void convertToMediaMetadataCompat_withPlaylistId_setsPlaylistIdExtra() {
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaMetadata(new MediaMetadata.Builder().setPlaylistId("playlistId-1").build())
+            .build();
+
+    MediaMetadataCompat mediaMetadataCompat =
+        LegacyConversions.convertToMediaMetadataCompat(
+            mediaItem.mediaMetadata,
+            "mediaId",
+            Uri.parse("http://www.example.com"),
+            /* durationMs= */ C.TIME_UNSET,
+            /* artworkBitmap= */ null);
+
+    assertThat(mediaMetadataCompat.getString(MediaConstants.EXTRAS_KEY_PLAYLIST_ID))
+        .isEqualTo("playlistId-1");
+  }
+
+  @Test
+  public void convertToMediaMetadataCompat_withCategories_setsCategoriesExtra() {
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaMetadata(
+                new MediaMetadata.Builder()
+                    .setCategories(ImmutableList.of("category1", "category2"))
+                    .build())
+            .build();
+
+    MediaMetadataCompat mediaMetadataCompat =
+        LegacyConversions.convertToMediaMetadataCompat(
+            mediaItem.mediaMetadata,
+            "mediaId",
+            Uri.parse("http://www.example.com"),
+            /* durationMs= */ C.TIME_UNSET,
+            /* artworkBitmap= */ null);
+
+    assertThat(mediaMetadataCompat.getString(EXTRAS_KEY_CATEGORIES))
+        .isEqualTo("category1,category2");
   }
 
   @Test
@@ -573,6 +786,49 @@ public final class LegacyConversionsTest {
     assertThat(mediaMetadataCompat.getLong("customShortKey")).isEqualTo(5);
     assertThat(mediaMetadataCompat.getLong("customIntegerKey")).isEqualTo(10);
     assertThat(mediaMetadataCompat.getLong("customLongKey")).isEqualTo(20);
+  }
+
+  @Test
+  public void convertToMediaMetadata_withMalformedMediaMetadataCompat_doesNotCrash() {
+    Bundle bundle = new Bundle();
+    bundle.putString(MediaMetadataCompat.METADATA_KEY_TITLE, "valid_title");
+    bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, new MalformedParcelable());
+    Parcel parcel = Parcel.obtain();
+    MediaMetadataCompat metadataCompat;
+    try {
+      parcel.writeBundle(bundle);
+      parcel.setDataPosition(0);
+      metadataCompat = MediaMetadataCompat.CREATOR.createFromParcel(parcel);
+    } finally {
+      parcel.recycle();
+    }
+
+    MediaMetadata mediaMetadata =
+        LegacyConversions.convertToMediaMetadata(metadataCompat, RatingCompat.RATING_NONE);
+
+    assertThat(mediaMetadata).isNotNull();
+  }
+
+  @Test
+  public void convertToPlaylistMetadata_withMalformedMediaMetadataCompat_doesNotCrash() {
+    Bundle bundle = new Bundle();
+    bundle.putString(EXTRAS_KEY_PLAYLIST_TITLE, "Playlist Title");
+    bundle.putParcelable(EXTRAS_KEY_PLAYLIST_ARTWORK_URI, new MalformedParcelable());
+    Parcel parcel = Parcel.obtain();
+    MediaMetadataCompat metadataCompat;
+    try {
+      parcel.writeBundle(bundle);
+      parcel.setDataPosition(0);
+      metadataCompat = MediaMetadataCompat.CREATOR.createFromParcel(parcel);
+    } finally {
+      parcel.recycle();
+    }
+
+    MediaMetadata playlistMetadata =
+        LegacyConversions.convertToPlaylistMetadata(
+            /* queueTitle= */ null, metadataCompat, /* descriptionCompat= */ null);
+
+    assertThat(playlistMetadata).isNotNull();
   }
 
   @Test
@@ -762,7 +1018,6 @@ public final class LegacyConversionsTest {
         .isTrue();
   }
 
-  @Config(minSdk = Config.OLDEST_SDK)
   @Test
   public void convertToSessionCommands_whenSessionIsNotReadyOnSdk21_disallowsRating() {
     SessionCommands sessionCommands =
@@ -1558,6 +1813,28 @@ public final class LegacyConversionsTest {
                 ApplicationProvider.getApplicationContext()))
         .hasMessageThat()
         .isNotEmpty();
+  }
+
+  @Test
+  public void convertToDeviceInfo_withNegativeMaxVolume_returnsUnspecifiedMaxVolume() {
+    MediaSessionCompat sessionCompat =
+        new MediaSessionCompat(
+            context, "tag", /* sessionInfo= */ null, /* packageNameOverride= */ null);
+    MediaControllerCompat controllerCompat = new MediaControllerCompat(context, sessionCompat);
+    shadowOf((MediaController) controllerCompat.getMediaController())
+        .setPlaybackInfo(
+            PlaybackInfoBuilder.newBuilder()
+                .setVolumeType(MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE)
+                .setMaxVolume(-1)
+                .setAudioAttributes(new AudioAttributes.Builder().build())
+                .build());
+
+    DeviceInfo deviceInfo =
+        LegacyConversions.convertToDeviceInfo(controllerCompat.getPlaybackInfo());
+    sessionCompat.release();
+
+    assertThat(deviceInfo.playbackType).isEqualTo(DeviceInfo.PLAYBACK_TYPE_REMOTE);
+    assertThat(deviceInfo.maxVolume).isEqualTo(0);
   }
 
   private static PlaybackStateCompat createErrorPlaybackStateCompatWithoutMessage(

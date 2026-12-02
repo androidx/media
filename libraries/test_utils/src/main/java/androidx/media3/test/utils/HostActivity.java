@@ -15,7 +15,6 @@
  */
 package androidx.media3.test.utils;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -34,11 +33,11 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.Window;
 import android.widget.FrameLayout;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A host activity for performing playback tests. */
 @UnstableApi
@@ -87,12 +86,12 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
   private static final String LOCK_TAG = "ExoPlayerTestUtil:" + TAG;
   private static final long START_TIMEOUT_MS = 5000;
 
-  @Nullable private WakeLock wakeLock;
-  @Nullable private WifiLock wifiLock;
+  private @Nullable WakeLock wakeLock;
+  private @Nullable WifiLock wifiLock;
   private @MonotonicNonNull SurfaceView surfaceView;
   private @MonotonicNonNull FrameLayout overlayFrameLayout;
 
-  @Nullable private HostedTest hostedTest;
+  private @Nullable HostedTest hostedTest;
   private boolean hostedTestStarted;
   private @MonotonicNonNull ConditionVariable hostedTestStartedCondition;
   private boolean forcedStopped;
@@ -126,11 +125,10 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     forcedStopped = false;
     hostedTestStarted = false;
 
-    runOnUiThread(
-        () -> {
-          HostActivity.this.hostedTest = hostedTest;
-          maybeStartHostedTest();
-        });
+    runOnUiThread(() -> {
+      HostActivity.this.hostedTest = hostedTest;
+      maybeStartHostedTest();
+    });
 
     if (!hostedTestStartedCondition.block(START_TIMEOUT_MS)) {
       String message =
@@ -195,19 +193,9 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
   }
 
   @Override
-  public void onPause() {
-    super.onPause();
-    if (SDK_INT == 23) {
-      maybeStopHostedTest();
-    }
-  }
-
-  @Override
   public void onStop() {
     super.onStop();
-    if (SDK_INT > 23) {
-      maybeStopHostedTest();
-    }
+    maybeStopHostedTest();
     if (wakeLock != null) {
       wakeLock.release();
       wakeLock = null;

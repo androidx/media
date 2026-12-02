@@ -20,11 +20,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.TimestampAdjuster;
 import androidx.media3.common.util.UriUtil;
@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** An HLS {@link MediaChunk}. */
 /* package */ final class HlsMediaChunk extends MediaChunk {
@@ -58,30 +59,31 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   /**
    * Creates a new instance.
    *
-   * @param extractorFactory A {@link HlsExtractorFactory} from which the {@link
-   *     HlsMediaChunkExtractor} is obtained.
-   * @param dataSource The source from which the data should be loaded.
-   * @param format The chunk format.
-   * @param startOfPlaylistInPeriodUs The position of the playlist in the period in microseconds.
-   * @param mediaPlaylist The media playlist from which this chunk was obtained.
+   * @param extractorFactory An {@link HlsExtractorFactory} for creating {@link
+   *     HlsMediaChunkExtractor}s.
+   * @param dataSource The {@link DataSource} for loading the data.
+   * @param format The chunk {@link Format}.
+   * @param startOfPlaylistInPeriodUs The start time of the playlist in the period, in microseconds.
+   * @param mediaPlaylist The {@link HlsMediaPlaylist} from which this chunk was obtained.
    * @param segmentBaseHolder The segment holder.
    * @param playlistUrl The url of the playlist from which this chunk was obtained.
+   * @param steeredPathwayId The ID of the steered pathway from which data is being loaded, or
+   *     {@code null} if not applicable.
    * @param muxedCaptionFormats List of muxed caption {@link Format}s. Null if no closed caption
    *     information is available in the multivariant playlist.
    * @param trackSelectionReason See {@link #trackSelectionReason}.
    * @param trackSelectionData See {@link #trackSelectionData}.
-   * @param isPrimaryTimestampSource True if the chunk can initialize the timestamp adjuster.
-   * @param timestampAdjusterProvider The provider from which to obtain the {@link
-   *     TimestampAdjuster}.
-   * @param timestampAdjusterInitializationTimeoutMs The timeout for the loading thread to wait for
-   *     the timestamp adjuster to initialize, in milliseconds. A timeout of zero is interpreted as
-   *     an infinite timeout.
-   * @param previousChunk The {@link HlsMediaChunk} that preceded this one. May be null.
+   * @param isPrimaryTimestampSource Whether this chunk is providing the timestamp source.
+   * @param timestampAdjusterProvider A provider of {@link TimestampAdjuster}s.
+   * @param timestampAdjusterInitializationTimeoutMs The timeout for waiting for the timestamp
+   *     adjuster to be initialized, in milliseconds.
+   * @param previousChunk The previous chunk in the output, or null.
    * @param mediaSegmentKey The media segment decryption key, if fully encrypted. Null otherwise.
    * @param initSegmentKey The initialization segment decryption key, if fully encrypted. Null
    *     otherwise.
    * @param shouldSpliceIn Whether samples for this chunk should be spliced into existing samples.
    * @param isIndependent Whether the chunk starts with a keyframe.
+   * @param playerId The {@link PlayerId} of the player.
    * @param cmcdDataFactory The {@link CmcdData.Factory} for generating {@link CmcdData}.
    */
   public static HlsMediaChunk createInstance(
@@ -92,6 +94,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       HlsMediaPlaylist mediaPlaylist,
       HlsChunkSource.SegmentBaseHolder segmentBaseHolder,
       Uri playlistUrl,
+      @Nullable String steeredPathwayId,
       @Nullable List<Format> muxedCaptionFormats,
       @C.SelectionReason int trackSelectionReason,
       @Nullable Object trackSelectionData,
@@ -99,12 +102,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       TimestampAdjusterProvider timestampAdjusterProvider,
       long timestampAdjusterInitializationTimeoutMs,
       @Nullable HlsMediaChunk previousChunk,
-      @Nullable byte[] mediaSegmentKey,
-      @Nullable byte[] initSegmentKey,
+      byte @Nullable [] mediaSegmentKey,
+      byte @Nullable [] initSegmentKey,
       boolean shouldSpliceIn,
       boolean isIndependent,
       PlayerId playerId,
-      @Nullable CmcdData.Factory cmcdDataFactory) {
+      CmcdData.@Nullable Factory cmcdDataFactory) {
     // Media segment.
     HlsMediaPlaylist.SegmentBase mediaSegment = segmentBaseHolder.segmentBase;
     DataSpec dataSpec =
@@ -120,8 +123,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
 
     boolean mediaSegmentEncrypted = mediaSegmentKey != null;
-    @Nullable
-    byte[] mediaSegmentIv =
+    byte @Nullable [] mediaSegmentIv =
         mediaSegmentEncrypted
             ? getEncryptionIvArray(checkNotNull(mediaSegment.encryptionIV))
             : null;
@@ -134,8 +136,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     @Nullable DataSource initDataSource = null;
     if (initSegment != null) {
       initSegmentEncrypted = initSegmentKey != null;
-      @Nullable
-      byte[] initSegmentIv =
+      byte @Nullable [] initSegmentIv =
           initSegmentEncrypted
               ? getEncryptionIvArray(checkNotNull(initSegment.encryptionIV))
               : null;
@@ -215,7 +216,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         scratchId3Data,
         shouldSpliceIn,
         isIndependent,
-        playerId);
+        playerId,
+        steeredPathwayId);
   }
 
   /**
@@ -223,8 +225,6 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    *
    * @param previousChunk The previous existing media chunk, or null if the new chunk is the first
    *     in the queue.
-   * @param bufferedPositionUs The position in the sample stream in microseconds since the start of
-   *     the period up to which data is already buffered.
    * @param playlistUrl The URL of the playlist from which the new chunk will be obtained.
    * @param isIndependent Whether the new chunk is independent (i.e, starts with a keyframe).
    * @param segmentBaseHolder The {@link HlsChunkSource.SegmentBaseHolder} with information about
@@ -234,7 +234,6 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    */
   public static boolean shouldSpliceIn(
       @Nullable HlsMediaChunk previousChunk,
-      long bufferedPositionUs,
       Uri playlistUrl,
       boolean isIndependent,
       HlsChunkSource.SegmentBaseHolder segmentBaseHolder,
@@ -252,7 +251,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     // non-overlapping segments to avoid the splice.
     long segmentStartTimeInPeriodUs =
         startOfPlaylistInPeriodUs + segmentBaseHolder.segmentBase.relativeStartTimeUs;
-    return !isIndependent || segmentStartTimeInPeriodUs < bufferedPositionUs;
+    long previousChunkEndTimeUs =
+        previousChunk.isPublished()
+            ? previousChunk.getPublishedEndTimeUs()
+            : previousChunk.endTimeUs;
+    return !isIndependent || segmentStartTimeInPeriodUs < previousChunkEndTimeUs;
   }
 
   public static final String PRIV_TIMESTAMP_FRAME_OWNER =
@@ -275,16 +278,16 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   /** The part index or {@link C#INDEX_UNSET} if the chunk is a full segment */
   public final int partIndex;
 
-  @Nullable private final DataSource initDataSource;
-  @Nullable private final DataSpec initDataSpec;
-  @Nullable private final HlsMediaChunkExtractor previousExtractor;
+  private final @Nullable DataSource initDataSource;
+  private final @Nullable DataSpec initDataSpec;
+  private final @Nullable HlsMediaChunkExtractor previousExtractor;
 
   private final boolean isPrimaryTimestampSource;
   private final boolean hasGapTag;
   private final TimestampAdjuster timestampAdjuster;
   private final HlsExtractorFactory extractorFactory;
-  @Nullable private final List<Format> muxedCaptionFormats;
-  @Nullable private final DrmInitData drmInitData;
+  private final @Nullable List<Format> muxedCaptionFormats;
+  private final @Nullable DrmInitData drmInitData;
   private final Id3Decoder id3Decoder;
   private final ParsableByteArray scratchId3Data;
   private final boolean mediaSegmentEncrypted;
@@ -334,7 +337,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       ParsableByteArray scratchId3Data,
       boolean shouldSpliceIn,
       boolean isIndependent,
-      PlayerId playerId) {
+      PlayerId playerId,
+      @Nullable String steeredPathwayId) {
     super(
         mediaDataSource,
         dataSpec,
@@ -343,7 +347,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         trackSelectionData,
         startTimeUs,
         endTimeUs,
-        chunkMediaSequence);
+        chunkMediaSequence,
+        steeredPathwayId);
     this.mediaSegmentEncrypted = mediaSegmentEncrypted;
     this.partIndex = partIndex;
     this.publishedDurationUs = isPublished ? endTimeUs - startTimeUs : C.TIME_UNSET;
@@ -539,6 +544,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
           // See onTruncatedSegmentParsed's javadoc for more info on why we are swallowing the EOF
           // exception for trick play tracks.
           extractor.onTruncatedSegmentParsed();
+        } else if (dataSpec.length != C.LENGTH_UNSET
+            && input.getPosition() >= dataSpec.position + dataSpec.length) {
+          // The chunk is fully loaded, but an EOFException was thrown. This can happen if the
+          // chunk is corrupted.
+          throw ParserException.createForMalformedContainer(/* message= */ null, e);
         } else {
           throw e;
         }
@@ -636,8 +646,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     if (metadata == null) {
       return C.TIME_UNSET;
     }
-    @Nullable
-    PrivFrame privFrame =
+    @Nullable PrivFrame privFrame =
         metadata.getFirstMatchingEntry(
             PrivFrame.class, frame -> frame.owner.equals(HlsMediaChunk.PRIV_TIMESTAMP_FRAME_OWNER));
     if (privFrame == null) {
@@ -681,8 +690,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    */
   private static DataSource buildDataSource(
       DataSource dataSource,
-      @Nullable byte[] fullSegmentEncryptionKey,
-      @Nullable byte[] encryptionIv) {
+      byte @Nullable [] fullSegmentEncryptionKey,
+      byte @Nullable [] encryptionIv) {
     if (fullSegmentEncryptionKey != null) {
       checkNotNull(encryptionIv);
       return new Aes128DataSource(dataSource, fullSegmentEncryptionKey, encryptionIv);

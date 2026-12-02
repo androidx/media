@@ -16,11 +16,12 @@
 package androidx.media3.common.util;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.media3.common.Flags;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.primitives.Chars;
 import com.google.common.primitives.Ints;
@@ -32,7 +33,9 @@ import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Wraps a byte array, providing a set of methods for parsing data from it. Numerical values are
@@ -55,8 +58,9 @@ public final class ParsableByteArray {
           StandardCharsets.UTF_16BE,
           StandardCharsets.UTF_16LE);
 
-  // TODO: b/147657250 - Flip this to true
-  private static final AtomicBoolean shouldEnforceLimitOnLegacyMethods = new AtomicBoolean();
+  // TODO: b/147657250 - Remove once setShouldEnforceLimitOnLegacyMethods is removed.
+  private static final AtomicReference<@Nullable Boolean> shouldEnforceLimitOnLegacyMethods =
+      new AtomicReference<>();
 
   private byte[] data;
   private int position;
@@ -348,6 +352,14 @@ public final class ParsableByteArray {
     return result;
   }
 
+  /** Reads the next byte as a signed value. */
+  public byte readByte() {
+    if (bytesLeft() < 1) {
+      throw new IndexOutOfBoundsException("position=" + position + ", limit=" + limit);
+    }
+    return data[position++];
+  }
+
   /** Reads the next byte as an unsigned value. */
   public int readUnsignedByte() {
     maybeAssertAtLeastBytesLeftForLegacyMethod(1);
@@ -564,7 +576,7 @@ public final class ParsableByteArray {
    * @return The string encoded by the bytes in the specified character set.
    */
   public String readString(int length, Charset charset) {
-    maybeAssertAtLeastBytesLeftForLegacyMethod(length);
+    maybeAssertAtLeastBytesLeftForLegacyMethod(length, StringIndexOutOfBoundsException::new);
     String result = new String(data, position, length, charset);
     position += length;
     return result;
@@ -578,7 +590,7 @@ public final class ParsableByteArray {
    * @return The string, not including any terminating NUL byte.
    */
   public String readNullTerminatedString(int length) {
-    maybeAssertAtLeastBytesLeftForLegacyMethod(length);
+    maybeAssertAtLeastBytesLeftForLegacyMethod(length, StringIndexOutOfBoundsException::new);
     if (length == 0) {
       return "";
     }
@@ -598,8 +610,7 @@ public final class ParsableByteArray {
    * @return The string not including any terminating NUL byte, or null if the end of the data has
    *     already been reached.
    */
-  @Nullable
-  public String readNullTerminatedString() {
+  public @Nullable String readNullTerminatedString() {
     return readDelimiterTerminatedString('\0');
   }
 
@@ -609,8 +620,7 @@ public final class ParsableByteArray {
    * @return The string not including any terminating delimiter byte, or null if the end of the data
    *     has already been reached.
    */
-  @Nullable
-  public String readDelimiterTerminatedString(char delimiter) {
+  public @Nullable String readDelimiterTerminatedString(char delimiter) {
     if (bytesLeft() == 0) {
       return null;
     }
@@ -631,8 +641,7 @@ public final class ParsableByteArray {
    *
    * <p>Equivalent to passing {@link StandardCharsets#UTF_8} to {@link #readLine(Charset)}.
    */
-  @Nullable
-  public String readLine() {
+  public @Nullable String readLine() {
     return readLine(StandardCharsets.UTF_8);
   }
 
@@ -652,8 +661,7 @@ public final class ParsableByteArray {
    * @throws IllegalArgumentException if charset is not supported. Only US_ASCII, UTF-8, UTF-16,
    *     UTF-16BE, and UTF-16LE are supported.
    */
-  @Nullable
-  public String readLine(Charset charset) {
+  public @Nullable String readLine(Charset charset) {
     checkArgument(
         SUPPORTED_CHARSETS_FOR_READLINE.contains(charset), "Unsupported charset: %s", charset);
     if (bytesLeft() == 0) {
@@ -754,8 +762,7 @@ public final class ParsableByteArray {
    * Reads a UTF byte order mark (BOM) and returns the UTF {@link Charset} it represents. Returns
    * {@code null} without advancing {@link #getPosition() position} if no BOM is found.
    */
-  @Nullable
-  public Charset readUtfCharsetFromBom() {
+  public @Nullable Charset readUtfCharsetFromBom() {
     if (bytesLeft() >= 3
         && data[position] == (byte) 0xEF
         && data[position + 1] == (byte) 0xBB
@@ -775,19 +782,32 @@ public final class ParsableByteArray {
   }
 
   /**
+   * Returns whether the provided {@link Charset} is supported when passed to methods like {@link
+   * #peekChar(Charset)} and {@link #readLine(Charset)}.
+   */
+  public static boolean isCharsetSupported(Charset charset) {
+    return SUPPORTED_CHARSETS_FOR_READLINE.contains(checkNotNull(charset));
+  }
+
+  /**
    * Sets whether all read/peek methods should enforce that {@link #getPosition()} never exceeds
    * {@link #limit()}.
    *
-   * <p>Setting this to {@code true} in tests can help catch cases of accidentally reading beyond
-   * {@link #limit()} but still within the bounds of the underlying {@link #getData()}.
+   * <p>Setting this to {@code true} can help catch cases of accidentally reading beyond {@link
+   * #limit()} but still within the bounds of the underlying {@link #getData()}.
    *
    * <p>Some (newer) methods will always enforce the invariant, even when this is set to {@code
    * false}.
    *
-   * <p>Defaults to false (this may change in a later release).
+   * <p>Defaults to {@code null}, which means a default value is used (which may change in a later
+   * release).
+   *
+   * @deprecated Use {@link Flags#enableFlag(int)} or {@link Flags#disableFlag(int)} with {@link
+   *     Flags#FLAG_ENFORCE_PARSABLE_BYTE_ARRAY_LIMIT} instead.
    */
+  @Deprecated
   @VisibleForTesting
-  public static void setShouldEnforceLimitOnLegacyMethods(boolean enforceLimit) {
+  public static void setShouldEnforceLimitOnLegacyMethods(@Nullable Boolean enforceLimit) {
     ParsableByteArray.shouldEnforceLimitOnLegacyMethods.set(enforceLimit);
   }
 
@@ -967,16 +987,23 @@ public final class ParsableByteArray {
 
   /**
    * Enforces that {@link #bytesLeft()} is at least {@code bytesNeeded} if {@link
-   * #shouldEnforceLimitOnLegacyMethods} is set to {@code true}.
+   * Flags#FLAG_ENFORCE_PARSABLE_BYTE_ARRAY_LIMIT} is enabled.
    *
    * <p>This should only be called from methods that previously didn't enforce the limit. All new
    * methods added to this class should unconditionally enforce the limit.
    */
   private void maybeAssertAtLeastBytesLeftForLegacyMethod(int bytesNeeded) {
-    if (shouldEnforceLimitOnLegacyMethods.get()) {
+    maybeAssertAtLeastBytesLeftForLegacyMethod(bytesNeeded, IndexOutOfBoundsException::new);
+  }
+
+  private void maybeAssertAtLeastBytesLeftForLegacyMethod(
+      int bytesNeeded, Function<String, ? extends RuntimeException> exceptionFactory) {
+    Boolean override = shouldEnforceLimitOnLegacyMethods.get();
+    boolean enforceLimit =
+        override != null ? override : Flags.isEnabled(Flags.FLAG_ENFORCE_PARSABLE_BYTE_ARRAY_LIMIT);
+    if (enforceLimit) {
       if (bytesLeft() < bytesNeeded) {
-        throw new IndexOutOfBoundsException(
-            "bytesNeeded= " + bytesNeeded + ", bytesLeft=" + bytesLeft());
+        throw exceptionFactory.apply("bytesNeeded= " + bytesNeeded + ", bytesLeft=" + bytesLeft());
       }
     }
   }

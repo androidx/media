@@ -23,10 +23,12 @@ import static android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline;
 import static android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
 import static android.media.MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd30;
 import static android.media.MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheDtr;
+import static android.media.MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt;
 import static android.media.MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel51;
 import static android.media.MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41;
 import static android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
 import static android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
+import static android.os.Build.VERSION.SDK_INT;
 import static android.view.Display.DEFAULT_DISPLAY;
 import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.Renderer.STATE_STARTED;
@@ -37,11 +39,14 @@ import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.o
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.sample;
 import static androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -50,6 +55,7 @@ import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.media.MediaCodec;
@@ -62,15 +68,19 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
+import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.Size;
+import androidx.media3.common.util.ThrowingRunnable;
+import androidx.media3.common.util.TimestampIterator;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.CodecParameters;
 import androidx.media3.exoplayer.DecoderCounters;
@@ -106,21 +116,27 @@ import androidx.media3.test.utils.FakeCryptoConfig;
 import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeSampleStream;
 import androidx.media3.test.utils.FakeTimeline;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.robolectric.IdlingMediaCodecAdapterFactory;
 import androidx.media3.test.utils.robolectric.RobolectricUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Bytes;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.PriorityQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -130,17 +146,20 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.RobolectricTestParameterInjector;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowDisplay;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodec;
 import org.robolectric.shadows.ShadowSystemClock;
 
 /** Unit test for {@link MediaCodecVideoRenderer}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class MediaCodecVideoRendererTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final Format VIDEO_H264 =
       new Format.Builder()
@@ -180,9 +199,7 @@ public class MediaCodecVideoRendererTest {
           /* capabilities= */ createCodecCapabilities(AVCProfileHigh, CodecProfileLevel.AVCLevel4),
           /* hardwareAccelerated= */ true,
           /* softwareOnly= */ false,
-          /* vendor= */ false,
-          /* forceDisableAdaptive= */ false,
-          /* forceSecure= */ false);
+          /* vendor= */ false);
 
   private static final MediaCodecInfo H264_PROFILE8_LEVEL5_SW_MEDIA_CODEC_INFO =
       MediaCodecInfo.newInstance(
@@ -192,16 +209,14 @@ public class MediaCodecVideoRendererTest {
           /* capabilities= */ createCodecCapabilities(AVCProfileHigh, CodecProfileLevel.AVCLevel5),
           /* hardwareAccelerated= */ false,
           /* softwareOnly= */ true,
-          /* vendor= */ false,
-          /* forceDisableAdaptive= */ false,
-          /* forceSecure= */ false);
+          /* vendor= */ false);
 
   private Looper testMainLooper;
   private Surface surface;
   private MediaCodecVideoRenderer mediaCodecVideoRenderer;
   private MediaCodecSelector mediaCodecSelector;
   private IdlingMediaCodecAdapterFactory codecAdapterFactory;
-  @Nullable private Format currentOutputFormat;
+  private @Nullable Format currentOutputFormat;
 
   @Mock private VideoRendererEventListener eventListener;
 
@@ -211,18 +226,29 @@ public class MediaCodecVideoRendererTest {
     codecAdapterFactory =
         new IdlingMediaCodecAdapterFactory(ApplicationProvider.getApplicationContext());
     mediaCodecSelector =
-        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
-            Collections.singletonList(
-                MediaCodecInfo.newInstance(
-                    /* name= */ "name",
-                    /* mimeType= */ mimeType,
-                    /* codecMimeType= */ mimeType,
-                    /* capabilities= */ null,
-                    /* hardwareAccelerated= */ false,
-                    /* softwareOnly= */ true,
-                    /* vendor= */ false,
-                    /* forceDisableAdaptive= */ false,
-                    /* forceSecure= */ requiresSecureDecoder));
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+          MediaFormat mediaFormat = new MediaFormat();
+          mediaFormat.setString(MediaFormat.KEY_MIME, mimeType);
+          if (requiresSecureDecoder) {
+            mediaFormat.setFeatureEnabled(CodecCapabilities.FEATURE_SecurePlayback, true);
+          }
+          CodecCapabilities capabilities =
+              MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                  .setMediaFormat(mediaFormat)
+                  .setColorFormats(new int[0])
+                  .setProfileLevels(new CodecProfileLevel[0])
+                  .build();
+          return Collections.singletonList(
+              MediaCodecInfo.newInstance(
+                  /* name= */ "name",
+                  /* mimeType= */ mimeType,
+                  /* codecMimeType= */ mimeType,
+                  capabilities,
+                  /* hardwareAccelerated= */ false,
+                  /* softwareOnly= */ true,
+                  /* vendor= */ false));
+        };
+    Flags.enableFlag(Flags.FLAG_VIDEO_RENDERER_DURATION_TO_PROGRESS);
     mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer(
             new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
@@ -232,8 +258,7 @@ public class MediaCodecVideoRendererTest {
                 .setEnableDecoderFallback(false)
                 .setEventHandler(new Handler(testMainLooper))
                 .setEventListener(eventListener)
-                .setMaxDroppedFramesToNotify(1)
-                .setEnableDurationToProgressUs(true)) {
+                .setMaxDroppedFramesToNotify(1)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -434,7 +459,9 @@ public class MediaCodecVideoRendererTest {
 
   @Test
   @Config(minSdk = 31) // TODO: b/511055213 - Run on all API levels when Robolectric is fixed.
-  public void isReady_withoutSurfaceAfterSkippingLateBuffer_returnsFalse() throws Exception {
+  public void isReady_withoutSurfaceAfterSkippingLateBuffer_returnsFalse(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer(
             new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
@@ -508,8 +535,9 @@ public class MediaCodecVideoRendererTest {
 
   @Test
   @Config(minSdk = 31) // TODO: b/511055213 - Run on all API levels when Robolectric is fixed.
-  public void isReady_withoutSurfaceAfterDroppingDueToVeryLateBuffer_returnsFalse()
-      throws Exception {
+  public void isReady_withoutSurfaceAfterDroppingDueToVeryLateBuffer_returnsFalse(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer(
             new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
@@ -582,7 +610,9 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
-  public void render_earlyWithoutSurfaceAndStarted_skipsBuffer() throws Exception {
+  public void render_earlyWithoutSurfaceAndStarted_skipsBuffer(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
         ArgumentCaptor.forClass(DecoderCounters.class);
     FakeSampleStream fakeSampleStream =
@@ -623,7 +653,9 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
-  public void render_earlyWithoutSurfaceAndNotStarted_doesNotSkipBuffer() throws Exception {
+  public void render_earlyWithoutSurfaceAndNotStarted_doesNotSkipBuffer(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
         ArgumentCaptor.forClass(DecoderCounters.class);
     FakeSampleStream fakeSampleStream =
@@ -805,8 +837,9 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
-  public void render_withNewSurfaceAndAlreadyReadyWithPlaceholder_canRenderFirstFrameImmediately()
-      throws Exception {
+  public void render_withNewSurfaceAndAlreadyReadyWithPlaceholder_canRenderFirstFrameImmediately(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -1068,7 +1101,7 @@ public class MediaCodecVideoRendererTest {
           @Override
           protected FakeSampleStream createSampleStream(
               Allocator allocator,
-              @Nullable MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
               DrmSessionManager drmSessionManager,
               DrmSessionEventListener.EventDispatcher drmEventDispatcher,
               Format initialFormat,
@@ -1174,7 +1207,7 @@ public class MediaCodecVideoRendererTest {
           @Override
           protected FakeSampleStream createSampleStream(
               Allocator allocator,
-              @Nullable MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
               DrmSessionManager drmSessionManager,
               DrmSessionEventListener.EventDispatcher drmEventDispatcher,
               Format initialFormat,
@@ -1561,6 +1594,9 @@ public class MediaCodecVideoRendererTest {
     verify(eventListener).onVideoDecoderInitialized(any(), anyLong(), anyLong());
   }
 
+  // Robolectric's CodecCapabilitiesBuilder only populates supported feature flags (such as
+  // FEATURE_SecurePlayback) on API 29+.
+  @Config(minSdk = 29)
   @Test
   public void render_withIncompatibleFrameRateChangeAtSecureAdaptiveSwitch_keepsCodec()
       throws Exception {
@@ -1892,8 +1928,7 @@ public class MediaCodecVideoRendererTest {
                 .setEventHandler(new Handler(testMainLooper))
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(1)
-                .experimentalSetLateThresholdToDropDecoderInputUs(50_000)
-                .experimentalSetParseAv1SampleDependencies(true)) {
+                .experimentalSetLateThresholdToDropDecoderInputUs(50_000)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -2630,6 +2665,7 @@ public class MediaCodecVideoRendererTest {
   @Config(minSdk = 34)
   public void render_withDisabledMediaCodecBufferDecodeOnlyFlag_rendererSkipsEarlyBuffers()
       throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY);
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
             .setCodecAdapterFactory(codecAdapterFactory)
@@ -2639,7 +2675,6 @@ public class MediaCodecVideoRendererTest {
             .setEventHandler(new Handler(testMainLooper))
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(1)
-            .experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(false)
             .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
@@ -2688,6 +2723,7 @@ public class MediaCodecVideoRendererTest {
   @Config(minSdk = 34)
   public void render_withEnabledSetMediaCodecBufferDecodeOnlyFlag_decoderSkipsEarlyBuffers()
       throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY);
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
             .setCodecAdapterFactory(codecAdapterFactory)
@@ -2697,7 +2733,6 @@ public class MediaCodecVideoRendererTest {
             .setEventHandler(new Handler(testMainLooper))
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(1)
-            .experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
@@ -2760,6 +2795,7 @@ public class MediaCodecVideoRendererTest {
   @Config(minSdk = 34)
   public void render_withEnabledSetMediaCodecBufferDecodeOnlyFlag_flagNotSetOnLastBuffer()
       throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY);
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
             .setCodecAdapterFactory(codecAdapterFactory)
@@ -2769,7 +2805,6 @@ public class MediaCodecVideoRendererTest {
             .setEventHandler(new Handler(testMainLooper))
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(1)
-            .experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
@@ -3987,6 +4022,174 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
+  @Config(minSdk = 34)
+  public void render_afterSeekWithFlushingDisabled_dropsStalePreSeekFrames() throws Exception {
+    AtomicReference<StaleFrameTestingMediaCodecAdapter> adapter = new AtomicReference<>();
+    MediaCodecAdapter.Factory customCodecAdapterFactory =
+        configuration -> {
+          MediaCodecAdapter mediaCodecAdapter = codecAdapterFactory.createAdapter(configuration);
+          StaleFrameTestingMediaCodecAdapter staleFrameTestingMediaCodecAdapter =
+              new StaleFrameTestingMediaCodecAdapter(mediaCodecAdapter);
+          adapter.set(staleFrameTestingMediaCodecAdapter);
+          return staleFrameTestingMediaCodecAdapter;
+        };
+    mediaCodecVideoRenderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(customCodecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(0)
+                .setEnableDecoderFallback(false)
+                .setEventHandler(new Handler(testMainLooper))
+                .setEventListener(eventListener)
+                .setMaxDroppedFramesToNotify(1)) {
+          @Override
+          protected @Capabilities int supportsFormat(
+              MediaCodecSelector mediaCodecSelector, Format format) {
+            return RendererCapabilities.create(C.FORMAT_HANDLED);
+          }
+        };
+    FakeTimeline fakeTimeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build());
+    mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    mediaCodecVideoRenderer.setTimeline(fakeTimeline);
+    FakeSampleStream fakeSampleStream1 =
+        createFakeSampleStream(
+            VIDEO_H264,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 10_000, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 20_000),
+                oneByteSample(/* timeUs= */ 30_000), // largestQueued = 30,000
+                oneByteSample(/* timeUs= */ 40_000),
+                oneByteSample(/* timeUs= */ 50_000)));
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264},
+        fakeSampleStream1,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(fakeTimeline.getUidOfPeriod(0)));
+    shadowOf(testMainLooper).idle();
+    ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
+        ArgumentCaptor.forClass(DecoderCounters.class);
+    verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
+    DecoderCounters decoderCounters = argumentDecoderCounters.getValue();
+    mediaCodecVideoRenderer.start();
+
+    // Render once to populate a few input buffers.
+    mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+    // Output the format change, followed by the first frame.
+    adapter.get().allowFormatChange = true;
+    mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+    adapter.get().allowFirstFrameOutput = true;
+    mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+
+    ScrubbingModeParameters scrubbingModeParameters =
+        new ScrubbingModeParameters.Builder().setAllowSkippingMediaCodecFlush(true).build();
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_SCRUBBING_MODE, scrubbingModeParameters);
+    seekToUs(
+        mediaCodecVideoRenderer, scrubbingModeParameters, fakeSampleStream1, /* positionUs= */ 0);
+
+    FakeSampleStream fakeSampleStream2 =
+        createFakeSampleStream(
+            VIDEO_H264,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 12_800, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    mediaCodecVideoRenderer.replaceStream(
+        new Format[] {VIDEO_H264},
+        fakeSampleStream2,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(fakeTimeline.getUidOfPeriod(0)));
+    adapter.get().availableInputBufferCount = 1;
+    // Render to queue the new 12,800 frame and calculate the offset.
+    mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+    // Force the adapter to output the STALE frame.
+    adapter.get().allowStaleFrameOutput = true;
+    mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  public void
+      render_withVideoSinkAndTransientInvalidOutputFormat_waitsForValidFormatBeforeHandlingFrame()
+          throws Exception {
+    AtomicReference<StaleFrameTestingMediaCodecAdapter> adapter = new AtomicReference<>();
+    MediaCodecAdapter.Factory customCodecAdapterFactory =
+        configuration -> {
+          MediaCodecAdapter mediaCodecAdapter = codecAdapterFactory.createAdapter(configuration);
+          StaleFrameTestingMediaCodecAdapter customAdapter =
+              new StaleFrameTestingMediaCodecAdapter(mediaCodecAdapter);
+          customAdapter.mediaFormat.setInteger(MediaFormat.KEY_WIDTH, 0);
+          customAdapter.mediaFormat.setInteger(MediaFormat.KEY_HEIGHT, 0);
+          adapter.set(customAdapter);
+          return customAdapter;
+        };
+    FakeVideoSink fakeVideoSink = new FakeVideoSink(surface);
+    mediaCodecVideoRenderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(customCodecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(0)
+                .setEnableDecoderFallback(false)
+                .setEventHandler(new Handler(testMainLooper))
+                .setEventListener(eventListener)
+                .setVideoSink(fakeVideoSink)) {
+          @Override
+          protected @Capabilities int supportsFormat(
+              MediaCodecSelector mediaCodecSelector, Format format) {
+            return RendererCapabilities.create(C.FORMAT_HANDLED);
+          }
+        };
+    FakeTimeline fakeTimeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build());
+    mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    mediaCodecVideoRenderer.setTimeline(fakeTimeline);
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(
+            VIDEO_H264,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 10_000, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(fakeTimeline.getUidOfPeriod(0)));
+    mediaCodecVideoRenderer.start();
+
+    mediaCodecVideoRenderer.render(/* positionUs= */ 0, SystemClock.elapsedRealtime() * 1000);
+    adapter.get().allowFormatChange = true;
+    adapter.get().allowFirstFrameOutput = true;
+    mediaCodecVideoRenderer.render(/* positionUs= */ 0, SystemClock.elapsedRealtime() * 1000);
+    boolean handledFrameWhileFormatInvalid = !fakeVideoSink.handledFrameTimestampsUs.isEmpty();
+    adapter.get().mediaFormat.setInteger(MediaFormat.KEY_WIDTH, 1920);
+    adapter.get().mediaFormat.setInteger(MediaFormat.KEY_HEIGHT, 1080);
+    mediaCodecVideoRenderer.render(/* positionUs= */ 0, SystemClock.elapsedRealtime() * 1000);
+
+    assertThat(handledFrameWhileFormatInvalid).isFalse();
+    assertThat(fakeVideoSink.inputStreamFormats).hasSize(1);
+    assertThat(fakeVideoSink.inputStreamFormats.get(0).width).isEqualTo(1920);
+    assertThat(fakeVideoSink.inputStreamFormats.get(0).height).isEqualTo(1080);
+    assertThat(fakeVideoSink.handledFrameTimestampsUs).containsExactly(10_000L);
+  }
+
+  @Test
   public void
       render_afterSeekWithSkipKeyFrameResetAndDecodeOnlyFlagDisabled_rendersFramesAsExpected()
           throws Exception {
@@ -4151,6 +4354,7 @@ public class MediaCodecVideoRendererTest {
   @Config(minSdk = 34)
   public void render_afterSeekWithFlushingDisabledAndDecodeOnlyFlags_playsFrameAsExpected()
       throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY);
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
             .setCodecAdapterFactory(codecAdapterFactory)
@@ -4160,7 +4364,6 @@ public class MediaCodecVideoRendererTest {
             .setEventHandler(new Handler(testMainLooper))
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(1)
-            .experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
@@ -4242,6 +4445,7 @@ public class MediaCodecVideoRendererTest {
   @Config(minSdk = 34)
   public void render_afterBackwardsSeekWithFlushingDisabledAndDecodeOnlyFlags_playsFrameAsExpected()
       throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY);
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
             .setCodecAdapterFactory(codecAdapterFactory)
@@ -4251,7 +4455,6 @@ public class MediaCodecVideoRendererTest {
             .setEventHandler(new Handler(testMainLooper))
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(1)
-            .experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
@@ -5066,6 +5269,68 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
+  public void resetPosition_beforeCodecReceivedInputBuffers_doesNotFlushCodec() throws Exception {
+    MediaCodecAdapter mockCodecAdapter = mock(MediaCodecAdapter.class);
+    when(mockCodecAdapter.dequeueInputBufferIndex()).thenReturn(INFO_TRY_AGAIN_LATER);
+    when(mockCodecAdapter.dequeueOutputBufferIndex(any())).thenReturn(INFO_TRY_AGAIN_LATER);
+    MediaCodecAdapter.Factory mockCodecAdapterFactory = mock(MediaCodecAdapter.Factory.class);
+    when(mockCodecAdapterFactory.createAdapter(any())).thenReturn(mockCodecAdapter);
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(mockCodecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector));
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    FakeTimeline fakeTimeline = new FakeTimeline();
+    renderer.setTimeline(fakeTimeline);
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* initialFormat= */ VIDEO_H264,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 100_000),
+                END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ false,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(fakeTimeline.getUidOfPeriod(0)));
+    renderer.start();
+    // Render once to initialize the codec.
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    verify(mockCodecAdapterFactory).createAdapter(any());
+
+    // Reset position with no input buffer queued.
+    renderer.resetPosition(/* positionUs= */ 0, /* sampleStreamIsResetToKeyFrame= */ true);
+    shadowOf(testMainLooper).idle();
+
+    // Verify flush was not called during position reset (because we had no buffers).
+    verify(mockCodecAdapter, never()).flush();
+    clearInvocations(mockCodecAdapter);
+
+    // Configure scrubbing mode and reset position.
+    ScrubbingModeParameters scrubbingModeParameters =
+        new ScrubbingModeParameters.Builder().setAllowSkippingMediaCodecFlush(false).build();
+    renderer.handleMessage(Renderer.MSG_SET_SCRUBBING_MODE, scrubbingModeParameters);
+    renderer.resetPosition(/* positionUs= */ 0, /* sampleStreamIsResetToKeyFrame= */ true);
+    shadowOf(testMainLooper).idle();
+
+    // Verify flush was not called.
+    verify(mockCodecAdapter, never()).flush();
+  }
+
+  @Test
   public void supportsFormat_withDolbyVisionMedia_returnsTrueWhenFallbackToAv1H265orH264Allowed()
       throws Exception {
     // Create Dolby media formats that could fall back to H265 or H264.
@@ -5073,6 +5338,30 @@ public class MediaCodecVideoRendererTest {
         new Format.Builder()
             .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
             .setCodecs("dvhe.04.01")
+            .build();
+    // Profile 7.6 (Limited Range PQ) which allows fallback to H265.
+    Format formatDvheDtbFallbackToH265 =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.01")
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_LIMITED)
+                    .build())
+            .build();
+    // Profile 7.0 (Full Range PQ) which does NOT allow fallback.
+    Format formatDvheDtbNoFallbackPossible =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.01")
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_FULL)
+                    .build())
             .build();
     Format formatDvheStFallbackToH265 =
         new Format.Builder()
@@ -5132,9 +5421,7 @@ public class MediaCodecVideoRendererTest {
                       /* capabilities= */ capabilitiesH264,
                       /* hardwareAccelerated= */ false,
                       /* softwareOnly= */ true,
-                      /* vendor= */ false,
-                      /* forceDisableAdaptive= */ false,
-                      /* forceSecure= */ false));
+                      /* vendor= */ false));
             case MimeTypes.VIDEO_H265:
               CodecCapabilities capabilitiesH265 = new CodecCapabilities();
               capabilitiesH265.profileLevels =
@@ -5150,9 +5437,7 @@ public class MediaCodecVideoRendererTest {
                       /* capabilities= */ capabilitiesH265,
                       /* hardwareAccelerated= */ false,
                       /* softwareOnly= */ true,
-                      /* vendor= */ false,
-                      /* forceDisableAdaptive= */ false,
-                      /* forceSecure= */ false));
+                      /* vendor= */ false));
             case MimeTypes.VIDEO_AV1:
               CodecCapabilities capabilitiesAv1 = new CodecCapabilities();
               capabilitiesAv1.profileLevels =
@@ -5165,9 +5450,7 @@ public class MediaCodecVideoRendererTest {
                       /* capabilities= */ capabilitiesAv1,
                       /* hardwareAccelerated= */ false,
                       /* softwareOnly= */ true,
-                      /* vendor= */ false,
-                      /* forceDisableAdaptive= */ false,
-                      /* forceSecure= */ false));
+                      /* vendor= */ false));
             default:
               return ImmutableList.of();
           }
@@ -5185,6 +5468,11 @@ public class MediaCodecVideoRendererTest {
     @Capabilities
     int capabilitiesDvheDtrFallbackToH265 = renderer.supportsFormat(formatDvheDtrFallbackToH265);
     @Capabilities
+    int capabilitiesDvheDtbFallbackToH265 = renderer.supportsFormat(formatDvheDtbFallbackToH265);
+    @Capabilities
+    int capabilitiesDvheDtbNoFallbackToH265 =
+        renderer.supportsFormat(formatDvheDtbNoFallbackPossible);
+    @Capabilities
     int capabilitiesDvheStFallbackToH265 = renderer.supportsFormat(formatDvheStFallbackToH265);
     @Capabilities
     int capabilitiesDvavSeFallbackToH264 = renderer.supportsFormat(formatDvavSeFallbackToH264);
@@ -5197,6 +5485,10 @@ public class MediaCodecVideoRendererTest {
 
     assertThat(RendererCapabilities.getFormatSupport(capabilitiesDvheDtrFallbackToH265))
         .isEqualTo(C.FORMAT_HANDLED);
+    assertThat(RendererCapabilities.getFormatSupport(capabilitiesDvheDtbFallbackToH265))
+        .isEqualTo(C.FORMAT_HANDLED);
+    assertThat(RendererCapabilities.getFormatSupport(capabilitiesDvheDtbNoFallbackToH265))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
     assertThat(RendererCapabilities.getFormatSupport(capabilitiesDvheStFallbackToH265))
         .isEqualTo(C.FORMAT_HANDLED);
     assertThat(RendererCapabilities.getFormatSupport(capabilitiesDvavSeFallbackToH264))
@@ -5234,9 +5526,7 @@ public class MediaCodecVideoRendererTest {
                         /* capabilities= */ capabilitiesDolby,
                         /* hardwareAccelerated= */ true,
                         /* softwareOnly= */ false,
-                        /* vendor= */ false,
-                        /* forceDisableAdaptive= */ false,
-                        /* forceSecure= */ false));
+                        /* vendor= */ false));
               }
             case MimeTypes.VIDEO_H265:
               {
@@ -5254,9 +5544,7 @@ public class MediaCodecVideoRendererTest {
                         /* capabilities= */ capabilitiesH265,
                         /* hardwareAccelerated= */ true,
                         /* softwareOnly= */ false,
-                        /* vendor= */ false,
-                        /* forceDisableAdaptive= */ false,
-                        /* forceSecure= */ false));
+                        /* vendor= */ false));
               }
             default:
               return ImmutableList.of();
@@ -5298,6 +5586,112 @@ public class MediaCodecVideoRendererTest {
 
     assertThat(RendererCapabilities.getDecoderSupport(capabilitiesDvheDtr))
         .isEqualTo(RendererCapabilities.DECODER_SUPPORT_PRIMARY);
+  }
+
+  @Test
+  @Config(minSdk = 26)
+  public void
+      supportsFormat_withMultipleDolbyVisionDecoders_returnsPrimaryDecoderForMatchingProfile()
+          throws Exception {
+    Format formatDvProfile8 =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.08.01")
+            .build();
+    // Provide two Dolby Vision decoders: the first supports only Profile 4 (DvheDtr),
+    // the second supports Profile 8 (DvheSt).
+    MediaCodecSelector mediaCodecSelector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+          if (mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)) {
+            CodecCapabilities capabilitiesDolbyProfile4 =
+                createCodecCapabilities(DolbyVisionProfileDvheDtr, DolbyVisionLevelFhd30);
+            CodecCapabilities capabilitiesDolbyProfile8 =
+                createCodecCapabilities(DolbyVisionProfileDvheSt, DolbyVisionLevelFhd30);
+            return ImmutableList.of(
+                MediaCodecInfo.newInstance(
+                    /* name= */ "dv-p4-codec",
+                    /* mimeType= */ mimeType,
+                    /* codecMimeType= */ mimeType,
+                    /* capabilities= */ capabilitiesDolbyProfile4,
+                    /* hardwareAccelerated= */ true,
+                    /* softwareOnly= */ false,
+                    /* vendor= */ false),
+                MediaCodecInfo.newInstance(
+                    /* name= */ "dv-p8-codec",
+                    /* mimeType= */ mimeType,
+                    /* codecMimeType= */ mimeType,
+                    /* capabilities= */ capabilitiesDolbyProfile8,
+                    /* hardwareAccelerated= */ true,
+                    /* softwareOnly= */ false,
+                    /* vendor= */ false));
+          }
+          return ImmutableList.of();
+        };
+    // Set Display to have Dolby Vision support.
+    Context context = ApplicationProvider.getApplicationContext();
+    DisplayManager displayManager =
+        (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+    Display display = (displayManager != null) ? displayManager.getDisplay(DEFAULT_DISPLAY) : null;
+    ShadowDisplay shadowDisplay = Shadows.shadowOf(display);
+    int[] hdrCapabilities =
+        new int[] {
+          Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION
+        };
+    shadowDisplay.setDisplayHdrCapabilities(
+        display.getDisplayId(),
+        /* maxLuminance= */ 100f,
+        /* maxAverageLuminance= */ 100f,
+        /* minLuminance= */ 100f,
+        hdrCapabilities);
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer.Builder(context)
+            .setMediaCodecSelector(mediaCodecSelector)
+            .build();
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+
+    @Capabilities int capabilities = renderer.supportsFormat(formatDvProfile8);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+    assertThat(RendererCapabilities.getDecoderSupport(capabilities))
+        .isEqualTo(RendererCapabilities.DECODER_SUPPORT_PRIMARY);
+  }
+
+  @Test
+  public void
+      supportsFormat_withIncompatibleDolbyVisionDecoderAndNoFallback_returnsUnsupportedSubtype()
+          throws Exception {
+    Format formatDvProfile5 =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.05.01")
+            .build();
+    MediaCodecSelector mediaCodecSelector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+          if (mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)) {
+            CodecCapabilities capabilitiesDolbyProfile4 =
+                createCodecCapabilities(DolbyVisionProfileDvheDtr, DolbyVisionLevelFhd30);
+            return ImmutableList.of(
+                MediaCodecInfo.newInstance(
+                    /* name= */ "dv-p4-codec",
+                    /* mimeType= */ mimeType,
+                    /* codecMimeType= */ mimeType,
+                    /* capabilities= */ capabilitiesDolbyProfile4,
+                    /* hardwareAccelerated= */ true,
+                    /* softwareOnly= */ false,
+                    /* vendor= */ false));
+          }
+          return ImmutableList.of();
+        };
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setMediaCodecSelector(mediaCodecSelector)
+            .build();
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+
+    @Capabilities int capabilities = renderer.supportsFormat(formatDvProfile5);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
   }
 
   @Test
@@ -5824,6 +6218,123 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
+  @Config(minSdk = 29)
+  public void
+      getCodecMaxValues_streamFormatWithIncompleteMatchingHdrColorInfo_includesStreamFormatMaxDimensions() {
+    MediaFormat adaptiveFormat =
+        MediaFormat.createVideoFormat(MimeTypes.VIDEO_H265, /* width= */ 3840, /* height= */ 2160);
+    adaptiveFormat.setFeatureEnabled(CodecCapabilities.FEATURE_AdaptivePlayback, true);
+    CodecCapabilities capabilities =
+        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(adaptiveFormat)
+            .setColorFormats(new int[0])
+            .setProfileLevels(new CodecProfileLevel[0])
+            .build();
+    MediaCodecInfo adaptiveCodecInfo =
+        MediaCodecInfo.newInstance(
+            /* name= */ MimeTypes.VIDEO_H265,
+            /* mimeType= */ MimeTypes.VIDEO_H265,
+            /* codecMimeType= */ MimeTypes.VIDEO_H265,
+            capabilities,
+            /* hardwareAccelerated= */ true,
+            /* softwareOnly= */ false,
+            /* vendor= */ true);
+    Format extracted1080pFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_LIMITED)
+                    .setHdrStaticInfo(new byte[] {1, 2, 3})
+                    .setLumaBitdepth(10)
+                    .setChromaBitdepth(10)
+                    .build())
+            .build();
+    Format manifest4kStreamFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(3840)
+            .setHeight(2160)
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .build())
+            .build();
+
+    MediaCodecVideoRenderer.CodecMaxValues codecMaxValues =
+        mediaCodecVideoRenderer.getCodecMaxValues(
+            adaptiveCodecInfo,
+            extracted1080pFormat,
+            new Format[] {extracted1080pFormat, manifest4kStreamFormat});
+
+    assertThat(codecMaxValues.width).isEqualTo(3840);
+    assertThat(codecMaxValues.height).isEqualTo(2160);
+  }
+
+  @Test
+  @Config(minSdk = 29)
+  public void
+      getCodecMaxValues_streamFormatWithMismatchedHdrColorTransfer_excludesStreamFormatMaxDimensions() {
+    MediaFormat adaptiveFormat =
+        MediaFormat.createVideoFormat(MimeTypes.VIDEO_H265, /* width= */ 3840, /* height= */ 2160);
+    adaptiveFormat.setFeatureEnabled(CodecCapabilities.FEATURE_AdaptivePlayback, true);
+    CodecCapabilities capabilities =
+        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(adaptiveFormat)
+            .setColorFormats(new int[0])
+            .setProfileLevels(new CodecProfileLevel[0])
+            .build();
+    MediaCodecInfo adaptiveCodecInfo =
+        MediaCodecInfo.newInstance(
+            /* name= */ MimeTypes.VIDEO_H265,
+            /* mimeType= */ MimeTypes.VIDEO_H265,
+            /* codecMimeType= */ MimeTypes.VIDEO_H265,
+            capabilities,
+            /* hardwareAccelerated= */ true,
+            /* softwareOnly= */ false,
+            /* vendor= */ true);
+    Format extracted1080pPqFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_LIMITED)
+                    .setLumaBitdepth(10)
+                    .setChromaBitdepth(10)
+                    .build())
+            .build();
+    Format manifest4kHlgStreamFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(3840)
+            .setHeight(2160)
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_HLG)
+                    .build())
+            .build();
+
+    MediaCodecVideoRenderer.CodecMaxValues codecMaxValues =
+        mediaCodecVideoRenderer.getCodecMaxValues(
+            adaptiveCodecInfo,
+            extracted1080pPqFormat,
+            new Format[] {extracted1080pPqFormat, manifest4kHlgStreamFormat});
+
+    assertThat(codecMaxValues.width).isEqualTo(1920);
+    assertThat(codecMaxValues.height).isEqualTo(1080);
+  }
+
+  @Test
   public void onCodecParametersChanged_dispatchesToVideoRendererEventListener() {
     CodecParameters codecParameters =
         new CodecParameters.Builder().setInteger("test-key", 456).build();
@@ -5880,6 +6391,7 @@ public class MediaCodecVideoRendererTest {
   public void
       getDurationToProgressUs_withDurationToProgressUsDisabledAndWaitingOutputBuffer_returnsDefaultDuration()
           throws Exception {
+    Flags.disableFlag(Flags.FLAG_VIDEO_RENDERER_DURATION_TO_PROGRESS);
     mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer(
             new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
@@ -5889,8 +6401,7 @@ public class MediaCodecVideoRendererTest {
                 .setEnableDecoderFallback(false)
                 .setEventHandler(new Handler(testMainLooper))
                 .setEventListener(eventListener)
-                .setMaxDroppedFramesToNotify(1)
-                .setEnableDurationToProgressUs(false)) {
+                .setMaxDroppedFramesToNotify(1)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -6003,8 +6514,7 @@ public class MediaCodecVideoRendererTest {
                 .setEnableDecoderFallback(false)
                 .setEventHandler(new Handler(testMainLooper))
                 .setEventListener(eventListener)
-                .setMaxDroppedFramesToNotify(1)
-                .setEnableDurationToProgressUs(true)) {
+                .setMaxDroppedFramesToNotify(1)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -6222,8 +6732,7 @@ public class MediaCodecVideoRendererTest {
                 .setEnableDecoderFallback(false)
                 .setEventHandler(new Handler(testMainLooper))
                 .setEventListener(eventListener)
-                .setMaxDroppedFramesToNotify(1)
-                .setEnableDurationToProgressUs(true)) {
+                .setMaxDroppedFramesToNotify(1)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -6397,9 +6906,9 @@ public class MediaCodecVideoRendererTest {
 
   @Test
   @Config(minSdk = 31) // TODO: b/511055213 - Run on all API levels when timeout is fixed.
-  public void
-      getDurationToProgressUs_withDropToKeyFrameWithoutOutputSurface_returnsDefaultDuration()
-          throws Exception {
+  public void getDurationToProgressUs_withDropToKeyFrameWithoutOutputSurface_returnsDefaultDuration(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
     // Remove surface from MediaCodecVideoRenderer.
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, null);
     FakeSampleStream fakeSampleStream =
@@ -6490,12 +6999,14 @@ public class MediaCodecVideoRendererTest {
       codecAdapterFactory.idleQueueingAndCallbackThreads();
     }
 
-    // Invocation should drop to keyframe as current output buffer is very, very late.
-    long durationToProgressIncurringDropUs =
+    // Invocation should return 0 as current output buffer is very, very late and needs dropping.
+    long durationToProgressBeforeDropUs =
         mediaCodecVideoRenderer.getDurationToProgressUs(
             /* positionUs= */ 600_001,
             SystemClock.elapsedRealtime() * 1000,
             /* isOnBufferAvailableListenerRegistered= */ true);
+
+    mediaCodecVideoRenderer.render(600_001, SystemClock.elapsedRealtime() * 1000);
 
     long durationToProgressPostDropUs =
         mediaCodecVideoRenderer.getDurationToProgressUs(
@@ -6509,8 +7020,62 @@ public class MediaCodecVideoRendererTest {
     verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
     DecoderCounters decoderCounters = argumentDecoderCounters.getValue();
     assertThat(decoderCounters.droppedBufferCount).isEqualTo(3);
-    assertThat(durationToProgressIncurringDropUs).isEqualTo(0);
+    assertThat(durationToProgressBeforeDropUs).isEqualTo(0);
     assertThat(durationToProgressPostDropUs).isEqualTo(10_000);
+  }
+
+  @Test
+  public void getDurationToProgressUs_whenFrameBecomesSchedulable_doesNotSkipFrameOnNextRender()
+      throws Exception {
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* initialFormat= */ VIDEO_H264,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 75_000),
+                oneByteSample(/* timeUs= */ 150_000),
+                END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        /* mediaPeriodId= */ new MediaSource.MediaPeriodId(new Object()));
+    mediaCodecVideoRenderer.start();
+    for (int i = 0; i < 6; i++) {
+      // Render first frame (0 us) and process up to second frame (75_000 us), which is held with
+      // TRY_AGAIN_LATER because earlyUs (75_000) > 50_000.
+      mediaCodecVideoRenderer.render(0, SystemClock.elapsedRealtime() * 1000);
+      codecAdapterFactory.idleQueueingAndCallbackThreads();
+    }
+
+    // Query duration at positionUs = 30_000 so earlyUs = 45_000 <= 50_000 (FRAME_RELEASE_SCHEDULED)
+    long durationToProgressUs =
+        mediaCodecVideoRenderer.getDurationToProgressUs(
+            /* positionUs= */ 30_000,
+            SystemClock.elapsedRealtime() * 1000,
+            /* isOnBufferAvailableListenerRegistered= */ true);
+    // Subsequent render at positionUs = 30_000 should schedule the 75_000 us frame, not skip it.
+    mediaCodecVideoRenderer.render(30_000, SystemClock.elapsedRealtime() * 1000);
+
+    shadowOf(testMainLooper).idle();
+    ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
+        ArgumentCaptor.forClass(DecoderCounters.class);
+    verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
+    DecoderCounters decoderCounters = argumentDecoderCounters.getValue();
+    assertThat(durationToProgressUs).isEqualTo(0);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.droppedBufferCount).isEqualTo(0);
   }
 
   @Test
@@ -6662,6 +7227,128 @@ public class MediaCodecVideoRendererTest {
     assertThat(durationToProgressUs).isEqualTo(10_000L);
   }
 
+  @Test
+  public void handlesHagcSupplementalData() throws Exception {
+    assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    List<Bundle> capturedParameters = new ArrayList<>();
+    MediaCodecVideoRenderer renderer =
+        createAndStartRendererCapturingSetParameters(VIDEO_H264, capturedParameters);
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    byte[] hagcMagic = createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01);
+    byte[] payload = createByteArray(0x0A, 0x0B, 0x0C);
+    buffer.supplementalData = ByteBuffer.wrap(Bytes.concat(hagcMagic, payload));
+    renderer.handleInputBufferSupplementalData(buffer);
+
+    assertThat(capturedParameters).hasSize(1);
+    assertThat(capturedParameters.get(0).getByteArray("hdr-st2094-50-info"))
+        .isEqualTo(new byte[] {0x0A, 0x0B, 0x0C});
+  }
+
+  @Test
+  public void handlesAv1HighBitdepthInBandHagcMetadata() throws Exception {
+    assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    List<Bundle> capturedParameters = new ArrayList<>();
+    MediaCodecVideoRenderer renderer =
+        createAndStartRendererCapturingSetParameters(
+            createAv1Format(/* bitdepth= */ 10), capturedParameters);
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    buffer.data = ByteBuffer.wrap(createAv1HagcMetadataObu());
+
+    renderer.onQueueInputBuffer(buffer);
+
+    assertThat(capturedParameters).hasSize(1);
+    assertThat(capturedParameters.get(0).getByteArray("hdr-st2094-50-info"))
+        .isEqualTo(new byte[] {0x0A, 0x0B, 0x0C});
+    assertThat(buffer.data.get(2)).isEqualTo((byte) 0x1F);
+  }
+
+  @Test
+  public void handlesAv1HighBitdepthInBandHagcAndHdr10PlusMetadata() throws Exception {
+    assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    List<Bundle> capturedParameters = new ArrayList<>();
+    MediaCodecVideoRenderer renderer =
+        createAndStartRendererCapturingSetParameters(
+            createAv1Format(/* bitdepth= */ 10), capturedParameters);
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    byte[] av1Hdr10PlusMetadataObu =
+        createByteArray(
+            // AV1 metadata OBU (0x2A)
+            0x2A,
+            // OBU size 10 (0x0A)
+            0x0A,
+            // metadata_type = 4 (0x04)
+            0x04,
+            // HDR10+ T.35 header
+            0xB5,
+            0x00,
+            0x3C,
+            0x00,
+            0x01,
+            0x04,
+            // HDR10+ payload
+            0x01,
+            0x02,
+            // OBU trailing bits (0x80)
+            0x80);
+    // HDR10+ metadata OBU (bytes 0-11) followed by HAGC metadata OBU (bytes 12-23).
+    buffer.data =
+        ByteBuffer.wrap(Bytes.concat(av1Hdr10PlusMetadataObu, createAv1HagcMetadataObu()));
+
+    renderer.onQueueInputBuffer(buffer);
+
+    assertThat(capturedParameters).hasSize(1);
+    assertThat(capturedParameters.get(0).getByteArray("hdr-st2094-50-info"))
+        .isEqualTo(new byte[] {0x0A, 0x0B, 0x0C});
+    // Both the HDR10+ and the HAGC metadata OBUs are rewritten as unknown metadata OBUs.
+    assertThat(buffer.data.get(2)).isEqualTo((byte) 0x1F);
+    assertThat(buffer.data.get(14)).isEqualTo((byte) 0x1F);
+  }
+
+  @Test
+  public void av1EightBitInBandHagcMetadata_isIgnored() throws Exception {
+    assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    List<Bundle> capturedParameters = new ArrayList<>();
+    MediaCodecVideoRenderer renderer =
+        createAndStartRendererCapturingSetParameters(
+            createAv1Format(/* bitdepth= */ 8), capturedParameters);
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    buffer.data = ByteBuffer.wrap(createAv1HagcMetadataObu());
+
+    renderer.onQueueInputBuffer(buffer);
+
+    assertThat(capturedParameters).isEmpty();
+    assertThat(buffer.data).isEqualTo(ByteBuffer.wrap(createAv1HagcMetadataObu()));
+  }
+
+  @Test
+  public void av1HighBitdepthInBandHagcMetadata_withContainerHagc_usesContainerHagc()
+      throws Exception {
+    assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    List<Bundle> capturedParameters = new ArrayList<>();
+    MediaCodecVideoRenderer renderer =
+        createAndStartRendererCapturingSetParameters(
+            createAv1Format(/* bitdepth= */ 10), capturedParameters);
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    byte[] hagcMagic = createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01);
+    byte[] containerPayload = createByteArray(0x01, 0x02, 0x03);
+    buffer.supplementalData = ByteBuffer.wrap(Bytes.concat(hagcMagic, containerPayload));
+    buffer.data = ByteBuffer.wrap(createAv1HagcMetadataObu());
+
+    renderer.handleInputBufferSupplementalData(buffer);
+    renderer.onQueueInputBuffer(buffer);
+
+    assertThat(capturedParameters).hasSize(1);
+    assertThat(capturedParameters.get(0).getByteArray("hdr-st2094-50-info"))
+        .isEqualTo(containerPayload);
+    // The in-band HAGC metadata OBU is still rewritten as an unknown metadata OBU.
+    assertThat(buffer.data.get(2)).isEqualTo((byte) 0x1F);
+  }
+
   private static MediaCodecInfo createMediaCodecInfo(String mimeType) {
     return MediaCodecInfo.newInstance(
         /* name= */ mimeType,
@@ -6670,9 +7357,7 @@ public class MediaCodecVideoRendererTest {
         /* capabilities= */ new CodecCapabilities(),
         /* hardwareAccelerated= */ true,
         /* softwareOnly= */ false,
-        /* vendor= */ true,
-        /* forceDisableAdaptive= */ false,
-        /* forceSecure= */ false);
+        /* vendor= */ true);
   }
 
   private static Format createFormat(String mimeType, int width, int height) {
@@ -7012,7 +7697,6 @@ public class MediaCodecVideoRendererTest {
               .setEventListener(eventListener)
               .setMaxDroppedFramesToNotify(1)
               .experimentalSetLateThresholdToDropDecoderInputUs(100_000)
-              .setEnableDurationToProgressUs(true)
               .setAssumedMinimumCodecOperatingRate(assumedMinimumCodecOperatingRate));
     }
 
@@ -7392,6 +8076,199 @@ public class MediaCodecVideoRendererTest {
     assertThat(decoderCounters.droppedBufferCount).isEqualTo(0);
   }
 
+  @Test
+  public void render_withOutputFormatWithoutWidthOrHeight_fallsBackToFormatDimensions()
+      throws Exception {
+    Format h264Format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1280)
+            .setHeight(720)
+            .build();
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(configuration ->
+                new ForwardingMediaCodecAdapter(codecAdapterFactory.createAdapter(configuration)) {
+                  @Override
+                  public MediaFormat getOutputFormat() {
+                    MediaFormat formatWithoutDimensions = new MediaFormat();
+                    formatWithoutDimensions.setString(MediaFormat.KEY_MIME, MimeTypes.VIDEO_H264);
+                    return formatWithoutDimensions;
+                  }
+                })
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setAllowedJoiningTimeMs(0)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .build();
+    try {
+      renderer.init(/* index= */ 0, PlayerId.UNSET, new FakeClock(/* initialTimeMs= */ 0));
+      renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+      FakeSampleStream fakeSampleStream =
+          createFakeSampleStream(
+              h264Format,
+              ImmutableList.of(
+                  oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+      enableAndStartRenderer(renderer, h264Format, fakeSampleStream);
+      for (int i = 0; i < 6; i++) {
+        renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+        codecAdapterFactory.idleQueueingAndCallbackThreads();
+        shadowOf(testMainLooper).idle();
+      }
+
+      verify(eventListener).onVideoSizeChanged(new VideoSize(1280, 720));
+    } finally {
+      stopDisableResetAndRelease(renderer);
+    }
+  }
+
+  @Test
+  public void render_withUnifiedFlagEnabled_rendersPlatformCodecToSurface() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(codecAdapterFactory)
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setAllowedJoiningTimeMs(0)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .build();
+    try {
+      renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+      renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+      FakeSampleStream fakeSampleStream =
+          createFakeSampleStream(
+              VIDEO_H264,
+              ImmutableList.of(
+                  oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+      enableAndStartRenderer(renderer, VIDEO_H264, fakeSampleStream);
+      renderer.setCurrentStreamFinal();
+      renderAndAdvance(
+          renderer,
+          fakeClock,
+          /* startPositionUs= */ 0,
+          renderer::isEnded,
+          /* maxIterations= */ 20);
+
+      assertThat(renderer.isEnded()).isTrue();
+      verify(eventListener).onRenderedFirstFrame(eq(surface), anyLong());
+    } finally {
+      stopDisableResetAndRelease(renderer);
+    }
+  }
+
+  @Test
+  public void render_withUnifiedFlagEnabledAndVideoSink_rendersPlatformCodecToVideoSink()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    SurfaceTexture sinkInputSurfaceTexture = new SurfaceTexture(/* texName= */ 1);
+    try {
+      Surface sinkInputSurface = new Surface(sinkInputSurfaceTexture);
+      try {
+        FakeVideoSink fakeVideoSink = new FakeVideoSink(sinkInputSurface);
+        MediaCodecVideoRenderer renderer =
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(codecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(0)
+                .setEventHandler(new Handler(testMainLooper))
+                .setEventListener(eventListener)
+                .setVideoSink(fakeVideoSink)
+                .build();
+        try {
+          renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+          renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+          FakeSampleStream fakeSampleStream =
+              createFakeSampleStream(
+                  VIDEO_H264,
+                  ImmutableList.of(
+                      oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+          enableAndStartRenderer(renderer, VIDEO_H264, fakeSampleStream);
+          renderer.setCurrentStreamFinal();
+          renderAndAdvance(
+              renderer,
+              fakeClock,
+              /* startPositionUs= */ 0,
+              () ->
+                  renderer.hasReadStreamToEnd()
+                      && !fakeVideoSink.handledFrameTimestampsUs.isEmpty(),
+              /* maxIterations= */ 20);
+
+          assertThat(renderer.hasReadStreamToEnd()).isTrue();
+          assertThat(fakeVideoSink.handledFrameTimestampsUs).containsExactly(0L);
+        } finally {
+          stopDisableResetAndRelease(renderer);
+        }
+      } finally {
+        sinkInputSurface.release();
+      }
+    } finally {
+      sinkInputSurfaceTexture.release();
+    }
+  }
+
+  private static void stopDisableResetAndRelease(MediaCodecVideoRenderer renderer) {
+    @Nullable Throwable firstError = null;
+    try {
+      if (renderer.getState() == STATE_STARTED) {
+        renderer.stop();
+      }
+    } catch (Throwable t) {
+      firstError = recordError(firstError, t);
+    }
+    try {
+      if (renderer.getState() == Renderer.STATE_ENABLED) {
+        renderer.disable();
+      }
+    } catch (Throwable t) {
+      firstError = recordError(firstError, t);
+    }
+    try {
+      renderer.reset();
+    } catch (Throwable t) {
+      firstError = recordError(firstError, t);
+    }
+    try {
+      renderer.release();
+    } catch (Throwable t) {
+      firstError = recordError(firstError, t);
+    }
+    if (firstError instanceof RuntimeException) {
+      throw (RuntimeException) firstError;
+    } else if (firstError instanceof Error) {
+      throw (Error) firstError;
+    } else if (firstError != null) {
+      throw new RuntimeException(firstError);
+    }
+  }
+
+  private static Throwable recordError(@Nullable Throwable firstError, Throwable newError) {
+    if (firstError == null) {
+      return newError;
+    }
+    if (firstError != newError) {
+      firstError.addSuppressed(newError);
+    }
+    return firstError;
+  }
+
+  // setUp() attaches a non-null display Surface to mediaCodecVideoRenderer, so most tests in this
+  // class never instantiate a PlaceholderSurfaceInterface. Only the tests that run without an
+  // output surface are parameterized with useImageReaderPlaceholderSurface to avoid doubling the
+  // runtime of the entire test suite across all SDK levels (and @BindFlag only targets fields).
+  private static void setImageReaderPlaceholderSurfaceEnabled(boolean enabled) {
+    if (enabled) {
+      Flags.enableFlag(Flags.FLAG_IMAGE_READER_PLACEHOLDER_SURFACE);
+    } else {
+      Flags.disableFlag(Flags.FLAG_IMAGE_READER_PLACEHOLDER_SURFACE);
+    }
+  }
+
   @CanIgnoreReturnValue
   private long waitUntilHasReadStreamToEnd(long startPositionUs) throws Exception {
     long positionUs = startPositionUs;
@@ -7427,10 +8304,9 @@ public class MediaCodecVideoRendererTest {
       @Override
       public void setPlayer(Looper playbackLooper, PlayerId playerId) {}
 
-      @Nullable
       @Override
-      public DrmSession acquireSession(
-          @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher, Format format) {
+      public @Nullable DrmSession acquireSession(
+          DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher, Format format) {
         DrmSession session = mock(DrmSession.class);
         when(session.getState()).thenReturn(DrmSession.STATE_OPENED_WITH_KEYS);
         when(session.getCryptoConfig()).thenReturn(new FakeCryptoConfig());
@@ -7443,6 +8319,79 @@ public class MediaCodecVideoRendererTest {
         return C.CRYPTO_TYPE_CUSTOM_BASE;
       }
     };
+  }
+
+  private MediaCodecVideoRenderer createAndStartRendererCapturingSetParameters(
+      Format format, List<Bundle> capturedParameters) throws Exception {
+    MediaCodecAdapter.Factory customAdapterFactory =
+        configuration -> {
+          MediaCodecAdapter adapter = codecAdapterFactory.createAdapter(configuration);
+          return new ForwardingMediaCodecAdapter(adapter) {
+            @Override
+            public void setParameters(Bundle params) {
+              capturedParameters.add(params);
+              super.setParameters(params);
+            }
+          };
+        };
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(customAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector));
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+    Surface surface = new Surface(new SurfaceTexture(0));
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(
+            format, ImmutableList.of(oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME)));
+    enableAndStartRenderer(renderer, format, fakeSampleStream);
+    renderAndAdvance(
+        renderer,
+        fakeClock,
+        /* startPositionUs= */ 0,
+        /* stopCondition= */ () -> renderer.hasReadStreamToEnd(),
+        /* maxIterations= */ 100);
+    return renderer;
+  }
+
+  private static Format createAv1Format(int bitdepth) {
+    return new Format.Builder()
+        .setSampleMimeType(MimeTypes.VIDEO_AV1)
+        .setWidth(1920)
+        .setHeight(1080)
+        .setColorInfo(
+            new ColorInfo.Builder()
+                .setColorSpace(C.COLOR_SPACE_BT2020)
+                .setColorRange(C.COLOR_RANGE_LIMITED)
+                .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                .setLumaBitdepth(bitdepth)
+                .setChromaBitdepth(bitdepth)
+                .build())
+        .build();
+  }
+
+  private static byte[] createAv1HagcMetadataObu() {
+    return createByteArray(
+        // AV1 metadata OBU (0x2A)
+        0x2A,
+        // OBU size 10 (0x0A)
+        0x0A,
+        // metadata_type = 4 (0x04)
+        0x04,
+        // HAGC T.35 header
+        0xB5,
+        0x00,
+        0x90,
+        0x00,
+        0x01,
+        // HAGC payload
+        0x0A,
+        0x0B,
+        0x0C,
+        // OBU trailing bits (0x80)
+        0x80);
   }
 
   private FakeSampleStream createFakeSampleStream(
@@ -7554,5 +8503,208 @@ public class MediaCodecVideoRendererTest {
       super.flush();
       pendingBufferCount = 0;
     }
+  }
+
+  /**
+   * A custom MediaCodecAdapter that bypasses 1-in 1-out limitations and allows precise, manual
+   * dispatching of output buffers for testing stale frame boundaries.
+   */
+  private static class StaleFrameTestingMediaCodecAdapter extends ForwardingMediaCodecAdapter {
+
+    private boolean allowFormatChange = false;
+    private boolean allowFirstFrameOutput = false;
+    private boolean allowStaleFrameOutput = false;
+    private int availableInputBufferCount = 4;
+    private int inputBufferIndexCounter = 0;
+    private final MediaFormat mediaFormat = new MediaFormat();
+    private final ByteBuffer buffer = ByteBuffer.allocate(1024);
+
+    private StaleFrameTestingMediaCodecAdapter(MediaCodecAdapter delegate) {
+      super(delegate);
+      mediaFormat.setInteger(MediaFormat.KEY_WIDTH, 1920);
+      mediaFormat.setInteger(MediaFormat.KEY_HEIGHT, 1080);
+    }
+
+    @Override
+    public <E extends Exception> void useBuffer(ThrowingRunnable<E> runnable) throws E {
+      runnable.run();
+    }
+
+    @Override
+    public int dequeueInputBufferIndex() {
+      if (availableInputBufferCount > 0) {
+        availableInputBufferCount--;
+        return inputBufferIndexCounter++;
+      }
+      return MediaCodec.INFO_TRY_AGAIN_LATER;
+    }
+
+    @Override
+    public int dequeueOutputBufferIndex(MediaCodec.BufferInfo bufferInfo) {
+      if (allowFormatChange) {
+        allowFormatChange = false;
+        return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED;
+      }
+      if (allowFirstFrameOutput) {
+        allowFirstFrameOutput = false;
+        bufferInfo.set(0, 100, 10_000L, 0);
+        return 0;
+      }
+      if (allowStaleFrameOutput) {
+        allowStaleFrameOutput = false;
+        bufferInfo.set(0, 100, 30_000L, 0);
+        return 0;
+      }
+      return MediaCodec.INFO_TRY_AGAIN_LATER;
+    }
+
+    @Override
+    public MediaFormat getOutputFormat() {
+      return mediaFormat;
+    }
+
+    @Override
+    public @Nullable ByteBuffer getInputBuffer(int index) {
+      return buffer;
+    }
+
+    @Override
+    public @Nullable ByteBuffer getOutputBuffer(int index) {
+      return buffer;
+    }
+
+    @Override
+    public void queueInputBuffer(
+        int index, int offset, int size, long presentationTimeUs, int flags) {
+      // No-op: prevent Robolectric's strict state checks from crashing on fake indices
+    }
+
+    @Override
+    public void releaseOutputBuffer(int index, boolean render) {
+      // No-op
+    }
+
+    @Override
+    public void releaseOutputBuffer(int index, long renderTimeStampNs) {
+      // No-op
+    }
+  }
+
+  private static final class FakeVideoSink implements VideoSink {
+
+    private final Surface inputSurface;
+    private final List<Format> inputStreamFormats = new ArrayList<>();
+    private final List<Long> handledFrameTimestampsUs = new ArrayList<>();
+    private boolean initialized;
+
+    private FakeVideoSink(Surface inputSurface) {
+      this.inputSurface = inputSurface;
+    }
+
+    @Override
+    public void startRendering() {}
+
+    @Override
+    public void stopRendering() {}
+
+    @Override
+    public void setListener(Listener listener, Executor executor) {}
+
+    @Override
+    public boolean initialize(Format sourceFormat) {
+      initialized = true;
+      return true;
+    }
+
+    @Override
+    public boolean isInitialized() {
+      return initialized;
+    }
+
+    @Override
+    public void redraw() {}
+
+    @Override
+    public void flush(boolean resetPosition) {}
+
+    @Override
+    public boolean isReady(boolean otherwiseReady) {
+      return otherwiseReady;
+    }
+
+    @Override
+    public void signalEndOfCurrentInputStream() {}
+
+    @Override
+    public void signalEndOfInput() {}
+
+    @Override
+    public boolean isEnded() {
+      return false;
+    }
+
+    @Override
+    public Surface getInputSurface() {
+      return inputSurface;
+    }
+
+    @Override
+    public void setVideoFrameMetadataListener(
+        VideoFrameMetadataListener videoFrameMetadataListener) {}
+
+    @Override
+    public void setPlaybackSpeed(float speed) {}
+
+    @Override
+    public void setVideoEffects(List<Effect> videoEffects) {}
+
+    @Override
+    public void setBufferTimestampAdjustmentUs(long bufferTimestampAdjustmentUs) {}
+
+    @Override
+    public void setOutputSurfaceInfo(Surface outputSurface, Size outputResolution) {}
+
+    @Override
+    public void clearOutputSurfaceInfo() {}
+
+    @Override
+    public void setChangeFrameRateStrategy(int changeFrameRateStrategy) {}
+
+    @Override
+    public void onInputStreamChanged(
+        @InputType int inputType,
+        Format format,
+        long startPositionUs,
+        @FirstFrameReleaseInstruction int firstFrameReleaseInstruction,
+        List<Effect> videoEffects) {
+      inputStreamFormats.add(format);
+    }
+
+    @Override
+    public void allowReleaseFirstFrameBeforeStarted() {}
+
+    @Override
+    public boolean handleInputFrame(
+        long bufferPresentationTimeUs, VideoFrameHandler videoFrameHandler) {
+      checkState(!inputStreamFormats.isEmpty());
+      handledFrameTimestampsUs.add(bufferPresentationTimeUs);
+      videoFrameHandler.render(/* renderTimestampNs= */ 0);
+      return true;
+    }
+
+    @Override
+    public boolean handleInputBitmap(
+        Bitmap inputBitmap, TimestampIterator bufferTimestampIterator) {
+      return false;
+    }
+
+    @Override
+    public void render(long positionUs, long elapsedRealtimeUs) {}
+
+    @Override
+    public void join(boolean renderNextFrameImmediately) {}
+
+    @Override
+    public void release() {}
   }
 }

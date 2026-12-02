@@ -28,7 +28,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.content.Context;
 import android.util.SparseArray;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.FrameInfo;
 import androidx.media3.common.GlObjectsProvider;
@@ -39,6 +38,7 @@ import androidx.media3.common.VideoFrameProcessor;
 import androidx.media3.effect.DefaultVideoFrameProcessor.WorkingColorSpace;
 import java.util.concurrent.Executor;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A switcher to switch between {@linkplain TextureManager texture managers} of different
@@ -211,12 +211,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     return inputs.get(INPUT_TYPE_SURFACE).textureManager.getInputSurface();
   }
 
-  /** See {@link DefaultVideoFrameProcessor#setInputDefaultBufferSize}. */
-  public void setInputDefaultBufferSize(int width, int height) {
-    checkState(contains(inputs, INPUT_TYPE_SURFACE));
-    inputs.get(INPUT_TYPE_SURFACE).textureManager.setDefaultBufferSize(width, height);
-  }
-
   /** Sets the {@link OnInputFrameProcessedListener}. */
   public void setOnInputFrameProcessedListener(OnInputFrameProcessedListener listener) {
     checkState(contains(inputs, INPUT_TYPE_TEXTURE_ID));
@@ -262,8 +256,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       checkNotNull(samplingGlShaderProgram).setOutputListener(gatedChainingListenerWrapper);
     }
 
-    @Nullable
-    public ExternalShaderProgram getSamplingGlShaderProgram() {
+    public @Nullable ExternalShaderProgram getSamplingGlShaderProgram() {
       return samplingGlShaderProgram;
     }
 

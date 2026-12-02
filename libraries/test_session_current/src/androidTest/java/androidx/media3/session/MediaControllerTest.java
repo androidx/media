@@ -40,7 +40,6 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.RemoteException;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -67,6 +66,7 @@ import androidx.media3.test.session.common.MainLooperTestRule;
 import androidx.media3.test.session.common.MediaBrowserConstants;
 import androidx.media3.test.session.common.PollingCheck;
 import androidx.media3.test.session.common.TestUtils;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.LargeTest;
@@ -82,6 +82,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.ClassRule;
@@ -1793,13 +1794,12 @@ public class MediaControllerTest {
     SessionResult sessionResult =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  CommandButton commandButton =
-                      controller.getCommandButtonsForMediaItem(mediaItem).get(0);
-                  return controller.sendCustomCommand(
-                      commandButton.sessionCommand, mediaItem, Bundle.EMPTY);
-                })
+            .postAndSync(() -> {
+              CommandButton commandButton =
+                  controller.getCommandButtonsForMediaItem(mediaItem).get(0);
+              return controller.sendCustomCommand(
+                  commandButton.sessionCommand, mediaItem, Bundle.EMPTY);
+            })
             .get(TIMEOUT_MS, MILLISECONDS);
 
     assertThat(sessionResult.resultCode).isEqualTo(SessionResult.RESULT_SUCCESS);
@@ -1831,10 +1831,8 @@ public class MediaControllerTest {
     SessionResult sessionResult =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () ->
-                    controller.sendCustomCommand(
-                        playlistAddSessionCommand, mediaItem, Bundle.EMPTY))
+            .postAndSync(() ->
+                controller.sendCustomCommand(playlistAddSessionCommand, mediaItem, Bundle.EMPTY))
             .get(TIMEOUT_MS, MILLISECONDS);
 
     assertThat(sessionResult.resultCode).isEqualTo(SessionResult.RESULT_ERROR_PERMISSION_DENIED);
@@ -2020,12 +2018,11 @@ public class MediaControllerTest {
 
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              playbackStateAfterConnection.set(controller.getPlaybackState());
-              playerErrorAfterConnection.set(controller.getPlayerError());
-              availableCommandsAfterConnection.set(controller.getAvailableCommands());
-            });
+        .postAndSync(() -> {
+          playbackStateAfterConnection.set(controller.getPlaybackState());
+          playerErrorAfterConnection.set(controller.getPlayerError());
+          availableCommandsAfterConnection.set(controller.getAvailableCommands());
+        });
 
     Player.Commands expectedCommandsInErrorState =
         MediaSessionImpl.createPlayerCommandsForCustomErrorState(
@@ -2155,37 +2152,36 @@ public class MediaControllerTest {
     AtomicReference<MediaItem> currentMediaItemRef = new AtomicReference<>();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              currentPositionMsRef.set(controller.getCurrentPosition());
-              contentPositionMsRef.set(controller.getContentPosition());
-              durationMsRef.set(controller.getDuration());
-              bufferedPositionMsRef.set(controller.getBufferedPosition());
-              bufferedPercentageRef.set(controller.getBufferedPercentage());
-              totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
-              currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
-              contentDurationMsRef.set(controller.getContentDuration());
-              contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
-              playbackParametersRef.set(controller.getPlaybackParameters());
-              isPlayingAdRef.set(controller.isPlayingAd());
-              currentAdGroupIndexRef.set(controller.getCurrentAdGroupIndex());
-              currentAdIndexInAdGroupRef.set(controller.getCurrentAdIndexInAdGroup());
-              mediaItemRef.set(controller.getCurrentMediaItem());
-              playWhenReadyRef.set(controller.getPlayWhenReady());
-              playbackSuppressionReasonRef.set(controller.getPlaybackSuppressionReason());
-              playbackStateRef.set(controller.getPlaybackState());
-              isLoadingRef.set(controller.isLoading());
-              isShuffleModeEnabledRef.set(controller.getShuffleModeEnabled());
-              repeatModeRef.set(controller.getRepeatMode());
-              seekBackIncrementRef.set(controller.getSeekBackIncrement());
-              seekForwardIncrementRef.set(controller.getSeekForwardIncrement());
-              maxSeekToPreviousPositionMsRef.set(controller.getMaxSeekToPreviousPosition());
-              currentTracksRef.set(controller.getCurrentTracks());
-              trackSelectionParametersRef.set(controller.getTrackSelectionParameters());
-              timelineRef.set(controller.getCurrentTimeline());
-              currentMediaItemIndexRef.set(controller.getCurrentMediaItemIndex());
-              currentMediaItemRef.set(controller.getCurrentMediaItem());
-            });
+        .postAndSync(() -> {
+          currentPositionMsRef.set(controller.getCurrentPosition());
+          contentPositionMsRef.set(controller.getContentPosition());
+          durationMsRef.set(controller.getDuration());
+          bufferedPositionMsRef.set(controller.getBufferedPosition());
+          bufferedPercentageRef.set(controller.getBufferedPercentage());
+          totalBufferedDurationMsRef.set(controller.getTotalBufferedDuration());
+          currentLiveOffsetMsRef.set(controller.getCurrentLiveOffset());
+          contentDurationMsRef.set(controller.getContentDuration());
+          contentBufferedPositionMsRef.set(controller.getContentBufferedPosition());
+          playbackParametersRef.set(controller.getPlaybackParameters());
+          isPlayingAdRef.set(controller.isPlayingAd());
+          currentAdGroupIndexRef.set(controller.getCurrentAdGroupIndex());
+          currentAdIndexInAdGroupRef.set(controller.getCurrentAdIndexInAdGroup());
+          mediaItemRef.set(controller.getCurrentMediaItem());
+          playWhenReadyRef.set(controller.getPlayWhenReady());
+          playbackSuppressionReasonRef.set(controller.getPlaybackSuppressionReason());
+          playbackStateRef.set(controller.getPlaybackState());
+          isLoadingRef.set(controller.isLoading());
+          isShuffleModeEnabledRef.set(controller.getShuffleModeEnabled());
+          repeatModeRef.set(controller.getRepeatMode());
+          seekBackIncrementRef.set(controller.getSeekBackIncrement());
+          seekForwardIncrementRef.set(controller.getSeekForwardIncrement());
+          maxSeekToPreviousPositionMsRef.set(controller.getMaxSeekToPreviousPosition());
+          currentTracksRef.set(controller.getCurrentTracks());
+          trackSelectionParametersRef.set(controller.getTrackSelectionParameters());
+          timelineRef.set(controller.getCurrentTimeline());
+          currentMediaItemIndexRef.set(controller.getCurrentMediaItemIndex());
+          currentMediaItemRef.set(controller.getCurrentMediaItem());
+        });
 
     assertThat(currentPositionMsRef.get()).isEqualTo(currentPositionMs);
     assertThat(contentPositionMsRef.get()).isEqualTo(contentPositionMs);
@@ -2272,15 +2268,14 @@ public class MediaControllerTest {
       Rating testRating = new HeartRating(/* isHeart= */ true);
       threadTestRule
           .getHandler()
-          .postAndSync(
-              () -> {
-                controller
-                    .setRating(testMediaId, testRating)
-                    .addListener(latch::countDown, Runnable::run);
-                controller
-                    .sendCustomCommand(customCommand, /* args= */ Bundle.EMPTY)
-                    .addListener(latch::countDown, Runnable::run);
-              });
+          .postAndSync(() -> {
+            controller
+                .setRating(testMediaId, testRating)
+                .addListener(latch::countDown, Runnable::run);
+            controller
+                .sendCustomCommand(customCommand, /* args= */ Bundle.EMPTY)
+                .addListener(latch::countDown, Runnable::run);
+          });
     }
 
     assertWithMessage("All futures should be completed")
@@ -2640,6 +2635,133 @@ public class MediaControllerTest {
         .isEqualTo(timeline.getWindow(mediaItemIndex, new Timeline.Window()).mediaItem);
   }
 
+  @Test
+  public void getCurrentTimeline_preservesEqualUidsForEqualUidsInPlayer() throws Exception {
+    Timeline timeline =
+        new PlaylistTimeline(
+            ImmutableList.of(MediaItem.fromUri("uri1"), MediaItem.fromUri("uri2")));
+    Bundle playerConfig =
+        new RemoteMediaSession.MockPlayerConfigBuilder().setTimeline(timeline).build();
+    remoteSession.setPlayer(playerConfig);
+
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    Timeline controllerTimeline =
+        threadTestRule.getHandler().postAndSync(controller::getCurrentTimeline);
+
+    assertThat(controllerTimeline.getWindowCount()).isEqualTo(2);
+    Object uid1 = controllerTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window()).uid;
+    Object uid2 = controllerTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window()).uid;
+    assertThat(uid1).isEqualTo(uid2);
+    assertThat(uid1)
+        .isNotEqualTo(
+            controllerTimeline.getWindow(/* windowIndex= */ 1, new Timeline.Window()).uid);
+    assertThat(controllerTimeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period()).uid)
+        .isNotEqualTo(
+            controllerTimeline.getPeriod(/* periodIndex= */ 1, new Timeline.Period()).uid);
+  }
+
+  @Test
+  public void getCurrentTimeline_withEmptyTimeline_isHandledCorrectly() throws Exception {
+    Timeline timeline = Timeline.EMPTY;
+    Bundle playerConfig =
+        new RemoteMediaSession.MockPlayerConfigBuilder().setTimeline(timeline).build();
+    remoteSession.setPlayer(playerConfig);
+
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    Timeline controllerTimeline =
+        threadTestRule.getHandler().postAndSync(controller::getCurrentTimeline);
+
+    assertThat(controllerTimeline.isEmpty()).isTrue();
+    assertThat(controllerTimeline.getWindowCount()).isEqualTo(0);
+    assertThat(controllerTimeline.getPeriodCount()).isEqualTo(0);
+  }
+
+  @Test
+  public void getCurrentTimeline_withMultiPeriodWindow_preservesUids() throws Exception {
+    Timeline timeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(3)
+                .setUid("windowUid")
+                .build());
+    Bundle playerConfig =
+        new RemoteMediaSession.MockPlayerConfigBuilder().setTimeline(timeline).build();
+    remoteSession.setPlayer(playerConfig);
+
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    Timeline controllerTimeline =
+        threadTestRule.getHandler().postAndSync(controller::getCurrentTimeline);
+
+    assertThat(controllerTimeline.getWindowCount()).isEqualTo(1);
+    assertThat(controllerTimeline.getPeriodCount()).isEqualTo(3);
+
+    Timeline.Period period = new Timeline.Period();
+    Object uid0 = controllerTimeline.getPeriod(/* periodIndex= */ 0, period).uid;
+    Object uid1 = controllerTimeline.getPeriod(/* periodIndex= */ 1, period).uid;
+    Object uid2 = controllerTimeline.getPeriod(/* periodIndex= */ 2, period).uid;
+
+    assertThat(uid0).isNotEqualTo(uid1);
+    assertThat(uid1).isNotEqualTo(uid2);
+
+    assertThat(controllerTimeline.getIndexOfPeriod(uid0)).isEqualTo(0);
+    assertThat(controllerTimeline.getIndexOfPeriod(uid1)).isEqualTo(1);
+    assertThat(controllerTimeline.getIndexOfPeriod(uid2)).isEqualTo(2);
+
+    assertThat(controllerTimeline.getUidOfPeriod(0)).isEqualTo(uid0);
+    assertThat(controllerTimeline.getUidOfPeriod(1)).isEqualTo(uid1);
+    assertThat(controllerTimeline.getUidOfPeriod(2)).isEqualTo(uid2);
+  }
+
+  @Test
+  public void getCurrentTimeline_withShuffledTimeline_preservesShuffleOrder() throws Exception {
+    Timeline timeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder().setUid("window0").build(),
+            new FakeTimeline.TimelineWindowDefinition.Builder().setUid("window1").build(),
+            new FakeTimeline.TimelineWindowDefinition.Builder().setUid("window2").build());
+    Bundle playerConfig =
+        new RemoteMediaSession.MockPlayerConfigBuilder().setTimeline(timeline).build();
+    remoteSession.setPlayer(playerConfig);
+
+    MediaController controller = controllerTestRule.createController(remoteSession.getToken());
+    Timeline controllerTimeline =
+        threadTestRule.getHandler().postAndSync(controller::getCurrentTimeline);
+
+    assertThat(controllerTimeline.getWindowCount()).isEqualTo(3);
+
+    // Assert that the shuffle order generated by the player is exactly identical to
+    // the shuffle order reconstructed by the controller.
+    assertThat(controllerTimeline.getFirstWindowIndex(/* shuffleModeEnabled= */ true))
+        .isEqualTo(timeline.getFirstWindowIndex(/* shuffleModeEnabled= */ true));
+
+    int index = controllerTimeline.getFirstWindowIndex(/* shuffleModeEnabled= */ true);
+    int expectedIndex = timeline.getFirstWindowIndex(/* shuffleModeEnabled= */ true);
+
+    index =
+        controllerTimeline.getNextWindowIndex(
+            index, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    expectedIndex =
+        timeline.getNextWindowIndex(
+            expectedIndex, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    assertThat(index).isEqualTo(expectedIndex);
+
+    index =
+        controllerTimeline.getNextWindowIndex(
+            index, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    expectedIndex =
+        timeline.getNextWindowIndex(
+            expectedIndex, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    assertThat(index).isEqualTo(expectedIndex);
+
+    index =
+        controllerTimeline.getNextWindowIndex(
+            index, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    expectedIndex =
+        timeline.getNextWindowIndex(
+            expectedIndex, Player.REPEAT_MODE_OFF, /* shuffleModeEnabled= */ true);
+    assertThat(index).isEqualTo(expectedIndex);
+  }
+
   private RemoteMediaSession createRemoteMediaSession(String id, Bundle tokenExtras)
       throws Exception {
     RemoteMediaSession session = new RemoteMediaSession(id, context, tokenExtras);
@@ -2662,11 +2784,10 @@ public class MediaControllerTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(50L);
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(50L);
+              return controller.getCurrentPosition();
+            });
 
     assertThat(currentPositionMs).isEqualTo(testCurrentPositionMs);
   }
@@ -2690,11 +2811,10 @@ public class MediaControllerTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(testTimeDiff);
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(testTimeDiff);
+              return controller.getCurrentPosition();
+            });
 
     long expectedCurrentPositionMs =
         testCurrentPosition + (long) (testTimeDiff * testPlaybackParameters.speed);
@@ -2720,12 +2840,11 @@ public class MediaControllerTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(testTimeDiff);
-                  controller.pause();
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(testTimeDiff);
+              controller.pause();
+              return controller.getCurrentPosition();
+            });
 
     long expectedCurrentPositionMs =
         testCurrentPosition + (long) (testTimeDiff * testPlaybackParameters.speed);
@@ -2752,11 +2871,10 @@ public class MediaControllerTest {
     long contentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(50L);
-                  return controller.getContentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(50L);
+              return controller.getContentPosition();
+            });
 
     assertThat(contentPositionMs).isEqualTo(testContentPosition);
   }
@@ -2779,11 +2897,10 @@ public class MediaControllerTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(50L);
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(50L);
+              return controller.getCurrentPosition();
+            });
     long contentPositionMs =
         threadTestRule.getHandler().postAndSync(controller::getContentPosition);
 
@@ -2813,11 +2930,10 @@ public class MediaControllerTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setTimeDiffMs(50L);
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              controller.setTimeDiffMs(50L);
+              return controller.getCurrentPosition();
+            });
     long contentPositionMs =
         threadTestRule.getHandler().postAndSync(controller::getContentPosition);
 
@@ -3132,15 +3248,14 @@ public class MediaControllerTest {
     CountDownLatch trackChangedEvent = new CountDownLatch(1);
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                controller.addListener(
-                    new Player.Listener() {
-                      @Override
-                      public void onTracksChanged(Tracks tracks) {
-                        trackChangedEvent.countDown();
-                      }
-                    }));
+        .postAndSync(() ->
+            controller.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onTracksChanged(Tracks tracks) {
+                    trackChangedEvent.countDown();
+                  }
+                }));
 
     Tracks initialControllerTracks =
         threadTestRule.getHandler().postAndSync(controller::getCurrentTracks);
@@ -3229,16 +3344,15 @@ public class MediaControllerTest {
     int[] currentMediaIndexAndState =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setMediaItems(threeItemsList);
-                  controller.prepare();
-                  controller.seekTo(/* mediaItemIndex= */ 2, /* positionMs= */ C.TIME_UNSET);
-                  controller.setMediaItems(twoItemsList);
-                  return new int[] {
-                    controller.getCurrentMediaItemIndex(), controller.getPlaybackState()
-                  };
-                });
+            .postAndSync(() -> {
+              controller.setMediaItems(threeItemsList);
+              controller.prepare();
+              controller.seekTo(/* mediaItemIndex= */ 2, /* positionMs= */ C.TIME_UNSET);
+              controller.setMediaItems(twoItemsList);
+              return new int[] {
+                controller.getCurrentMediaItemIndex(), controller.getPlaybackState()
+              };
+            });
 
     assertThat(currentMediaIndexAndState[0]).isEqualTo(0);
     assertThat(currentMediaIndexAndState[1]).isEqualTo(Player.STATE_BUFFERING);
@@ -3262,16 +3376,15 @@ public class MediaControllerTest {
     int[] currentMediaItemIndexAndState =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  controller.setMediaItems(threeItemsList);
-                  controller.prepare();
-                  controller.seekTo(/* mediaItemIndex= */ 2, /* positionMs= */ C.TIME_UNSET);
-                  controller.setMediaItems(twoItemsList, /* resetPosition= */ false);
-                  return new int[] {
-                    controller.getCurrentMediaItemIndex(), controller.getPlaybackState()
-                  };
-                });
+            .postAndSync(() -> {
+              controller.setMediaItems(threeItemsList);
+              controller.prepare();
+              controller.seekTo(/* mediaItemIndex= */ 2, /* positionMs= */ C.TIME_UNSET);
+              controller.setMediaItems(twoItemsList, /* resetPosition= */ false);
+              return new int[] {
+                controller.getCurrentMediaItemIndex(), controller.getPlaybackState()
+              };
+            });
 
     assertThat(currentMediaItemIndexAndState[0]).isEqualTo(0);
     assertThat(currentMediaItemIndexAndState[1]).isEqualTo(Player.STATE_ENDED);
@@ -3292,14 +3405,11 @@ public class MediaControllerTest {
         () ->
             threadTestRule
                 .getHandler()
-                .postAndSync(
-                    () -> {
-                      controller.setMediaItems(
-                          threeItemsList,
-                          /* startIndex= */ 99,
-                          /* startPositionMs= */ C.TIME_UNSET);
-                      return controller.getCurrentMediaItemIndex();
-                    }));
+                .postAndSync(() -> {
+                  controller.setMediaItems(
+                      threeItemsList, /* startIndex= */ 99, /* startPositionMs= */ C.TIME_UNSET);
+                  return controller.getCurrentMediaItemIndex();
+                }));
   }
 
   private void setupCustomLayout(RemoteMediaSession session, List<CommandButton> customLayout)

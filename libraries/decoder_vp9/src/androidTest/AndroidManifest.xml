@@ -18,14 +18,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-  <uses-sdk/>
 
   <application
       android:allowBackup="false"
       tools:ignore="MissingApplicationIcon,HardcodedDebugMode"/>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.decoder.vp9.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
 
 </manifest>

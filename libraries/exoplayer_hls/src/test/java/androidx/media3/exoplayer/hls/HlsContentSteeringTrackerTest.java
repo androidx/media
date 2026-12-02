@@ -19,12 +19,10 @@ import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLoop
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -54,6 +52,8 @@ import java.nio.charset.Charset;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -73,6 +73,7 @@ public final class HlsContentSteeringTrackerTest {
   @Mock private HlsPlaylistTracker mockPlaylistTracker;
   @Mock private HlsContentSteeringTracker.Callback mockContentSteeringTrackerCallback;
   private AtomicInteger currentPathwayUpdateCount;
+  private @Nullable HlsContentSteeringTracker contentSteeringTracker;
 
   @Before
   public void setUp() {
@@ -84,10 +85,17 @@ public final class HlsContentSteeringTrackerTest {
         .onCurrentPathwayUpdated(any(), any(), anyLong());
   }
 
+  @After
+  public void tearDown() {
+    if (contentSteeringTracker != null) {
+      contentSteeringTracker.release();
+    }
+  }
+
   @Test
   public void start_withValidInitialPathwayId_picksTheInitialPathwayAndNotifyCallback() {
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             new FakeDataSource(),
             /* initialPathwayId= */ "CDN-B",
@@ -100,28 +108,6 @@ public final class HlsContentSteeringTrackerTest {
     verify(mockContentSteeringTrackerCallback)
         .onCurrentPathwayUpdated(
             /* currentPathwayId= */ eq("CDN-B"),
-            /* previousPathwayId= */ eq(null),
-            /* previousPathwayExcludeDurationMs= */ eq(C.TIME_UNSET));
-    assertThat(contentSteeringTracker.isActive()).isTrue();
-  }
-
-  @Test
-  public void
-      start_withoutInitialPathwayId_picksTheCurrentPathwayOfVariantRedundantGroupAndNotifyCallback() {
-    AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
-        runContentSteeringTracker(
-            new FakeDataSource(),
-            /* initialPathwayId= */ null,
-            mockContentSteeringTrackerCallback,
-            SystemClock.DEFAULT,
-            /* awaitedCurrentPathwayUpdateCount= */ 1,
-            timeoutExceptionRef);
-
-    assertThat(timeoutExceptionRef.get()).isNull();
-    verify(mockContentSteeringTrackerCallback)
-        .onCurrentPathwayUpdated(
-            /* currentPathwayId= */ eq("CDN-A"),
             /* previousPathwayId= */ eq(null),
             /* previousPathwayExcludeDurationMs= */ eq(C.TIME_UNSET));
     assertThat(contentSteeringTracker.isActive()).isTrue();
@@ -153,7 +139,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
 
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -210,7 +196,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
 
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -245,8 +231,8 @@ public final class HlsContentSteeringTrackerTest {
         .onNewPathwayAvailable(
             /* newPathwayId= */ eq("CDN-A-CLONE"),
             /* basePathwayId= */ eq("CDN-A"),
-            /* newPlaylistUrls= */ eq(expectedNewPlaylistUrls.build()),
-            /* basePlaylistUrls= */ eq(expectedBasePlaylistUrls.build()));
+            /* newUris= */ eq(expectedNewPlaylistUrls.build()),
+            /* baseUris= */ eq(expectedBasePlaylistUrls.build()));
 
     verify(mockContentSteeringTrackerCallback)
         .onCurrentPathwayUpdated(
@@ -282,7 +268,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
 
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -316,8 +302,8 @@ public final class HlsContentSteeringTrackerTest {
         .onNewPathwayAvailable(
             /* newPathwayId= */ eq("CDN-A-CLONE"),
             /* basePathwayId= */ eq("CDN-A"),
-            /* newPlaylistUrls= */ eq(expectedNewPlaylistUrls.build()),
-            /* basePlaylistUrls= */ eq(expectedBasePlaylistUrls.build()));
+            /* newUris= */ eq(expectedNewPlaylistUrls.build()),
+            /* baseUris= */ eq(expectedBasePlaylistUrls.build()));
 
     verify(mockContentSteeringTrackerCallback)
         .onCurrentPathwayUpdated(
@@ -353,7 +339,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
 
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -399,7 +385,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
 
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -437,7 +423,7 @@ public final class HlsContentSteeringTrackerTest {
                 .endData());
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
 
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -478,7 +464,7 @@ public final class HlsContentSteeringTrackerTest {
     FakeDataSource fakeDataSource = new FakeDataSource(fakeDataSet);
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
 
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -521,7 +507,7 @@ public final class HlsContentSteeringTrackerTest {
     FakeDataSource fakeDataSource = new FakeDataSource(fakeDataSet);
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
 
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -563,7 +549,7 @@ public final class HlsContentSteeringTrackerTest {
     FakeDataSource fakeDataSource = new FakeDataSource(fakeDataSet);
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
 
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -596,7 +582,7 @@ public final class HlsContentSteeringTrackerTest {
                 .appendReadData(getBytes(steeringManifest))
                 .endData());
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -647,7 +633,7 @@ public final class HlsContentSteeringTrackerTest {
                 .appendReadData(getBytes(steeringManifest))
                 .endData());
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             fakeDataSource,
             /* initialPathwayId= */ "CDN-A",
@@ -669,7 +655,7 @@ public final class HlsContentSteeringTrackerTest {
   public void
       excludeCurrentPathway_beforeFirstPathwayPriorityListAvailable_excludesUnsuccessfullyAndDoesNotUpdatePathway() {
     AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         runContentSteeringTracker(
             new FakeDataSource(),
             /* initialPathwayId= */ "CDN-A",
@@ -737,11 +723,9 @@ public final class HlsContentSteeringTrackerTest {
       Clock clock,
       int awaitedCurrentPathwayUpdateCount,
       AtomicReference<TimeoutException> timeoutExceptionRef) {
-    HlsDataSourceFactory mockHlsDataSourceFactory = mock(HlsDataSourceFactory.class);
-    when(mockHlsDataSourceFactory.createDataSource(anyInt())).thenReturn(fakeDataSource);
-    HlsContentSteeringTracker contentSteeringTracker =
+    contentSteeringTracker =
         new HlsContentSteeringTracker(
-            mockHlsDataSourceFactory,
+            dataType -> fakeDataSource,
             /* downloadExecutorSupplier= */ null,
             mockPlaylistTracker,
             callback,
@@ -750,7 +734,7 @@ public final class HlsContentSteeringTrackerTest {
 
     contentSteeringTracker.start(
         Uri.parse(TEST_INITIAL_STEERING_URI_STRING),
-        initialPathwayId,
+        ImmutableList.of(initialPathwayId),
         new MediaSourceEventListener.EventDispatcher());
 
     try {

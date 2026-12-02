@@ -25,16 +25,19 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.analytics.PlayerId;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
@@ -50,6 +53,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Manages the internal logic for retrieving metadata from a {@link MediaItem}.
@@ -73,7 +77,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private @MonotonicNonNull SettableFuture<InternalResult> preparationFuture;
 
   @GuardedBy("lock")
-  private @MonotonicNonNull RetrievalTask retrievalTask;
+  private @Nullable RetrievalTask retrievalTask;
 
   @GuardedBy("lock")
   private boolean released;
@@ -163,33 +167,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    *     {@link C#TIME_UNSET} if unknown.
    */
   /* package */ ListenableFuture<Long> retrieveDurationUs() {
-    synchronized (lock) {
-      if (released) {
-        return immediateFailedFuture(new IllegalStateException("Retriever is released."));
-      }
-      ListenableFuture<Timeline> timelineFuture = retrieveTimeline();
-      SettableFuture<Long> externalFuture = SettableFuture.create();
-      allFutures.add(externalFuture);
-      Futures.addCallback(
-          timelineFuture,
-          new FutureCallback<Timeline>() {
-            @Override
-            public void onSuccess(Timeline timeline) {
-              if (timeline.isEmpty()) {
-                externalFuture.set(C.TIME_UNSET);
-              } else {
-                externalFuture.set(timeline.getWindow(0, new Timeline.Window()).getDurationUs());
-              }
-            }
-
-            @Override
-            public void onFailure(Throwable t) {
-              externalFuture.setException(t);
-            }
-          },
-          directExecutor());
-      return externalFuture;
-    }
+    return Futures.transform(
+        retrieveTimeline(),
+        timeline ->
+            timeline.isEmpty()
+                ? C.TIME_UNSET
+                : timeline.getWindow(0, new Timeline.Window()).getDurationUs(),
+        directExecutor());
   }
 
   @Override
@@ -206,7 +190,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                     synchronized (lock) {
                       if (retrievalTask != null) {
                         retrievalTask.release();
+                        retrievalTask = null;
                       }
+                      allFutures.clear();
                     }
                   },
                   directExecutor());
@@ -227,7 +213,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                   checkNotNull(preparationFuture).set(new InternalResult(trackGroups, timeline));
                 }
               },
-              (e) -> { // onFailure
+              e -> { // onFailure
                 synchronized (lock) {
                   checkNotNull(preparationFuture).setException(e);
                 }
@@ -322,13 +308,28 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       private static final int ERROR_POLL_INTERVAL_MS = 100;
 
       private final MediaSourceCaller mediaSourceCaller;
-      private @MonotonicNonNull MediaSource mediaSource;
-      private @MonotonicNonNull MediaPeriod mediaPeriod;
-      private @MonotonicNonNull Timeline timeline;
+      private final MediaSourceEventListener mediaSourceEventListener;
+      private @Nullable MediaSource mediaSource;
+      private @Nullable MediaPeriod mediaPeriod;
+      private @Nullable Timeline timeline;
       private boolean released;
 
       private MediaSourceHandlerCallback() {
         mediaSourceCaller = new MediaSourceCaller();
+        mediaSourceEventListener =
+            new MediaSourceEventListener() {
+              @Override
+              public void onLoadError(
+                  int windowIndex,
+                  MediaSource.@Nullable MediaPeriodId mediaPeriodId,
+                  LoadEventInfo loadEventInfo,
+                  MediaLoadData mediaLoadData,
+                  IOException error,
+                  boolean wasCanceled) {
+                // Trigger an immediate check to see if this error fails source/period preparation.
+                mediaSourceHandler.sendEmptyMessage(MESSAGE_CHECK_FOR_FAILURE);
+              }
+            };
       }
 
       @Override
@@ -340,8 +341,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           switch (msg.what) {
             case MESSAGE_PREPARE_SOURCE:
               MediaItem mediaItem = (MediaItem) msg.obj;
-              mediaSource = mediaSourceFactory.createMediaSource(mediaItem);
-              mediaSource.prepareSource(mediaSourceCaller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+              MediaSource createdMediaSource = mediaSourceFactory.createMediaSource(mediaItem);
+              mediaSource = createdMediaSource;
+              createdMediaSource.addEventListener(
+                  Util.createHandlerForCurrentLooper(), mediaSourceEventListener);
+              createdMediaSource.prepareSource(
+                  mediaSourceCaller, PlayerId.UNSET, BandwidthMeter.NO_OP);
               mediaSourceHandler.sendEmptyMessage(MESSAGE_CHECK_FOR_FAILURE);
               return true;
             case MESSAGE_CHECK_FOR_FAILURE:
@@ -351,6 +356,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                 } else {
                   mediaPeriod.maybeThrowPrepareError();
                 }
+                mediaSourceHandler.removeMessages(MESSAGE_CHECK_FOR_FAILURE);
                 mediaSourceHandler.sendEmptyMessageDelayed(
                     MESSAGE_CHECK_FOR_FAILURE, /* delayMs= */ ERROR_POLL_INTERVAL_MS);
               } catch (IOException e) {
@@ -364,13 +370,18 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               return true;
             case MESSAGE_RELEASE:
               try {
+                @Nullable MediaSource mediaSourceToRelease = mediaSource;
                 if (mediaPeriod != null) {
-                  checkNotNull(mediaSource).releasePeriod(mediaPeriod);
+                  checkNotNull(mediaSourceToRelease).releasePeriod(mediaPeriod);
                 }
-                if (mediaSource != null) {
-                  mediaSource.releaseSource(mediaSourceCaller);
+                if (mediaSourceToRelease != null) {
+                  mediaSourceToRelease.removeEventListener(mediaSourceEventListener);
+                  mediaSourceToRelease.releaseSource(mediaSourceCaller);
                 }
               } finally {
+                mediaPeriod = null;
+                mediaSource = null;
+                timeline = null;
                 mediaSourceHandler.removeCallbacksAndMessages(/* token= */ null);
                 SHARED_WORKER_THREAD.removeWorker();
                 released = true;
@@ -441,7 +452,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         new AtomicInteger(MetadataRetriever.DEFAULT_MAXIMUM_PARALLEL_RETRIEVALS);
 
     private final Deque<RetrievalTask> pendingRetrievals;
-    @Nullable private HandlerThread mediaSourceThread;
+    private @Nullable HandlerThread mediaSourceThread;
     private int referenceCount;
 
     private SharedWorkerThread() {

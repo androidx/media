@@ -21,8 +21,10 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.annotation.SuppressLint;
+import android.app.ForegroundServiceStartNotAllowedException;
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -32,13 +34,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.concurrent.futures.CallbackToFutureAdapter;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.MediaNotification.Provider.NotificationChannelInfo;
 import androidx.media3.session.MediaSessionService.ShowNotificationForIdlePlayerMode;
@@ -55,6 +55,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeoutException;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Manages media notifications for a {@link MediaSessionService} and sets the service as
@@ -81,7 +82,7 @@ import java.util.concurrent.TimeoutException;
 
   private MediaNotification.Provider mediaNotificationProvider;
   private int totalNotificationCount;
-  @Nullable private MediaNotification mediaNotification;
+  private @Nullable MediaNotification mediaNotification;
   private boolean startedInForeground;
   private boolean isUserEngaged;
   private boolean isUserEngagedTimeoutEnabled;
@@ -100,7 +101,7 @@ import java.util.concurrent.TimeoutException;
             (NotificationManager)
                 mediaSessionService.getSystemService(Context.NOTIFICATION_SERVICE));
     mainHandler = Util.createHandler(Looper.getMainLooper(), /* callback= */ this);
-    mainExecutor = (runnable) -> Util.postOrRun(mainHandler, runnable);
+    mainExecutor = runnable -> Util.postOrRun(mainHandler, runnable);
     startSelfIntent = new Intent(mediaSessionService, mediaSessionService.getClass());
     startSelfIntentUid = UUID.randomUUID().toString();
     startSelfIntent.putExtra(SELF_INTENT_UID_KEY, startSelfIntentUid);
@@ -189,55 +190,51 @@ import java.util.concurrent.TimeoutException;
    * @param session A session that needs notification update.
    * @param startInForegroundRequired Whether the service is required to start in the foreground.
    */
-  public ListenableFuture<@NullableType Void> updateNotification(
+  public ListenableFuture<@Nullable Void> updateNotification(
       MediaSession session, boolean startInForegroundRequired) {
-    return CallbackToFutureAdapter.getFuture(
-        completer -> {
-          if (!mediaSessionService.isSessionAdded(session) || !shouldShowNotification(session)) {
-            removeNotification();
-            completer.set(null);
-            return "notificationRemoved";
-          }
-          int notificationSequence = ++totalNotificationCount;
-          ImmutableList<CommandButton> mediaButtonPreferences =
-              checkNotNull(getConnectedControllerForSession(session)).getMediaButtonPreferences();
-          MediaNotification.Provider.Callback callback =
-              notification ->
-                  mainExecutor.execute(
-                      () -> onNotificationUpdated(notificationSequence, session, notification));
+    return CallbackToFutureAdapter.getFuture(completer -> {
+      if (!mediaSessionService.isSessionAdded(session) || !shouldShowNotification(session)) {
+        removeNotification();
+        completer.set(null);
+        return "notificationRemoved";
+      }
+      int notificationSequence = ++totalNotificationCount;
+      ImmutableList<CommandButton> mediaButtonPreferences =
+          checkNotNull(getConnectedControllerForSession(session)).getMediaButtonPreferences();
+      MediaNotification.Provider.Callback callback =
+          notification ->
+              mainExecutor.execute(
+                  () -> onNotificationUpdated(notificationSequence, session, notification));
 
-          Util.postOrRun(
-              session.getImpl().getApplicationHandler(),
-              () -> {
+      Util.postOrRun(
+          session.getImpl().getApplicationHandler(),
+          () -> {
+            try {
+              MediaNotification mediaNotification =
+                  this.mediaNotificationProvider.createNotification(
+                      session, mediaButtonPreferences, actionFactory, callback);
+              checkState(
+                  /* expression= */ mediaNotification.notificationId != SHUTDOWN_NOTIFICATION_ID,
+                  /* errorMessage= */ "notification ID "
+                      + SHUTDOWN_NOTIFICATION_ID
+                      + " is already used internally.");
+              mainExecutor.execute(() -> {
                 try {
-                  MediaNotification mediaNotification =
-                      this.mediaNotificationProvider.createNotification(
-                          session, mediaButtonPreferences, actionFactory, callback);
-                  checkState(
-                      /* expression= */ mediaNotification.notificationId
-                          != SHUTDOWN_NOTIFICATION_ID,
-                      /* errorMessage= */ "notification ID "
-                          + SHUTDOWN_NOTIFICATION_ID
-                          + " is already used internally.");
-                  mainExecutor.execute(
-                      () -> {
-                        try {
-                          updateNotificationInternal(
-                              session, mediaNotification, startInForegroundRequired);
-                          completer.set(null);
-                        } catch (IllegalStateException e) {
-                          // Re-throw exception thrown in the main thread caused by not being
-                          // allowed to start a service into the foreground from the background.
-                          completer.setException(e);
-                        }
-                      });
-                } catch (RuntimeException e) {
-                  // Re-throw exception thrown in the app thread caused by programming errors.
+                  updateNotificationInternal(session, mediaNotification, startInForegroundRequired);
+                  completer.set(null);
+                } catch (IllegalStateException e) {
+                  // Re-throw exception thrown in the main thread caused by not being
+                  // allowed to start a service into the foreground from the background.
                   completer.setException(e);
                 }
               });
-          return "notificationUpdated";
-        });
+            } catch (RuntimeException e) {
+              // Re-throw exception thrown in the app thread caused by programming errors.
+              completer.setException(e);
+            }
+          });
+      return "notificationUpdated";
+    });
   }
 
   public boolean isStartedInForeground() {
@@ -319,7 +316,15 @@ import java.util.concurrent.TimeoutException;
     if (notificationSequence == totalNotificationCount) {
       boolean startInForegroundRequired =
           shouldRunInForeground(/* startInForegroundWhenPaused= */ false);
-      updateNotificationInternal(session, mediaNotification, startInForegroundRequired);
+      try {
+        updateNotificationInternal(session, mediaNotification, startInForegroundRequired);
+      } catch (IllegalStateException e) {
+        if (SDK_INT >= 31 && e instanceof ForegroundServiceStartNotAllowedException) {
+          mediaSessionService.onForegroundServiceStartNotAllowedException();
+        } else {
+          throw e;
+        }
+      }
     }
   }
 
@@ -347,7 +352,7 @@ import java.util.concurrent.TimeoutException;
       // Notification manager has to be updated first to avoid missing updates
       // (https://github.com/androidx/media/issues/192).
       notificationManager.notify(mediaNotification.notificationId, mediaNotification.notification);
-      Util.stopForeground(mediaSessionService, /* removeNotification= */ false);
+      mediaSessionService.stopForeground(Service.STOP_FOREGROUND_DETACH);
     }
   }
 
@@ -355,7 +360,7 @@ import java.util.concurrent.TimeoutException;
   private void removeNotification() {
     // To hide the notification on all API levels, we need to call both Service.stopForeground(true)
     // and notificationManagerCompat.cancel(notificationId).
-    Util.stopForeground(mediaSessionService, /* removeNotification= */ true);
+    mediaSessionService.stopForeground(Service.STOP_FOREGROUND_REMOVE);
     if (mediaNotification != null) {
       notificationManager.cancel(mediaNotification.notificationId);
       // Update the notification count so that if a pending notification callback arrives (e.g., a
@@ -389,8 +394,7 @@ import java.util.concurrent.TimeoutException;
     }
   }
 
-  @Nullable
-  private MediaController getConnectedControllerForSession(MediaSession session) {
+  private @Nullable MediaController getConnectedControllerForSession(MediaSession session) {
     @Nullable ControllerInfo controllerInfo = controllerMap.get(session);
     if (controllerInfo == null || !controllerInfo.controllerFuture.isDone()) {
       return null;

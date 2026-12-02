@@ -25,7 +25,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
-import androidx.annotation.Nullable;
+import android.text.TextUtils;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.StringDef;
 import androidx.collection.ArrayMap;
@@ -35,6 +35,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import org.jspecify.annotations.Nullable;
 
 /** Contains metadata about an item, such as the title, artist, etc. */
 @RestrictTo(LIBRARY)
@@ -308,7 +309,8 @@ public final class MediaMetadataCompat implements Parcelable {
     METADATA_KEYS_TYPE.put(METADATA_KEY_DOWNLOAD_STATUS, METADATA_TYPE_LONG);
   }
 
-  public static final @TextKey String[] PREFERRED_DESCRIPTION_ORDER = {
+  @TextKey
+  public static final String[] PREFERRED_DESCRIPTION_ORDER = {
     METADATA_KEY_TITLE,
     METADATA_KEY_ARTIST,
     METADATA_KEY_ALBUM,
@@ -322,8 +324,8 @@ public final class MediaMetadataCompat implements Parcelable {
 
   private final Bundle bundle;
 
-  @Nullable private MediaMetadata metadataFwk;
-  @Nullable private byte[] compressedArtworkData;
+  private @Nullable MediaMetadata metadataFwk;
+  private byte @Nullable [] compressedArtworkData;
 
   MediaMetadataCompat(Bundle bundle) {
     this.bundle = new Bundle(bundle);
@@ -341,7 +343,13 @@ public final class MediaMetadataCompat implements Parcelable {
    * @return true if the key exists in this metadata, false otherwise
    */
   public boolean containsKey(String key) {
-    return bundle.containsKey(key);
+    try {
+      return bundle.containsKey(key);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to unparcel MediaMetadataCompat bundle", e);
+      bundle.clear();
+      return false;
+    }
   }
 
   /**
@@ -351,9 +359,14 @@ public final class MediaMetadataCompat implements Parcelable {
    * @param key The key the value is stored under
    * @return a CharSequence value, or null
    */
-  @Nullable
-  public CharSequence getText(@TextKey String key) {
-    return bundle.getCharSequence(key);
+  public @Nullable CharSequence getText(@TextKey String key) {
+    try {
+      return bundle.getCharSequence(key);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to unparcel MediaMetadataCompat bundle", e);
+      bundle.clear();
+      return null;
+    }
   }
 
   /**
@@ -363,9 +376,8 @@ public final class MediaMetadataCompat implements Parcelable {
    * @param key The key the value is stored under
    * @return a String value, or null
    */
-  @Nullable
-  public String getString(@TextKey String key) {
-    CharSequence text = bundle.getCharSequence(key);
+  public @Nullable String getString(@TextKey String key) {
+    CharSequence text = getText(key);
     if (text != null) {
       return text.toString();
     }
@@ -379,7 +391,13 @@ public final class MediaMetadataCompat implements Parcelable {
    * @return a long value
    */
   public long getLong(@LongKey String key) {
-    return bundle.getLong(key, 0);
+    try {
+      return bundle.getLong(key, 0);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to unparcel MediaMetadataCompat bundle", e);
+      bundle.clear();
+      return 0;
+    }
   }
 
   /**
@@ -388,8 +406,7 @@ public final class MediaMetadataCompat implements Parcelable {
    * @param key The key the value is stored under
    * @return A {@link RatingCompat} or null
    */
-  @Nullable
-  public RatingCompat getRating(@RatingKey String key) {
+  public @Nullable RatingCompat getRating(@RatingKey String key) {
     RatingCompat rating = null;
     try {
       // On platform version 19 or higher, bundle stores a Rating object. Convert it to
@@ -398,6 +415,7 @@ public final class MediaMetadataCompat implements Parcelable {
     } catch (Exception e) {
       // ignore, value was not a Rating
       Log.w(TAG, "Failed to retrieve a key as Rating.", e);
+      bundle.clear();
     }
     return rating;
   }
@@ -418,7 +436,13 @@ public final class MediaMetadataCompat implements Parcelable {
    * @return The number of fields in the metadata.
    */
   public int size() {
-    return bundle.size();
+    try {
+      return bundle.size();
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to unparcel MediaMetadataCompat bundle", e);
+      bundle.clear();
+      return 0;
+    }
   }
 
   /**
@@ -439,8 +463,7 @@ public final class MediaMetadataCompat implements Parcelable {
    * @param metadataObj A {@link android.media.MediaMetadata} object, or null if none.
    * @return An equivalent {@link MediaMetadataCompat} object, or null if none.
    */
-  @Nullable
-  public static MediaMetadataCompat fromMediaMetadata(@Nullable Object metadataObj) {
+  public static @Nullable MediaMetadataCompat fromMediaMetadata(@Nullable Object metadataObj) {
     if (metadataObj != null) {
       Parcel p = Parcel.obtain();
       ((MediaMetadata) metadataObj).writeToParcel(p, 0);
@@ -496,6 +519,7 @@ public final class MediaMetadataCompat implements Parcelable {
         }
       } catch (RuntimeException e) {
         Log.w(TAG, "Failed to convert MediaMetadataCompat to MediaMetadata", e);
+        bundle.clear();
       }
       metadataFwk = builder.build();
     }
@@ -506,8 +530,7 @@ public final class MediaMetadataCompat implements Parcelable {
    * Returns the most relevant artwork URI from the available artwork metadata keys, or null if none
    * can be found.
    */
-  @Nullable
-  public Uri getMostRelevantArtworkUri() {
+  public @Nullable Uri getMostRelevantArtworkUri() {
     String uriString =
         getFirstString(
             METADATA_KEY_DISPLAY_ICON_URI, METADATA_KEY_ALBUM_ART_URI, METADATA_KEY_ART_URI);
@@ -518,8 +541,7 @@ public final class MediaMetadataCompat implements Parcelable {
    * Returns the compressed bytes for the most relevant artwork bitmap from the available artwork
    * metadata keys, or null if none can be found.
    */
-  @Nullable
-  public byte[] getMostRelevantArtworkBitmapData() {
+  public byte @Nullable [] getMostRelevantArtworkBitmapData() {
     @Nullable Bitmap bitmap = getMostRelevantArtworkBitmap();
     if (bitmap == null) {
       return null;
@@ -572,38 +594,39 @@ public final class MediaMetadataCompat implements Parcelable {
         }
       };
 
-  @Nullable
-  private Bitmap getMostRelevantArtworkBitmap() {
+  private @Nullable Bitmap getMostRelevantArtworkBitmap() {
     return getFirstBitmap(METADATA_KEY_DISPLAY_ICON, METADATA_KEY_ALBUM_ART, METADATA_KEY_ART);
   }
 
-  @Nullable
-  private Bitmap getBitmap(@BitmapKey String key) {
+  private @Nullable Bitmap getBitmap(@BitmapKey String key) {
     Bitmap bmp = null;
     try {
       bmp = bundle.getParcelable(key);
     } catch (Exception e) {
       // ignore, value was not a bitmap
       Log.w(TAG, "Failed to retrieve a key as Bitmap.", e);
+      bundle.clear();
     }
     return bmp;
   }
 
-  @Nullable
-  private Bitmap getFirstBitmap(String... keys) {
+  /** Returns the value of the first key with a non-null bitmap, or null if there is none. */
+  private @Nullable Bitmap getFirstBitmap(String... keys) {
     for (String key : keys) {
-      if (containsKey(key)) {
-        return getBitmap(key);
+      @Nullable Bitmap bitmap = getBitmap(key);
+      if (bitmap != null) {
+        return bitmap;
       }
     }
     return null;
   }
 
-  @Nullable
-  private String getFirstString(String... keys) {
+  /** Returns the value of the first key with a non-empty string, or null if there is none. */
+  private @Nullable String getFirstString(String... keys) {
     for (String key : keys) {
-      if (containsKey(key)) {
-        return getString(key);
+      @Nullable String value = getString(key);
+      if (!TextUtils.isEmpty(value)) {
+        return value;
       }
     }
     return null;

@@ -15,11 +15,11 @@
  */
 package androidx.media3.transformer;
 
+import android.os.ParcelFileDescriptor;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.common.util.Util;
 import androidx.media3.muxer.BufferInfo;
 import androidx.media3.muxer.Muxer;
 import androidx.media3.muxer.MuxerException;
@@ -41,16 +41,6 @@ public final class DefaultMuxer implements Muxer {
     }
 
     /**
-     * @deprecated Use {@link #setVideoDurationUs(long)} instead. Note that a conversion from
-     *     milliseconds to microseconds is required to migrate to {@link #setVideoDurationUs(long)}.
-     */
-    @Deprecated
-    public Factory(long videoDurationMs) {
-      this.muxerFactory =
-          new InAppMp4Muxer.Factory().setVideoDurationUs(Util.msToUs(videoDurationMs));
-    }
-
-    /**
      * Sets the duration of the video track (in microseconds) to enforce in the output.
      *
      * <p>The default is {@link C#TIME_UNSET}.
@@ -69,6 +59,11 @@ public final class DefaultMuxer implements Muxer {
     @Override
     public Muxer create(String path) throws MuxerException {
       return new DefaultMuxer(muxerFactory.create(path));
+    }
+
+    @Override
+    public Muxer create(ParcelFileDescriptor pfd) throws MuxerException {
+      return new DefaultMuxer(muxerFactory.create(pfd));
     }
 
     @Override

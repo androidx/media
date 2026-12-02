@@ -32,7 +32,6 @@ import android.util.SparseBooleanArray;
 import android.util.SparseIntArray;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
@@ -40,7 +39,6 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.common.Rating;
 import androidx.media3.common.TrackSelectionParameters;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.collect.ImmutableList;
@@ -55,13 +53,14 @@ import java.lang.annotation.Target;
 import java.util.List;
 import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A button for a {@link SessionCommand} or {@link Player.Command} that can be displayed by
  * controllers.
  *
- * @see MediaSession#setCustomLayout(MediaSession.ControllerInfo, List)
- * @see MediaController.Listener#onCustomLayoutChanged(MediaController, List)
+ * @see MediaSession#setMediaButtonPreferences(MediaSession.ControllerInfo, List)
+ * @see MediaController.Listener#onMediaButtonPreferencesChanged(MediaController, List)
  */
 public final class CommandButton {
 
@@ -424,12 +423,10 @@ public final class CommandButton {
    */
   public static final int ICON_FEED = 0xe0e5;
 
-  // TODO: b/332877990 - Stabilize these constants and other slot APIs
   /**
    * A slot at which a button can be displayed in a UI surface. Must be one of the {@code
    * CommandButton.SLOT_} constants.
    */
-  @UnstableApi
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
@@ -444,34 +441,34 @@ public final class CommandButton {
   public @interface Slot {}
 
   /** A central slot in a playback control UI, most commonly used for play or pause actions. */
-  @UnstableApi public static final int SLOT_CENTRAL = 1;
+  public static final int SLOT_CENTRAL = 1;
 
   /**
    * A slot in a playback control UI for backward-directed playback actions, most commonly used for
    * previous or rewind actions.
    */
-  @UnstableApi public static final int SLOT_BACK = 2;
+  public static final int SLOT_BACK = 2;
 
   /**
    * A slot in a playback control UI for forward-directed playback actions, most commonly used for
    * next or fast-forward actions.
    */
-  @UnstableApi public static final int SLOT_FORWARD = 3;
+  public static final int SLOT_FORWARD = 3;
 
   /**
    * A slot in a playback control UI for secondary backward-directed playback actions, most commonly
    * used for previous or rewind actions.
    */
-  @UnstableApi public static final int SLOT_BACK_SECONDARY = 4;
+  public static final int SLOT_BACK_SECONDARY = 4;
 
   /**
    * A slot in a playback control UI for secondary forward-directed playback actions, most commonly
    * used for next or fast-forward actions.
    */
-  @UnstableApi public static final int SLOT_FORWARD_SECONDARY = 5;
+  public static final int SLOT_FORWARD_SECONDARY = 5;
 
   /** A slot in a playback control UI for additional actions that don't fit into other slots. */
-  @UnstableApi public static final int SLOT_OVERFLOW = 6;
+  public static final int SLOT_OVERFLOW = 6;
 
   @Documented
   @Retention(RetentionPolicy.SOURCE)
@@ -513,15 +510,15 @@ public final class CommandButton {
 
     private final @Icon int icon;
 
-    @Nullable private SessionCommand sessionCommand;
+    private @Nullable SessionCommand sessionCommand;
     private @Player.Command int playerCommand;
     @DrawableRes private int iconResId;
-    @Nullable private Uri iconUri;
+    private @Nullable Uri iconUri;
     private CharSequence displayName;
     private Bundle extras;
     private boolean enabled;
-    @Nullable private ImmutableIntArray slots;
-    @Nullable private Object parameter;
+    private @Nullable ImmutableIntArray slots;
+    private @Nullable Object parameter;
 
     /**
      * @deprecated Use {@link #Builder(int)} instead to define the {@link Icon} for this button. A
@@ -776,18 +773,18 @@ public final class CommandButton {
      *       {@link #SLOT_CENTRAL}
      *   <li>{@link Player#COMMAND_SEEK_TO_PREVIOUS}, {@link
      *       Player#COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM}, {@link Player#COMMAND_SEEK_BACK} and/or
-     *       {@link #ICON_PREVIOUS}, {@link #ICON_SKIP_BACK}, {@link #ICON_REWIND}: {@link
-     *       #SLOT_BACK}
+     *       {@link #ICON_PREVIOUS}, {@link #ICON_SKIP_BACK}, {@code ICON_SKIP_BACK_*}, {@link
+     *       #ICON_REWIND}: {@link #SLOT_BACK}
      *   <li>{@link Player#COMMAND_SEEK_TO_NEXT}, {@link Player#COMMAND_SEEK_TO_NEXT_MEDIA_ITEM},
      *       {@link Player#COMMAND_SEEK_FORWARD} and/or {@link #ICON_NEXT}, {@link
-     *       #ICON_SKIP_FORWARD}, {@link #ICON_FAST_FORWARD}: {@link #SLOT_FORWARD}
+     *       #ICON_SKIP_FORWARD}, {@code ICON_SKIP_FORWARD_*}, {@link #ICON_FAST_FORWARD}: {@link
+     *       #SLOT_FORWARD}
      *   <li>Anything else: {@link #SLOT_OVERFLOW}
      * </ul>
      *
      * @param slots The list of allowed {@link Slot} positions. Must not be empty.
      * @return This builder for chaining.
      */
-    @UnstableApi
     @CanIgnoreReturnValue
     public Builder setSlots(@Slot int... slots) {
       checkArgument(slots.length != 0);
@@ -828,8 +825,8 @@ public final class CommandButton {
     public static final class Builder {
 
       private final SparseIntArray maxButtonsPerSlot;
-      private final SparseArray<Player.@NullableType Commands> allowedPlayerCommandsPerSlot;
-      private final SparseArray<@NullableType SessionCommands> allowedSessionCommandsPerSlot;
+      private final SparseArray<Player.@Nullable Commands> allowedPlayerCommandsPerSlot;
+      private final SparseArray<@Nullable SessionCommands> allowedSessionCommandsPerSlot;
       private final SparseBooleanArray areCustomCommandsAllowedPerSlot;
       private boolean buildCalled;
 
@@ -879,7 +876,7 @@ public final class CommandButton {
        */
       @CanIgnoreReturnValue
       public Builder setAllowedPlayerCommandsForSlot(
-          @Slot int slot, @Nullable Player.Commands allowedPlayerCommands) {
+          @Slot int slot, Player.@Nullable Commands allowedPlayerCommands) {
         allowedPlayerCommandsPerSlot.put(slot, allowedPlayerCommands);
         return this;
       }
@@ -930,8 +927,8 @@ public final class CommandButton {
     }
 
     private final SparseIntArray maxButtonsPerSlot;
-    private final SparseArray<Player.@NullableType Commands> allowedPlayerCommandsPerSlot;
-    private final SparseArray<@NullableType SessionCommands> allowedSessionCommandsPerSlot;
+    private final SparseArray<Player.@Nullable Commands> allowedPlayerCommandsPerSlot;
+    private final SparseArray<@Nullable SessionCommands> allowedSessionCommandsPerSlot;
     private final SparseBooleanArray areCustomCommandsAllowedPerSlot;
 
     private DisplayConstraints(Builder builder) {
@@ -1050,7 +1047,7 @@ public final class CommandButton {
       }
       boolean canReserveSlot;
       if (button.playerCommand != Player.COMMAND_INVALID) {
-        @Nullable Player.Commands allowedCommands = allowedPlayerCommandsPerSlot.get(slot);
+        Player.@Nullable Commands allowedCommands = allowedPlayerCommandsPerSlot.get(slot);
         canReserveSlot = allowedCommands == null || allowedCommands.contains(button.playerCommand);
       } else if (checkNotNull(button.sessionCommand).commandCode == COMMAND_CODE_CUSTOM) {
         canReserveSlot = areCustomCommandsAllowedPerSlot.get(slot, /* valueIfKeyNotFound= */ true);
@@ -1200,7 +1197,7 @@ public final class CommandButton {
   }
 
   /** The session command of the button. Will be {@code null} if {@link #playerCommand} is set. */
-  @Nullable public final SessionCommand sessionCommand;
+  public final @Nullable SessionCommand sessionCommand;
 
   /**
    * The {@link Player.Command} command of the button. Will be {@link Player#COMMAND_INVALID} if
@@ -1233,7 +1230,7 @@ public final class CommandButton {
    * <p>Note that this value can be used in addition to {@link #iconResId} for consumers that are
    * capable of loading the content or resource {@link Uri}.
    */
-  @Nullable public final Uri iconUri;
+  public final @Nullable Uri iconUri;
 
   /**
    * The display name of the button. Can be empty if the command is predefined and a custom name
@@ -1258,7 +1255,7 @@ public final class CommandButton {
    * in the first slot in the list that exists, isn't already occupied and that allows this type of
    * button.
    */
-  @UnstableApi public final ImmutableIntArray slots;
+  public final ImmutableIntArray slots;
 
   /**
    * Whether the button is enabled.
@@ -1273,7 +1270,7 @@ public final class CommandButton {
    * The optional parameter needed to execute the action associated with this button via {@link
    * #executeAction(MediaController)}.
    */
-  @UnstableApi @Nullable public final Object parameter;
+  @UnstableApi public final @Nullable Object parameter;
 
   private CommandButton(
       @Nullable SessionCommand sessionCommand,
@@ -1748,21 +1745,11 @@ public final class CommandButton {
     return bundle;
   }
 
-  /**
-   * @deprecated Use {@link #fromBundle(Bundle, int)} instead.
-   */
-  @Deprecated
-  @UnstableApi
-  public static CommandButton fromBundle(Bundle bundle) {
-    return fromBundle(bundle, MediaLibraryInfo.INTERFACE_VERSION);
-  }
-
   /** Restores a {@code CommandButton} from a {@link Bundle}. */
   @UnstableApi
   public static CommandButton fromBundle(Bundle bundle, int interfaceVersion) {
     @Nullable Bundle sessionCommandBundle = bundle.getBundle(FIELD_SESSION_COMMAND);
-    @Nullable
-    SessionCommand sessionCommand =
+    @Nullable SessionCommand sessionCommand =
         sessionCommandBundle == null ? null : SessionCommand.fromBundle(sessionCommandBundle);
     @Player.Command
     int playerCommand =
@@ -1776,13 +1763,10 @@ public final class CommandButton {
         interfaceVersion < 3 || bundle.getBoolean(FIELD_ENABLED, /* defaultValue= */ true);
     @Nullable Uri iconUri = bundle.getParcelable(FIELD_ICON_URI);
     @Icon int icon = bundle.getInt(FIELD_ICON, /* defaultValue= */ ICON_UNDEFINED);
-    @Nullable
-    @Slot
-    int[] slots = bundle.getIntArray(FIELD_SLOTS);
+    @Slot int @Nullable [] slots = bundle.getIntArray(FIELD_SLOTS);
     Builder builder = new Builder(icon, iconResId);
     if (sessionCommand != null) {
-      @Nullable
-      Object parameter =
+      @Nullable Object parameter =
           getParameterFromBundle(
               bundle,
               FIELD_PARAMETER,
@@ -1791,8 +1775,7 @@ public final class CommandButton {
       builder.setSessionCommand(sessionCommand, parameter);
     }
     if (playerCommand != Player.COMMAND_INVALID) {
-      @Nullable
-      Object parameter =
+      @Nullable Object parameter =
           getParameterFromBundle(
               bundle,
               FIELD_PARAMETER,
@@ -2109,6 +2092,7 @@ public final class CommandButton {
    *     modified.
    * @return The list of buttons as media button preferences.
    */
+  @SuppressWarnings("deprecation") // Reading deprecated slot reservation extras.
   /* package */ static ImmutableList<CommandButton> getMediaButtonPreferencesFromCustomLayout(
       List<CommandButton> customLayout,
       Player.Commands availablePlayerCommands,
@@ -2166,8 +2150,7 @@ public final class CommandButton {
       int playerCommand =
           getPredefinedCustomCommandCode(
               customCommand.customAction, CUSTOM_COMMAND_PLAYER_COMMAND_PREFIX);
-      @Nullable
-      Object parameter =
+      @Nullable Object parameter =
           getParameterFromBundle(
               customCommand.customExtras,
               CUSTOM_COMMAND_PARAMETER_EXTRAS_KEY,
@@ -2181,8 +2164,7 @@ public final class CommandButton {
       int sessionCommand =
           getPredefinedCustomCommandCode(
               customCommand.customAction, CUSTOM_COMMAND_SESSION_COMMAND_PREFIX);
-      @Nullable
-      Object parameter =
+      @Nullable Object parameter =
           getParameterFromBundle(
               customCommand.customExtras,
               CUSTOM_COMMAND_PARAMETER_EXTRAS_KEY,
@@ -2238,8 +2220,7 @@ public final class CommandButton {
     }
   }
 
-  @Nullable
-  private static Object verifyParameterType(
+  private static @Nullable Object verifyParameterType(
       @Nullable Object parameter, @ParameterType int parameterType) {
     if (parameter == null) {
       return null;
@@ -2320,8 +2301,7 @@ public final class CommandButton {
     }
   }
 
-  @Nullable
-  private static Object getParameterFromBundle(
+  private static @Nullable Object getParameterFromBundle(
       Bundle bundle, String bundleKey, @ParameterType int parameterType, int interfaceVersion) {
     if (!bundle.containsKey(bundleKey)) {
       return null;

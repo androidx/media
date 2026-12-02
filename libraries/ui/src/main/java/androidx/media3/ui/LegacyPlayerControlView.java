@@ -33,7 +33,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -50,7 +49,6 @@ import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.Player;
@@ -63,6 +61,7 @@ import java.util.Arrays;
 import java.util.Formatter;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A view for controlling {@link Player} instances.
@@ -293,18 +292,18 @@ public class LegacyPlayerControlView extends FrameLayout {
 
   private final ComponentListener componentListener;
   private final CopyOnWriteArrayList<VisibilityListener> visibilityListeners;
-  @Nullable private final View previousButton;
-  @Nullable private final View nextButton;
-  @Nullable private final View playButton;
-  @Nullable private final View pauseButton;
-  @Nullable private final View fastForwardButton;
-  @Nullable private final View rewindButton;
-  @Nullable private final ImageView repeatToggleButton;
-  @Nullable private final ImageView shuffleButton;
-  @Nullable private final View vrButton;
-  @Nullable private final TextView durationView;
-  @Nullable private final TextView positionView;
-  @Nullable private final TimeBar timeBar;
+  private final @Nullable View previousButton;
+  private final @Nullable View nextButton;
+  private final @Nullable View playButton;
+  private final @Nullable View pauseButton;
+  private final @Nullable View fastForwardButton;
+  private final @Nullable View rewindButton;
+  private final @Nullable ImageView repeatToggleButton;
+  private final @Nullable ImageView shuffleButton;
+  private final @Nullable View vrButton;
+  private final @Nullable TextView durationView;
+  private final @Nullable TextView positionView;
+  private final @Nullable TimeBar timeBar;
   private final StringBuilder formatBuilder;
   private final Formatter formatter;
   private final Timeline.Period period;
@@ -325,8 +324,8 @@ public class LegacyPlayerControlView extends FrameLayout {
   private final String shuffleOnContentDescription;
   private final String shuffleOffContentDescription;
 
-  @Nullable private Player player;
-  @Nullable private ProgressUpdateListener progressUpdateListener;
+  private @Nullable Player player;
+  private @Nullable ProgressUpdateListener progressUpdateListener;
 
   private boolean isAttachedToWindow;
   private boolean showMultiWindowTimeBar;
@@ -531,8 +530,7 @@ public class LegacyPlayerControlView extends FrameLayout {
    * Returns the {@link Player} currently being controlled by this view, or null if no player is
    * set.
    */
-  @Nullable
-  public Player getPlayer() {
+  public @Nullable Player getPlayer() {
     return player;
   }
 
@@ -594,7 +592,7 @@ public class LegacyPlayerControlView extends FrameLayout {
    *     extraAdGroupTimesMs}, or {@code null} if {@code extraAdGroupTimesMs} is {@code null}.
    */
   public void setExtraAdGroupMarkers(
-      @Nullable long[] extraAdGroupTimesMs, @Nullable boolean[] extraPlayedAdGroups) {
+      long @Nullable [] extraAdGroupTimesMs, boolean @Nullable [] extraPlayedAdGroups) {
     if (extraAdGroupTimesMs == null) {
       this.extraAdGroupTimesMs = new long[0];
       this.extraPlayedAdGroups = new boolean[0];
@@ -993,6 +991,10 @@ public class LegacyPlayerControlView extends FrameLayout {
           int removedGroups = period.getRemovedAdGroupCount();
           int totalGroups = period.getAdGroupCount();
           for (int adGroupIndex = removedGroups; adGroupIndex < totalGroups; adGroupIndex++) {
+            if (period.isLivePostrollPlaceholder(adGroupIndex)) {
+              // Don't show ad markers for live stream placeholders.
+              continue;
+            }
             long adGroupTimeInPeriodUs = period.getAdGroupTimeUs(adGroupIndex);
             if (adGroupTimeInPeriodUs == C.TIME_END_OF_SOURCE) {
               if (period.durationUs == C.TIME_UNSET) {
@@ -1232,7 +1234,6 @@ public class LegacyPlayerControlView extends FrameLayout {
     return true;
   }
 
-  @SuppressLint("InlinedApi")
   private static boolean isHandledMediaKey(int keyCode) {
     return keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
         || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND

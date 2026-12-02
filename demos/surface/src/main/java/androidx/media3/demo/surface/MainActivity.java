@@ -29,7 +29,9 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.GridLayout;
-import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
@@ -47,6 +49,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.ui.LegacyPlayerControlView;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** Activity that demonstrates use of {@link SurfaceControl} with ExoPlayer. */
 public final class MainActivity extends Activity {
@@ -62,26 +65,34 @@ public final class MainActivity extends Activity {
   private static final String OWNER_EXTRA = "owner";
 
   private boolean isOwner;
-  @Nullable private LegacyPlayerControlView playerControlView;
-  @Nullable private SurfaceView fullscreenView;
-  @Nullable private SurfaceView nonFullscreenView;
-  @Nullable private SurfaceView currentOutputView;
+  private @Nullable LegacyPlayerControlView playerControlView;
+  private @Nullable SurfaceView fullscreenView;
+  private @Nullable SurfaceView nonFullscreenView;
+  private @Nullable SurfaceView currentOutputView;
 
-  @Nullable private static ExoPlayer player;
-  @Nullable private static SurfaceControl surfaceControl;
-  @Nullable private static Surface videoSurface;
+  private static @Nullable ExoPlayer player;
+  private static @Nullable SurfaceControl surfaceControl;
+  private static @Nullable Surface videoSurface;
 
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.main_activity);
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.controls_layout),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          return WindowInsetsCompat.CONSUMED;
+        });
     playerControlView = findViewById(R.id.player_control_view);
     fullscreenView = findViewById(R.id.full_screen_view);
-    fullscreenView.setOnClickListener(
-        v -> {
-          setCurrentOutputView(nonFullscreenView);
-          checkNotNull(fullscreenView).setVisibility(View.GONE);
-        });
+    fullscreenView.setOnClickListener(v -> {
+      setCurrentOutputView(nonFullscreenView);
+      checkNotNull(fullscreenView).setVisibility(View.GONE);
+    });
     attachSurfaceListener(fullscreenView);
     isOwner = getIntent().getBooleanExtra(OWNER_EXTRA, /* defaultValue= */ true);
     GridLayout gridLayout = findViewById(R.id.grid_layout);
@@ -96,29 +107,26 @@ public final class MainActivity extends Activity {
         Button button = new Button(/* context= */ this);
         view = button;
         button.setText(getString(R.string.full_screen_label));
-        button.setOnClickListener(
-            v -> {
-              setCurrentOutputView(fullscreenView);
-              checkNotNull(fullscreenView).setVisibility(View.VISIBLE);
-            });
+        button.setOnClickListener(v -> {
+          setCurrentOutputView(fullscreenView);
+          checkNotNull(fullscreenView).setVisibility(View.VISIBLE);
+        });
       } else if (i == 2) {
         Button button = new Button(/* context= */ this);
         view = button;
         button.setText(getString(R.string.new_activity_label));
-        button.setOnClickListener(
-            v ->
-                startActivity(
-                    new Intent(MainActivity.this, MainActivity.class)
-                        .putExtra(OWNER_EXTRA, /* value= */ false)));
+        button.setOnClickListener(v ->
+            startActivity(
+                new Intent(MainActivity.this, MainActivity.class)
+                    .putExtra(OWNER_EXTRA, /* value= */ false)));
       } else {
         SurfaceView surfaceView = new SurfaceView(this);
         view = surfaceView;
         attachSurfaceListener(surfaceView);
-        surfaceView.setOnClickListener(
-            v -> {
-              setCurrentOutputView(surfaceView);
-              nonFullscreenView = surfaceView;
-            });
+        surfaceView.setOnClickListener(v -> {
+          setCurrentOutputView(surfaceView);
+          nonFullscreenView = surfaceView;
+        });
         if (nonFullscreenView == null) {
           nonFullscreenView = surfaceView;
         }

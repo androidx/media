@@ -15,15 +15,16 @@
  */
 package androidx.media3.effect;
 
+import static androidx.media3.common.C.INDEX_UNSET;
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_FRAME_DISCONTINUITY_NUMBER;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C.ColorTransfer;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -35,9 +36,11 @@ import com.google.common.collect.ImmutableMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -49,6 +52,7 @@ public class GlShaderProgramAdapterTest {
 
   private static final FakeGlObjectsProvider FAKE_GL_OBJECTS_PROVIDER = new FakeGlObjectsProvider();
   private static final int TEXTURE_SIZE = 16;
+  private static final long TIMEOUT_MS = 5_000;
 
   private GlShaderProgramAdapter glShaderProgramAdapter;
   private FakeGlShaderProgram fakeGlShaderProgram;
@@ -63,7 +67,12 @@ public class GlShaderProgramAdapterTest {
 
     glShaderProgramAdapter =
         new GlShaderProgramAdapter(
-            fakeGlShaderProgram, FAKE_GL_OBJECTS_PROVIDER, directExecutor(), errorReference::set);
+            fakeGlShaderProgram,
+            FAKE_GL_OBJECTS_PROVIDER,
+            directExecutor(),
+            /* outputColorInfo= */ ColorInfo.SDR_BT709_LIMITED,
+            /* errorConsumerExecutor= */ directExecutor(),
+            errorReference::set);
     glShaderProgramAdapter.setOutput(downstreamConsumer);
   }
 
@@ -73,7 +82,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withCapacity_queuesToShaderProgramAndReturnsTrue() {
+  public void queue_withCapacity_queuesToShaderProgramAndReturnsTrue() throws Exception {
     AtomicBoolean frameReleased = new AtomicBoolean();
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frameReleased);
@@ -89,7 +98,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withoutCapacity_returnsFalseAndRegistersWakeupListener() {
+  public void queue_withoutCapacity_returnsFalseAndRegistersWakeupListener() throws Exception {
     ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
     Executor testExecutor = queuedWakeupTasks::add;
     AtomicBoolean frame1Released = new AtomicBoolean();
@@ -124,7 +133,8 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void onOutputFrameAvailable_whenDownstreamHasCapacity_forwardsCorrectFormat() {
+  public void onOutputFrameAvailable_whenDownstreamHasCapacity_forwardsCorrectFormat()
+      throws Exception {
     AtomicBoolean frameReleased = new AtomicBoolean();
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frameReleased);
@@ -152,7 +162,52 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void onOutputFrameAvailable_whenDownstreamNoCapacity_queuesPendingAndForwardsOnWakeup() {
+  public void onOutputFrameAvailable_withConfiguredOutputColorInfo_updatesFormatColorInfo()
+      throws Exception {
+    GlShaderProgramAdapter adapter =
+        new GlShaderProgramAdapter(
+            fakeGlShaderProgram,
+            FAKE_GL_OBJECTS_PROVIDER,
+            directExecutor(),
+            /* outputColorInfo= */ DefaultGlFrameProcessor.BT2020_HLG,
+            /* errorConsumerExecutor= */ directExecutor(),
+            errorReference::set);
+    adapter.setOutput(downstreamConsumer);
+    Format inputFormat =
+        new Format.Builder()
+            .setWidth(TEXTURE_SIZE)
+            .setHeight(TEXTURE_SIZE)
+            .setColorInfo(DefaultGlFrameProcessor.BT709_SRGB)
+            .build();
+    GlTextureFrame inputFrame =
+        createTestFrameWithFormat(
+            /* texId= */ 1,
+            /* timestampUs= */ 1000L,
+            /* format= */ inputFormat,
+            /* released= */ new AtomicBoolean());
+
+    assertThat(
+            adapter.queue(
+                inputFrame, /* listenerExecutor= */ task -> {}, /* wakeupListener= */ () -> {}))
+        .isTrue();
+    adapter.onOutputFrameAvailable(
+        new GlTextureInfo(
+            /* texId= */ 101,
+            /* fboId= */ INDEX_UNSET,
+            /* rboId= */ INDEX_UNSET,
+            /* width= */ TEXTURE_SIZE,
+            /* height= */ TEXTURE_SIZE),
+        /* presentationTimeUs= */ 1000L);
+
+    assertThat(downstreamConsumer.queuedFrames).hasSize(1);
+    assertThat(downstreamConsumer.queuedFrames.get(0).format.colorInfo)
+        .isEqualTo(DefaultGlFrameProcessor.BT2020_HLG);
+    assertThat(errorReference.get()).isNull();
+  }
+
+  @Test
+  public void onOutputFrameAvailable_whenDownstreamNoCapacity_queuesPendingAndForwardsOnWakeup()
+      throws Exception {
     AtomicBoolean frameReleased = new AtomicBoolean();
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frameReleased);
@@ -183,16 +238,47 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
+  public void onCurrentOutputStreamEnded_withPendingFrame_onlySignalsEosOnce() throws Exception {
+    AtomicBoolean frameReleased = new AtomicBoolean();
+    GlTextureFrame inputFrame =
+        createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frameReleased);
+    assertThat(glShaderProgramAdapter.queue(inputFrame, task -> {}, () -> {})).isTrue();
+
+    // Force the downstream capacity to block queueing
+    downstreamConsumer.setCapacity(0);
+    GlTextureInfo outputTexture =
+        new GlTextureInfo(
+            /* texId= */ 101,
+            /* fboId= */ -1,
+            /* rboId= */ -1,
+            /* width= */ 100,
+            /* height= */ 100);
+    glShaderProgramAdapter.onOutputFrameAvailable(outputTexture, 1000L);
+
+    // Call onCurrentOutputStreamEnded while there is a pending frame, EOS shouldn't be signaled yet
+    glShaderProgramAdapter.signalEndOfStream();
+
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(0);
+
+    // Make capacity available, the queued frame and EOS should now be processed.
+    downstreamConsumer.setCapacity(1);
+
+    assertThat(downstreamConsumer.queuedFrames).hasSize(1);
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(1);
+    assertThat(errorReference.get()).isNull();
+  }
+
+  @Test
   public void onCurrentOutputStreamEnded_signalsEndOfStreamToDownstream() {
-    glShaderProgramAdapter.onCurrentOutputStreamEnded();
-    assertThat(downstreamConsumer.endOfStreamSignaled).isTrue();
+    glShaderProgramAdapter.signalEndOfStream();
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(1);
     assertThat(errorReference.get()).isNull();
   }
 
   @Test
   public void signalEndOfStream_signalsEndOfInputStreamToShaderProgram() {
     glShaderProgramAdapter.signalEndOfStream();
-    assertThat(fakeGlShaderProgram.endOfInputStreamSignaled).isTrue();
+    assertThat(fakeGlShaderProgram.eosSignalsReceived).isEqualTo(1);
     assertThat(errorReference.get()).isNull();
   }
 
@@ -232,7 +318,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void setOutput_whenFramesAreInFlight_throwsIllegalStateException() {
+  public void setOutput_whenFramesAreInFlight_throwsIllegalStateException() throws Exception {
     AtomicBoolean frameReleased = new AtomicBoolean();
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frameReleased);
@@ -245,51 +331,8 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_repetitivelyWithoutCapacity_executesLastWakeupListener() {
-    ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
-    Executor testExecutor = queuedWakeupTasks::add;
-    AtomicBoolean frame1Released = new AtomicBoolean();
-    GlTextureFrame inputFrame1 =
-        createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, frame1Released);
-    AtomicBoolean frame2Released = new AtomicBoolean();
-    GlTextureFrame inputFrame2 =
-        createTestFrame(/* texId= */ 2, /* timestampUs= */ 2000L, frame2Released);
-    AtomicBoolean frame3Released = new AtomicBoolean();
-    GlTextureFrame inputFrame3 =
-        createTestFrame(/* texId= */ 3, /* timestampUs= */ 3000L, frame3Released);
-
-    AtomicBoolean wakeup2Called = new AtomicBoolean();
-    AtomicBoolean wakeup3Called = new AtomicBoolean();
-
-    // First frame consumes the single capacity.
-    assertThat(glShaderProgramAdapter.queue(inputFrame1, testExecutor, () -> {})).isTrue();
-    // Queueing frame2 should fail
-    assertThat(
-            glShaderProgramAdapter.queue(
-                inputFrame2, testExecutor, /* wakeupListener= */ () -> wakeup2Called.set(true)))
-        .isFalse();
-    // Queueing frame3 should fail and overwrite the pending wakeupListener
-    assertThat(
-            glShaderProgramAdapter.queue(
-                inputFrame3, testExecutor, /* wakeupListener= */ () -> wakeup3Called.set(true)))
-        .isFalse();
-
-    // Signal that a frame is processed to trigger the pending wakeup listener.
-    glShaderProgramAdapter.onInputFrameProcessed(inputFrame1.glTextureInfo);
-    glShaderProgramAdapter.onReadyToAcceptInputFrame();
-
-    // The last wakeup task is now queued. We must execute it manually.
-    assertThat(queuedWakeupTasks).hasSize(1);
-    queuedWakeupTasks.remove().run();
-
-    // Assert that only the third listener was invoked.
-    assertThat(wakeup2Called.get()).isFalse();
-    assertThat(wakeup3Called.get()).isTrue();
-    assertThat(errorReference.get()).isNull();
-  }
-
-  @Test
-  public void onOutputFrameAvailable_whenDownstreamThrowsException_propagatesToErrorConsumer() {
+  public void onOutputFrameAvailable_whenDownstreamThrowsException_propagatesToErrorConsumer()
+      throws Exception {
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, new AtomicBoolean());
     assertThat(glShaderProgramAdapter.queue(inputFrame, task -> {}, () -> {})).isTrue();
@@ -306,7 +349,8 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queueDownstream_whenDownstreamThrowsException_propagatesToErrorConsumer() {
+  public void queueDownstream_whenDownstreamThrowsException_propagatesToErrorConsumer()
+      throws Exception {
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, new AtomicBoolean());
     assertThat(glShaderProgramAdapter.queue(inputFrame, task -> {}, () -> {})).isTrue();
@@ -329,7 +373,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withHigherDiscontinuityNumber_triggersFlush() {
+  public void queue_withHigherDiscontinuityNumber_triggersFlush() throws Exception {
     Executor testExecutor = task -> {};
     GlTextureFrame frame1 =
         createTestFrameWithDiscontinuityNumber(
@@ -357,79 +401,8 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withLowerDiscontinuityNumber_ignoresAndReleasesFrame() {
-    Executor testExecutor = task -> {};
-    GlTextureFrame frame1 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 1,
-            /* timestampUs= */ 1000L,
-            /* discontinuityNumber= */ 1,
-            /* released= */ null);
-    assertThat(glShaderProgramAdapter.queue(frame1, testExecutor, () -> {})).isTrue();
-
-    // Current stream discontinuity number becomes 1.
-    assertThat(fakeGlShaderProgram.queuedFrames).hasSize(1);
-
-    AtomicBoolean frame2Released = new AtomicBoolean();
-    GlTextureFrame frame2 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 2, /* timestampUs= */ 2000L, /* discontinuityNumber= */ 0, frame2Released);
-
-    // Frame with lower discontinuity number is queued. It is ignored and immediately released.
-    boolean frame2Queued = glShaderProgramAdapter.queue(frame2, testExecutor, () -> {});
-
-    assertThat(frame2Queued).isTrue();
-    assertThat(fakeGlShaderProgram.flushed).isTrue();
-    assertThat(fakeGlShaderProgram.queuedFrames).hasSize(1);
-    assertThat(frame2Released.get()).isTrue();
-  }
-
-  @Test
-  public void queue_withHigherDiscontinuityNumberThanPendingFrame_doesNotQueuePendingFrame() {
-    ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
-    Executor testExecutor = queuedWakeupTasks::add;
-    GlTextureFrame frame1 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 1,
-            /* timestampUs= */ 1000L,
-            /* discontinuityNumber= */ 0,
-            /* released= */ null);
-
-    assertThat(glShaderProgramAdapter.queue(frame1, testExecutor, () -> {})).isTrue();
-
-    // Downstream has no capacity. Queueing frame2 with same discontinuity will block and trigger
-    // wakeup.
-    GlTextureFrame frame2 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 2,
-            /* timestampUs= */ 2000L,
-            /* discontinuityNumber= */ 0,
-            /* released= */ null);
-    AtomicBoolean wakeupCalled = new AtomicBoolean();
-
-    assertThat(glShaderProgramAdapter.queue(frame2, testExecutor, () -> wakeupCalled.set(true)))
-        .isFalse();
-
-    // Now queue frame3 with higher discontinuity number, triggering a flush.
-    GlTextureFrame frame3 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 3,
-            /* timestampUs= */ 3000L,
-            /* discontinuityNumber= */ 1,
-            /* released= */ null);
-    assertThat(glShaderProgramAdapter.queue(frame3, testExecutor, () -> {})).isTrue();
-
-    // We assert that the executor was never asked to run the task
-    assertThat(queuedWakeupTasks).isEmpty();
-
-    // Seeking should have reset the shader program input capacity. If not flushed, the wakeup
-    // listener should have been invoked. But after a flush, the wakeup listener of the old
-    // stream (bearing a lower discontinuity number) should have been cleared and not invoked.
-    assertThat(wakeupCalled.get()).isFalse();
-  }
-
-  @Test
-  public void queue_afterDiscontinuityNumberIncrement_propagatesNewFormatCorrectly() {
+  public void queue_afterDiscontinuityNumberIncrement_propagatesNewFormatCorrectly()
+      throws Exception {
     Executor testExecutor = task -> {};
     AtomicBoolean frame1Released = new AtomicBoolean();
     Format format1 =
@@ -495,7 +468,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withHigherDiscontinuityNumber_releasesInFlightFrames() {
+  public void queue_withHigherDiscontinuityNumber_releasesInFlightFrames() throws Exception {
     Executor testExecutor = task -> {};
     AtomicBoolean frame1Released = new AtomicBoolean();
     GlTextureFrame frame1 =
@@ -518,41 +491,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_multipleConsecutiveDiscontinuityNumberIncrements_flushesEachTime() {
-    Executor testExecutor = task -> {};
-    GlTextureFrame frame1 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 1,
-            /* timestampUs= */ 1000L,
-            /* discontinuityNumber= */ 0,
-            /* released= */ null);
-    assertThat(glShaderProgramAdapter.queue(frame1, testExecutor, () -> {})).isTrue();
-
-    // 1st stream change.
-    fakeGlShaderProgram.flushed = false;
-    GlTextureFrame frame2 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 2,
-            /* timestampUs= */ 2000L,
-            /* discontinuityNumber= */ 1,
-            /* released= */ null);
-    assertThat(glShaderProgramAdapter.queue(frame2, testExecutor, () -> {})).isTrue();
-    assertThat(fakeGlShaderProgram.flushed).isTrue();
-
-    // 2nd stream change.
-    fakeGlShaderProgram.flushed = false;
-    GlTextureFrame frame3 =
-        createTestFrameWithDiscontinuityNumber(
-            /* texId= */ 3,
-            /* timestampUs= */ 3000L,
-            /* discontinuityNumber= */ 2,
-            /* released= */ null);
-    assertThat(glShaderProgramAdapter.queue(frame3, testExecutor, () -> {})).isTrue();
-    assertThat(fakeGlShaderProgram.flushed).isTrue();
-  }
-
-  @Test
-  public void queue_withDifferentFormat_signalsEosRejectsFrameAndWakesUp() {
+  public void queue_withDifferentFormat_signalsEosRejectsFrameAndWakesUp() throws Exception {
     ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
     Executor testExecutor = queuedWakeupTasks::add;
     Format formatA = new Format.Builder().setWidth(100).setHeight(100).build();
@@ -572,7 +511,7 @@ public class GlShaderProgramAdapterTest {
             glShaderProgramAdapter.queue(inputFrame2, testExecutor, () -> wakeupCalled.set(true)))
         .isFalse();
 
-    assertThat(fakeGlShaderProgram.endOfInputStreamSignaled).isTrue();
+    assertThat(fakeGlShaderProgram.eosSignalsReceived).isEqualTo(1);
 
     assertThat(queuedWakeupTasks).hasSize(1);
     queuedWakeupTasks.remove().run();
@@ -582,7 +521,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void onOutputFrameAvailable_calledMultipleTimes_repeatsSameOutputFrame() {
+  public void onOutputFrameAvailable_calledMultipleTimes_repeatsSameOutputFrame() throws Exception {
     GlTextureFrame inputFrame =
         createTestFrame(/* texId= */ 1, /* timestampUs= */ 1000L, new AtomicBoolean());
     assertThat(glShaderProgramAdapter.queue(inputFrame, task -> {}, () -> {})).isTrue();
@@ -606,7 +545,8 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void onCurrentOutputStreamEnded_withDroppedFrames_completesWithoutError() {
+  public void onCurrentOutputStreamEnded_withDroppedFrames_completesWithoutError()
+      throws Exception {
     Executor testExecutor = task -> {};
     Format format = new Format.Builder().setWidth(100).setHeight(100).build();
     AtomicBoolean frame1Released = new AtomicBoolean();
@@ -629,9 +569,9 @@ public class GlShaderProgramAdapterTest {
     glShaderProgramAdapter.onOutputFrameAvailable(outputTexture, 1000L);
     glShaderProgramAdapter.onInputFrameProcessed(inputFrame2.glTextureInfo);
 
-    glShaderProgramAdapter.onCurrentOutputStreamEnded();
+    glShaderProgramAdapter.signalEndOfStream();
 
-    assertThat(downstreamConsumer.endOfStreamSignaled).isTrue();
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(1);
     assertThat(downstreamConsumer.queuedFrames).hasSize(1);
     assertThat(downstreamConsumer.queuedFrames.get(0).presentationTimeUs).isEqualTo(1000L);
     assertThat(frame1Released.get()).isTrue();
@@ -640,7 +580,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_afterStreamEnded_acceptsNewFormat() {
+  public void queue_afterStreamEnded_acceptsNewFormat() throws Exception {
     ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
     Executor testExecutor = queuedWakeupTasks::add;
     Format formatA = new Format.Builder().setWidth(100).setHeight(100).build();
@@ -670,7 +610,7 @@ public class GlShaderProgramAdapterTest {
   }
 
   @Test
-  public void queue_withDifferentFormat_wakeupListenerRequeuesFrameSuccessfully() {
+  public void queue_withDifferentFormat_wakeupListenerRequeuesFrameSuccessfully() throws Exception {
     ArrayDeque<Runnable> queuedWakeupTasks = new ArrayDeque<>();
     Executor testExecutor = queuedWakeupTasks::add;
     Format formatA = new Format.Builder().setWidth(100).setHeight(100).build();
@@ -683,7 +623,7 @@ public class GlShaderProgramAdapterTest {
     assertThat(
             glShaderProgramAdapter.queue(inputFrame1, testExecutor, /* wakeupListener= */ () -> {}))
         .isTrue();
-    assertThat(downstreamConsumer.endOfStreamSignaled).isFalse();
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(0);
 
     // Simulate the shader processing the frame to restore capacity.
     glShaderProgramAdapter.onInputFrameProcessed(inputFrame1.glTextureInfo);
@@ -695,25 +635,33 @@ public class GlShaderProgramAdapterTest {
             glShaderProgramAdapter.queue(
                 inputFrame2,
                 testExecutor,
-                () ->
+                () -> {
+                  try {
                     frame2Queued.set(
                         glShaderProgramAdapter.queue(
-                            inputFrame2, testExecutor, /* wakeupListener= */ () -> {}))))
+                            inputFrame2, testExecutor, /* wakeupListener= */ () -> {}));
+                  } catch (VideoFrameProcessingException e) {
+                    throw new AssertionError(e);
+                  }
+                }))
         .isFalse();
 
     assertThat(queuedWakeupTasks).hasSize(1);
-    assertThat(downstreamConsumer.endOfStreamSignaled).isTrue();
+    // Suppressed EOS on format change, so EOS is not forwarded downstream yet.
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(0);
 
     // Execute the wakeup listener. It should requeue the frame successfully since currentFormat
     // is now null and capacity has been restored.
     queuedWakeupTasks.remove().run();
 
     assertThat(frame2Queued.get()).isTrue();
+    glShaderProgramAdapter.signalEndOfStream();
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(1);
     assertThat(errorReference.get()).isNull();
   }
 
   @Test
-  public void signalEndOfStream_afterFormatChange_doesNotDoubleSignal() {
+  public void signalEndOfStream_afterFormatChange_doesNotDoubleSignal() throws Exception {
     Executor testExecutor = task -> {};
     Format formatA = new Format.Builder().setWidth(100).setHeight(100).build();
     Format formatB = new Format.Builder().setWidth(200).setHeight(200).build();
@@ -730,7 +678,130 @@ public class GlShaderProgramAdapterTest {
     // Calling signalEndOfStream() should not double-signal the underlying glShaderProgram.
     glShaderProgramAdapter.signalEndOfStream();
 
-    assertThat(fakeGlShaderProgram.endOfInputStreamSignaled).isTrue();
+    assertThat(fakeGlShaderProgram.eosSignalsReceived).isEqualTo(1);
+    assertThat(errorReference.get()).isNull();
+  }
+
+  @Test
+  public void queue_withDifferentMetadata_propagatesMetadataCorrectly() throws Exception {
+    Executor testExecutor = task -> {};
+    ImmutableMap<String, Object> metadata1 = ImmutableMap.of("key1", "value1");
+    AtomicBoolean frame1Released = new AtomicBoolean();
+    GlTextureFrame inputFrame1 =
+        new GlTextureFrame.Builder(
+                new GlTextureInfo(/* texId= */ 1, -1, -1, TEXTURE_SIZE, TEXTURE_SIZE),
+                directExecutor(),
+                textureInfo -> frame1Released.set(true))
+            .setPresentationTimeUs(1000L)
+            .setFormat(new Format.Builder().setWidth(TEXTURE_SIZE).setHeight(TEXTURE_SIZE).build())
+            .setMetadata(metadata1)
+            .build();
+    assertThat(glShaderProgramAdapter.queue(inputFrame1, testExecutor, () -> {})).isTrue();
+
+    glShaderProgramAdapter.onInputFrameProcessed(inputFrame1.glTextureInfo);
+    glShaderProgramAdapter.onReadyToAcceptInputFrame();
+    glShaderProgramAdapter.onOutputFrameAvailable(
+        new GlTextureInfo(/* texId= */ 101, -1, -1, TEXTURE_SIZE, TEXTURE_SIZE),
+        /* presentationTimeUs= */ 1000L);
+
+    ImmutableMap<String, Object> metadata2 = ImmutableMap.of("key2", "value2");
+    AtomicBoolean frame2Released = new AtomicBoolean();
+    GlTextureFrame inputFrame2 =
+        new GlTextureFrame.Builder(
+                new GlTextureInfo(/* texId= */ 2, -1, -1, TEXTURE_SIZE, TEXTURE_SIZE),
+                directExecutor(),
+                textureInfo -> frame2Released.set(true))
+            .setPresentationTimeUs(2000L)
+            .setFormat(new Format.Builder().setWidth(TEXTURE_SIZE).setHeight(TEXTURE_SIZE).build())
+            .setMetadata(metadata2)
+            .build();
+    downstreamConsumer.setCapacity(2);
+    assertThat(glShaderProgramAdapter.queue(inputFrame2, testExecutor, () -> {})).isTrue();
+
+    // Purposefully notify in the reversed order from frame1.
+    glShaderProgramAdapter.onOutputFrameAvailable(
+        new GlTextureInfo(/* texId= */ 102, -1, -1, TEXTURE_SIZE, TEXTURE_SIZE),
+        /* presentationTimeUs= */ 2000L);
+    glShaderProgramAdapter.onInputFrameProcessed(inputFrame2.glTextureInfo);
+    glShaderProgramAdapter.onReadyToAcceptInputFrame();
+
+    assertThat(downstreamConsumer.queuedFrames).hasSize(2);
+    assertThat(downstreamConsumer.queuedFrames.get(0).getMetadata()).isEqualTo(metadata1);
+    assertThat(downstreamConsumer.queuedFrames.get(1).getMetadata()).isEqualTo(metadata2);
+  }
+
+  @Test
+  public void signalEndOfStream_followedByNewFormatWithDiscontinuity_isReusable() throws Exception {
+    Executor testExecutor = task -> {};
+    Format format1 = new Format.Builder().setWidth(100).setHeight(100).build();
+    Format format2 = new Format.Builder().setWidth(200).setHeight(200).build();
+
+    GlTextureFrame inputFrame1 =
+        createTestFrameWithFormat(
+                /* texId= */ 1, /* timestampUs= */ 1000L, format1, new AtomicBoolean())
+            .buildUpon()
+            .setMetadata(ImmutableMap.of(KEY_FRAME_DISCONTINUITY_NUMBER, 0))
+            .build();
+
+    GlTextureFrame inputFrame2 =
+        createTestFrameWithFormat(
+                /* texId= */ 2, /* timestampUs= */ 2000L, format2, new AtomicBoolean())
+            .buildUpon()
+            // Format change is not accompanied by a discontinuity
+            .setMetadata(ImmutableMap.of(KEY_FRAME_DISCONTINUITY_NUMBER, 0))
+            .build();
+
+    assertThat(
+            glShaderProgramAdapter.queue(
+                inputFrame1, /* listenerExecutor= */ testExecutor, /* wakeupListener= */ () -> {}))
+        .isTrue();
+    glShaderProgramAdapter.onInputFrameProcessed(inputFrame1.glTextureInfo);
+    glShaderProgramAdapter.onReadyToAcceptInputFrame();
+    glShaderProgramAdapter.onOutputFrameAvailable(
+        new GlTextureInfo(
+            /* texId= */ 100,
+            /* fboId= */ -1,
+            /* rboId= */ -1,
+            /* width= */ 100,
+            /* height= */ 100),
+        /* presentationTimeUs= */ 1000L);
+
+    downstreamConsumer.setCapacity(1);
+    // Queue format change should return false.
+    CountDownLatch eosPropagated = new CountDownLatch(1);
+    assertThat(
+            glShaderProgramAdapter.queue(
+                inputFrame2, /* listenerExecutor= */ testExecutor, /* wakeupListener= */ () -> {}))
+        .isFalse();
+    // Wait until EOS is propagated.
+    fakeGlShaderProgram.setEosReceivedLatch(eosPropagated);
+    eosPropagated.await(TIMEOUT_MS, MILLISECONDS);
+
+    // Queueing the second time succeeds, as the states are reset internally.
+    assertThat(
+            glShaderProgramAdapter.queue(
+                inputFrame2, /* listenerExecutor= */ testExecutor, /* wakeupListener= */ () -> {}))
+        .isTrue();
+
+    // Format change signals shader.onCurrentInputStreamEnded, but doesn't signal EOS to downstream
+    // consumer
+    assertThat(fakeGlShaderProgram.eosSignalsReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(0);
+
+    glShaderProgramAdapter.onInputFrameProcessed(inputFrame2.glTextureInfo);
+    glShaderProgramAdapter.onReadyToAcceptInputFrame();
+    glShaderProgramAdapter.onOutputFrameAvailable(
+        new GlTextureInfo(
+            /* texId= */ 200,
+            /* fboId= */ -1,
+            /* rboId= */ -1,
+            /* width= */ 200,
+            /* height= */ 200),
+        /* presentationTimeUs= */ 2000L);
+
+    glShaderProgramAdapter.signalEndOfStream();
+    assertThat(fakeGlShaderProgram.eosSignalsReceived).isEqualTo(2);
+    assertThat(downstreamConsumer.eosSignalsReceived).isEqualTo(1);
     assertThat(errorReference.get()).isNull();
   }
 
@@ -817,10 +888,10 @@ public class GlShaderProgramAdapterTest {
 
     final List<GlTextureFrame> queuedFrames;
 
-    @Nullable private Runnable pendingWakeupListener;
+    private @Nullable Runnable pendingWakeupListener;
     private int capacity = 1;
-    boolean endOfStreamSignaled;
-    @Nullable private VideoFrameProcessingException exceptionToThrowOnQueue;
+    int eosSignalsReceived;
+    private @Nullable VideoFrameProcessingException exceptionToThrowOnQueue;
 
     FakeGlTextureFrameConsumer() {
       queuedFrames = new ArrayList<>();
@@ -854,7 +925,7 @@ public class GlShaderProgramAdapterTest {
 
     @Override
     public void signalEndOfStream() {
-      endOfStreamSignaled = true;
+      eosSignalsReceived++;
     }
 
     @Override
@@ -876,14 +947,14 @@ public class GlShaderProgramAdapterTest {
     final List<GlTextureInfo> releasedFrames;
     private InputListener inputListener;
     private OutputListener outputListener;
-    @Nullable private ErrorListener errorListener;
-    boolean endOfInputStreamSignaled;
+    private @Nullable ErrorListener errorListener;
+    int eosSignalsReceived;
     boolean flushed;
+    private @Nullable CountDownLatch eosReceivedLatch;
 
     FakeGlShaderProgram() {
       queuedFrames = new ArrayList<>();
       releasedFrames = new ArrayList<>();
-      endOfInputStreamSignaled = false;
       flushed = false;
       inputListener = new InputListener() {};
     }
@@ -924,9 +995,12 @@ public class GlShaderProgramAdapterTest {
 
     @Override
     public void signalEndOfCurrentInputStream() {
-      endOfInputStreamSignaled = true;
+      eosSignalsReceived++;
       if (outputListener != null) {
         outputListener.onCurrentOutputStreamEnded();
+      }
+      if (eosReceivedLatch != null) {
+        eosReceivedLatch.countDown();
       }
     }
 
@@ -939,5 +1013,9 @@ public class GlShaderProgramAdapterTest {
 
     @Override
     public void release() {}
+
+    void setEosReceivedLatch(CountDownLatch latch) {
+      this.eosReceivedLatch = latch;
+    }
   }
 }

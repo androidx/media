@@ -18,10 +18,8 @@ package androidx.media3.exoplayer.source;
 import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.StreamKey;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -30,13 +28,14 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import java.io.IOException;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
-/** A {@link MediaPeriod} that applies a fixed time offset to all timestamps */
+/** A {@link MediaPeriod} that applies a time offset to all timestamps */
 /* package */ final class TimeOffsetMediaPeriod implements MediaPeriod, MediaPeriod.Callback {
 
   private final MediaPeriod mediaPeriod;
-  private final long timeOffsetUs;
 
+  private long timeOffsetUs;
   private @MonotonicNonNull Callback callback;
 
   /**
@@ -54,6 +53,21 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   /** Returns the wrapped {@link MediaPeriod}. */
   public MediaPeriod getWrappedMediaPeriod() {
     return mediaPeriod;
+  }
+
+  /**
+   * Updates the offset that is applied to all timestamps coming from the wrapped period.
+   *
+   * <p>The new offset applies to all future interactions with this period and its {@linkplain
+   * SampleStream sample streams}. Data already read with the previous offset is unaffected. To
+   * apply the new offset to the data at the current playback position, the tracks of this period
+   * need to be re-selected (or seeked) so that the wrapped period re-reads this data.
+   *
+   * @param timeOffsetUs The offset to apply to all timestamps coming from the wrapped period, in
+   *     microseconds.
+   */
+  public void updateTimeOffsetUs(long timeOffsetUs) {
+    this.timeOffsetUs = timeOffsetUs;
   }
 
   @Override
@@ -79,12 +93,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
-    @NullableType SampleStream[] childStreams = new SampleStream[streams.length];
+    @Nullable SampleStream[] childStreams = new SampleStream[streams.length];
     for (int i = 0; i < streams.length; i++) {
       TimeOffsetSampleStream sampleStream = (TimeOffsetSampleStream) streams[i];
       childStreams[i] = sampleStream != null ? sampleStream.getChildStream() : null;
@@ -102,7 +116,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         streams[i] = null;
       } else if (streams[i] == null
           || ((TimeOffsetSampleStream) streams[i]).getChildStream() != childStream) {
-        streams[i] = new TimeOffsetSampleStream(childStream, timeOffsetUs);
+        streams[i] = new TimeOffsetSampleStream(childStream);
       }
     }
     return startPositionUs + timeOffsetUs;
@@ -116,6 +130,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void setUsesStreamPrerollFlags() {
     castNonNull(mediaPeriod).setUsesStreamPrerollFlags();
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return mediaPeriod.supportsStreamPrerollFlags();
   }
 
   @Override
@@ -192,17 +211,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         : actualEndPositionUs + timeOffsetUs;
   }
 
-  private static final class TimeOffsetSampleStream implements SampleStream {
+  private final class TimeOffsetSampleStream implements SampleStream {
 
     private final SampleStream sampleStream;
-    private final long timeOffsetUs;
 
-    public TimeOffsetSampleStream(SampleStream sampleStream, long timeOffsetUs) {
+    private TimeOffsetSampleStream(SampleStream sampleStream) {
       this.sampleStream = sampleStream;
-      this.timeOffsetUs = timeOffsetUs;
     }
 
-    public SampleStream getChildStream() {
+    private SampleStream getChildStream() {
       return sampleStream;
     }
 
@@ -234,6 +251,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     @Override
     public @SampleStream.Flags int getFlags() {
       return sampleStream.getFlags();
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return sampleStream.requestSampleAvailableNotification(listener);
     }
   }
 }

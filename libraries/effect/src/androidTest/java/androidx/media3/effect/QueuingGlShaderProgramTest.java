@@ -17,6 +17,7 @@ package androidx.media3.effect;
 
 import static androidx.media3.effect.EffectsTestUtil.generateAndProcessFrames;
 import static androidx.media3.effect.EffectsTestUtil.getAndAssertOutputBitmaps;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -27,17 +28,16 @@ import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.TypefaceSpan;
 import android.util.Pair;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.test.utils.TextureBitmapReader;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.junit.Before;
 import org.junit.Rule;
@@ -55,7 +55,7 @@ public class QueuingGlShaderProgramTest {
   private static final int BLANK_FRAME_WIDTH = 100;
   private static final int BLANK_FRAME_HEIGHT = 50;
   private static final Consumer<SpannableString> TEXT_SPAN_CONSUMER =
-      (text) -> {
+      text -> {
         text.setSpan(
             new ForegroundColorSpan(Color.BLACK),
             /* start= */ 0,
@@ -67,7 +67,7 @@ public class QueuingGlShaderProgramTest {
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(
-            new TypefaceSpan(/* family= */ "sans-serif"),
+            createRobotoTypefaceSpan(),
             /* start= */ 0,
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);

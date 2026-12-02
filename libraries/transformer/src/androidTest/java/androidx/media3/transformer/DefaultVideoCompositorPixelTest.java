@@ -31,7 +31,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Effect;
@@ -70,6 +69,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -795,14 +795,13 @@ public final class DefaultVideoCompositorPixelTest {
       }
       videoCompositor.release();
       Future<?> unused =
-          sharedExecutorService.submit(
-              () -> {
-                try {
-                  glObjectsProvider.release(GlUtil.getDefaultEglDisplay());
-                } catch (Exception e) {
-                  Log.e(TAG, "Error releasing GlObjectsProvider", e);
-                }
-              });
+          sharedExecutorService.submit(() -> {
+            try {
+              glObjectsProvider.release(GlUtil.getDefaultEglDisplay());
+            } catch (Exception e) {
+              Log.e(TAG, "Error releasing GlObjectsProvider", e);
+            }
+          });
       try {
         sharedExecutorService.shutdown();
         if (!sharedExecutorService.awaitTermination(timeoutMs, MILLISECONDS)) {

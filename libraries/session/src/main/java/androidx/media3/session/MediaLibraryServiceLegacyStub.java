@@ -33,13 +33,11 @@ import android.os.Bundle;
 import android.os.RemoteException;
 import android.text.TextUtils;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.core.util.ObjectsCompat;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.MediaLibraryService.LibraryParams;
 import androidx.media3.session.MediaSession.ControllerCb;
@@ -61,6 +59,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Implementation of {@link MediaBrowserServiceCompat} for interoperability between {@link
@@ -79,15 +78,14 @@ import java.util.concurrent.atomic.AtomicReference;
   }
 
   @Override
-  @Nullable
-  public BrowserRoot onGetRoot(
+  public @Nullable BrowserRoot onGetRoot(
       @Nullable String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
     @Nullable BrowserRoot browserRoot = super.onGetRoot(clientPackageName, clientUid, rootHints);
     if (browserRoot == null) {
       return null;
     }
 
-    AtomicReference<@NullableType BrowserRoot> rootReference = new AtomicReference<>();
+    AtomicReference<@Nullable BrowserRoot> rootReference = new AtomicReference<>();
     ConditionVariable haveRoot = new ConditionVariable();
 
     RemoteUserInfo browserInfo = getCurrentBrowserInfo();
@@ -106,10 +104,10 @@ import java.util.concurrent.atomic.AtomicReference;
   private void getRootOnHandler(
       RemoteUserInfo browserInfo,
       @Nullable Bundle rootHints,
-      AtomicReference<@NullableType BrowserRoot> rootReference,
+      AtomicReference<@Nullable BrowserRoot> rootReference,
       ConditionVariable haveRoot) {
-    @Nullable
-    ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
+    @Nullable ControllerInfo controller =
+        getConnectedControllersManager().getController(browserInfo);
     if (controller == null) {
       haveRoot.open();
       return;
@@ -120,47 +118,46 @@ import java.util.concurrent.atomic.AtomicReference;
       haveRoot.open();
       return;
     }
-    @Nullable
-    LibraryParams params =
+    boolean isSearchSessionCommandAvailable =
+        getConnectedControllersManager()
+            .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_SEARCH);
+    ImmutableList<CommandButton> commandButtonsForMediaItems =
+        librarySessionImpl.getCommandButtonsForMediaItems();
+    @Nullable ArrayList<Bundle> browserActionBundles = null;
+    if (!commandButtonsForMediaItems.isEmpty()) {
+      browserActionBundles = new ArrayList<>();
+      for (int i = 0; i < commandButtonsForMediaItems.size(); i++) {
+        CommandButton commandButton = commandButtonsForMediaItems.get(i);
+        if (commandButton.sessionCommand != null
+            && commandButton.sessionCommand.commandCode == SessionCommand.COMMAND_CODE_CUSTOM) {
+          browserActionBundles.add(LegacyConversions.convertToBundle(commandButton));
+        }
+      }
+    }
+    @Nullable LibraryParams params =
         LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), rootHints);
     ListenableFuture<LibraryResult<MediaItem>> future =
         librarySessionImpl.onGetLibraryRootOnHandler(controller, params);
 
+    @Nullable ArrayList<Bundle> finalBrowserActionBundles = browserActionBundles;
     Futures.addCallback(
         future,
         new FutureCallback<LibraryResult<MediaItem>>() {
           @Override
           public void onSuccess(@Nullable LibraryResult<MediaItem> result) {
+            // Running on arbitrary future callback.
             if (result != null && result.resultCode == RESULT_SUCCESS && result.value != null) {
-              @Nullable
-              Bundle extras =
+              @Nullable Bundle extras =
                   result.params != null
                       ? LegacyConversions.convertToRootHints(result.params)
                       : new Bundle();
-              boolean isSearchSessionCommandAvailable =
-                  getConnectedControllersManager()
-                      .isSessionCommandAvailable(
-                          controller, SessionCommand.COMMAND_CODE_LIBRARY_SEARCH);
               checkNotNull(extras)
                   .putBoolean(
                       BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED, isSearchSessionCommandAvailable);
-              ImmutableList<CommandButton> commandButtonsForMediaItems =
-                  librarySessionImpl.getCommandButtonsForMediaItems();
-              if (!commandButtonsForMediaItems.isEmpty()) {
-                ArrayList<Bundle> browserActionBundles = new ArrayList<>();
-                for (int i = 0; i < commandButtonsForMediaItems.size(); i++) {
-                  CommandButton commandButton = commandButtonsForMediaItems.get(i);
-                  if (commandButton.sessionCommand != null
-                      && commandButton.sessionCommand.commandCode
-                          == SessionCommand.COMMAND_CODE_CUSTOM) {
-                    browserActionBundles.add(LegacyConversions.convertToBundle(commandButton));
-                  }
-                }
-                if (!browserActionBundles.isEmpty()) {
-                  extras.putParcelableArrayList(
-                      BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST,
-                      browserActionBundles);
-                }
+              if (finalBrowserActionBundles != null && !finalBrowserActionBundles.isEmpty()) {
+                extras.putParcelableArrayList(
+                    BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST,
+                    finalBrowserActionBundles);
               }
               rootReference.set(new BrowserRoot(result.value.mediaId, extras));
             } else {
@@ -174,12 +171,13 @@ import java.util.concurrent.atomic.AtomicReference;
 
           @Override
           public void onFailure(Throwable t) {
+            // Running on arbitrary future callback.
             Log.e(TAG, "Couldn't get a result from onGetLibraryRoot", t);
             rootReference.set(MediaUtils.defaultBrowserRoot);
             haveRoot.open();
           }
         },
-        this::postOrRunOnApplicationHandler);
+        MoreExecutors.directExecutor());
   }
 
   // TODO(b/192455639): Optimize potential multiple calls of
@@ -193,23 +191,20 @@ import java.util.concurrent.atomic.AtomicReference;
       Log.w(TAG, "onSubscribe(): Ignoring empty id from " + browserInfo.getPackageName());
       return;
     }
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            return;
-          }
-          if (!getConnectedControllersManager()
-              .isSessionCommandAvailable(
-                  controller, SessionCommand.COMMAND_CODE_LIBRARY_SUBSCRIBE)) {
-            return;
-          }
-          @Nullable
-          LibraryParams params =
-              LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), option);
-          ignoreFuture(librarySessionImpl.onSubscribeOnHandler(controller, id, params));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        return;
+      }
+      if (!getConnectedControllersManager()
+          .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_SUBSCRIBE)) {
+        return;
+      }
+      @Nullable LibraryParams params =
+          LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), option);
+      ignoreFuture(librarySessionImpl.onSubscribeOnHandler(controller, id, params));
+    });
   }
 
   @SuppressLint("RestrictedApi")
@@ -220,20 +215,18 @@ import java.util.concurrent.atomic.AtomicReference;
       Log.w(TAG, "onUnsubscribe(): Ignoring empty id from " + browserInfo.getPackageName());
       return;
     }
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            return;
-          }
-          if (!getConnectedControllersManager()
-              .isSessionCommandAvailable(
-                  controller, SessionCommand.COMMAND_CODE_LIBRARY_UNSUBSCRIBE)) {
-            return;
-          }
-          ignoreFuture(librarySessionImpl.onUnsubscribeOnHandler(controller, id));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        return;
+      }
+      if (!getConnectedControllersManager()
+          .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_UNSUBSCRIBE)) {
+        return;
+      }
+      ignoreFuture(librarySessionImpl.onUnsubscribeOnHandler(controller, id));
+    });
   }
 
   @Override
@@ -254,56 +247,52 @@ import java.util.concurrent.atomic.AtomicReference;
       return;
     }
     result.detach();
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            result.sendResult(/* result= */ null);
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      if (!getConnectedControllersManager()
+          .isSessionCommandAvailable(
+              controller, SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN)) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      @Nullable LibraryParams params = null;
+      if (options != null) {
+        options.setClassLoader(librarySessionImpl.getContext().getClassLoader());
+        try {
+          int page = options.getInt(EXTRA_PAGE);
+          int pageSize = options.getInt(EXTRA_PAGE_SIZE);
+          params =
+              LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), options);
+          if (page >= 0 && pageSize > 0) {
+            // Requesting the list of children through pagination.
+            ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
+                librarySessionImpl.onGetChildrenOnHandler(
+                    controller, parentId, page, pageSize, params);
+            ListenableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> browserItemsFuture =
+                Util.transformFutureAsync(future, createMediaItemsToBrowserItemsAsyncFunction());
+            sendLibraryResultWithMediaItemsWhenReady(result, browserItemsFuture);
             return;
           }
-          if (!getConnectedControllersManager()
-              .isSessionCommandAvailable(
-                  controller, SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN)) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          @Nullable LibraryParams params = null;
-          if (options != null) {
-            options.setClassLoader(librarySessionImpl.getContext().getClassLoader());
-            try {
-              int page = options.getInt(EXTRA_PAGE);
-              int pageSize = options.getInt(EXTRA_PAGE_SIZE);
-              params =
-                  LegacyConversions.convertToLibraryParams(
-                      librarySessionImpl.getContext(), options);
-              if (page >= 0 && pageSize > 0) {
-                // Requesting the list of children through pagination.
-                ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
-                    librarySessionImpl.onGetChildrenOnHandler(
-                        controller, parentId, page, pageSize, params);
-                ListenableFuture<@NullableType List<MediaBrowserCompat.MediaItem>>
-                    browserItemsFuture =
-                        Util.transformFutureAsync(
-                            future, createMediaItemsToBrowserItemsAsyncFunction());
-                sendLibraryResultWithMediaItemsWhenReady(result, browserItemsFuture);
-                return;
-              }
-              // Cannot distinguish onLoadChildren() why it's called either by
-              // {@link MediaBrowserCompat#subscribe()} or
-              // {@link MediaBrowserServiceCompat#notifyChildrenChanged}.
-            } catch (BadParcelableException e) {
-              // pass-through.
-            }
-          }
-          // A MediaBrowserCompat called loadChildren with no pagination option.
-          ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
-              librarySessionImpl.onGetChildrenOnHandler(
-                  controller, parentId, /* page= */ 0, /* pageSize= */ Integer.MAX_VALUE, params);
-          ListenableFuture<@NullableType List<MediaBrowserCompat.MediaItem>> browserItemsFuture =
-              Util.transformFutureAsync(future, createMediaItemsToBrowserItemsAsyncFunction());
-          sendLibraryResultWithMediaItemsWhenReady(result, browserItemsFuture);
-        });
+          // Cannot distinguish onLoadChildren() why it's called either by
+          // {@link MediaBrowserCompat#subscribe()} or
+          // {@link MediaBrowserServiceCompat#notifyChildrenChanged}.
+        } catch (BadParcelableException e) {
+          // pass-through.
+        }
+      }
+      // A MediaBrowserCompat called loadChildren with no pagination option.
+      ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
+          librarySessionImpl.onGetChildrenOnHandler(
+              controller, parentId, /* page= */ 0, /* pageSize= */ Integer.MAX_VALUE, params);
+      ListenableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> browserItemsFuture =
+          Util.transformFutureAsync(future, createMediaItemsToBrowserItemsAsyncFunction());
+      sendLibraryResultWithMediaItemsWhenReady(result, browserItemsFuture);
+    });
   }
 
   @Override
@@ -315,26 +304,24 @@ import java.util.concurrent.atomic.AtomicReference;
       return;
     }
     result.detach();
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          if (!getConnectedControllersManager()
-              .isSessionCommandAvailable(
-                  controller, SessionCommand.COMMAND_CODE_LIBRARY_GET_ITEM)) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          ListenableFuture<LibraryResult<MediaItem>> future =
-              librarySessionImpl.onGetItemOnHandler(controller, itemId);
-          ListenableFuture<MediaBrowserCompat.@NullableType MediaItem> browserItemFuture =
-              Util.transformFutureAsync(future, createMediaItemToBrowserItemAsyncFunction());
-          sendLibraryResultWithMediaItemWhenReady(result, browserItemFuture);
-        });
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      if (!getConnectedControllersManager()
+          .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_GET_ITEM)) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      ListenableFuture<LibraryResult<MediaItem>> future =
+          librarySessionImpl.onGetItemOnHandler(controller, itemId);
+      ListenableFuture<MediaBrowserCompat.@Nullable MediaItem> browserItemFuture =
+          Util.transformFutureAsync(future, createMediaItemToBrowserItemAsyncFunction());
+      sendLibraryResultWithMediaItemWhenReady(result, browserItemFuture);
+    });
   }
 
   @Override
@@ -347,57 +334,54 @@ import java.util.concurrent.atomic.AtomicReference;
       return;
     }
     result.detach();
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          if (!(controller.getControllerCb() instanceof BrowserLegacyCb)) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          if (!getConnectedControllersManager()
-              .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)) {
-            result.sendResult(/* result= */ null);
-            return;
-          }
-          BrowserLegacyCb cb = (BrowserLegacyCb) checkNotNull(controller.getControllerCb());
-          cb.registerSearchRequest(controller, query, extras, result);
-          @Nullable
-          LibraryParams params =
-              LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), extras);
-          ignoreFuture(librarySessionImpl.onSearchOnHandler(controller, query, params));
-          // Actual search result will be sent by notifySearchResultChanged().
-        });
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      if (!(controller.getControllerCb() instanceof BrowserLegacyCb)) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      if (!getConnectedControllersManager()
+          .isSessionCommandAvailable(controller, SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)) {
+        result.sendResult(/* result= */ null);
+        return;
+      }
+      BrowserLegacyCb cb = (BrowserLegacyCb) checkNotNull(controller.getControllerCb());
+      cb.registerSearchRequest(controller, query, extras, result);
+      @Nullable LibraryParams params =
+          LegacyConversions.convertToLibraryParams(librarySessionImpl.getContext(), extras);
+      ignoreFuture(librarySessionImpl.onSearchOnHandler(controller, query, params));
+      // Actual search result will be sent by notifySearchResultChanged().
+    });
   }
 
   @Override
   public void onCustomAction(String action, Bundle extras, Result<Bundle> result) {
     result.detach();
     RemoteUserInfo browserInfo = getCurrentBrowserInfo();
-    postOrRunOnApplicationHandler(
-        () -> {
-          @Nullable
-          ControllerInfo controller = getConnectedControllersManager().getController(browserInfo);
-          if (controller == null) {
-            result.sendError(/* extras= */ null);
-            return;
-          }
-          SessionCommand command = new SessionCommand(action, /* extras= */ Bundle.EMPTY);
-          if (!getConnectedControllersManager().isSessionCommandAvailable(controller, command)) {
-            result.sendError(/* extras= */ null);
-            return;
-          }
-          ProgressReporter progressReporter = new ProgressReporter(librarySessionImpl, result);
-          ListenableFuture<SessionResult> future =
-              librarySessionImpl.onCustomCommandOnHandler(
-                  controller, progressReporter, command, extras);
-          progressReporter.setFuture(future);
-          sendCustomActionResultWhenReady(result, future);
-        });
+    postOrRunOnApplicationHandler(() -> {
+      @Nullable ControllerInfo controller =
+          getConnectedControllersManager().getController(browserInfo);
+      if (controller == null) {
+        result.sendError(/* extras= */ null);
+        return;
+      }
+      SessionCommand command = new SessionCommand(action, /* extras= */ Bundle.EMPTY);
+      if (!getConnectedControllersManager().isSessionCommandAvailable(controller, command)) {
+        result.sendError(/* extras= */ null);
+        return;
+      }
+      ProgressReporter progressReporter = new ProgressReporter(librarySessionImpl, result);
+      ListenableFuture<SessionResult> future =
+          librarySessionImpl.onCustomCommandOnHandler(
+              controller, progressReporter, command, extras);
+      progressReporter.setFuture(future);
+      sendCustomActionResultWhenReady(result, future);
+    });
   }
 
   @Override
@@ -406,7 +390,8 @@ import java.util.concurrent.atomic.AtomicReference;
         remoteUserInfo,
         ControllerInfo.LEGACY_CONTROLLER_VERSION,
         ControllerInfo.LEGACY_CONTROLLER_INTERFACE_VERSION,
-        getMediaSessionManager().isTrustedForMediaControl(remoteUserInfo),
+        getMediaSessionManager()
+            .isTrustedForMediaControl(remoteUserInfo, /* isPackageNameVerified= */ true),
         new BrowserLegacyCb(remoteUserInfo),
         /* connectionHints= */ rootHints,
         extractMaxCommandsForMediaItemFromRootHints(rootHints),
@@ -431,7 +416,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
   private static void sendLibraryResultWithMediaItemWhenReady(
       Result<MediaBrowserCompat.MediaItem> result,
-      ListenableFuture<MediaBrowserCompat.@NullableType MediaItem> future) {
+      ListenableFuture<MediaBrowserCompat.@Nullable MediaItem> future) {
     future.addListener(
         () -> {
           try {
@@ -447,7 +432,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
   private static void sendLibraryResultWithMediaItemsWhenReady(
       Result<List<MediaBrowserCompat.MediaItem>> result,
-      ListenableFuture<@NullableType List<MediaBrowserCompat.MediaItem>> future) {
+      ListenableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> future) {
     future.addListener(
         () -> {
           try {
@@ -465,11 +450,11 @@ import java.util.concurrent.atomic.AtomicReference;
   }
 
   private AsyncFunction<
-          LibraryResult<ImmutableList<MediaItem>>, @NullableType List<MediaBrowserCompat.MediaItem>>
+          LibraryResult<ImmutableList<MediaItem>>, @Nullable List<MediaBrowserCompat.MediaItem>>
       createMediaItemsToBrowserItemsAsyncFunction() {
     return result -> {
       checkNotNull(result, "LibraryResult must not be null");
-      SettableFuture<@NullableType List<MediaBrowserCompat.MediaItem>> outputFuture =
+      SettableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> outputFuture =
           SettableFuture.create();
       if (result.resultCode != RESULT_SUCCESS || result.value == null) {
         outputFuture.set(null);
@@ -482,7 +467,7 @@ import java.util.concurrent.atomic.AtomicReference;
         return outputFuture;
       }
 
-      List<@NullableType ListenableFuture<Bitmap>> bitmapFutures = new ArrayList<>();
+      List<@Nullable ListenableFuture<Bitmap>> bitmapFutures = new ArrayList<>();
       outputFuture.addListener(
           () -> {
             if (outputFuture.isCancelled()) {
@@ -519,9 +504,9 @@ import java.util.concurrent.atomic.AtomicReference;
   }
 
   private void handleBitmapFuturesAllCompletedAndSetOutputFuture(
-      List<@NullableType ListenableFuture<Bitmap>> bitmapFutures,
+      List<@Nullable ListenableFuture<Bitmap>> bitmapFutures,
       List<MediaItem> mediaItems,
-      SettableFuture<@NullableType List<MediaBrowserCompat.MediaItem>> outputFuture) {
+      SettableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> outputFuture) {
     List<MediaBrowserCompat.MediaItem> outputMediaItems = new ArrayList<>();
     for (int i = 0; i < bitmapFutures.size(); i++) {
       @Nullable ListenableFuture<Bitmap> future = bitmapFutures.get(i);
@@ -538,7 +523,7 @@ import java.util.concurrent.atomic.AtomicReference;
     outputFuture.set(outputMediaItems);
   }
 
-  private static <T> void cancelAllFutures(List<@NullableType ListenableFuture<T>> futures) {
+  private static <T> void cancelAllFutures(List<@Nullable ListenableFuture<T>> futures) {
     for (int i = 0; i < futures.size(); i++) {
       if (futures.get(i) != null) {
         futures.get(i).cancel(/* mayInterruptIfRunning= */ false);
@@ -546,12 +531,11 @@ import java.util.concurrent.atomic.AtomicReference;
     }
   }
 
-  private AsyncFunction<LibraryResult<MediaItem>, MediaBrowserCompat.@NullableType MediaItem>
+  private AsyncFunction<LibraryResult<MediaItem>, MediaBrowserCompat.@Nullable MediaItem>
       createMediaItemToBrowserItemAsyncFunction() {
     return result -> {
       checkNotNull(result, "LibraryResult must not be null");
-      SettableFuture<MediaBrowserCompat.@NullableType MediaItem> outputFuture =
-          SettableFuture.create();
+      SettableFuture<MediaBrowserCompat.@Nullable MediaItem> outputFuture = SettableFuture.create();
       if (result.resultCode != RESULT_SUCCESS || result.value == null) {
         outputFuture.set(null);
         return outputFuture;
@@ -598,7 +582,7 @@ import java.util.concurrent.atomic.AtomicReference;
     public final ControllerInfo controller;
     public final RemoteUserInfo remoteUserInfo;
     public final String query;
-    @Nullable public final Bundle extras;
+    public final @Nullable Bundle extras;
     public final Result<List<MediaBrowserCompat.MediaItem>> result;
 
     public SearchRequest(
@@ -662,38 +646,36 @@ import java.util.concurrent.atomic.AtomicReference;
         }
       }
 
-      postOrRunOnApplicationHandler(
-          () -> {
-            for (int i = 0; i < searchRequests.size(); i++) {
-              SearchRequest request = searchRequests.get(i);
-              int page = 0;
-              int pageSize = Integer.MAX_VALUE;
-              if (request.extras != null) {
-                try {
-                  request.extras.setClassLoader(librarySessionImpl.getContext().getClassLoader());
-                  page = request.extras.getInt(MediaBrowserCompat.EXTRA_PAGE, -1);
-                  pageSize = request.extras.getInt(MediaBrowserCompat.EXTRA_PAGE_SIZE, -1);
-                } catch (BadParcelableException e) {
-                  request.result.sendResult(/* result= */ null);
-                  return;
-                }
-              }
-              if (page < 0 || pageSize < 1) {
-                page = 0;
-                pageSize = Integer.MAX_VALUE;
-              }
-              @Nullable
-              LibraryParams libraryParams =
-                  LegacyConversions.convertToLibraryParams(
-                      librarySessionImpl.getContext(), request.extras);
-              ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
-                  librarySessionImpl.onGetSearchResultOnHandler(
-                      request.controller, request.query, page, pageSize, libraryParams);
-              ListenableFuture<@NullableType List<MediaBrowserCompat.MediaItem>> mediaItemsFuture =
-                  Util.transformFutureAsync(future, createMediaItemsToBrowserItemsAsyncFunction());
-              sendLibraryResultWithMediaItemsWhenReady(request.result, mediaItemsFuture);
+      postOrRunOnApplicationHandler(() -> {
+        for (int i = 0; i < searchRequests.size(); i++) {
+          SearchRequest request = searchRequests.get(i);
+          int page = 0;
+          int pageSize = Integer.MAX_VALUE;
+          if (request.extras != null) {
+            try {
+              request.extras.setClassLoader(librarySessionImpl.getContext().getClassLoader());
+              page = request.extras.getInt(MediaBrowserCompat.EXTRA_PAGE, -1);
+              pageSize = request.extras.getInt(MediaBrowserCompat.EXTRA_PAGE_SIZE, -1);
+            } catch (BadParcelableException e) {
+              request.result.sendResult(/* result= */ null);
+              return;
             }
-          });
+          }
+          if (page < 0 || pageSize < 1) {
+            page = 0;
+            pageSize = Integer.MAX_VALUE;
+          }
+          @Nullable LibraryParams libraryParams =
+              LegacyConversions.convertToLibraryParams(
+                  librarySessionImpl.getContext(), request.extras);
+          ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> future =
+              librarySessionImpl.onGetSearchResultOnHandler(
+                  request.controller, request.query, page, pageSize, libraryParams);
+          ListenableFuture<@Nullable List<MediaBrowserCompat.MediaItem>> mediaItemsFuture =
+              Util.transformFutureAsync(future, createMediaItemsToBrowserItemsAsyncFunction());
+          sendLibraryResultWithMediaItemsWhenReady(request.result, mediaItemsFuture);
+        }
+      });
     }
 
     private void registerSearchRequest(
@@ -729,7 +711,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
     private final MediaLibrarySessionImpl session;
     private final Result<Bundle> result;
-    @Nullable private ListenableFuture<SessionResult> future;
+    private @Nullable ListenableFuture<SessionResult> future;
 
     public ProgressReporter(MediaLibrarySessionImpl session, Result<Bundle> result) {
       this.session = session;

@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.dash.manifest;
 import static com.google.common.base.Preconditions.checkArgument;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -29,6 +28,7 @@ import androidx.media3.exoplayer.dash.manifest.SegmentBase.SingleSegmentBase;
 import com.google.common.collect.ImmutableList;
 import java.util.Collections;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** A DASH representation. */
 @UnstableApi
@@ -51,6 +51,9 @@ public abstract class Representation {
   /** The base URLs of the representation. */
   public final ImmutableList<BaseUrl> baseUrls;
 
+  /** The timescale of the representation in units per second. */
+  public final long timescale;
+
   /** The offset of the presentation timestamps in the media stream relative to media time. */
   public final long presentationTimeOffsetUs;
 
@@ -63,7 +66,7 @@ public abstract class Representation {
   /** Supplemental properties in the adaptation set. May be empty. */
   public final List<Descriptor> supplementalProperties;
 
-  @Nullable private final RangedUri initializationUri;
+  private final @Nullable RangedUri initializationUri;
 
   /**
    * Constructs a new instance.
@@ -155,6 +158,7 @@ public abstract class Representation {
     this.essentialProperties = essentialProperties;
     this.supplementalProperties = supplementalProperties;
     initializationUri = segmentBase.getInitialization(this);
+    timescale = segmentBase.timescale;
     presentationTimeOffsetUs = segmentBase.getPresentationTimeOffsetUs();
   }
 
@@ -162,8 +166,7 @@ public abstract class Representation {
    * Returns a {@link RangedUri} defining the location of the representation's initialization data,
    * or null if no initialization data exists.
    */
-  @Nullable
-  public RangedUri getInitializationUri() {
+  public @Nullable RangedUri getInitializationUri() {
     return initializationUri;
   }
 
@@ -171,16 +174,13 @@ public abstract class Representation {
    * Returns a {@link RangedUri} defining the location of the representation's segment index, or
    * null if the representation provides an index directly.
    */
-  @Nullable
-  public abstract RangedUri getIndexUri();
+  public abstract @Nullable RangedUri getIndexUri();
 
   /** Returns an index if the representation provides one directly, or null otherwise. */
-  @Nullable
-  public abstract DashSegmentIndex getIndex();
+  public abstract @Nullable DashSegmentIndex getIndex();
 
   /** Returns a cache key for the representation if set, or null. */
-  @Nullable
-  public abstract String getCacheKey();
+  public abstract @Nullable String getCacheKey();
 
   /** A DASH representation consisting of a single segment. */
   public static class SingleSegmentRepresentation extends Representation {
@@ -191,9 +191,9 @@ public abstract class Representation {
     /** The content length, or {@link C#LENGTH_UNSET} if unknown. */
     public final long contentLength;
 
-    @Nullable private final String cacheKey;
-    @Nullable private final RangedUri indexUri;
-    @Nullable private final SingleSegmentIndex segmentIndex;
+    private final @Nullable String cacheKey;
+    private final @Nullable RangedUri indexUri;
+    private final @Nullable SingleSegmentIndex segmentIndex;
 
     /**
      * @param revisionId Identifies the revision of the content.
@@ -275,20 +275,17 @@ public abstract class Representation {
     }
 
     @Override
-    @Nullable
-    public RangedUri getIndexUri() {
+    public @Nullable RangedUri getIndexUri() {
       return indexUri;
     }
 
     @Override
-    @Nullable
-    public DashSegmentIndex getIndex() {
+    public @Nullable DashSegmentIndex getIndex() {
       return segmentIndex;
     }
 
     @Override
-    @Nullable
-    public String getCacheKey() {
+    public @Nullable String getCacheKey() {
       return cacheKey;
     }
   }
@@ -330,8 +327,7 @@ public abstract class Representation {
     }
 
     @Override
-    @Nullable
-    public RangedUri getIndexUri() {
+    public @Nullable RangedUri getIndexUri() {
       return null;
     }
 
@@ -341,8 +337,7 @@ public abstract class Representation {
     }
 
     @Override
-    @Nullable
-    public String getCacheKey() {
+    public @Nullable String getCacheKey() {
       return null;
     }
 

@@ -18,7 +18,6 @@ package androidx.media3.ui.compose.material3
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -52,11 +51,10 @@ class PlayerDefaultsTest {
   private val customContentTag = "custom_content"
 
   @Test
-  fun topControls_visibleTrue_isDisplayed() {
+  fun topControls_withContent_displaysContent() {
     composeTestRule.setContent {
       PlayerDefaults.TopControls(
         player = FakePlayer(),
-        visible = true,
         modifier = Modifier.testTag(topControlsTag),
         content = { Box(Modifier.size(100.dp).testTag(topControlsContentTag)) },
       )
@@ -66,44 +64,10 @@ class PlayerDefaultsTest {
   }
 
   @Test
-  fun topControls_visibleFalse_isNotDisplayed() {
-    composeTestRule.setContent {
-      PlayerDefaults.TopControls(
-        player = FakePlayer(),
-        visible = false,
-        modifier = Modifier.testTag(topControlsTag),
-        content = { Box(Modifier.size(100.dp).testTag(topControlsTag)) },
-      )
-    }
-
-    composeTestRule.onNodeWithTag(topControlsTag).assertDoesNotExist()
-  }
-
-  @Test
-  fun topControls_passesPlayerToSlots() {
-    val player = FakePlayer()
-    composeTestRule.setContent {
-      PlayerDefaults.TopControls(
-        player = player,
-        visible = true,
-        content = { p ->
-          if (p == player) {
-            BasicText("Content received player")
-          }
-        },
-      )
-    }
-
-    // Verify that the slot lambda was invoked with the exact player instance
-    composeTestRule.onNodeWithText("Content received player").assertIsDisplayed()
-  }
-
-  @Test
-  fun centerControls_visibleTrue_isDisplayed() {
+  fun centerControls_default_isDisplayed() {
     composeTestRule.setContent {
       PlayerDefaults.CenterControls(
         player = FakePlayer(),
-        visible = true,
         modifier = Modifier.size(100.dp).testTag(centerControlsTag),
       )
     }
@@ -112,39 +76,18 @@ class PlayerDefaultsTest {
   }
 
   @Test
-  fun centerControls_visibleFalse_isNotDisplayed() {
-    composeTestRule.setContent {
-      PlayerDefaults.CenterControls(
-        player = FakePlayer(),
-        visible = false,
-        modifier = Modifier.size(100.dp).testTag(centerControlsTag),
-      )
-    }
-
-    composeTestRule.onNodeWithTag(centerControlsTag).assertDoesNotExist()
-  }
-
-  @Test
   fun centerControls_defaultContent_displaysAllButtons() {
-    val seekForwardDesc =
-      context.resources.getQuantityString(R.plurals.seek_forward_by_amount_button, 15)
-    val seekBackwardDesc =
-      context.resources.getQuantityString(R.plurals.seek_back_by_amount_button, 10)
     val player =
       FakePlayer().apply {
         setSeekForwardIncrementMs(15_000L)
         setSeekBackIncrementMs(10_000L)
       }
     composeTestRule.setContent {
-      PlayerDefaults.CenterControls(
-        player = player,
-        modifier = Modifier.size(400.dp),
-        visible = true,
-      )
+      PlayerDefaults.CenterControls(player = player, modifier = Modifier.size(400.dp))
     }
 
-    composeTestRule.onNode(hasContentDescription(seekBackwardDesc)).assertIsDisplayed()
-    composeTestRule.onNode(hasContentDescription(seekForwardDesc)).assertIsDisplayed()
+    composeTestRule.onNode(hasContentDescription("Skip back 10 seconds")).assertIsDisplayed()
+    composeTestRule.onNode(hasContentDescription("Skip forward 15 seconds")).assertIsDisplayed()
     composeTestRule
       .onNode(hasContentDescription(context.getString(R.string.playpause_button_play)))
       .assertIsDisplayed()
@@ -161,7 +104,6 @@ class PlayerDefaultsTest {
     composeTestRule.setContent {
       PlayerDefaults.CenterControls(
         player = FakePlayer(),
-        visible = true,
         central = { Box(Modifier.size(100.dp).testTag(customButtonTag)) },
       )
     }
@@ -173,11 +115,10 @@ class PlayerDefaultsTest {
   }
 
   @Test
-  fun bottomControls_visibleTrue_isDisplayed() {
+  fun bottomControls_default_isDisplayed() {
     composeTestRule.setContent {
       PlayerDefaults.BottomControls(
         player = FakePlayer(),
-        visible = true,
         modifier = Modifier.testTag(bottomControlsTag),
       )
     }
@@ -186,24 +127,10 @@ class PlayerDefaultsTest {
   }
 
   @Test
-  fun bottomControls_visibleFalse_isNotDisplayed() {
-    composeTestRule.setContent {
-      PlayerDefaults.BottomControls(
-        player = FakePlayer(),
-        visible = false,
-        modifier = Modifier.testTag(bottomControlsTag),
-      )
-    }
-
-    composeTestRule.onNodeWithTag(bottomControlsTag).assertDoesNotExist()
-  }
-
-  @Test
   fun bottomControls_customSlider_isDisplayed() {
     composeTestRule.setContent {
       PlayerDefaults.BottomControls(
         player = FakePlayer(),
-        visible = true,
         progressSlider = { Box(Modifier.size(100.dp).testTag(customSliderTag)) },
       )
     }
@@ -216,7 +143,6 @@ class PlayerDefaultsTest {
     composeTestRule.setContent {
       PlayerDefaults.BottomControls(
         player = FakePlayer(),
-        visible = true,
         above = { Box(Modifier.size(100.dp).testTag(customContentTag)) },
       )
     }
@@ -225,27 +151,15 @@ class PlayerDefaultsTest {
   }
 
   @Test
-  fun bottomControls_passesPlayerToSlots() {
-    val player = FakePlayer()
+  fun bottomControls_customBelowContent_isDisplayed() {
     composeTestRule.setContent {
       PlayerDefaults.BottomControls(
-        player = player,
-        visible = true,
-        progressSlider = { p ->
-          if (p == player) {
-            BasicText("Slider received player")
-          }
-        },
-        below = { p ->
-          if (p == player) {
-            BasicText("Content received player")
-          }
-        },
+        player = FakePlayer(),
+        below = { Box(Modifier.size(100.dp).testTag(customContentTag)) },
       )
     }
 
-    composeTestRule.onNodeWithText("Slider received player").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Content received player").assertIsDisplayed()
+    composeTestRule.onNodeWithTag(customContentTag).assertIsDisplayed()
   }
 
   @Test

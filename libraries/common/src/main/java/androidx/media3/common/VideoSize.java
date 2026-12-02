@@ -18,9 +18,9 @@ package androidx.media3.common;
 import android.os.Bundle;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import org.jspecify.annotations.Nullable;
 
 /** Represents the video size. */
 public final class VideoSize {
@@ -119,7 +119,7 @@ public final class VideoSize {
     int result = 7;
     result = 31 * result + width;
     result = 31 * result + height;
-    result = 31 * result + Float.floatToRawIntBits(pixelWidthHeightRatio);
+    result = 31 * result + Float.hashCode(pixelWidthHeightRatio);
     return result;
   }
 

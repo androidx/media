@@ -25,7 +25,6 @@ import static com.google.common.truth.Truth.assertThat;
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.StreamKey;
 import androidx.media3.database.DatabaseIOException;
@@ -41,11 +40,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 /** Unit tests for {@link DefaultDownloadIndex}. */
 @RunWith(AndroidJUnit4.class)
@@ -222,7 +221,6 @@ public class DefaultDownloadIndexTest {
   }
 
   @Test
-  @Config(minSdk = 24) // Fails with FileNotFoundException opening exoplayer_internal.db on API 23.
   public void downloadIndex_upgradesFromVersion2() throws IOException {
     Context context = ApplicationProvider.getApplicationContext();
     File databaseFile = context.getDatabasePath(StandaloneDatabaseProvider.DATABASE_NAME);

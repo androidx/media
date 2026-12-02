@@ -14,7 +14,6 @@
 
 plugins {
   id("media3.android-library")
-  id("media3.publish")
   alias(libs.plugins.kotlin.compose.compiler)
 }
 
@@ -33,7 +32,9 @@ dependencies {
   testImplementation(libs.androidx.compose.material3)
   testImplementation(libs.androidx.compose.ui.test)
   testImplementation(libs.androidx.compose.ui.test.junit4)
+  testImplementation(libs.androidx.mediarouter.testing)
   testImplementation(libs.material)
   testImplementation(project(":test-utils"))
   testImplementation(libs.robolectric)
+  testImplementation(libs.test.parameter.injector)
 }

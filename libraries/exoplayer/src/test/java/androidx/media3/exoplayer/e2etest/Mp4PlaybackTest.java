@@ -17,11 +17,11 @@ package androidx.media3.exoplayer.e2etest;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.Clock;
@@ -33,6 +33,7 @@ import androidx.media3.test.utils.robolectric.PlaybackOutput;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
+import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
@@ -52,6 +53,7 @@ public class Mp4PlaybackTest {
         Sample.forFile("midroll-5s.mp4"),
         Sample.forFile("postroll-5s.mp4"),
         Sample.forFile("preroll-5s.mp4"),
+        Sample.withTextSubtitles("preroll-5s-cea608.mp4", "eng"),
         Sample.forFile("pixel-motion-photo-2-hevc-tracks.mp4"),
         Sample.forFile("sample_ac3_fragmented.mp4"),
         Sample.forFile("sample_ac3.mp4"),
@@ -79,7 +81,9 @@ public class Mp4PlaybackTest {
         Sample.forFile("testvid_1022ms.mp4"),
         Sample.forFile("sample_edit_list.mp4"),
         Sample.forFile("sample_edit_list_no_sync_frame_before_edit.mp4"),
-        Sample.forFile("h265_4k_bframes_emulation_prevention.mp4"));
+        Sample.forFile("h265_4k_bframes_emulation_prevention.mp4"),
+        Sample.forFile("sample_with_it35_track.mp4"),
+        Sample.forFile("sample_with_mebx_hagc_track.mp4"));
   }
 
   @Parameter public Sample sample;
@@ -109,6 +113,11 @@ public class Mp4PlaybackTest {
 
     PlaybackOutput playbackOutput = PlaybackOutput.register(player, renderersFactory);
 
+    if (sample.filename.equals("sample_with_it35_track.mp4")
+        || sample.filename.equals("sample_with_mebx_hagc_track.mp4")) {
+      assumeTrue("Skipping HAGC test on SDK < 37", SDK_INT >= 37);
+    }
+
     player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/" + sample.filename));
     player.prepare();
     advance(player).untilState(Player.STATE_READY);
@@ -126,7 +135,7 @@ public class Mp4PlaybackTest {
 
   private static final class Sample {
     private final String filename;
-    @Nullable private final String subtitleLanguageToSelect;
+    private final @Nullable String subtitleLanguageToSelect;
     private final boolean hasBitmapSubtitles;
 
     private Sample(
@@ -139,6 +148,13 @@ public class Mp4PlaybackTest {
     private static Sample forFile(String filename) {
       return new Sample(
           filename, /* subtitleLanguageToSelect= */ null, /* hasBitmapSubtitles= */ false);
+    }
+
+    private static Sample withTextSubtitles(String filename, String subtitleLanguageToSelect) {
+      return new Sample(
+          filename,
+          /* subtitleLanguageToSelect= */ subtitleLanguageToSelect,
+          /* hasBitmapSubtitles= */ false);
     }
 
     private static Sample withBitmapSubtitles(String filename, String subtitleLanguageToSelect) {

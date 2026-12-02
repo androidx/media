@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.dash.manifest;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.StreamKey;
 import androidx.media3.exoplayer.dash.manifest.SegmentBase.SingleSegmentBase;
@@ -28,6 +27,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -179,6 +179,70 @@ public class DashManifestTest {
     assertManifestEquals(expectedManifest, copyManifest);
   }
 
+  @Test
+  public void copy_preservesAlternativeMpdEvents() {
+    Representation[][][] representations = newRepresentations(1, 1, 2);
+    AlternativeMpdEvent alternativeMpdEvent =
+        new AlternativeMpdEvent.Builder(
+                AlternativeMpdEvent.TYPE_INSERT,
+                /* id= */ 42,
+                Uri.parse("https://ads.example.com/ad.mpd"))
+            .setPresentationTimeUs(5_000_000)
+            .build();
+    Period sourcePeriod =
+        new Period(
+            "1",
+            /* startMs= */ 1,
+            ImmutableList.of(newAdaptationSet(2, representations[0][0])),
+            /* eventStreams= */ ImmutableList.of(),
+            /* assetIdentifier= */ null,
+            ImmutableList.of(alternativeMpdEvent));
+    DashManifest sourceManifest =
+        newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, sourcePeriod);
+
+    DashManifest copyManifest = sourceManifest.copy(ImmutableList.of(new StreamKey(0, 0, 1)));
+
+    Period expectedPeriod =
+        new Period(
+            "1",
+            /* startMs= */ 1,
+            ImmutableList.of(newAdaptationSet(2, representations[0][0][1])),
+            /* eventStreams= */ ImmutableList.of(),
+            /* assetIdentifier= */ null,
+            ImmutableList.of(alternativeMpdEvent));
+    DashManifest expectedManifest =
+        newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, expectedPeriod);
+    assertManifestEquals(expectedManifest, copyManifest);
+  }
+
+  @Test
+  public void copy_preservesAssetIdentifier() {
+    Representation[][][] representations = newRepresentations(1, 1, 2);
+    Descriptor assetIdentifier = new Descriptor("urn:org:dashif:asset-id:2013", "asset-1", "id-1");
+    Period sourcePeriod =
+        new Period(
+            "1",
+            /* startMs= */ 1,
+            ImmutableList.of(newAdaptationSet(2, representations[0][0])),
+            /* eventStreams= */ ImmutableList.of(),
+            assetIdentifier);
+    DashManifest sourceManifest =
+        newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, sourcePeriod);
+
+    DashManifest copyManifest = sourceManifest.copy(ImmutableList.of(new StreamKey(0, 0, 1)));
+
+    Period expectedPeriod =
+        new Period(
+            "1",
+            /* startMs= */ 1,
+            ImmutableList.of(newAdaptationSet(2, representations[0][0][1])),
+            /* eventStreams= */ ImmutableList.of(),
+            assetIdentifier);
+    DashManifest expectedManifest =
+        newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, expectedPeriod);
+    assertManifestEquals(expectedManifest, copyManifest);
+  }
+
   private static void assertManifestEquals(DashManifest expected, DashManifest actual) {
     assertThat(actual.availabilityStartTimeMs).isEqualTo(expected.availabilityStartTimeMs);
     assertThat(actual.durationMs).isEqualTo(expected.durationMs);
@@ -194,11 +258,15 @@ public class DashManifestTest {
     assertThat(actual.locations).isEqualTo(expected.locations);
     assertThat(actual.getPeriodCount()).isEqualTo(expected.getPeriodCount());
     assertThat(actual.serviceDescription).isEqualTo(expected.serviceDescription);
+    assertThat(actual.contentSteering).isEqualTo(expected.contentSteering);
     for (int i = 0; i < expected.getPeriodCount(); i++) {
       Period expectedPeriod = expected.getPeriod(i);
       Period actualPeriod = actual.getPeriod(i);
       assertThat(actualPeriod.id).isEqualTo(expectedPeriod.id);
       assertThat(actualPeriod.startMs).isEqualTo(expectedPeriod.startMs);
+      assertThat(actualPeriod.eventStreams).isEqualTo(expectedPeriod.eventStreams);
+      assertThat(actualPeriod.alternativeMpdEvents).isEqualTo(expectedPeriod.alternativeMpdEvents);
+      assertThat(actualPeriod.assetIdentifier).isEqualTo(expectedPeriod.assetIdentifier);
       List<AdaptationSet> expectedAdaptationSets = expectedPeriod.adaptationSets;
       List<AdaptationSet> actualAdaptationSets = actualPeriod.adaptationSets;
       assertThat(actualAdaptationSets).hasSize(expectedAdaptationSets.size());
@@ -211,6 +279,8 @@ public class DashManifestTest {
             .isEqualTo(expectedAdaptationSet.accessibilityDescriptors);
         assertThat(actualAdaptationSet.representations)
             .isEqualTo(expectedAdaptationSet.representations);
+        assertThat(actualAdaptationSet.producerReferenceTimes)
+            .isEqualTo(expectedAdaptationSet.producerReferenceTimes);
       }
     }
   }
@@ -253,7 +323,11 @@ public class DashManifestTest {
         UTC_TIMING,
         serviceDescription,
         Arrays.asList(periods),
-        ImmutableList.of(new Location(Uri.EMPTY.toString())));
+        ImmutableList.of(new Location(Uri.EMPTY)),
+        new ContentSteering(
+            Uri.parse("http://example.com/steer"),
+            /* defaultServiceLocation= */ new String[0],
+            /* queryBeforeStart= */ true));
   }
 
   private static Period newPeriod(String id, int startMs, AdaptationSet... adaptationSets) {
@@ -267,6 +341,7 @@ public class DashManifestTest {
         Arrays.asList(representations),
         /* accessibilityDescriptors= */ Collections.emptyList(),
         /* essentialProperties= */ Collections.emptyList(),
-        /* supplementalProperties= */ Collections.emptyList());
+        /* supplementalProperties= */ Collections.emptyList(),
+        /* producerReferenceTimes= */ ImmutableList.of());
   }
 }

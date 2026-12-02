@@ -31,24 +31,27 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
+import android.os.ParcelFileDescriptor;
 import android.util.SparseArray;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.NalUnitUtil;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.effect.DebugTraceUtil;
 import androidx.media3.muxer.BufferInfo;
 import androidx.media3.muxer.Muxer;
 import androidx.media3.muxer.MuxerException;
 import com.google.common.collect.ImmutableList;
 import java.io.File;
+import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -60,11 +63,15 @@ import java.util.List;
 import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A wrapper around a media muxer.
  *
- * <p>This wrapper can contain at most one video track and one audio track.
+ * <p>This wrapper can contain at most one video track and one audio track, plus an {@code it35}
+ * metadata track for HAGC (SMPTE ST 2094-50) metadata. The {@code it35} track is added with the
+ * video track if the muxer supports {@code it35} tracks and the {@link MuxerMode} is {@link
+ * #MUXER_MODE_DEFAULT}, and stays empty if no video sample carries HAGC metadata.
  */
 /* package */ final class MuxerWrapper {
   private static final String TAG = "MuxerWrapper";
@@ -146,15 +153,18 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    */
   private static final long MAX_TRACK_WRITE_AHEAD_US = Util.msToUs(500);
 
-  private final String outputPath;
+  private final @Nullable String outputPath;
+  private final @Nullable ParcelFileDescriptor parcelFileDescriptor;
   private final Muxer.Factory muxerFactory;
   private final Listener listener;
   private final boolean dropSamplesBeforeFirstVideoSample;
+  private final boolean muxerSupportsIt35Metadata;
   private final SparseArray<TrackInfo> trackTypeToInfo;
-  @Nullable private final Format appendVideoFormat;
+  private final @Nullable Format appendVideoFormat;
 
   private boolean isReady;
   private boolean isEnded;
+  private boolean isReleased;
   private @C.TrackType int previousTrackType;
   private long minTrackTimeUs;
   private long minEndedTrackTimeUs;
@@ -165,6 +175,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private boolean muxedPartialAudio;
   private long firstVideoPresentationTimeUs;
   private long encoderDelayTimestampOffsetUs;
+  private int it35TrackId;
+  private long maxVideoPresentationTimeUs;
+  private byte @Nullable [] lastWrittenHagcPayload;
+  private boolean hasLoggedHagcMetadataWarning;
 
   private volatile int additionalRotationDegrees;
   private volatile int trackCount;
@@ -192,7 +206,62 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       @MuxerMode int muxerMode,
       boolean dropSamplesBeforeFirstVideoSample,
       @Nullable Format appendVideoFormat) {
+    this(
+        outputPath,
+        /* parcelFileDescriptor= */ null,
+        muxerFactory,
+        listener,
+        muxerMode,
+        dropSamplesBeforeFirstVideoSample,
+        appendVideoFormat);
+  }
+
+  /**
+   * Creates an instance with a {@link ParcelFileDescriptor}.
+   *
+   * <p>{@code appendVideoFormat} must be non-{@code null} when using {@link
+   * #MUXER_MODE_MUX_PARTIAL}.
+   *
+   * @param parcelFileDescriptor The {@link ParcelFileDescriptor} to write output to.
+   * @param muxerFactory A {@link Muxer.Factory} to create a {@link Muxer}.
+   * @param listener A {@link MuxerWrapper.Listener}.
+   * @param muxerMode The {@link MuxerMode}. The initial mode must be {@link #MUXER_MODE_DEFAULT} or
+   *     {@link #MUXER_MODE_MUX_PARTIAL}.
+   * @param dropSamplesBeforeFirstVideoSample Whether to drop any non-video samples with
+   *     presentation timestamps before the first video sample.
+   * @param appendVideoFormat The format which will be used to write samples after transitioning
+   *     from {@link #MUXER_MODE_MUX_PARTIAL} to {@link #MUXER_MODE_APPEND}.
+   */
+  public MuxerWrapper(
+      ParcelFileDescriptor parcelFileDescriptor,
+      Muxer.Factory muxerFactory,
+      Listener listener,
+      @MuxerMode int muxerMode,
+      boolean dropSamplesBeforeFirstVideoSample,
+      @Nullable Format appendVideoFormat) {
+    this(
+        /* outputPath= */ null,
+        parcelFileDescriptor,
+        muxerFactory,
+        listener,
+        muxerMode,
+        dropSamplesBeforeFirstVideoSample,
+        appendVideoFormat);
+  }
+
+  private MuxerWrapper(
+      @Nullable String outputPath,
+      @Nullable ParcelFileDescriptor parcelFileDescriptor,
+      Muxer.Factory muxerFactory,
+      Listener listener,
+      @MuxerMode int muxerMode,
+      boolean dropSamplesBeforeFirstVideoSample,
+      @Nullable Format appendVideoFormat) {
+    checkArgument(
+        (outputPath == null) != (parcelFileDescriptor == null),
+        "Exactly one of outputPath or parcelFileDescriptor must be provided.");
     this.outputPath = outputPath;
+    this.parcelFileDescriptor = parcelFileDescriptor;
     this.muxerFactory = muxerFactory;
     this.listener = listener;
     checkArgument(muxerMode == MUXER_MODE_DEFAULT || muxerMode == MUXER_MODE_MUX_PARTIAL);
@@ -207,6 +276,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     previousTrackType = C.TRACK_TYPE_NONE;
     firstVideoPresentationTimeUs = C.TIME_UNSET;
     minEndedTrackTimeUs = Long.MAX_VALUE;
+    it35TrackId = C.INDEX_UNSET;
+    maxVideoPresentationTimeUs = Long.MIN_VALUE;
+    muxerSupportsIt35Metadata =
+        muxerFactory
+            .getSupportedSampleMimeTypes(C.TRACK_TYPE_METADATA)
+            .contains(MimeTypes.APPLICATION_ITUT_T35);
   }
 
   /**
@@ -219,9 +294,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    * @return The initialization data that captures both input formats, or {@code null} if both
    *     formats cannot be represented by the same initialization data.
    */
-  @Nullable
   @VisibleForTesting(otherwise = PRIVATE)
-  public static List<byte[]> getMostCompatibleInitializationData(
+  public static @Nullable List<byte[]> getMostCompatibleInitializationData(
       Format existingVideoTrackFormat, Format newVideoTrackFormat) {
     if (existingVideoTrackFormat.initializationDataEquals(newVideoTrackFormat)) {
       return existingVideoTrackFormat.initializationData;
@@ -331,6 +405,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     this.trackCount = trackCount;
   }
 
+  /** Returns the {@link Muxer.Factory} used to create the underlying {@link Muxer}. */
+  public Muxer.Factory getMuxerFactory() {
+    return muxerFactory;
+  }
+
   /** Returns whether the sample {@linkplain MimeTypes MIME type} is supported. */
   public boolean supportsSampleMimeType(@Nullable String mimeType) {
     @C.TrackType int trackType = MimeTypes.getTrackType(mimeType);
@@ -350,7 +429,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    *
    * <p>The number of tracks must be {@linkplain #setTrackCount(int) set} before any format is added
    * and all the formats must be added before any samples can be {@linkplain #writeSample(int,
-   * ByteBuffer, boolean, long) written}.
+   * DecoderInputBuffer) written}.
    *
    * <p>{@link Muxer#addMetadataEntry(Metadata.Entry)} is called if the {@link Format#metadata} is
    * present.
@@ -471,6 +550,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     ensureMuxerInitialized();
     TrackInfo trackInfo = new TrackInfo(format, muxer.addTrack(format));
+    if (trackType == C.TRACK_TYPE_VIDEO
+        && muxerMode == MUXER_MODE_DEFAULT
+        && muxerSupportsIt35Metadata) {
+      // TODO: b/586464382 - Move it35 writing into Mp4Muxer once there's a general sample metadata
+      //  API.
+      // Add the it35 track up front, so that all tracks exist before samples are written. It stays
+      // empty if no frame carries HAGC, and Mp4Muxer drops empty tracks, so those files don't
+      // change.
+      it35TrackId = muxer.addTrack(CodecSpecificDataUtil.buildHagcMetadataFormat());
+    }
     if (trackType == C.TRACK_TYPE_AUDIO) {
       maybeCalculateEncoderDelayTimestampOffset(format);
     }
@@ -485,7 +574,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     if (format.metadata != null) {
       for (int i = 0; i < format.metadata.length(); i++) {
-        muxer.addMetadataEntry(format.metadata.get(i));
+        try {
+          muxer.addMetadataEntry(format.metadata.get(i));
+        } catch (UnsupportedOperationException e) {
+          Log.i(TAG, "Ignoring unsupported metadata entry: " + format.metadata.get(i), e);
+        }
       }
     }
 
@@ -509,10 +602,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   /**
    * Attempts to write a sample to the muxer.
    *
+   * <p>If the supplemental data of a video sample is HAGC (SMPTE ST 2094-50) metadata, the metadata
+   * is written to an {@code it35} track when it differs from the previously written metadata. The
+   * metadata of a video sample shown before an already written video sample, such as a B-frame, is
+   * dropped, so that sample shows the metadata active at its presentation time. The metadata is
+   * dropped if the muxer doesn't support {@code it35} tracks or the {@link MuxerMode} isn't {@link
+   * #MUXER_MODE_DEFAULT}.
+   *
    * @param trackType The {@link C.TrackType} of the sample.
-   * @param data The sample to write.
-   * @param isKeyFrame Whether the sample is a key frame.
-   * @param presentationTimeUs The presentation time of the sample in microseconds.
+   * @param buffer The sample to write. Its {@link DecoderInputBuffer#data} must not be null.
    * @return Whether the sample was successfully written, or dropped if configured to drop the
    *     sample via {@code dropSamplesBeforeFirstVideoSample}. {@code false} if samples of other
    *     {@linkplain C.TrackType track types} should be written first to ensure the files track
@@ -522,9 +620,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    *     non-ended} track of the given {@link C.TrackType}.
    * @throws MuxerException If the underlying {@link Muxer} fails to write the sample.
    */
-  public boolean writeSample(
-      @C.TrackType int trackType, ByteBuffer data, boolean isKeyFrame, long presentationTimeUs)
+  public boolean writeSample(@C.TrackType int trackType, DecoderInputBuffer buffer)
       throws MuxerException {
+    ByteBuffer data = checkNotNull(buffer.data);
+    boolean isKeyFrame = buffer.isKeyFrame();
+    long presentationTimeUs = buffer.timeUs;
     checkArgument(contains(trackTypeToInfo, trackType));
     TrackInfo trackInfo = trackTypeToInfo.get(trackType);
     boolean canWriteSample = canWriteSample(trackType, presentationTimeUs);
@@ -576,6 +676,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     trackInfo.endTimeUs = max(trackInfo.endTimeUs, presentationTimeUs);
     listener.onSampleWrittenOrDropped();
     checkNotNull(muxer);
+    if (trackType == C.TRACK_TYPE_VIDEO) {
+      maybeWriteHagcMetadata(buffer, presentationTimeUs);
+      maxVideoPresentationTimeUs = max(maxVideoPresentationTimeUs, presentationTimeUs);
+    }
     BufferInfo bufferInfo =
         new BufferInfo(
             presentationTimeUs,
@@ -595,7 +699,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   /**
    * Attempts to notify the muxer that all the samples have been {@linkplain #writeSample(int,
-   * ByteBuffer, boolean, long) written} for a given track.
+   * DecoderInputBuffer) written} for a given track.
    *
    * @param trackType The {@link C.TrackType}.
    */
@@ -665,33 +769,37 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    * <p>The resources are always released when the {@code releaseReason} is {@link
    * #MUXER_RELEASE_REASON_CANCELLED} or {@link #MUXER_RELEASE_REASON_ERROR}.
    *
+   * <p>Does nothing if the resources have already been released.
+   *
    * @param releaseReason The reason to release the muxer.
    * @throws MuxerException If the underlying {@link Muxer} fails to finish writing the output and
    *     the {@code releaseReason} is not {@link #MUXER_RELEASE_REASON_CANCELLED}.
    */
   public void finishWritingAndMaybeRelease(@MuxerReleaseReason int releaseReason)
       throws MuxerException {
-    if (releaseReason == MUXER_RELEASE_REASON_COMPLETED && muxerMode == MUXER_MODE_MUX_PARTIAL) {
+    if (isReleased
+        || (releaseReason == MUXER_RELEASE_REASON_COMPLETED
+            && muxerMode == MUXER_MODE_MUX_PARTIAL)) {
       return;
     }
+    isReleased = true;
     isReady = false;
-    if (muxer != null) {
-      try {
-        muxer.close();
-      } catch (MuxerException e) {
-        if (releaseReason == MUXER_RELEASE_REASON_CANCELLED
-            && checkNotNull(e.getMessage())
-                .equals(FrameworkMuxer.MUXER_STOPPING_FAILED_ERROR_MESSAGE)) {
-          // When releasing the muxer, FrameworkMuxer may sometimes fail before the actual release.
-          // When the release is due to cancellation, swallow this exception.
-          return;
+    try {
+      if (muxer != null) {
+        if (muxer instanceof FrameworkMuxer && releaseReason == MUXER_RELEASE_REASON_CANCELLED) {
+          ((FrameworkMuxer) muxer).setSuppressReleaseException();
         }
-        throw e;
+        muxer.close();
       }
-    }
-    if (releaseReason == MUXER_RELEASE_REASON_COMPLETED) {
-      // Make sure to only read the output file size after the muxer and underlying file are closed.
-      listener.onFileSizeBytesAvailable(getCurrentOutputSizeBytes());
+      if (releaseReason == MUXER_RELEASE_REASON_COMPLETED) {
+        // Make sure to only read the output file size after the muxer is closed so all data is
+        // flushed.
+        listener.onFileSizeBytesAvailable(getCurrentOutputSizeBytes());
+      }
+    } finally {
+      if (parcelFileDescriptor != null) {
+        Util.closeQuietly(parcelFileDescriptor);
+      }
     }
   }
 
@@ -704,6 +812,47 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               audioFormat.sampleRate,
               RoundingMode.FLOOR);
     }
+  }
+
+  /**
+   * Writes the HAGC (SMPTE ST 2094-50) payload of a video sample, if any, to the {@code it35}
+   * track.
+   *
+   * <p>The track is sparse: a payload equal to the previously written one isn't written, so the
+   * previous sample lasts until the payload changes. The last sample lasts until the video ends,
+   * because {@code Mp4Muxer} ends an {@code rndr} track where its referenced track ends.
+   */
+  private void maybeWriteHagcMetadata(DecoderInputBuffer buffer, long presentationTimeUs)
+      throws MuxerException {
+    boolean canWriteIt35 = muxerMode == MUXER_MODE_DEFAULT && muxerSupportsIt35Metadata;
+    if (!canWriteIt35 && hasLoggedHagcMetadataWarning) {
+      return;
+    }
+    byte @Nullable [] payload = TransformerUtil.getHagcPayload(buffer);
+    if (payload == null) {
+      // TODO: b/575451965 - Write an empty it35 sample when HAGC stops, so that video frames
+      //  without HAGC don't keep the previous HAGC.
+      return;
+    }
+    if (!canWriteIt35) {
+      Log.w(TAG, "Dropping HAGC metadata: the muxer or muxer mode doesn't support it35 tracks.");
+      hasLoggedHagcMetadataWarning = true;
+      return;
+    }
+    // Drop the metadata of frames shown before an already written video frame, such as B-frames,
+    // so they show the metadata active at their presentation time. This keeps it35 samples in
+    // presentation order, each written before its video, so the extractor, which reads it35
+    // samples first, never seeks back.
+    if (presentationTimeUs <= maxVideoPresentationTimeUs
+        || Arrays.equals(payload, lastWrittenHagcPayload)) {
+      return;
+    }
+    checkNotNull(muxer)
+        .writeSampleData(
+            it35TrackId,
+            ByteBuffer.wrap(payload),
+            new BufferInfo(presentationTimeUs, payload.length, C.BUFFER_FLAG_KEY_FRAME));
+    lastWrittenHagcPayload = payload;
   }
 
   private boolean canWriteSample(@C.TrackType int trackType, long presentationTimeUs) {
@@ -737,18 +886,36 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @EnsuresNonNull("muxer")
   private void ensureMuxerInitialized() throws MuxerException {
     if (muxer == null) {
-      muxer = muxerFactory.create(outputPath);
+      if (parcelFileDescriptor != null) {
+        try {
+          // The Muxer takes ownership of and closes the duplicated descriptor in muxer.close().
+          muxer = muxerFactory.create(parcelFileDescriptor.dup());
+        } catch (IOException e) {
+          throw new MuxerException("Error duplicating ParcelFileDescriptor", e);
+        }
+      } else if (outputPath != null) {
+        muxer = muxerFactory.create(outputPath);
+      } else {
+        throw new MuxerException(
+            "Unsupported output destination for initialization", new IllegalArgumentException());
+      }
     }
   }
 
   /** Returns the current size in bytes of the output, or {@link C#LENGTH_UNSET} if unavailable. */
   private long getCurrentOutputSizeBytes() {
-    long fileSize = new File(outputPath).length();
-    return fileSize > 0 ? fileSize : C.LENGTH_UNSET;
+    if (outputPath != null) {
+      long fileSize = new File(outputPath).length();
+      return fileSize > 0 ? fileSize : C.LENGTH_UNSET;
+    } else if (parcelFileDescriptor != null) {
+      long fileSize = parcelFileDescriptor.getStatSize();
+      return fileSize > 0 ? fileSize : C.LENGTH_UNSET;
+    }
+    return C.LENGTH_UNSET;
   }
 
-  @Nullable
-  private static TrackInfo getTrackInfoWithMinTimeUs(SparseArray<TrackInfo> trackTypeToInfo) {
+  private static @Nullable TrackInfo getTrackInfoWithMinTimeUs(
+      SparseArray<TrackInfo> trackTypeToInfo) {
     if (trackTypeToInfo.size() == 0) {
       return null;
     }

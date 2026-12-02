@@ -31,18 +31,20 @@ import android.text.Layout.Alignment;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.StaticLayout;
+import android.text.TextDirectionHeuristic;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
-import androidx.annotation.Nullable;
 import androidx.media3.common.text.Cue;
+import androidx.media3.common.text.CueUtil;
+import androidx.media3.common.text.SubtitleStyle;
 import androidx.media3.common.util.Log;
 import java.util.Objects;
-import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Paints subtitle {@link Cue}s. */
 /* package */ final class SubtitlePainter {
@@ -64,9 +66,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private final Paint bitmapPaint;
 
   // Previous input variables.
-  @Nullable private CharSequence cueText;
-  @Nullable private Alignment cueTextAlignment;
-  @Nullable private Bitmap cueBitmap;
+  private @Nullable CharSequence cueText;
+  private @Nullable Alignment cueTextAlignment;
+  private @Nullable Bitmap cueBitmap;
   private float cueLine;
   private @Cue.LineType int cueLineType;
   private @Cue.AnchorType int cueLineAnchor;
@@ -78,22 +80,23 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private int backgroundColor;
   private int windowColor;
   private int edgeColor;
-  private @CaptionStyleCompat.EdgeType int edgeType;
+  private @SubtitleStyle.EdgeType int edgeType;
   private float defaultTextSizePx;
   private float cueTextSizePx;
   private float bottomPaddingFraction;
+  private @Nullable TextDirectionHeuristic textDirectionHeuristic;
   private int parentLeft;
   private int parentTop;
   private int parentRight;
   private int parentBottom;
 
   // Derived drawing variables.
-  private @MonotonicNonNull StaticLayout textLayout;
-  private @MonotonicNonNull StaticLayout edgeLayout;
+  private @Nullable StaticLayout textLayout;
+  private @Nullable StaticLayout edgeLayout;
   private int textLeft;
   private int textTop;
   private int textPaddingX;
-  private @MonotonicNonNull Rect bitmapRect;
+  private @Nullable Rect bitmapRect;
 
   @SuppressWarnings("ResourceType")
   public SubtitlePainter(Context context) {
@@ -124,32 +127,32 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   }
 
   /**
-   * Draws the provided {@link Cue} into a canvas with the specified styling.
+   * Lays out the provided {@link Cue} with the specified styling.
    *
    * <p>A call to this method is able to use cached results of calculations made during the previous
    * call, and so an instance of this class is able to optimize repeated calls to this method in
    * which the same parameters are passed.
    *
-   * @param cue The cue to draw. sizes embedded within the cue should be applied. Otherwise, it is
-   *     ignored.
-   * @param style The style to use when drawing the cue text.
-   * @param defaultTextSizePx The default text size to use when drawing the text, in pixels.
+   * @param cue The cue to lay out.
+   * @param style The style to use when laying out the cue text.
+   * @param defaultTextSizePx The default text size to use when laying out the text, in pixels.
    * @param cueTextSizePx The embedded text size of this cue, in pixels.
    * @param bottomPaddingFraction The bottom padding fraction to apply when {@link Cue#line} is
-   *     {@link Cue#DIMEN_UNSET}, as a fraction of the viewport height
-   * @param canvas The canvas into which to draw.
+   *     {@link Cue#DIMEN_UNSET}, as a fraction of the viewport height.
+   * @param textDirectionHeuristic The {@link TextDirectionHeuristic} to use when wrapping
+   *     bidirectional text.
    * @param cueBoxLeft The left position of the enclosing cue box.
    * @param cueBoxTop The top position of the enclosing cue box.
    * @param cueBoxRight The right position of the enclosing cue box.
    * @param cueBoxBottom The bottom position of the enclosing cue box.
    */
-  public void draw(
+  public void layout(
       Cue cue,
-      CaptionStyleCompat style,
+      SubtitleStyle style,
       float defaultTextSizePx,
       float cueTextSizePx,
       float bottomPaddingFraction,
-      Canvas canvas,
+      TextDirectionHeuristic textDirectionHeuristic,
       int cueBoxLeft,
       int cueBoxTop,
       int cueBoxRight,
@@ -159,6 +162,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     if (isTextCue) {
       if (TextUtils.isEmpty(cue.text)) {
         // Nothing to draw.
+        reset();
         return;
       }
       windowColor = cue.windowColorSet ? cue.windowColor : style.windowColor;
@@ -182,16 +186,16 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         && this.defaultTextSizePx == defaultTextSizePx
         && this.cueTextSizePx == cueTextSizePx
         && this.bottomPaddingFraction == bottomPaddingFraction
+        && Objects.equals(this.textDirectionHeuristic, textDirectionHeuristic)
         && this.parentLeft == cueBoxLeft
         && this.parentTop == cueBoxTop
         && this.parentRight == cueBoxRight
         && this.parentBottom == cueBoxBottom) {
       // We can use the cached layout.
-      drawLayout(canvas, isTextCue);
       return;
     }
 
-    this.cueText = BidiUtils.containsRtl(cue.text) ? BidiUtils.wrapText(cue.text) : cue.text;
+    this.cueText = cue.text;
     this.cueTextAlignment = cue.textAlignment;
     this.cueBitmap = cue.bitmap;
     this.cueLine = cue.line;
@@ -210,10 +214,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     this.defaultTextSizePx = defaultTextSizePx;
     this.cueTextSizePx = cueTextSizePx;
     this.bottomPaddingFraction = bottomPaddingFraction;
+    this.textDirectionHeuristic = textDirectionHeuristic;
     this.parentLeft = cueBoxLeft;
     this.parentTop = cueBoxTop;
     this.parentRight = cueBoxRight;
     this.parentBottom = cueBoxBottom;
+    this.textLayout = null;
+    this.edgeLayout = null;
+    this.bitmapRect = null;
 
     if (isTextCue) {
       checkNotNull(cueText);
@@ -222,15 +230,64 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       checkNotNull(cueBitmap);
       setupBitmapLayout();
     }
-    drawLayout(canvas, isTextCue);
   }
 
-  @RequiresNonNull("cueText")
+  /**
+   * Populates {@code outBounds} with the bounding box of the last laid-out text cue, in canvas
+   * coordinates.
+   *
+   * @param outBounds The {@link Rect} to populate if a non-empty text layout is available.
+   * @return {@code true} if {@code outBounds} was populated, or {@code false} if the last cue was a
+   *     bitmap cue or produced no text layout.
+   */
+  public boolean getTextBounds(Rect outBounds) {
+    if (textLayout == null || textLayout.getWidth() <= 0 || textLayout.getHeight() <= 0) {
+      return false;
+    }
+    outBounds.set(
+        textLeft, textTop, textLeft + textLayout.getWidth(), textTop + textLayout.getHeight());
+    return true;
+  }
+
+  /**
+   * Draws the last laid-out {@link Cue} into {@code canvas}.
+   *
+   * @param canvas The canvas into which to draw.
+   * @param textVerticalOffsetPx Additional vertical offset in pixels applied when drawing text
+   *     cues, for example to avoid overlapping previously drawn cues. Ignored for bitmap cues.
+   */
+  public void draw(Canvas canvas, int textVerticalOffsetPx) {
+    if (cueBitmap != null && bitmapRect != null) {
+      drawBitmapLayout(canvas);
+    } else {
+      drawTextLayout(canvas, textVerticalOffsetPx);
+    }
+  }
+
+  /** Releases cached references to the last rendered cue, bitmap, styling, and layouts. */
+  public void reset() {
+    cueText = null;
+    cueTextAlignment = null;
+    cueBitmap = null;
+    textDirectionHeuristic = null;
+    textPaint.setTypeface(null);
+    textLayout = null;
+    edgeLayout = null;
+    bitmapRect = null;
+  }
+
+  @RequiresNonNull({"cueText", "textDirectionHeuristic"})
   private void setupTextLayout() {
+    CharSequence cueTextInput = this.cueText;
+    TextDirectionHeuristic textDirectionHeuristic = this.textDirectionHeuristic;
+    CharSequence wrappedText =
+        BidiUtils.containsRtl(cueTextInput)
+            ? BidiUtils.wrapText(cueTextInput, textDirectionHeuristic)
+            : cueTextInput;
     SpannableStringBuilder cueText =
-        this.cueText instanceof SpannableStringBuilder
-            ? (SpannableStringBuilder) this.cueText
-            : new SpannableStringBuilder(this.cueText);
+        wrappedText instanceof SpannableStringBuilder
+            ? (SpannableStringBuilder) wrappedText
+            : new SpannableStringBuilder(wrappedText);
     int parentWidth = parentRight - parentLeft;
     int parentHeight = parentBottom - parentTop;
 
@@ -257,7 +314,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
     // Remove embedded font color to not destroy edges, otherwise it overrides edge color.
     SpannableStringBuilder cueTextEdge = new SpannableStringBuilder(cueText);
-    if (edgeType == CaptionStyleCompat.EDGE_TYPE_OUTLINE) {
+    if (edgeType == SubtitleStyle.EDGE_TYPE_OUTLINE) {
       ForegroundColorSpan[] foregroundColorSpans =
           cueTextEdge.getSpans(0, cueTextEdge.length(), ForegroundColorSpan.class);
       for (ForegroundColorSpan foregroundColorSpan : foregroundColorSpans) {
@@ -270,8 +327,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     // otherwise the background color gets drawn in front of the edge color
     // (https://github.com/google/ExoPlayer/pull/6724#issuecomment-564650572).
     if (Color.alpha(backgroundColor) > 0) {
-      if (edgeType == CaptionStyleCompat.EDGE_TYPE_NONE
-          || edgeType == CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW) {
+      if (edgeType == SubtitleStyle.EDGE_TYPE_NONE
+          || edgeType == SubtitleStyle.EDGE_TYPE_DROP_SHADOW) {
         cueText.setSpan(
             new BackgroundColorSpan(backgroundColor), 0, cueText.length(), Spanned.SPAN_PRIORITY);
       } else {
@@ -284,7 +341,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
 
     Alignment textAlignment = cueTextAlignment == null ? Alignment.ALIGN_CENTER : cueTextAlignment;
-    textLayout =
+    StaticLayout textLayout =
         new StaticLayout(
             cueText, textPaint, availableWidth, textAlignment, spacingMult, spacingAdd, true);
     int textHeight = textLayout.getHeight();
@@ -301,19 +358,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     int textLeft;
     int textRight;
     if (cuePosition != Cue.DIMEN_UNSET) {
-      int anchorPosition = Math.round(parentWidth * cuePosition) + parentLeft;
-      switch (cuePositionAnchor) {
-        case Cue.ANCHOR_TYPE_END:
-          textLeft = anchorPosition - textWidth;
-          break;
-        case Cue.ANCHOR_TYPE_MIDDLE:
-          textLeft = (anchorPosition * 2 - textWidth) / 2;
-          break;
-        case Cue.ANCHOR_TYPE_START:
-        case Cue.TYPE_UNSET:
-        default:
-          textLeft = anchorPosition;
-      }
+      textLeft =
+          Math.round(
+                  CueUtil.resolveAnchorOffset(
+                      cuePosition, cuePositionAnchor, textWidth, parentWidth))
+              + parentLeft;
 
       textLeft = Math.max(textLeft, parentLeft);
       textRight = Math.min(textLeft + textWidth, parentRight);
@@ -331,13 +380,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     int textTop;
     if (cueLine != Cue.DIMEN_UNSET) {
       if (cueLineType == Cue.LINE_TYPE_FRACTION) {
-        int anchorPosition = Math.round(parentHeight * cueLine) + parentTop;
         textTop =
-            cueLineAnchor == Cue.ANCHOR_TYPE_END
-                ? anchorPosition - textHeight
-                : cueLineAnchor == Cue.ANCHOR_TYPE_MIDDLE
-                    ? (anchorPosition * 2 - textHeight) / 2
-                    : anchorPosition;
+            Math.round(
+                    CueUtil.resolveAnchorOffset(cueLine, cueLineAnchor, textHeight, parentHeight))
+                + parentTop;
       } else {
         // cueLineType == Cue.LINE_TYPE_NUMBER
         int firstLineHeight = textLayout.getLineBottom(0) - textLayout.getLineTop(0);
@@ -374,8 +420,6 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     Bitmap cueBitmap = this.cueBitmap;
     int parentWidth = parentRight - parentLeft;
     int parentHeight = parentBottom - parentTop;
-    float anchorX = parentLeft + (parentWidth * cuePosition);
-    float anchorY = parentTop + (parentHeight * cueLine);
     int width = Math.round(parentWidth * cueSize);
     int height =
         cueBitmapHeight != Cue.DIMEN_UNSET
@@ -383,28 +427,15 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
             : Math.round(width * ((float) cueBitmap.getHeight() / cueBitmap.getWidth()));
     int x =
         Math.round(
-            cuePositionAnchor == Cue.ANCHOR_TYPE_END
-                ? (anchorX - width)
-                : cuePositionAnchor == Cue.ANCHOR_TYPE_MIDDLE ? (anchorX - (width / 2)) : anchorX);
+            parentLeft
+                + CueUtil.resolveAnchorOffset(cuePosition, cuePositionAnchor, width, parentWidth));
     int y =
         Math.round(
-            cueLineAnchor == Cue.ANCHOR_TYPE_END
-                ? (anchorY - height)
-                : cueLineAnchor == Cue.ANCHOR_TYPE_MIDDLE ? (anchorY - (height / 2)) : anchorY);
+            parentTop + CueUtil.resolveAnchorOffset(cueLine, cueLineAnchor, height, parentHeight));
     bitmapRect = new Rect(x, y, x + width, y + height);
   }
 
-  private void drawLayout(Canvas canvas, boolean isTextCue) {
-    if (isTextCue) {
-      drawTextLayout(canvas);
-    } else {
-      checkNotNull(bitmapRect);
-      checkNotNull(cueBitmap);
-      drawBitmapLayout(canvas);
-    }
-  }
-
-  private void drawTextLayout(Canvas canvas) {
+  private void drawTextLayout(Canvas canvas, int verticalOffsetPx) {
     StaticLayout textLayout = this.textLayout;
     StaticLayout edgeLayout = this.edgeLayout;
     if (textLayout == null || edgeLayout == null) {
@@ -413,7 +444,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
 
     int saveCount = canvas.save();
-    canvas.translate(textLeft, textTop);
+    canvas.translate(textLeft, textTop + verticalOffsetPx);
 
     if (Color.alpha(windowColor) > 0) {
       windowPaint.setColor(windowColor);
@@ -425,17 +456,17 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
           windowPaint);
     }
 
-    if (edgeType == CaptionStyleCompat.EDGE_TYPE_OUTLINE) {
+    if (edgeType == SubtitleStyle.EDGE_TYPE_OUTLINE) {
       textPaint.setStrokeJoin(Join.ROUND);
       textPaint.setStrokeWidth(outlineWidth);
       textPaint.setColor(edgeColor);
       textPaint.setStyle(Style.FILL_AND_STROKE);
       edgeLayout.draw(canvas);
-    } else if (edgeType == CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW) {
+    } else if (edgeType == SubtitleStyle.EDGE_TYPE_DROP_SHADOW) {
       textPaint.setShadowLayer(shadowRadius, shadowOffset, shadowOffset, edgeColor);
-    } else if (edgeType == CaptionStyleCompat.EDGE_TYPE_RAISED
-        || edgeType == CaptionStyleCompat.EDGE_TYPE_DEPRESSED) {
-      boolean raised = edgeType == CaptionStyleCompat.EDGE_TYPE_RAISED;
+    } else if (edgeType == SubtitleStyle.EDGE_TYPE_RAISED
+        || edgeType == SubtitleStyle.EDGE_TYPE_DEPRESSED) {
+      boolean raised = edgeType == SubtitleStyle.EDGE_TYPE_RAISED;
       int colorUp = raised ? Color.WHITE : edgeColor;
       int colorDown = raised ? edgeColor : Color.WHITE;
       float offset = shadowRadius / 2f;

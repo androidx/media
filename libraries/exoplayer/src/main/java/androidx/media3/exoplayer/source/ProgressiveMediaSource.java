@@ -20,12 +20,10 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import android.net.Uri;
 import android.os.Looper;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
@@ -48,6 +46,8 @@ import com.google.common.base.Supplier;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Provides one period that loads data from a {@link Uri} and extracted using an {@link Extractor}.
@@ -92,9 +92,9 @@ public final class ProgressiveMediaSource extends BaseMediaSource
     private DrmSessionManagerProvider drmSessionManagerProvider;
     private LoadErrorHandlingPolicy loadErrorHandlingPolicy;
     private int continueLoadingCheckIntervalBytes;
-    @Nullable private Supplier<ReleasableExecutor> downloadExecutorSupplier;
+    private @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
     private int singleTrackId;
-    @Nullable private Format singleTrackFormat;
+    private @Nullable Format singleTrackFormat;
     private boolean loadOnlySelectedTracks;
 
     /**
@@ -186,6 +186,7 @@ public final class ProgressiveMediaSource extends BaseMediaSource
       this.drmSessionManagerProvider = drmSessionManagerProvider;
       this.loadErrorHandlingPolicy = loadErrorHandlingPolicy;
       this.continueLoadingCheckIntervalBytes = continueLoadingCheckIntervalBytes;
+      this.loadOnlySelectedTracks = true;
     }
 
     @CanIgnoreReturnValue
@@ -273,10 +274,21 @@ public final class ProgressiveMediaSource extends BaseMediaSource
     }
 
     /**
-     * Sets whether to load only the tracks selected by the track selection policy.
+     * Sets whether to load only the video and image tracks selected by the track selection policy.
      *
-     * @param loadOnlySelectedTracks Whether to load only the tracks selected by the track selection
-     *     policy, instead of loading all tracks.
+     * <p>Audio, text, and metadata tracks are always loaded regardless of track selection, as they
+     * have relatively low bitrate and are more likely to be toggled mid-playback (e.g., changing
+     * audio languages or subtitle tracks, or disabling audio during scrubbing mode). Always loading
+     * them allows seamlessly switching mid-playback without re-buffering or seeking.
+     *
+     * <p>Note that while this saves memory, it may cause additional buffering or latency if
+     * unselected video or image tracks are enabled mid-playback, as the player may need to perform
+     * additional network requests to fetch the newly selected track data.
+     *
+     * <p>The default is {@code true}.
+     *
+     * @param loadOnlySelectedTracks Whether to load only the video and image tracks selected by the
+     *     track selection policy, instead of loading all tracks.
      * @return This factory, for convenience.
      */
     @CanIgnoreReturnValue
@@ -337,21 +349,21 @@ public final class ProgressiveMediaSource extends BaseMediaSource
    * The {@link Format} passed to {@link Factory#enableLazyLoadingWithSingleTrack(int, Format)}, or
    * {@code null} if not set.
    */
-  @Nullable private final Format singleTrackFormat;
+  private final @Nullable Format singleTrackFormat;
 
-  @Nullable private final Supplier<ReleasableExecutor> downloadExecutorSupplier;
+  private final @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
   private boolean timelineIsPlaceholder;
   private long timelineDurationUs;
   private boolean timelineIsSeekable;
   private boolean timelineIsLive;
   private boolean hasSeenNonEstimatedSeekMap;
-  @Nullable private TransferListener transferListener;
+  private @Nullable TransferListener transferListener;
 
   @GuardedBy("this")
   private MediaItem mediaItem;
 
-  @Nullable private Listener listener;
+  private @Nullable Listener listener;
 
   private ProgressiveMediaSource(
       MediaItem mediaItem,
@@ -386,7 +398,7 @@ public final class ProgressiveMediaSource extends BaseMediaSource
   @Override
   public boolean canUpdateMediaItem(MediaItem mediaItem) {
     MediaItem.LocalConfiguration existingConfiguration = getLocalConfiguration();
-    @Nullable MediaItem.LocalConfiguration newConfiguration = mediaItem.localConfiguration;
+    MediaItem.@Nullable LocalConfiguration newConfiguration = mediaItem.localConfiguration;
     return newConfiguration != null
         && newConfiguration.uri.equals(existingConfiguration.uri)
         && newConfiguration.imageDurationMs == existingConfiguration.imageDurationMs

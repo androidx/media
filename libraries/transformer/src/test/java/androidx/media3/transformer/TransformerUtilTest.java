@@ -16,7 +16,9 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.common.MimeTypes.VIDEO_H264;
+import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioAndVideoFrom;
+import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
 import static androidx.media3.transformer.MuxerWrapper.MUXER_MODE_DEFAULT;
 import static androidx.media3.transformer.TestUtil.ASSET_URI_PREFIX;
 import static androidx.media3.transformer.TestUtil.FILE_AUDIO_VIDEO;
@@ -29,14 +31,22 @@ import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.audio.ToInt16PcmAudioProcessor;
 import androidx.media3.common.util.Util;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.ScaleAndRotateTransformation;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.test.utils.FakeTimeline;
+import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
+import java.nio.ByteBuffer;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -94,6 +104,68 @@ public final class TransformerUtilTest {
     assertThat(
             shouldTranscodeVideo(
                 FORMAT,
+                composition,
+                /* sequenceIndex= */ 0,
+                new TransformationRequest.Builder().build(),
+                new DefaultEncoderFactory.Builder(getApplicationContext()).build(),
+                muxerWrapper,
+                /* hasFrameProcessorFactory= */ false))
+        .isTrue();
+  }
+
+  @Test
+  public void shouldTranscodeVideo_dolbyVisionProfile20_returnsTrue() throws Exception {
+    MediaItem mediaItem = MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO);
+    EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
+    Composition composition =
+        new Composition.Builder(withAudioAndVideoFrom(ImmutableList.of(editedMediaItem))).build();
+    MuxerWrapper muxerWrapper =
+        new MuxerWrapper(
+            temporaryFolder.newFile().getPath(),
+            new InAppMp4Muxer.Factory(),
+            new NoOpMuxerListenerImpl(),
+            MUXER_MODE_DEFAULT,
+            /* dropSamplesBeforeFirstVideoSample= */ false,
+            /* appendVideoFormat= */ null);
+    Format dolbyVisionProfile20Format =
+        FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvh1.20.01")
+            .build();
+
+    assertThat(
+            shouldTranscodeVideo(
+                dolbyVisionProfile20Format,
+                composition,
+                /* sequenceIndex= */ 0,
+                new TransformationRequest.Builder().build(),
+                new DefaultEncoderFactory.Builder(getApplicationContext()).build(),
+                muxerWrapper,
+                /* hasFrameProcessorFactory= */ false))
+        .isTrue();
+  }
+
+  @Test
+  public void shouldTranscodeVideo_dolbyVisionWithNullCodecs_returnsTrue() throws Exception {
+    MediaItem mediaItem = MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO);
+    EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
+    Composition composition =
+        new Composition.Builder(withAudioAndVideoFrom(ImmutableList.of(editedMediaItem))).build();
+    MuxerWrapper muxerWrapper =
+        new MuxerWrapper(
+            temporaryFolder.newFile().getPath(),
+            new InAppMp4Muxer.Factory(),
+            new NoOpMuxerListenerImpl(),
+            MUXER_MODE_DEFAULT,
+            /* dropSamplesBeforeFirstVideoSample= */ false,
+            /* appendVideoFormat= */ null);
+    Format dolbyVisionNullCodecsFormat =
+        FORMAT.buildUpon().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs(null).build();
+
+    assertThat(
+            shouldTranscodeVideo(
+                dolbyVisionNullCodecsFormat,
                 composition,
                 /* sequenceIndex= */ 0,
                 new TransformationRequest.Builder().build(),
@@ -223,6 +295,106 @@ public final class TransformerUtilTest {
                 muxerWrapper,
                 /* hasFrameProcessorFactory= */ true))
         .isTrue();
+  }
+
+  @Test
+  public void getEditedMediaItemIndex_nonLoopingSequence_returnsPeriodIndex() {
+    EditedMediaItem item1 =
+        new EditedMediaItem.Builder(MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO)).build();
+    EditedMediaItem item2 =
+        new EditedMediaItem.Builder(MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO)).build();
+    EditedMediaItemSequence sequence = withAudioFrom(ImmutableList.of(item1, item2));
+    Timeline timeline =
+        new CompositionPlayer.CompositionForwardingTimeline(
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setPeriodCount(2).build()),
+            sequence);
+
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0))))
+        .isEqualTo(0);
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(1))))
+        .isEqualTo(1);
+  }
+
+  @Test
+  public void getEditedMediaItemIndex_loopingSequence_returnsModuloWrappedIndex() {
+    EditedMediaItem item1 =
+        new EditedMediaItem.Builder(MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO)).build();
+    EditedMediaItem item2 =
+        new EditedMediaItem.Builder(MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO)).build();
+    EditedMediaItemSequence sequence =
+        new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
+            .addItems(ImmutableList.of(item1, item2))
+            .setIsLooping(true)
+            .build();
+    Timeline timeline =
+        new CompositionPlayer.CompositionForwardingTimeline(
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setPeriodCount(5).build()),
+            sequence);
+
+    // Repetitions wrap: 0, 1, 0, 1, 0
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0))))
+        .isEqualTo(0);
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(1))))
+        .isEqualTo(1);
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(2))))
+        .isEqualTo(0);
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(3))))
+        .isEqualTo(1);
+    assertThat(
+            TransformerUtil.getEditedMediaItemIndex(
+                timeline, new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(4))))
+        .isEqualTo(0);
+  }
+
+  @Test
+  public void getHagcPayload_withValidHagcSupplementalData_stripsHeader() {
+    DecoderInputBuffer buffer =
+        createBufferWithSupplementalData(createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01, 1, 2, 3));
+
+    assertThat(TransformerUtil.getHagcPayload(buffer)).isEqualTo(new byte[] {1, 2, 3});
+  }
+
+  @Test
+  public void getHagcPayload_noSupplementalData_returnsNull() {
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+
+    assertThat(TransformerUtil.getHagcPayload(buffer)).isNull();
+  }
+
+  @Test
+  public void getHagcPayload_nonHagcSupplementalData_returnsNull() {
+    DecoderInputBuffer buffer = createBufferWithSupplementalData(new byte[] {1, 2, 3});
+
+    assertThat(TransformerUtil.getHagcPayload(buffer)).isNull();
+  }
+
+  @Test
+  public void getHagcPayload_emptyPayload_returnsNull() {
+    DecoderInputBuffer buffer =
+        createBufferWithSupplementalData(createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01));
+
+    assertThat(TransformerUtil.getHagcPayload(buffer)).isNull();
+  }
+
+  private static DecoderInputBuffer createBufferWithSupplementalData(byte[] supplementalData) {
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    buffer.addFlag(C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA);
+    buffer.supplementalData = ByteBuffer.wrap(supplementalData);
+    return buffer;
   }
 
   private static final class NoOpMuxerListenerImpl implements MuxerWrapper.Listener {

@@ -17,6 +17,7 @@ package androidx.media3.muxer;
 
 import static androidx.media3.muxer.Boxes.LARGE_SIZE_BOX_HEADER_SIZE;
 import static androidx.media3.muxer.Boxes.getAxteBoxHeader;
+import static androidx.media3.muxer.MuxerUtil.checkMp4TrackFormatSupported;
 import static androidx.media3.muxer.MuxerUtil.getAuxiliaryTracksLengthMetadata;
 import static androidx.media3.muxer.MuxerUtil.getAuxiliaryTracksOffsetMetadata;
 import static androidx.media3.muxer.MuxerUtil.isAuxiliaryTrack;
@@ -29,13 +30,11 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.ExperimentalApi;
-import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.container.MdtaMetadataEntry;
 import androidx.media3.container.Mp4LocationData;
@@ -58,6 +57,7 @@ import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A muxer for creating an MP4 container file.
@@ -74,7 +74,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
  *         <li>H.265 (HEVC)
  *         <li>VP9
  *         <li>APV
- *         <li>Dolby Vision
+ *         <li>Dolby Vision (profiles 5, 8 and 9)
  *       </ul>
  *   <li>Audio Codecs:
  *       <ul>
@@ -185,24 +185,35 @@ public final class Mp4Muxer implements Muxer {
   @Target(TYPE_USE)
   @IntDef({
     TRACK_REFERENCE_TYPE_CDSC,
+    TRACK_REFERENCE_TYPE_RNDR,
   })
   public @interface TrackReferenceType {}
 
   /** Links a descriptive or metadata track to the content which it describes. */
   public static final int TRACK_REFERENCE_TYPE_CDSC = 0x63647363;
 
+  /**
+   * Links a metadata track, for example an HAGC (SMPTE ST 2094-50) metadata track, to the track
+   * whose rendering it modifies.
+   *
+   * <p>If the referencing track has no {@link C#BUFFER_FLAG_END_OF_STREAM end of stream sample},
+   * its last sample lasts until the referenced track ends. This applies only with {@link
+   * #LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS}.
+   */
+  public static final int TRACK_REFERENCE_TYPE_RNDR = 0x726e6472;
+
   /** A builder for {@link Mp4Muxer} instances. */
   public static final class Builder {
     private final SeekableMuxerOutput seekableMuxerOutput;
 
-    @Nullable private Supplier<String> cacheFileSupplier;
+    private @Nullable Supplier<String> cacheFileSupplier;
     private @LastSampleDurationBehavior int lastSampleDurationBehavior;
-    @Nullable private AnnexBToAvccConverter annexBToAvccConverter;
+    private @Nullable AnnexBToAvccConverter annexBToAvccConverter;
     private boolean sampleCopyEnabled;
     private boolean sampleBatchingEnabled;
     private boolean attemptStreamableOutputEnabled;
     private @FileFormat int outputFileFormat;
-    @Nullable private Mp4AtFileParameters mp4AtFileParameters;
+    private @Nullable Mp4AtFileParameters mp4AtFileParameters;
     private int freeSpaceAfterFtypInBytes;
 
     /**
@@ -414,14 +425,14 @@ public final class Mp4Muxer implements Muxer {
           MimeTypes.AUDIO_OPUS,
           MimeTypes.AUDIO_VORBIS,
           MimeTypes.AUDIO_RAW,
-          MimeTypes.AUDIO_IAMF);
+          MimeTypes.AUDIO_IAMF,
+          MimeTypes.AUDIO_E_AC3,
+          MimeTypes.AUDIO_E_AC3_JOC);
 
   // LINT.ThenChange(Boxes.java:codec_specific_boxes)
 
-  private static final String TAG = "Mp4Muxer";
-
   private final SeekableMuxerOutput muxerOutput;
-  @Nullable private final Supplier<String> cacheFileSupplier;
+  private final @Nullable Supplier<String> cacheFileSupplier;
   private final @LastSampleDurationBehavior int lastSampleDurationBehavior;
   private final AnnexBToAvccConverter annexBToAvccConverter;
   private final boolean sampleCopyEnabled;
@@ -429,18 +440,19 @@ public final class Mp4Muxer implements Muxer {
   private final boolean attemptStreamableOutputEnabled;
   private final int freeSpaceAfterFtypInBytes;
   private final @FileFormat int outputFileFormat;
-  @Nullable private final Mp4AtFileParameters mp4AtFileParameters;
+  private final @Nullable Mp4AtFileParameters mp4AtFileParameters;
   private final MetadataCollector metadataCollector;
   private final Mp4Writer mp4Writer;
   private final List<Track> trackIdToTrack;
   private final List<Track> auxiliaryTracks;
 
-  @Nullable private String cacheFilePath;
-  @Nullable private SeekableMuxerOutput cacheMuxerOutput;
-  @Nullable private MetadataCollector auxiliaryTracksMetadataCollector;
-  @Nullable private Mp4Writer auxiliaryTracksMp4Writer;
+  private @Nullable String cacheFilePath;
+  private @Nullable SeekableMuxerOutput cacheMuxerOutput;
+  private @Nullable MetadataCollector auxiliaryTracksMetadataCollector;
+  private @Nullable Mp4Writer auxiliaryTracksMp4Writer;
 
   private int nextTrackId;
+  private boolean isClosed;
 
   private Mp4Muxer(
       SeekableMuxerOutput seekableMuxerOutput,
@@ -482,7 +494,10 @@ public final class Mp4Muxer implements Muxer {
    * {@inheritDoc}
    *
    * <p>Tracks can be added at any point before the muxer is closed, even after writing samples to
-   * other tracks.
+   * other tracks. Note that a track requiring an additional {@code ftyp} compatible brand (for
+   * example a {@link MimeTypes#VIDEO_DOLBY_VISION} track, which requires the {@code dby1} brand)
+   * that is added after samples have already been written to another track will not retroactively
+   * update the {@code ftyp} box.
    *
    * <p>The order of tracks remains same in which they are added.
    *
@@ -496,7 +511,8 @@ public final class Mp4Muxer implements Muxer {
    * @param format The {@link Format} for the track.
    * @return A unique track id. The track id is non-negative. It should be used in {@link
    *     #writeSampleData}.
-   * @throws MuxerException If an error occurs while adding track.
+   * @throws MuxerException If the {@code format} is not supported or an error occurs while adding
+   *     the track.
    */
   @Override
   public int addTrack(Format format) throws MuxerException {
@@ -507,7 +523,10 @@ public final class Mp4Muxer implements Muxer {
    * Adds a track of the given media format.
    *
    * <p>Tracks can be added at any point before the muxer is closed, even after writing samples to
-   * other tracks.
+   * other tracks. Note that a track requiring an additional {@code ftyp} compatible brand (for
+   * example a {@link MimeTypes#VIDEO_DOLBY_VISION} track, which requires the {@code dby1} brand)
+   * that is added after samples have already been written to another track will not retroactively
+   * update the {@code ftyp} box.
    *
    * <p>The final order of tracks is determined by the provided sort key. Tracks with a lower sort
    * key will be written before tracks with a higher sort key. Ordering between tracks with the same
@@ -517,9 +536,12 @@ public final class Mp4Muxer implements Muxer {
    * @param format The {@link Format} for the track.
    * @return A unique track id. The track id is non-negative. It should be used in {@link
    *     #writeSampleData}.
-   * @throws MuxerException If an error occurs while adding track.
+   * @throws MuxerException If the {@code format} is not supported or an error occurs while adding
+   *     the track.
    */
   public int addTrack(int sortKey, Format format) throws MuxerException {
+    checkState(!isClosed, "Mp4Muxer is closed.");
+    checkMp4TrackFormatSupported(format);
     Track track;
     if (outputFileFormat == FILE_FORMAT_MP4_WITH_AUXILIARY_TRACKS_EXTENSION
         && isAuxiliaryTrack(format)) {
@@ -574,6 +596,7 @@ public final class Mp4Muxer implements Muxer {
   @Override
   public void writeSampleData(int trackId, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws MuxerException {
+    checkState(!isClosed, "Mp4Muxer is closed.");
     checkArgument(trackId < trackIdToTrack.size(), "Track id is invalid");
     checkNotNull(byteBuffer);
     checkNotNull(bufferInfo);
@@ -616,6 +639,7 @@ public final class Mp4Muxer implements Muxer {
    */
   @Override
   public void addMetadataEntry(Metadata.Entry metadataEntry) {
+    checkState(!isClosed, "Mp4Muxer is closed.");
     checkArgument(isMetadataSupported(metadataEntry), "Unsupported metadata");
     metadataCollector.addMetadata(metadataEntry);
   }
@@ -634,8 +658,10 @@ public final class Mp4Muxer implements Muxer {
    */
   public void addTrackReference(
       int trackId, @TrackReferenceType int referenceType, List<Integer> referencedTrackIds) {
+    checkState(!isClosed, "Mp4Muxer is closed.");
     checkElementIndex(trackId, trackIdToTrack.size());
-    checkArgument(referenceType == TRACK_REFERENCE_TYPE_CDSC);
+    checkArgument(
+        referenceType == TRACK_REFERENCE_TYPE_CDSC || referenceType == TRACK_REFERENCE_TYPE_RNDR);
     for (int i = 0; i < referencedTrackIds.size(); i++) {
       checkElementIndex(referencedTrackIds.get(i), trackIdToTrack.size());
     }
@@ -645,6 +671,10 @@ public final class Mp4Muxer implements Muxer {
 
   @Override
   public void close() throws MuxerException {
+    if (isClosed) {
+      return;
+    }
+    isClosed = true;
     @Nullable MuxerException exception = null;
     try {
       finishWritingAuxiliaryTracks();
@@ -659,7 +689,7 @@ public final class Mp4Muxer implements Muxer {
       if (exception == null) {
         exception = new MuxerException("Failed to close output stream", e);
       } else {
-        Log.e(TAG, "Failed to close output stream", e);
+        exception.addSuppressed(e);
       }
     }
     if (cacheMuxerOutput != null) {
@@ -669,7 +699,7 @@ public final class Mp4Muxer implements Muxer {
         if (exception == null) {
           exception = new MuxerException("Failed to close the cache file output stream", e);
         } else {
-          Log.e(TAG, "Failed to close cache file output stream", e);
+          exception.addSuppressed(e);
         }
       }
     }

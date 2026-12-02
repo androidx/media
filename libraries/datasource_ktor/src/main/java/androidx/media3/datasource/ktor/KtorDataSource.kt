@@ -28,6 +28,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
 import androidx.media3.datasource.TransferListener
 import com.google.common.base.Predicate
+import com.google.common.collect.ImmutableSortedSet
 import com.google.common.collect.Maps
 import com.google.common.net.HttpHeaders
 import com.google.errorprone.annotations.CanIgnoreReturnValue
@@ -40,9 +41,9 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.request
 import io.ktor.http.HttpMethod
-import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.ClosedByteChannelException
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -82,7 +83,11 @@ private constructor(
 
   override fun getResponseHeaders(): Map<String, List<String>> {
     val headers = response?.headers ?: return emptyMap()
-    return Maps.asMap<String, List<String>>(headers.names()) { name ->
+    return Maps.asMap<String, List<String>>(
+      // TODO(https://youtrack.jetbrains.com/issue/KTOR-10004): Remove this copy when Ktor's
+      // Headers.names() returns a case-insensitive set again.
+      ImmutableSortedSet.copyOf(String.CASE_INSENSITIVE_ORDER, headers.names())
+    ) { name ->
       headers.getAll(name) as List<String>
     }
   }
@@ -154,15 +159,19 @@ private constructor(
                 setBody(dataSpec.httpBody!!)
               }
             }
-            .execute()
+            .body<HttpResponse>()
         channel = httpResponse.bodyAsChannel()
       }
       this.response = httpResponse
       this.responseChannel = channel
     } catch (e: CancellationException) {
-      throw InterruptedIOException(e.message)
+      throw createHttpDataSourceException(
+        e,
+        dataSpec,
+        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+      )
     } catch (e: IOException) {
-      throw HttpDataSource.HttpDataSourceException.createForIOException(
+      throw createHttpDataSourceException(
         e,
         dataSpec,
         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
@@ -227,7 +236,7 @@ private constructor(
       throw HttpDataSource.InvalidContentTypeException(contentType, dataSpec)
     }
 
-    val bytesToSkip = if (responseCode == 200 && dataSpec.position != 0L) dataSpec.position else 0L
+    val bytesToSkip = if (responseCode != 206 && dataSpec.position != 0L) dataSpec.position else 0L
 
     if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
       bytesToRead = dataSpec.length
@@ -252,7 +261,11 @@ private constructor(
       throw e
     } catch (e: CancellationException) {
       closeConnectionQuietly()
-      throw InterruptedIOException(e.message)
+      throw createHttpDataSourceException(
+        e,
+        dataSpec,
+        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+      )
     }
 
     return bytesToRead
@@ -262,25 +275,10 @@ private constructor(
   override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
     return try {
       runBlocking { readInternal(buffer, offset, length) }
-    } catch (_: CancellationException) {
-      throw HttpDataSource.HttpDataSourceException(
-        InterruptedIOException(),
-        dataSpec!!,
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
-        HttpDataSource.HttpDataSourceException.TYPE_READ,
-      )
-    } catch (e: IOException) {
-      throw HttpDataSource.HttpDataSourceException.createForIOException(
+    } catch (e: Exception) {
+      throw createHttpDataSourceException(
         e,
         dataSpec!!,
-        HttpDataSource.HttpDataSourceException.TYPE_READ,
-      )
-    } catch (e: Exception) {
-      throw HttpDataSource.HttpDataSourceException(
-        e.message ?: "Unknown error",
-        null,
-        dataSpec!!,
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
         HttpDataSource.HttpDataSourceException.TYPE_READ,
       )
     }
@@ -310,6 +308,10 @@ private constructor(
         val read = channel.readAvailable(skipBuffer, 0, readLength)
 
         if (read < 0) {
+          // readAvailable also returns -1 if the channel was closed because of an error (e.g. the
+          // connection was lost before the end of the response body), so rethrow the cause if
+          // present.
+          channel.closedCause?.let { throw it }
           throw HttpDataSource.HttpDataSourceException(
             dataSpec,
             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
@@ -321,12 +323,47 @@ private constructor(
         bytesTransferred(read)
       }
     } catch (e: IOException) {
-      if (e is HttpDataSource.HttpDataSourceException) throw e
-      throw HttpDataSource.HttpDataSourceException(
+      throw createHttpDataSourceException(
+        e,
         dataSpec,
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
       )
+    }
+  }
+
+  private fun createHttpDataSourceException(
+    e: Throwable,
+    dataSpec: DataSpec,
+    type: @HttpDataSource.HttpDataSourceException.Type Int,
+  ): HttpDataSource.HttpDataSourceException {
+    var cause: Throwable? = e
+    while (
+      cause is CancellationException ||
+        (cause is ClosedByteChannelException && cause.cause is IOException)
+    ) {
+      cause = cause.cause
+    }
+    return when (cause) {
+      is HttpDataSource.HttpDataSourceException -> cause
+      is IOException ->
+        HttpDataSource.HttpDataSourceException.createForIOException(cause, dataSpec, type)
+      else ->
+        if (e is CancellationException) {
+          HttpDataSource.HttpDataSourceException(
+            InterruptedIOException(e.message).apply { initCause(e) },
+            dataSpec,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            type,
+          )
+        } else {
+          HttpDataSource.HttpDataSourceException(
+            e.message ?: "Unknown error",
+            IOException(e),
+            dataSpec,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            type,
+          )
+        }
     }
   }
 
@@ -350,7 +387,12 @@ private constructor(
     val channel = responseChannel ?: return C.RESULT_END_OF_INPUT
     val read = channel.readAvailable(buffer, offset, readLength)
 
-    if (read < 0) return C.RESULT_END_OF_INPUT
+    if (read < 0) {
+      // readAvailable also returns -1 if the channel was closed because of an error (e.g. the
+      // connection was lost before the end of the response body), so rethrow the cause if present.
+      channel.closedCause?.let { throw it }
+      return C.RESULT_END_OF_INPUT
+    }
 
     bytesRead += read
     bytesTransferred(read)

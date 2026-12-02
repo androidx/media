@@ -19,6 +19,8 @@ import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_INVERSE;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_ORIGINAL;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_UNDEFINED;
+import static androidx.media3.common.Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION;
+import static androidx.media3.common.Flags.isEnabled;
 import static androidx.media3.container.MdtaMetadataEntry.AUXILIARY_TRACKS_SAMPLES_NOT_INTERLEAVED;
 import static androidx.media3.extractor.mp4.BoxParser.parseTraks;
 import static androidx.media3.extractor.mp4.MimeTypeResolver.getContainerMimeType;
@@ -30,13 +32,13 @@ import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Label;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -44,6 +46,7 @@ import androidx.media3.container.MdtaMetadataEntry;
 import androidx.media3.container.Mp4Box;
 import androidx.media3.container.Mp4Box.ContainerBox;
 import androidx.media3.container.NalUnitUtil;
+import androidx.media3.container.XmpData;
 import androidx.media3.extractor.Ac3Util;
 import androidx.media3.extractor.Ac4Util;
 import androidx.media3.extractor.DtsUtil;
@@ -70,11 +73,13 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts data from the MP4 container format. */
 @UnstableApi
@@ -91,8 +96,10 @@ public final class Mp4Extractor implements Extractor {
   /**
    * Flags controlling the behavior of the extractor. Possible flag values are {@link
    * #FLAG_WORKAROUND_IGNORE_EDIT_LISTS}, {@link #FLAG_READ_SEF_DATA}, {@link
-   * #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}, {@link #FLAG_READ_AUXILIARY_TRACKS}, {@link
-   * #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265} and {@link #FLAG_OMIT_TRACK_SAMPLE_TABLE}.
+   * #FLAG_MARK_FIRST_VIDEO_TRACK_WITH_MAIN_ROLE}, {@link #FLAG_EMIT_RAW_SUBTITLE_DATA}, {@link
+   * #FLAG_READ_AUXILIARY_TRACKS}, {@link #FLAG_OMIT_TRACK_SAMPLE_TABLE}, {@link
+   * #FLAG_DISABLE_ARTWORK_METADATA}, {@link #FLAG_DISABLE_HAGC_METADATA}, {@link
+   * #FLAG_READ_XMP_METADATA}, and {@link #FLAG_EMIT_RAW_MEBX_DATA}.
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
@@ -104,11 +111,12 @@ public final class Mp4Extractor implements Extractor {
         FLAG_READ_SEF_DATA,
         FLAG_MARK_FIRST_VIDEO_TRACK_WITH_MAIN_ROLE,
         FLAG_EMIT_RAW_SUBTITLE_DATA,
-        FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES,
         FLAG_READ_AUXILIARY_TRACKS,
-        FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265,
         FLAG_OMIT_TRACK_SAMPLE_TABLE,
-        FLAG_DISABLE_ARTWORK_METADATA
+        FLAG_DISABLE_ARTWORK_METADATA,
+        FLAG_DISABLE_HAGC_METADATA,
+        FLAG_READ_XMP_METADATA,
+        FLAG_EMIT_RAW_MEBX_DATA
       })
   public @interface Flags {}
 
@@ -130,20 +138,6 @@ public final class Mp4Extractor implements Extractor {
   public static final int FLAG_EMIT_RAW_SUBTITLE_DATA = 1 << 4;
 
   /**
-   * Flag to extract additional sample dependency information, and mark output buffers with {@link
-   * C#BUFFER_FLAG_NOT_DEPENDED_ON} for {@linkplain MimeTypes#VIDEO_H264 H.264} video.
-   *
-   * <p>This class always marks the samples at the start of each group of picture (GOP) with {@link
-   * C#BUFFER_FLAG_KEY_FRAME}. Usually, key frames can be decoded independently, without depending
-   * on other samples.
-   *
-   * <p>Setting this flag enables elementary stream parsing to identify disposable samples that are
-   * not depended on by other samples. Any disposable sample can be safely omitted, and the rest of
-   * the track will remain valid.
-   */
-  public static final int FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES = 1 << 5;
-
-  /**
    * Flag to extract the auxiliary tracks from the MP4 With Auxiliary Tracks Extension (MP4-AT) file
    * format.
    *
@@ -158,22 +152,36 @@ public final class Mp4Extractor implements Extractor {
   public static final int FLAG_READ_AUXILIARY_TRACKS = 1 << 6;
 
   /**
-   * Flag to extract additional sample dependency information, and mark output buffers with {@link
-   * C#BUFFER_FLAG_NOT_DEPENDED_ON} for {@linkplain MimeTypes#VIDEO_H265 H.265} video.
-   *
-   * <p>See {@link #FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}.
-   */
-  public static final int FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265 = 1 << 7;
-
-  /**
    * Flag to omit allocating and populating the large per-sample arrays (offsets, sizes, timestamps,
    * flags) within {@link TrackSampleTable}. This is used to reduce memory consumption in metadata
    * retrieval scenarios where individual sample data is not required.
+   *
+   * <p>When set, no samples are read and track {@link Format} instances are populated solely from
+   * container headers (for example, MPEG audio tracks report {@link MimeTypes#AUDIO_MPEG} rather
+   * than layer-specific MIME types, and DTS tracks report the container's base DTS MIME type).
    */
   public static final int FLAG_OMIT_TRACK_SAMPLE_TABLE = 1 << 8;
 
   /** Flag to disable parsing of artwork metadata. */
   public static final int FLAG_DISABLE_ARTWORK_METADATA = 1 << 9;
+
+  /** Flag to disable parsing of HAGC (ST 2094-50) metadata. */
+  public static final int FLAG_DISABLE_HAGC_METADATA = 1 << 10;
+
+  /**
+   * Flag to extract Adobe XMP metadata.
+   *
+   * <p>If set, the extractor will peek for a top-level uuid box containing XMP metadata immediately
+   * following the moov box, and expose it inside {@link Format#metadata} for all tracks.
+   */
+  public static final int FLAG_READ_XMP_METADATA = 1 << 11;
+
+  /**
+   * Flag to emit {@code mebx} tracks as raw {@link MimeTypes#APPLICATION_MEBX} tracks without
+   * converting {@code it35} keys to {@link MimeTypes#APPLICATION_ITUT_T35} or unboxing sample
+   * payloads, regardless of whether {@link #FLAG_DISABLE_HAGC_METADATA} is set.
+   */
+  public static final int FLAG_EMIT_RAW_MEBX_DATA = 1 << 12;
 
   /** The maximum number of sync samples to scan when searching for a thumbnail. */
   private static final int MAX_SYNC_SAMPLES_TO_SCAN_FOR_THUMBNAIL = 20;
@@ -253,7 +261,8 @@ public final class Mp4Extractor implements Extractor {
   private int atomType;
   private long atomSize;
   private int atomHeaderBytesRead;
-  @Nullable private ParsableByteArray atomData;
+  private @Nullable ParsableByteArray atomData;
+  private @Nullable XmpData xmpData;
 
   private int sampleTrackIndex;
   private int sampleBytesRead;
@@ -273,9 +282,10 @@ public final class Mp4Extractor implements Extractor {
 
   // Extractor outputs.
   private ExtractorOutput extractorOutput;
+  private @Nullable SubtitleTranscodingExtractorOutput subtitleTranscodingExtractorOutput;
   private Mp4Track[] tracks;
 
-  @Nullable private long[][] accumulatedSampleSizes;
+  private long @Nullable [][] accumulatedSampleSizes;
   private @FileType int fileType;
 
   /**
@@ -333,23 +343,6 @@ public final class Mp4Extractor implements Extractor {
     quickTimeChapters = new ArrayList<>();
   }
 
-  /**
-   * Returns {@link Flags} denoting if an extractor should parse within GOP sample dependencies.
-   *
-   * @param videoCodecFlags The set of codecs for which to parse within GOP sample dependencies.
-   */
-  public static @Flags int codecsToParseWithinGopSampleDependenciesAsFlags(
-      @C.VideoCodecFlags int videoCodecFlags) {
-    @Flags int flags = 0;
-    if ((videoCodecFlags & C.VIDEO_CODEC_FLAG_H264) != 0) {
-      flags |= FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES;
-    }
-    if ((videoCodecFlags & C.VIDEO_CODEC_FLAG_H265) != 0) {
-      flags |= FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265;
-    }
-    return flags;
-  }
-
   @Override
   public boolean sniff(ExtractorInput input) throws IOException {
     @Nullable SniffFailure sniffFailure = Sniffer.sniffUnfragmented(input);
@@ -364,27 +357,34 @@ public final class Mp4Extractor implements Extractor {
 
   @Override
   public void init(ExtractorOutput output) {
-    extractorOutput =
-        (flags & FLAG_EMIT_RAW_SUBTITLE_DATA) == 0
-            ? new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory)
-            : output;
+    if ((flags & FLAG_EMIT_RAW_SUBTITLE_DATA) == 0) {
+      subtitleTranscodingExtractorOutput =
+          new SubtitleTranscodingExtractorOutput(output, subtitleParserFactory);
+      extractorOutput = subtitleTranscodingExtractorOutput;
+    } else {
+      extractorOutput = output;
+    }
   }
 
   @Override
   public void seek(long position, long timeUs) {
     containerAtoms.clear();
     atomHeaderBytesRead = 0;
+    atomData = null;
     sampleTrackIndex = C.INDEX_UNSET;
     sampleBytesRead = 0;
     sampleBytesWritten = 0;
     sampleCurrentNalBytesRemaining = 0;
     isSampleDependedOn = false;
     moovAtomProcessed = false;
+    xmpData = null;
     chapterTrackIndex = 0;
     chapterSampleIndex = 0;
     chapterSampleTables.clear();
     quickTimeChapters.clear();
     if (position == 0) {
+      readingAuxiliaryTracks = false;
+      sampleOffsetForAuxiliaryTracks = 0;
       // Reading the SEF data occurs before normal MP4 parsing. Therefore we can not transition to
       // reading the atom header until that has completed.
       if (parserState != STATE_READING_SEF) {
@@ -400,6 +400,9 @@ public final class Mp4Extractor implements Extractor {
           track.trueHdSampleRechunker.reset();
         }
       }
+    }
+    if (subtitleTranscodingExtractorOutput != null) {
+      subtitleTranscodingExtractorOutput.resetSubtitleParsers();
     }
   }
 
@@ -508,7 +511,7 @@ public final class Mp4Extractor implements Extractor {
       }
       containerAtoms.push(new ContainerBox(atomType, endPosition));
       if (atomSize == atomHeaderBytesRead) {
-        processAtomEnded(endPosition);
+        processAtomEnded(input, endPosition);
       } else {
         // Start reading the first child atom.
         enterReadingAtomHeaderState();
@@ -544,6 +547,7 @@ public final class Mp4Extractor implements Extractor {
     @Nullable ParsableByteArray atomData = this.atomData;
     if (atomData != null) {
       input.readFully(atomData.getData(), atomHeaderBytesRead, (int) atomPayloadSize);
+      this.atomData = null; // Release reference to allow GC once the atom is processed.
       if (atomType == Mp4Box.TYPE_ftyp) {
         seenFtypAtom = true;
         fileType = processFtypAtom(atomData);
@@ -564,7 +568,7 @@ public final class Mp4Extractor implements Extractor {
         seekRequired = true;
       }
     }
-    processAtomEnded(atomEndPosition);
+    processAtomEnded(input, atomEndPosition);
     if (seekToAxteAtom) {
       readingAuxiliaryTracks = true;
       positionHolder.position = axteAtomOffset;
@@ -583,10 +587,51 @@ public final class Mp4Extractor implements Extractor {
     return result;
   }
 
-  private void processAtomEnded(long atomEndPosition) throws ParserException {
+  private void maybePeekUuidXmpMetadata(ExtractorInput input, long moovEndPosition) {
+    if ((flags & FLAG_READ_XMP_METADATA) == 0 || input.getPosition() != moovEndPosition) {
+      return;
+    }
+    // We expect uuid immediately after moov.
+    try {
+      scratch.reset(/* limit= */ Mp4Box.HEADER_SIZE);
+      input.peekFully(scratch.getData(), /* offset= */ 0, /* length= */ Mp4Box.HEADER_SIZE);
+      long size = scratch.readUnsignedInt();
+      int type = scratch.readInt();
+      if (type == Mp4Box.TYPE_uuid) {
+        int headerSize = Mp4Box.HEADER_SIZE;
+        if (size == Mp4Box.DEFINES_LARGE_SIZE) {
+          scratch.reset(/* limit= */ 8);
+          input.peekFully(scratch.getData(), /* offset= */ 0, /* length= */ 8);
+          size = scratch.readUnsignedLongToLong();
+          headerSize = Mp4Box.LONG_HEADER_SIZE;
+        } else if (size == Mp4Box.EXTENDS_TO_END_SIZE) {
+          return;
+        }
+
+        long payloadSize = size - headerSize;
+        if (payloadSize > 16 && payloadSize <= 2 * 1024 * 1024) { // Only read up to 2MB.
+          scratch.reset(/* limit= */ 16);
+          input.peekFully(scratch.getData(), /* offset= */ 0, /* length= */ 16);
+          if (scratch.readLong() == XmpData.XMP_UUID.getMostSignificantBits()
+              && scratch.readLong() == XmpData.XMP_UUID.getLeastSignificantBits()) {
+            byte[] xmpDataBytes = new byte[(int) (payloadSize - 16)];
+            input.peekFully(xmpDataBytes, /* offset= */ 0, /* length= */ xmpDataBytes.length);
+            xmpData = new XmpData(xmpDataBytes);
+          }
+        }
+      }
+    } catch (IOException | RuntimeException e) {
+      // Ignore peek failures, we shouldn't fail moov parsing!
+    } finally {
+      input.resetPeekPosition();
+    }
+  }
+
+  private void processAtomEnded(ExtractorInput input, long atomEndPosition) throws ParserException {
     while (!containerAtoms.isEmpty() && containerAtoms.peek().endPosition == atomEndPosition) {
       ContainerBox containerAtom = containerAtoms.pop();
       if (containerAtom.type == Mp4Box.TYPE_moov) {
+        maybePeekUuidXmpMetadata(input, containerAtom.endPosition);
         // We've reached the end of the moov atom. Process it and prepare to read samples.
         processMoovAtom(containerAtom);
         containerAtoms.clear();
@@ -614,7 +659,7 @@ public final class Mp4Extractor implements Extractor {
   private void processMoovAtom(ContainerBox moov) throws ParserException {
     // Process metadata first to determine whether to abort processing and seek to the axte atom.
     @Nullable Metadata mdtaMetadata = null;
-    @Nullable Mp4Box.ContainerBox meta = moov.getContainerBoxOfType(Mp4Box.TYPE_meta);
+    Mp4Box.@Nullable ContainerBox meta = moov.getContainerBoxOfType(Mp4Box.TYPE_meta);
     List<@C.AuxiliaryTrackType Integer> auxiliaryTrackTypesForAuxiliaryTracks = new ArrayList<>();
     if (meta != null) {
       mdtaMetadata = BoxParser.parseMdtaFromMeta(meta);
@@ -636,7 +681,7 @@ public final class Mp4Extractor implements Extractor {
     boolean isQuickTime = fileType == FILE_TYPE_QUICKTIME;
     GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
     @Nullable Metadata udtaMetadata = null;
-    @Nullable Mp4Box.LeafBox udta = moov.getLeafBoxOfType(Mp4Box.TYPE_udta);
+    Mp4Box.@Nullable LeafBox udta = moov.getLeafBoxOfType(Mp4Box.TYPE_udta);
     if (udta != null) {
       udtaMetadata =
           BoxParser.parseUdta(
@@ -657,7 +702,22 @@ public final class Mp4Extractor implements Extractor {
             /* drmInitData= */ null,
             ignoreEditLists,
             isQuickTime,
-            /* modifyTrackFunction= */ track -> track,
+            /* modifyTrackFunction= */ track -> {
+              if (track == null) {
+                return null;
+              }
+              if ((flags & FLAG_EMIT_RAW_MEBX_DATA) == 0) {
+                track = BoxParser.maybeConvertMebxTrackToIt35(track);
+                if (track == null) {
+                  return null;
+                }
+              }
+              if ((flags & FLAG_DISABLE_HAGC_METADATA) != 0
+                  && CodecSpecificDataUtil.isHagcTrack(track.format)) {
+                return null;
+              }
+              return track;
+            },
             omitTrackSampleTable);
 
     if (readingAuxiliaryTracks) {
@@ -671,18 +731,19 @@ public final class Mp4Extractor implements Extractor {
               trackSampleTables.size()));
     }
 
-    List<Integer> chapterTrackIds = new ArrayList<>();
-    for (TrackSampleTable table : trackSampleTables) {
-      if (table.track.chapterTrackId != C.INDEX_UNSET
-          && !chapterTrackIds.contains(table.track.chapterTrackId)) {
-        chapterTrackIds.add(table.track.chapterTrackId);
-      }
-    }
-
     chapterSampleTables.clear();
-    for (TrackSampleTable table : trackSampleTables) {
-      if (chapterTrackIds.contains(table.track.id)) {
-        chapterSampleTables.add(table);
+    if (!omitTrackSampleTable) {
+      List<Integer> chapterTrackIds = new ArrayList<>();
+      for (TrackSampleTable table : trackSampleTables) {
+        if (table.track.chapterTrackId != C.INDEX_UNSET
+            && !chapterTrackIds.contains(table.track.chapterTrackId)) {
+          chapterTrackIds.add(table.track.chapterTrackId);
+        }
+      }
+      for (TrackSampleTable table : trackSampleTables) {
+        if (chapterTrackIds.contains(table.track.id)) {
+          chapterSampleTables.add(table);
+        }
       }
     }
 
@@ -699,8 +760,7 @@ public final class Mp4Extractor implements Extractor {
       }
       Mp4Track mp4Track =
           new Mp4Track(track, trackSampleTable, extractorOutput.track(trackIndex++, track.type));
-      long trackDurationUs =
-          track.durationUs != C.TIME_UNSET ? track.durationUs : trackSampleTable.durationUs;
+      long trackDurationUs = getTrackDurationUs(track, trackSampleTable);
       mp4Track.trackOutput.durationUs(trackDurationUs);
       durationUs = max(durationUs, trackDurationUs);
 
@@ -745,7 +805,8 @@ public final class Mp4Extractor implements Extractor {
           slowMotionMetadataEntries.isEmpty() ? null : new Metadata(slowMotionMetadataEntries),
           udtaMetadata,
           mvhdMetadata,
-          thumbnailMetadata);
+          thumbnailMetadata,
+          xmpData != null ? new Metadata(xmpData) : null);
       formatBuilder.setContainerMimeType(containerMimeType);
       Format format = formatBuilder.build();
       // The moov and esds boxes don't contain enough information to distinguish between MPEG
@@ -759,7 +820,7 @@ public final class Mp4Extractor implements Extractor {
           Objects.equals(track.format.sampleMimeType, MimeTypes.AUDIO_MPEG)
               || DtsUtil.isDtsBaseAudioMimeType(track.format.sampleMimeType);
       boolean needsChapterMetadata = false;
-      if (!omitTrackSampleTable && track.chapterTrackId != C.INDEX_UNSET) {
+      if (track.chapterTrackId != C.INDEX_UNSET) {
         for (TrackSampleTable chapterSampleTable : chapterSampleTables) {
           if (chapterSampleTable.track.id == track.chapterTrackId) {
             needsChapterMetadata = true;
@@ -767,7 +828,7 @@ public final class Mp4Extractor implements Extractor {
           }
         }
       }
-      if (needsSamplesForMimeType || needsChapterMetadata) {
+      if (!omitTrackSampleTable && (needsSamplesForMimeType || needsChapterMetadata)) {
         mp4Track.pendingFormat = format;
       } else {
         mp4Track.trackOutput.format(format);
@@ -781,9 +842,36 @@ public final class Mp4Extractor implements Extractor {
     this.tracks = tracks.toArray(new Mp4Track[0]);
     accumulatedSampleSizes =
         !omitTrackSampleTable ? calculateAccumulatedSampleSizes(this.tracks) : null;
+    xmpData = null; // Release reference to allow GC once attached to track formats.
 
     extractorOutput.endTracks();
     extractorOutput.seekMap(new Mp4SeekMap(durationUs, this.tracks, firstVideoTrackIndex));
+  }
+
+  /**
+   * Returns the duration of the track in microseconds.
+   *
+   * <p>If no edit list is applied to the samples, the {@code mdhd} duration is preferred because it
+   * is expressed in the track's own timescale, which is typically finer than the movie timescale
+   * used for the {@code tkhd} duration. However, if {@code mdhd} is shorter than {@code tkhd} by
+   * more than one {@link Track#movieTimescale} tick, {@code mdhd} is likely under-reported and
+   * {@link Track#durationUs} (from {@code tkhd}) is used instead. If an edit list is applied, the
+   * {@code tkhd} duration reflects the edited presentation duration and is used instead.
+   */
+  private static long getTrackDurationUs(Track track, TrackSampleTable trackSampleTable) {
+    if (track.editListDurations == null && track.mediaDurationUs != C.TIME_UNSET) {
+      if (!isEnabled(FLAG_IGNORE_SHORT_MP4_MDHD_DURATION)
+          || track.durationUs == C.TIME_UNSET
+          || track.movieTimescale <= 0) {
+        return track.mediaDurationUs;
+      }
+      long movieTimescaleTickUs =
+          Util.scaleLargeValue(1, C.MICROS_PER_SECOND, track.movieTimescale, RoundingMode.CEILING);
+      return track.mediaDurationUs >= track.durationUs - movieTimescaleTickUs
+          ? track.mediaDurationUs
+          : track.durationUs;
+    }
+    return track.durationUs != C.TIME_UNSET ? track.durationUs : trackSampleTable.durationUs;
   }
 
   private static long findBestThumbnailPresentationTimeUs(
@@ -825,8 +913,7 @@ public final class Mp4Extractor implements Extractor {
     if (mdtaMetadata == null || (flags & FLAG_READ_AUXILIARY_TRACKS) == 0) {
       return false;
     }
-    @Nullable
-    MdtaMetadataEntry axteAtomOffsetMetadata =
+    @Nullable MdtaMetadataEntry axteAtomOffsetMetadata =
         mdtaMetadata.getFirstMatchingEntry(
             MdtaMetadataEntry.class,
             mdtaEntry -> mdtaEntry.key.equals(MdtaMetadataEntry.KEY_AUXILIARY_TRACKS_OFFSET));
@@ -846,8 +933,7 @@ public final class Mp4Extractor implements Extractor {
    * (inside axte atom).
    */
   private void maybeSetDefaultSampleOffsetForAuxiliaryTracks(Metadata metadata) {
-    @Nullable
-    MdtaMetadataEntry samplesInterleavedMetadata =
+    @Nullable MdtaMetadataEntry samplesInterleavedMetadata =
         metadata.getFirstMatchingEntry(
             MdtaMetadataEntry.class,
             mdtaEntry -> mdtaEntry.key.equals(MdtaMetadataEntry.KEY_AUXILIARY_TRACKS_INTERLEAVED));
@@ -934,6 +1020,7 @@ public final class Mp4Extractor implements Extractor {
     if (!canReadWithinGopSampleDependencies(track.track.format)) {
       isSampleDependedOn = true;
     }
+    boolean shouldOutputSample = true;
     if (track.track.nalUnitLengthFieldLength != 0) {
       // Zero the top three bytes of the array that we'll use to decode nal unit lengths, in case
       // they're only 1 or 2 bytes long.
@@ -942,17 +1029,16 @@ public final class Mp4Extractor implements Extractor {
       nalPrefixData[1] = 0;
       nalPrefixData[2] = 0;
       int nalUnitLengthFieldLengthDiff = 4 - track.track.nalUnitLengthFieldLength;
-      sampleSize += nalUnitLengthFieldLengthDiff;
       // NAL units are length delimited, but the decoder requires start code delimited units.
       // Loop until we've written the sample to the track output, replacing length delimiters with
       // start codes as we encounter them.
-      while (sampleBytesWritten < sampleSize) {
+      while (sampleBytesRead < sampleSize) {
         if (sampleCurrentNalBytesRemaining == 0) {
           int nalUnitPrefixLength = track.track.nalUnitLengthFieldLength;
           int numberOfBytesToDetermineSampleDependencies = 0;
           if (!isSampleDependedOn
               && nalUnitPrefixLength + NalUnitUtil.numberOfBytesInNalUnitHeader(track.track.format)
-                  <= track.sampleTable.sizes[sampleIndex] - sampleBytesRead) {
+                  <= sampleSize - sampleBytesRead) {
             // Parsing sample dependencies needs the first few NAL unit bytes. Read them in the same
             // readFully call that reads the NAL length. This ensures sampleBytesRead,
             // sampleBytesWritten and isSampleDependedOn remain in a consistent state if we have
@@ -998,6 +1084,18 @@ public final class Mp4Extractor implements Extractor {
           sampleBytesWritten += writtenBytes;
           sampleCurrentNalBytesRemaining -= writtenBytes;
         }
+      }
+      sampleSize = sampleBytesWritten;
+    } else if (track.track.sampleTransformation == Track.TRANSFORMATION_MEBX_UNBOX) {
+      scratch.reset(sampleSize);
+      input.readFully(scratch.getData(), /* offset= */ 0, sampleSize);
+      sampleBytesRead += sampleSize;
+      if (BoxParser.positionAtMebxBoxPayload(scratch, track.track.mebxKeyId)) {
+        sampleSize = scratch.bytesLeft();
+        trackOutput.sampleData(scratch, sampleSize);
+        sampleBytesWritten += sampleSize;
+      } else {
+        shouldOutputSample = false;
       }
     } else {
       Format pendingFormat = track.pendingFormat;
@@ -1051,7 +1149,7 @@ public final class Mp4Extractor implements Extractor {
       if (sampleIndex + 1 == track.sampleTable.sampleCount) {
         trueHdSampleRechunker.outputPendingSampleMetadata(trackOutput, /* cryptoData= */ null);
       }
-    } else {
+    } else if (shouldOutputSample) {
       trackOutput.sampleMetadata(
           timeUs, sampleFlags, sampleSize, /* offset= */ 0, /* cryptoData= */ null);
     }
@@ -1136,6 +1234,7 @@ public final class Mp4Extractor implements Extractor {
     quickTimeChapters.clear();
 
     if (chapterTrackIndex == chapterSampleTables.size()) {
+      chapterSampleTables.clear(); // Release references to allow GC once chapters are read.
       parserState = STATE_READING_SAMPLE;
     }
     return Extractor.RESULT_CONTINUE;
@@ -1153,6 +1252,10 @@ public final class Mp4Extractor implements Extractor {
    * with the next logical sample (based on sample time) exceeds {@link
    * #MAXIMUM_READ_AHEAD_BYTES_STREAM}. If this is the case, we continue with this sample even
    * though it may require a source reload.
+   *
+   * <p>As an exception, dependent metadata tracks are prioritized over the aforementioned logic if
+   * their timestamp is behind or equal to the primary track (e.g., video). This ensures they can be
+   * extracted before the frames they apply to.
    */
   private int getTrackIndexOfNextReadSample(long inputPosition) {
     long preferredSkipAmount = Long.MAX_VALUE;
@@ -1162,11 +1265,26 @@ public final class Mp4Extractor implements Extractor {
     long minAccumulatedBytes = Long.MAX_VALUE;
     boolean minAccumulatedBytesRequiresReload = true;
     int minAccumulatedBytesTrackIndex = C.INDEX_UNSET;
+
+    long minVideoTimestampUs = Long.MAX_VALUE;
+    long minIt35TimestampUs = Long.MAX_VALUE;
+    int minIt35TrackIndex = C.INDEX_UNSET;
+
     for (int trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
       Mp4Track track = tracks[trackIndex];
       int sampleIndex = track.sampleIndex;
       if (sampleIndex == track.sampleTable.sampleCount) {
         continue;
+      }
+
+      long sampleTimestampUs = track.sampleTable.timestampsUs[sampleIndex];
+      if (track.isVideo) {
+        minVideoTimestampUs = Math.min(minVideoTimestampUs, sampleTimestampUs);
+      } else if (track.isItutT35) {
+        if (sampleTimestampUs < minIt35TimestampUs) {
+          minIt35TimestampUs = sampleTimestampUs;
+          minIt35TrackIndex = trackIndex;
+        }
       }
       long sampleOffset = track.sampleTable.offsets[sampleIndex];
       long sampleAccumulatedBytes = checkNotNull(accumulatedSampleSizes)[trackIndex][sampleIndex];
@@ -1185,6 +1303,12 @@ public final class Mp4Extractor implements Extractor {
         minAccumulatedBytesTrackIndex = trackIndex;
       }
     }
+    if (minVideoTimestampUs != Long.MAX_VALUE
+        && minIt35TrackIndex != C.INDEX_UNSET
+        && minIt35TimestampUs <= minVideoTimestampUs) {
+      return minIt35TrackIndex;
+    }
+
     return minAccumulatedBytes == Long.MAX_VALUE
             || !minAccumulatedBytesRequiresReload
             || preferredAccumulatedBytes < minAccumulatedBytes + MAXIMUM_READ_AHEAD_BYTES_STREAM
@@ -1215,16 +1339,10 @@ public final class Mp4Extractor implements Extractor {
    * Returns whether reading within GOP sample dependencies is enabled for the sample {@link
    * Format}.
    */
-  private boolean canReadWithinGopSampleDependencies(Format format) {
-    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)) {
-      return (flags & FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES) != 0;
-    }
-    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H265)) {
-      return (flags & FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265) != 0;
-    }
-    // Do not flag gate APV sample dependency parsing - prior experiments with H.264 and H.265
-    // were positive, and the defaults have been updated.
-    return Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_APV);
+  private static boolean canReadWithinGopSampleDependencies(Format format) {
+    return Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)
+        || Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H265)
+        || Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_APV);
   }
 
   /**
@@ -1357,7 +1475,9 @@ public final class Mp4Extractor implements Extractor {
         || atom == Mp4Box.TYPE_udta
         || atom == Mp4Box.TYPE_keys
         || atom == Mp4Box.TYPE_ilst
-        || atom == Mp4Box.TYPE_chap;
+        || atom == Mp4Box.TYPE_chap
+        || atom == Mp4Box.TYPE_cdsc
+        || atom == Mp4Box.TYPE_rndr;
   }
 
   /** Returns whether the extractor should decode a container atom with type {@code atom}. */
@@ -1378,7 +1498,9 @@ public final class Mp4Extractor implements Extractor {
     public final Track track;
     public final TrackSampleTable sampleTable;
     public final TrackOutput trackOutput;
-    @Nullable public final TrueHdSampleRechunker trueHdSampleRechunker;
+    public final @Nullable TrueHdSampleRechunker trueHdSampleRechunker;
+    private final boolean isVideo;
+    private final boolean isItutT35;
 
     public int sampleIndex;
 
@@ -1386,12 +1508,14 @@ public final class Mp4Extractor implements Extractor {
      * A {@link Format} that needs to be passed to {@link #trackOutput}, after being possibly
      * modified based on sample data, before {@link TrackOutput#sampleMetadata} is called.
      */
-    @Nullable private Format pendingFormat;
+    private @Nullable Format pendingFormat;
 
     public Mp4Track(Track track, TrackSampleTable sampleTable, TrackOutput trackOutput) {
       this.track = track;
       this.sampleTable = sampleTable;
       this.trackOutput = trackOutput;
+      this.isVideo = track.type == C.TRACK_TYPE_VIDEO;
+      this.isItutT35 = Objects.equals(track.format.sampleMimeType, MimeTypes.APPLICATION_ITUT_T35);
       trueHdSampleRechunker =
           MimeTypes.AUDIO_TRUEHD.equals(track.format.sampleMimeType)
               ? new TrueHdSampleRechunker()

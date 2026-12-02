@@ -19,16 +19,14 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableBitArray;
-import com.google.common.math.IntMath;
-import com.google.common.math.LongMath;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for parsing MPEG-H frames, which are access units in MPEG-H bitstreams. */
 /* package */ final class MpeghUtil {
@@ -186,7 +184,7 @@ import java.lang.annotation.Target;
    * @throws ParserException if a valid {@link Mpegh3daConfig} cannot be parsed.
    */
   public static Mpegh3daConfig parseMpegh3daConfig(ParsableBitArray data) throws ParserException {
-    @Nullable byte[] compatibleProfileLevelSet = null;
+    byte @Nullable [] compatibleProfileLevelSet = null;
     int profileLevelIndication = data.readBits(8);
 
     int usacSamplingFrequency;
@@ -561,8 +559,7 @@ import java.lang.annotation.Target;
     int maxBitCount = Math.max(Math.max(bits1, bits2), bits3);
     checkArgument(maxBitCount <= Integer.SIZE - 1);
     // Result is intentionally unused, checking if the operation causes overflow
-    int unused =
-        IntMath.checkedAdd(IntMath.checkedAdd((1 << bits1) - 1, (1 << bits2) - 1), (1 << bits3));
+    int unused = Math.addExact(Math.addExact((1 << bits1) - 1, (1 << bits2) - 1), (1 << bits3));
 
     if (data.bitsLeft() < bits1) {
       return -1;
@@ -609,9 +606,7 @@ import java.lang.annotation.Target;
     int maxBitCount = Math.max(Math.max(bits1, bits2), bits3);
     checkArgument(maxBitCount <= Long.SIZE - 1);
     // Result is intentionally unused, checking if the operation causes overflow
-    long unused =
-        LongMath.checkedAdd(
-            LongMath.checkedAdd((1L << bits1) - 1, (1L << bits2) - 1), (1L << bits3));
+    long unused = Math.addExact(Math.addExact((1L << bits1) - 1, (1L << bits2) - 1), (1L << bits3));
 
     if (data.bitsLeft() < bits1) {
       return -1;
@@ -723,13 +718,13 @@ import java.lang.annotation.Target;
      * A list of MPEG-H 3D audio profile-level set that are compatible with the current
      * configuration.
      */
-    @Nullable public final byte[] compatibleProfileLevelSet;
+    public final byte @Nullable [] compatibleProfileLevelSet;
 
     private Mpegh3daConfig(
         int profileLevelIndication,
         int samplingFrequency,
         int standardFrameLength,
-        @Nullable byte[] compatibleProfileLevelSet) {
+        byte @Nullable [] compatibleProfileLevelSet) {
       this.profileLevelIndication = profileLevelIndication;
       this.samplingFrequency = samplingFrequency;
       this.standardFrameLength = standardFrameLength;

@@ -17,11 +17,11 @@
 package androidx.media3.test.utils.robolectric;
 
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -29,7 +29,6 @@ import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -48,6 +47,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Helper methods to block the calling thread until the provided {@link ExoPlayer} instance reaches
@@ -183,6 +183,114 @@ public final class TestPlayerRunHelper {
     }
 
     /**
+     * Runs tasks of the main {@link Looper} until {@link Player#isPlayingAd()} is true for the
+     * specified {@code adGroupIndex} and {@code adIndexInAdGroup}, or an error occurs.
+     *
+     * @param adGroupIndex The non-negative ad group index.
+     * @param adIndexInAdGroup The non-negative ad index in the ad group.
+     * @throws IllegalArgumentException If {@code adGroupIndex} or {@code adIndexInAdGroup} is
+     *     negative.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public final void untilPlayingAd(int adGroupIndex, int adIndexInAdGroup)
+        throws PlaybackException, TimeoutException {
+      checkArgument(adGroupIndex >= 0);
+      checkArgument(adIndexInAdGroup >= 0);
+      runUntil(() ->
+          player.isPlayingAd()
+              && player.getCurrentAdGroupIndex() == adGroupIndex
+              && player.getCurrentAdIndexInAdGroup() == adIndexInAdGroup);
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until the specified ad finishes playing and transitions
+     * with {@link Player#DISCONTINUITY_REASON_AUTO_TRANSITION}, or an error occurs.
+     *
+     * @param adGroupIndex The non-negative ad group index.
+     * @param adIndexInAdGroup The non-negative ad index in the ad group.
+     * @throws IllegalArgumentException If {@code adGroupIndex} or {@code adIndexInAdGroup} is
+     *     negative.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public final void untilAdCompleted(int adGroupIndex, int adIndexInAdGroup)
+        throws PlaybackException, TimeoutException {
+      checkArgument(adGroupIndex >= 0);
+      checkArgument(adIndexInAdGroup >= 0);
+      AtomicBoolean adCompleted = new AtomicBoolean(false);
+      Player.Listener listener =
+          new Player.Listener() {
+            @Override
+            public void onPositionDiscontinuity(
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                @Player.DiscontinuityReason int reason) {
+              if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                  && oldPosition.adGroupIndex == adGroupIndex
+                  && oldPosition.adIndexInAdGroup == adIndexInAdGroup) {
+                adCompleted.set(true);
+              }
+            }
+          };
+      player.addListener(listener);
+      try {
+        runUntil(adCompleted::get);
+      } finally {
+        player.removeListener(listener);
+      }
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until playback exits the specified {@code adGroupIndex}
+     * back to content ({@code newPosition.adGroupIndex == C.INDEX_UNSET}), or an error occurs.
+     *
+     * @param adGroupIndex The non-negative ad group index.
+     * @throws IllegalArgumentException If {@code adGroupIndex} is negative.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public final void untilAdGroupEnded(int adGroupIndex)
+        throws PlaybackException, TimeoutException {
+      checkArgument(adGroupIndex >= 0);
+      AtomicBoolean adGroupEnded = new AtomicBoolean(false);
+      Player.Listener listener =
+          new Player.Listener() {
+            @Override
+            public void onPositionDiscontinuity(
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                @Player.DiscontinuityReason int reason) {
+              if (oldPosition.adGroupIndex == adGroupIndex
+                  && newPosition.adGroupIndex == C.INDEX_UNSET) {
+                adGroupEnded.set(true);
+              }
+            }
+          };
+      player.addListener(listener);
+      try {
+        runUntil(adGroupEnded::get);
+      } finally {
+        player.removeListener(listener);
+      }
+    }
+
+    /**
      * Runs tasks of the main {@link Looper} until a timeline change or an error occurs.
      *
      * @throws PlaybackException If a playback error occurs.
@@ -194,7 +302,7 @@ public final class TestPlayerRunHelper {
      *     created via {@link #withTimeoutMs(long)}.
      */
     public final Timeline untilTimelineChanges() throws PlaybackException, TimeoutException {
-      AtomicReference<@NullableType Timeline> receivedTimeline = new AtomicReference<>();
+      AtomicReference<@Nullable Timeline> receivedTimeline = new AtomicReference<>();
       Player.Listener listener =
           new Player.Listener() {
             @Override
@@ -338,9 +446,8 @@ public final class TestPlayerRunHelper {
       // Then post on the target thread again to get behind all immediate messages triggered by
       // these messages and post back to the main thread to get behind all main thread updates
       // triggered by those messages.
-      targetHandler.post(
-          () ->
-              targetHandler.post(() -> mainHandler.post(() -> receivedMessageCallback.set(true))));
+      targetHandler.post(() ->
+          targetHandler.post(() -> mainHandler.post(() -> receivedMessageCallback.set(true))));
 
       runMainLooperUntil(receivedMessageCallback::get, timeoutMs, Clock.DEFAULT);
     }
@@ -371,6 +478,58 @@ public final class TestPlayerRunHelper {
       hasBeenUsed = true;
       return new PlayerRunResult(
           player, playBeforeWaiting, /* throwNonFatalErrors= */ false, timeoutMs);
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until the specified condition becomes true independent
+     * of a message on the main {@link Looper}.
+     *
+     * <p>This method is useful for cases where the condition may change outside of a main {@link
+     * Looper} message, for example because it's checking a volatile variable or shared synchronized
+     * state that is updated on a background thread, or because checking the condition itself may
+     * cause it to become true.
+     *
+     * <p>This method ensures the condition is checked within artificially created main {@link
+     * Looper} messages. When using a {@link androidx.media3.test.utils.FakeClock}, this guarantees
+     * the remainder of the test method is not executed in parallel with other background thread
+     * messages.
+     *
+     * @param clock The {@link Clock} to create a {@link HandlerWrapper} from.
+     * @param backgroundThreadCondition The condition to wait for.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public void untilBackgroundThreadCondition(
+        Clock clock, Supplier<Boolean> backgroundThreadCondition)
+        throws PlaybackException, TimeoutException {
+      if (backgroundThreadCondition.get()) {
+        return;
+      }
+      AtomicBoolean conditionTrue = new AtomicBoolean();
+      HandlerWrapper handler =
+          clock.createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null);
+      Runnable checkCondition =
+          new Runnable() {
+            @Override
+            public void run() {
+              if (backgroundThreadCondition.get()) {
+                conditionTrue.set(true);
+              } else {
+                handler.postDelayed(this, /* delayMs= */ 1);
+              }
+            }
+          };
+      handler.post(checkCondition);
+      try {
+        runUntil(conditionTrue::get);
+      } finally {
+        handler.removeCallbacksAndMessages(/* token= */ null);
+      }
     }
 
     /** Runs the main {@link Looper} until {@code predicate} returns true or an error occurs. */
@@ -513,10 +672,9 @@ public final class TestPlayerRunHelper {
           .setLooper(Looper.getMainLooper())
           .send();
       player.play();
-      runUntil(
-          () ->
-              player.getCurrentMediaItemIndex() == mediaItemIndex
-                  && player.getContentPosition() >= positionMs);
+      runUntil(() ->
+          player.getCurrentMediaItemIndex() == mediaItemIndex
+              && player.getContentPosition() >= positionMs);
     }
 
     /**
@@ -546,24 +704,23 @@ public final class TestPlayerRunHelper {
       Looper applicationLooper = Util.getCurrentOrMainLooper();
       AtomicBoolean messageHandled = new AtomicBoolean(false);
       player
-          .createMessage(
-              (messageType, payload) -> {
-                // Block playback thread until the main app thread is able to trigger further
-                // actions.
-                ConditionVariable blockPlaybackThreadCondition = new ConditionVariable();
-                ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
-                    blockPlaybackThreadCondition, applicationLooper);
-                player
-                    .getClock()
-                    .createHandler(applicationLooper, /* callback= */ null)
-                    .post(() -> messageHandled.set(true));
-                try {
-                  player.getClock().onThreadBlocked();
-                  blockPlaybackThreadCondition.block();
-                } catch (InterruptedException e) {
-                  // Ignore.
-                }
-              })
+          .createMessage((messageType, payload) -> {
+            // Block playback thread until the main app thread is able to trigger further
+            // actions.
+            ConditionVariable blockPlaybackThreadCondition = new ConditionVariable();
+            ThreadTestUtil.registerThreadIsBlockedUntilProgressOnLooper(
+                blockPlaybackThreadCondition, applicationLooper);
+            player
+                .getClock()
+                .createHandler(applicationLooper, /* callback= */ null)
+                .post(() -> messageHandled.set(true));
+            try {
+              player.getClock().onThreadBlocked();
+              blockPlaybackThreadCondition.block();
+            } catch (InterruptedException e) {
+              // Ignore.
+            }
+          })
           .setPosition(mediaItemIndex, positionMs)
           .send();
       player.play();
@@ -598,6 +755,66 @@ public final class TestPlayerRunHelper {
     public void untilStartOfMediaItem(int mediaItemIndex)
         throws PlaybackException, TimeoutException {
       untilPosition(mediaItemIndex, /* positionMs= */ 0);
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until the specified ad is playing and {@link
+     * Player#getCurrentPosition()} reaches at least {@code adPositionMs}, or an error occurs.
+     *
+     * @param adGroupIndex The non-negative ad group index.
+     * @param adIndexInAdGroup The non-negative ad index in the ad group.
+     * @param adPositionMs The non-negative target ad position in milliseconds.
+     * @throws IllegalArgumentException If {@code adGroupIndex}, {@code adIndexInAdGroup}, or {@code
+     *     adPositionMs} is negative.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public void untilAdPositionAtLeast(int adGroupIndex, int adIndexInAdGroup, long adPositionMs)
+        throws PlaybackException, TimeoutException {
+      checkArgument(adGroupIndex >= 0);
+      checkArgument(adIndexInAdGroup >= 0);
+      checkArgument(adPositionMs >= 0);
+      untilBackgroundThreadCondition(() ->
+          player.isPlayingAd()
+              && player.getCurrentAdGroupIndex() == adGroupIndex
+              && player.getCurrentAdIndexInAdGroup() == adIndexInAdGroup
+              && player.getCurrentPosition() >= adPositionMs);
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until the player's {@link Clock#elapsedRealtime()} has
+     * advanced by at least {@code durationMs}, or an error occurs.
+     *
+     * <p>The clock is advanced by letting the main {@link Looper} process messages, so the player's
+     * {@link Clock} must advance on its own when messages are due. This is the case for {@link
+     * Clock#DEFAULT} under Robolectric and for an {@linkplain
+     * androidx.media3.test.utils.FakeClock.Builder#setIsAutoAdvancing auto-advancing} {@link
+     * androidx.media3.test.utils.FakeClock} with any {@linkplain
+     * androidx.media3.test.utils.FakeClock.Builder#setMaxAutoAdvancingTimeDiffMs maximum
+     * auto-advancing time difference}. A non-auto-advancing clock does not progress and the call
+     * times out.
+     *
+     * @param durationMs The non-negative duration in milliseconds by which to advance the clock.
+     * @throws IllegalArgumentException If {@code durationMs} is negative.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public void untilClockAdvancementMs(long durationMs)
+        throws PlaybackException, TimeoutException {
+      checkArgument(durationMs >= 0);
+      long targetElapsedRealtimeMs = player.getClock().elapsedRealtime() + durationMs;
+      untilBackgroundThreadCondition(
+          () -> player.getClock().elapsedRealtime() >= targetElapsedRealtimeMs);
     }
 
     /**
@@ -639,25 +856,7 @@ public final class TestPlayerRunHelper {
      */
     public void untilBackgroundThreadCondition(Supplier<Boolean> backgroundThreadCondition)
         throws PlaybackException, TimeoutException {
-      if (backgroundThreadCondition.get()) {
-        return;
-      }
-      AtomicBoolean conditionTrue = new AtomicBoolean();
-      HandlerWrapper handler =
-          player.getClock().createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null);
-      Runnable checkCondition =
-          new Runnable() {
-            @Override
-            public void run() {
-              if (backgroundThreadCondition.get()) {
-                conditionTrue.set(true);
-              } else {
-                handler.postDelayed(this, /* delayMs= */ 1);
-              }
-            }
-          };
-      handler.post(checkCondition);
-      runUntil(conditionTrue::get);
+      this.untilBackgroundThreadCondition(player.getClock(), backgroundThreadCondition);
     }
 
     /**
@@ -677,13 +876,12 @@ public final class TestPlayerRunHelper {
      *     created via {@link #withTimeoutMs(long)}.
      */
     public void untilFullyBuffered() throws PlaybackException, TimeoutException {
-      untilBackgroundThreadCondition(
-          () -> {
-            long remainingDurationMs = getRemainingPlaybackDuration(player);
-            return remainingDurationMs != C.TIME_UNSET
-                && player.getTotalBufferedDuration() >= remainingDurationMs
-                && !player.isLoading();
-          });
+      untilBackgroundThreadCondition(() -> {
+        long remainingDurationMs = getRemainingPlaybackDuration(player);
+        return remainingDurationMs != C.TIME_UNSET
+            && player.getTotalBufferedDuration() >= remainingDurationMs
+            && !player.isLoading();
+      });
     }
 
     @Override
@@ -732,6 +930,34 @@ public final class TestPlayerRunHelper {
     public void untilPendingCommandsAreFullyHandled() throws TimeoutException {
       this.untilPendingCommandsAreFullyHandled(
           player.getClock(), checkNotNull(player.getPlaybackLooper()));
+    }
+
+    /**
+     * Runs tasks of the main {@link Looper} until the specified condition becomes true independent
+     * of a message on the main {@link Looper}.
+     *
+     * <p>This method is useful for cases where the condition may change outside of a main {@link
+     * Looper} message, for example because it's checking a volatile variable or shared synchronized
+     * state that is updated on a background thread, or because checking the condition itself may
+     * cause it to become true.
+     *
+     * <p>This method ensures the condition is checked within artificially created main {@link
+     * Looper} messages. When using a {@link androidx.media3.test.utils.FakeClock}, this guarantees
+     * the remainder of the test method is not executed in parallel with other background thread
+     * messages.
+     *
+     * @param backgroundThreadCondition The condition to wait for.
+     * @throws PlaybackException If a playback error occurs.
+     * @throws IllegalStateException If non-fatal playback errors occur, and aren't {@linkplain
+     *     #ignoringNonFatalErrors() ignored} (the non-fatal exceptions will be attached with {@link
+     *     Throwable#addSuppressed(Throwable)}).
+     * @throws TimeoutException If the timeout is exceeded. The timeout is {@link
+     *     RobolectricUtil#DEFAULT_TIMEOUT_MS} by default, or a specific value if this instance is
+     *     created via {@link #withTimeoutMs(long)}.
+     */
+    public void untilBackgroundThreadCondition(Supplier<Boolean> backgroundThreadCondition)
+        throws PlaybackException, TimeoutException {
+      this.untilBackgroundThreadCondition(player.getClock(), backgroundThreadCondition);
     }
 
     @Override
@@ -1217,7 +1443,7 @@ public final class TestPlayerRunHelper {
    */
   private static final class ErrorListener implements AnalyticsListener, Player.Listener {
 
-    @Nullable private final List<Exception> nonFatalErrors;
+    private final @Nullable List<Exception> nonFatalErrors;
     private @MonotonicNonNull PlaybackException fatalError;
 
     public ErrorListener(boolean throwNonFatalErrors) {

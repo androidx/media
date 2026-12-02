@@ -16,22 +16,37 @@
 package androidx.media3.exoplayer.hls.playlist;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
+import androidx.media3.common.C;
+import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.Loader;
+import androidx.media3.exoplayer.upstream.ParsingLoadable;
 import androidx.media3.exoplayer.util.ReleasableExecutor;
 import androidx.media3.test.utils.TestUtil;
 import androidx.media3.test.utils.robolectric.RobolectricUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.base.Supplier;
+import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,10 +57,12 @@ import okhttp3.HttpUrl;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 
 /** Unit test for {@link DefaultHlsPlaylistTracker}. */
 @RunWith(AndroidJUnit4.class)
@@ -547,10 +564,9 @@ public class DefaultHlsPlaylistTrackerTest {
             try {
               // Make sure that the playlist for the new url has been refreshed and set it as the
               // current primary playlist, before this method returns.
-              RobolectricUtil.runMainLooperUntil(
-                  () ->
-                      defaultHlsPlaylistTracker.getPlaylistSnapshot(url, /* isForPlayback= */ true)
-                          != null);
+              RobolectricUtil.runMainLooperUntil(() ->
+                  defaultHlsPlaylistTracker.getPlaylistSnapshot(url, /* isForPlayback= */ true)
+                      != null);
             } catch (TimeoutException e) {
               primaryPlaylistChangeExceptionRef.set(e);
             }
@@ -582,6 +598,75 @@ public class DefaultHlsPlaylistTrackerTest {
     assertThat(mediaPlaylists.get(1).mediaSequence).isEqualTo(10);
     assertThat(mediaPlaylists.get(1).segments).hasSize(4);
     assertThat(mediaPlaylists.get(1).trailingParts).hasSize(2);
+  }
+
+  @Test
+  public void start_refreshScheduledButNotExecutedForNonPlayingPlaylist() throws Exception {
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/media0/playlist.m3u8",
+              "/media1/playlist.m3u8",
+              "/media1/playlist.m3u8",
+            },
+            getMockResponse(SAMPLE_M3U8_LIVE_MULTIVARIANT),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP_NEXT));
+    DefaultHlsPlaylistTracker defaultHlsPlaylistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            /* downloadExecutorSupplier= */ null);
+    AtomicInteger playlistChangedCounter = new AtomicInteger();
+    defaultHlsPlaylistTracker.addListener(
+        new HlsPlaylistTracker.PlaylistEventListener() {
+          @Override
+          public void onPlaylistChanged() {
+            playlistChangedCounter.addAndGet(1);
+          }
+
+          @Override
+          public boolean onPlaylistError(
+              Uri url, LoadErrorHandlingPolicy.LoadErrorInfo loadErrorInfo, boolean forceRetry) {
+            return false;
+          }
+        });
+
+    defaultHlsPlaylistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    // Wait for playlist A (media0) to load. Since A is the initial primary playlist, it will
+    // schedule a refresh with a 4-second delay (based on target duration) once it finishes loading.
+    Uri playlistUrlA = Uri.parse(mockWebServer.url("/media0/playlist.m3u8").toString());
+    RobolectricUtil.runMainLooperUntil(
+        () -> defaultHlsPlaylistTracker.isSnapshotValid(playlistUrlA));
+    // Explicitly activate playlist A for playback.
+    defaultHlsPlaylistTracker.getPlaylistSnapshot(playlistUrlA, /* isForPlayback= */ true);
+    // Refresh B (media1) and wait for it to load.
+    Uri playlistUrlB = Uri.parse(mockWebServer.url("/media1/playlist.m3u8").toString());
+    defaultHlsPlaylistTracker.refreshPlaylist(playlistUrlB);
+    RobolectricUtil.runMainLooperUntil(
+        () -> defaultHlsPlaylistTracker.isSnapshotValid(playlistUrlB));
+    // Make playlist B primary and active.
+    defaultHlsPlaylistTracker.getPlaylistSnapshot(playlistUrlB, /* isForPlayback= */ true);
+    // Explicitly deactivate playlist A for playback, simulating the track change. The Playlist A
+    // is now non-primary and inactive, but its refresh task is still pending in the looper queue
+    // with the original 4-second delay.
+    defaultHlsPlaylistTracker.deactivatePlaylistForPlayback(playlistUrlA);
+    // Keep running the looper until the scheduled refresh tasks got run. Both A and B's refresh
+    // tasks will run by the looper. But A is no longer primary or active, so its task should skip
+    // the actual loading.
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000, () -> playlistChangedCounter.get() >= 3);
+    defaultHlsPlaylistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
   }
 
   @Test
@@ -802,18 +887,54 @@ public class DefaultHlsPlaylistTrackerTest {
             new MockResponse().setResponseCode(200).setBody(steeringManifest),
             new MockResponse().setResponseCode(200).setBody(CDN_A_PLAYLIST),
             new MockResponse().setResponseCode(200).setBody(CDN_B_PLAYLIST));
+    MediaSourceEventListener mockListener = mock(MediaSourceEventListener.class);
+    MediaSourceEventListener.EventDispatcher eventDispatcher =
+        new MediaSourceEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), mockListener);
 
     // Use the directExecutor() to ensure the order of the playlist arrivals.
     List<HlsMediaPlaylist> mediaPlaylists =
         runPlaylistTrackerAndCollectMediaPlaylists(
             /* dataSourceFactory= */ new DefaultHttpDataSource.Factory(),
             () -> ReleasableExecutor.from(directExecutor(), e -> {}),
+            eventDispatcher,
             Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
             /* awaitedMediaPlaylistCount= */ 2);
 
     assertRequestUrlsCalled(httpUrls);
     assertThat(mediaPlaylists.get(0).segments.get(0).url).endsWith("a-segment1.ts");
     assertThat(mediaPlaylists.get(1).segments.get(0).url).endsWith("b-segment1.ts");
+    ArgumentCaptor<LoadEventInfo> loadStartedCaptor = ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadStartedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    ArgumentCaptor<LoadEventInfo> loadCompletedCaptor =
+        ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadCompletedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(mockListener, times(4))
+        .onLoadStarted(
+            anyInt(),
+            any(),
+            loadStartedCaptor.capture(),
+            loadStartedMediaLoadDataCaptor.capture(),
+            anyInt());
+    verify(mockListener, times(4))
+        .onLoadCompleted(
+            anyInt(),
+            any(),
+            loadCompletedCaptor.capture(),
+            loadCompletedMediaLoadDataCaptor.capture());
+    verify(mockListener, never()).onLoadError(anyInt(), any(), any(), any(), any(), anyBoolean());
+    verifySteeredPathwayIds(
+        loadStartedCaptor.getAllValues(),
+        loadStartedMediaLoadDataCaptor.getAllValues(),
+        "CDN-A",
+        "CDN-B");
+    verifySteeredPathwayIds(
+        loadCompletedCaptor.getAllValues(),
+        loadCompletedMediaLoadDataCaptor.getAllValues(),
+        "CDN-A",
+        "CDN-B");
   }
 
   @Test
@@ -836,17 +957,64 @@ public class DefaultHlsPlaylistTrackerTest {
             new MockResponse().setResponseCode(404),
             new MockResponse().setResponseCode(404),
             new MockResponse().setResponseCode(200).setBody(CDN_B_PLAYLIST));
+    MediaSourceEventListener mockListener = mock(MediaSourceEventListener.class);
+    MediaSourceEventListener.EventDispatcher eventDispatcher =
+        new MediaSourceEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), mockListener);
 
     // Use the directExecutor() to ensure the order of the playlist arrivals.
     List<HlsMediaPlaylist> mediaPlaylists =
         runPlaylistTrackerAndCollectMediaPlaylists(
             /* dataSourceFactory= */ new DefaultHttpDataSource.Factory(),
             () -> ReleasableExecutor.from(directExecutor(), e -> {}),
+            eventDispatcher,
             Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
             /* awaitedMediaPlaylistCount= */ 1);
 
     assertRequestUrlsCalled(httpUrls);
     assertThat(mediaPlaylists.get(0).segments.get(0).url).isEqualTo("b-segment1.ts");
+    ArgumentCaptor<LoadEventInfo> loadStartedCaptor = ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadStartedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    ArgumentCaptor<LoadEventInfo> loadCompletedCaptor =
+        ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadCompletedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    ArgumentCaptor<LoadEventInfo> loadErrorCaptor = ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadErrorMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(mockListener, times(5))
+        .onLoadStarted(
+            anyInt(),
+            any(),
+            loadStartedCaptor.capture(),
+            loadStartedMediaLoadDataCaptor.capture(),
+            anyInt());
+    verify(mockListener, times(3))
+        .onLoadCompleted(
+            anyInt(),
+            any(),
+            loadCompletedCaptor.capture(),
+            loadCompletedMediaLoadDataCaptor.capture());
+    verify(mockListener, times(2))
+        .onLoadError(
+            anyInt(),
+            any(),
+            loadErrorCaptor.capture(),
+            loadErrorMediaLoadDataCaptor.capture(),
+            any(),
+            anyBoolean());
+    verifySteeredPathwayIds(
+        loadStartedCaptor.getAllValues(),
+        loadStartedMediaLoadDataCaptor.getAllValues(),
+        "CDN-A",
+        "CDN-B");
+    verifySteeredPathwayIds(
+        loadCompletedCaptor.getAllValues(),
+        loadCompletedMediaLoadDataCaptor.getAllValues(),
+        "CDN-B");
+    verifySteeredPathwayIds(
+        loadErrorCaptor.getAllValues(), loadErrorMediaLoadDataCaptor.getAllValues(), "CDN-A");
   }
 
   @Test
@@ -880,18 +1048,198 @@ public class DefaultHlsPlaylistTrackerTest {
             new MockResponse().setResponseCode(200).setBody(steeringManifest),
             new MockResponse().setResponseCode(200).setBody(CDN_A_PLAYLIST),
             new MockResponse().setResponseCode(200).setBody(CDN_A_CLONE_PLAYLIST));
+    MediaSourceEventListener mockListener = mock(MediaSourceEventListener.class);
+    MediaSourceEventListener.EventDispatcher eventDispatcher =
+        new MediaSourceEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), mockListener);
 
     // Use the directExecutor() to ensure the order of the playlist arrivals.
     List<HlsMediaPlaylist> mediaPlaylists =
         runPlaylistTrackerAndCollectMediaPlaylists(
             /* dataSourceFactory= */ new DefaultHttpDataSource.Factory(),
             () -> ReleasableExecutor.from(directExecutor(), e -> {}),
+            eventDispatcher,
             Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
             /* awaitedMediaPlaylistCount= */ 2);
 
     assertRequestUrlsCalled(httpUrls);
     assertThat(mediaPlaylists.get(0).segments.get(0).url).endsWith("a-segment1.ts");
     assertThat(mediaPlaylists.get(1).segments.get(0).url).endsWith("a-clone-segment1.ts");
+    ArgumentCaptor<LoadEventInfo> loadStartedCaptor = ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadStartedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    ArgumentCaptor<LoadEventInfo> loadCompletedCaptor =
+        ArgumentCaptor.forClass(LoadEventInfo.class);
+    ArgumentCaptor<MediaLoadData> loadCompletedMediaLoadDataCaptor =
+        ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(mockListener, times(4))
+        .onLoadStarted(
+            anyInt(),
+            any(),
+            loadStartedCaptor.capture(),
+            loadStartedMediaLoadDataCaptor.capture(),
+            anyInt());
+    verify(mockListener, times(4))
+        .onLoadCompleted(
+            anyInt(),
+            any(),
+            loadCompletedCaptor.capture(),
+            loadCompletedMediaLoadDataCaptor.capture());
+    verify(mockListener, never()).onLoadError(anyInt(), any(), any(), any(), any(), anyBoolean());
+    verifySteeredPathwayIds(
+        loadStartedCaptor.getAllValues(),
+        loadStartedMediaLoadDataCaptor.getAllValues(),
+        "CDN-A",
+        "CDN-A-CLONE");
+    verifySteeredPathwayIds(
+        loadCompletedCaptor.getAllValues(),
+        loadCompletedMediaLoadDataCaptor.getAllValues(),
+        "CDN-A",
+        "CDN-A-CLONE");
+  }
+
+  @Test
+  public void
+      start_withContentSteeringAndActiveNonPrimaryPlaylist_activatesNewPathwayAndDeactivatesOld()
+          throws Exception {
+    String initialSteeringManifest =
+        "{\"VERSION\": 1, \"TTL\": 1, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-B\"]}";
+    String updatedSteeringManifest =
+        "{\"VERSION\": 1, \"TTL\": 300, \"PATHWAY-PRIORITY\": [\"CDN-B\", \"CDN-A\"]}";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/cdn-a/720p.m3u8",
+              "/cdn-a/audio.m3u8",
+              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/cdn-b/audio.m3u8",
+              "/cdn-b/audio.m3u8"
+            },
+            getMockResponse(SAMPLE_M3U8_MULTIVARIANT_WITH_CONTENT_STEERING),
+            new MockResponse().setResponseCode(200).setBody(initialSteeringManifest),
+            getMockResponse(SAMPLE_M3U8_MEDIA_PLAYLIST),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP),
+            new MockResponse().setResponseCode(200).setBody(updatedSteeringManifest),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP),
+            getMockResponse(SAMPLE_M3U8_LIVE_MEDIA_CAN_NOT_SKIP_NEXT));
+
+    DefaultHlsPlaylistTracker defaultHlsPlaylistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    defaultHlsPlaylistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    Uri cdnA720pUrl = Uri.parse(mockWebServer.url("/cdn-a/720p.m3u8").toString());
+    Uri cdnAAudioUrl = Uri.parse(mockWebServer.url("/cdn-a/audio.m3u8").toString());
+    Uri cdnBAudioUrl = Uri.parse(mockWebServer.url("/cdn-b/audio.m3u8").toString());
+    RobolectricUtil.runMainLooperUntil(
+        () -> defaultHlsPlaylistTracker.isSnapshotValid(cdnA720pUrl));
+
+    // Refresh and activate the non-primary audio rendition on CDN-A for playback.
+    defaultHlsPlaylistTracker.refreshPlaylist(cdnAAudioUrl);
+    RobolectricUtil.runMainLooperUntil(
+        () -> defaultHlsPlaylistTracker.isSnapshotValid(cdnAAudioUrl));
+    defaultHlsPlaylistTracker.getPlaylistSnapshot(cdnAAudioUrl, /* isForPlayback= */ true);
+
+    // Advance the looper so the steering manifest reloads at t=1s (switching to CDN-B, which
+    // immediately loads /cdn-b/audio.m3u8), skips the deactivated /cdn-a/audio.m3u8 refresh at
+    // t=2s, and refreshes the newly active /cdn-b/audio.m3u8 at t=3s.
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              defaultHlsPlaylistTracker.getPlaylistSnapshot(
+                  cdnBAudioUrl, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 11;
+        });
+    defaultHlsPlaylistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+  }
+
+  @Test
+  public void onLoadError_whenRetriesExhausted_reportsCanceledTrue() throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setBody(
+                new Buffer()
+                    .writeUtf8("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\nmedia.m3u8\n")));
+    mockWebServer.enqueue(new MockResponse().setResponseCode(500));
+    mockWebServer.enqueue(new MockResponse().setResponseCode(500));
+    mockWebServer.enqueue(new MockResponse().setResponseCode(500));
+    mockWebServer.enqueue(new MockResponse().setResponseCode(500));
+    DefaultHlsPlaylistTracker defaultHlsPlaylistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 3) {
+              @Override
+              public long getRetryDelayMsFor(LoadErrorInfo loadErrorInfo) {
+                return 0;
+              }
+            },
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            /* downloadExecutorSupplier= */ () ->
+                ReleasableExecutor.from(directExecutor(), e -> {}));
+    MediaSourceEventListener.EventDispatcher eventDispatcher =
+        new MediaSourceEventListener.EventDispatcher();
+    List<Boolean> wasCanceledEvents = new ArrayList<>();
+    eventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(),
+        new MediaSourceEventListener() {
+          @Override
+          public void onLoadError(
+              int windowIndex,
+              MediaSource.@Nullable MediaPeriodId mediaPeriodId,
+              LoadEventInfo loadEventInfo,
+              MediaLoadData mediaLoadData,
+              IOException error,
+              boolean wasCanceled) {
+            wasCanceledEvents.add(wasCanceled);
+          }
+        });
+    ParsingLoadable<HlsPlaylist> multivariantLoadable =
+        new ParsingLoadable.Builder<>(
+                new DefaultHttpDataSource.Factory().createDataSource(),
+                Uri.parse("http://example.com/multivariant.m3u8"),
+                C.DATA_TYPE_MANIFEST,
+                new HlsPlaylistParser())
+            .build();
+
+    defaultHlsPlaylistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        eventDispatcher,
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(() -> wasCanceledEvents.contains(true));
+    Loader.LoadErrorAction actionWithinLimit =
+        defaultHlsPlaylistTracker.onLoadError(
+            multivariantLoadable,
+            /* elapsedRealtimeMs= */ 0,
+            /* loadDurationMs= */ 0,
+            new IOException("Transient error"),
+            /* errorCount= */ 3);
+    Loader.LoadErrorAction actionExhausted =
+        defaultHlsPlaylistTracker.onLoadError(
+            multivariantLoadable,
+            /* elapsedRealtimeMs= */ 0,
+            /* loadDurationMs= */ 0,
+            new IOException("Transient error"),
+            /* errorCount= */ 4);
+    defaultHlsPlaylistTracker.stop();
+
+    assertThat(actionWithinLimit.isRetry()).isTrue();
+    assertThat(actionExhausted).isEqualTo(Loader.DONT_RETRY_FATAL);
+    assertThat(wasCanceledEvents).containsExactly(false, false, false, true, false, true).inOrder();
   }
 
   private List<HttpUrl> enqueueWebServerResponses(String[] paths, MockResponse... mockResponses) {
@@ -920,6 +1268,21 @@ public class DefaultHlsPlaylistTrackerTest {
       Uri multivariantPlaylistUri,
       int awaitedMediaPlaylistCount)
       throws TimeoutException {
+    return runPlaylistTrackerAndCollectMediaPlaylists(
+        dataSourceFactory,
+        downloadExecutorSupplier,
+        new MediaSourceEventListener.EventDispatcher(),
+        multivariantPlaylistUri,
+        awaitedMediaPlaylistCount);
+  }
+
+  private static List<HlsMediaPlaylist> runPlaylistTrackerAndCollectMediaPlaylists(
+      DataSource.Factory dataSourceFactory,
+      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier,
+      MediaSourceEventListener.EventDispatcher eventDispatcher,
+      Uri multivariantPlaylistUri,
+      int awaitedMediaPlaylistCount)
+      throws TimeoutException {
 
     DefaultHlsPlaylistTracker defaultHlsPlaylistTracker =
         new DefaultHlsPlaylistTracker(
@@ -933,7 +1296,7 @@ public class DefaultHlsPlaylistTrackerTest {
     AtomicInteger playlistCounter = new AtomicInteger();
     defaultHlsPlaylistTracker.start(
         multivariantPlaylistUri,
-        new MediaSourceEventListener.EventDispatcher(),
+        eventDispatcher,
         mediaPlaylist -> {
           mediaPlaylists.add(mediaPlaylist);
           playlistCounter.addAndGet(1);
@@ -946,6 +1309,40 @@ public class DefaultHlsPlaylistTrackerTest {
 
     defaultHlsPlaylistTracker.stop();
     return mediaPlaylists;
+  }
+
+  private static void verifySteeredPathwayIds(
+      List<LoadEventInfo> loadEventInfos,
+      List<MediaLoadData> mediaLoadDatas,
+      String... expectedPathwayIds) {
+    ImmutableSet.Builder<String> mediaPlaylistLoadingSteeredPathwayIds = ImmutableSet.builder();
+    for (int i = 0; i < loadEventInfos.size(); i++) {
+      LoadEventInfo eventInfo = loadEventInfos.get(i);
+      MediaLoadData mediaLoadData = mediaLoadDatas.get(i);
+      if (eventInfo.uri.getPath() != null
+          && eventInfo.uri.getPath().endsWith("multivariant.m3u8")) {
+        // The multivariant playlist load event is initiated before the content steering manifest
+        // is parsed, so its steered pathway ID must be null.
+        assertWithMessage("loadEventInfos[%s]: %s", i, loadEventInfoString(eventInfo))
+            .that(eventInfo.steeredPathwayId)
+            .isNull();
+      } else if (mediaLoadData.dataType == C.DATA_TYPE_STEERING_MANIFEST) {
+        // Content steering manifest load events are decoupled from any specific steered pathway,
+        // so their steered pathway ID must be null.
+        assertWithMessage("loadEventInfos[%s]: %s", i, loadEventInfoString(eventInfo))
+            .that(eventInfo.steeredPathwayId)
+            .isNull();
+      } else if (eventInfo.steeredPathwayId != null) {
+        // Collect the steered pathway IDs from the media playlist requests.
+        mediaPlaylistLoadingSteeredPathwayIds.add(eventInfo.steeredPathwayId);
+      }
+    }
+    assertThat(mediaPlaylistLoadingSteeredPathwayIds.build())
+        .containsExactlyElementsIn(expectedPathwayIds);
+  }
+
+  private static String loadEventInfoString(LoadEventInfo loadEventInfo) {
+    return "LoadEventInfo{uri=" + loadEventInfo.uri + "}";
   }
 
   private static MockResponse getMockResponse(String assetFile) throws IOException {

@@ -27,7 +27,6 @@ import static java.lang.Math.min;
 import android.os.Looper;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.DataReader;
@@ -35,9 +34,9 @@ import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.DecoderInputBuffer.InsufficientCapacityException;
 import androidx.media3.exoplayer.FormatHolder;
@@ -52,6 +51,7 @@ import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.extractor.TrackOutput;
 import java.io.IOException;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** A queue of media samples. */
 @UnstableApi
@@ -69,6 +69,9 @@ public class SampleQueue implements TrackOutput {
   }
 
   @VisibleForTesting /* package */ static final int SAMPLE_CAPACITY_INCREMENT = 1000;
+  private static final int INITIAL_SAMPLE_CAPACITY = 16;
+  private static final int[] EMPTY_INT_ARRAY = new int[0];
+  private static final @Nullable CryptoData[] EMPTY_CRYPTO_DATA_ARRAY = new CryptoData[0];
   private static final String TAG = "SampleQueue";
 
   /**
@@ -78,15 +81,18 @@ public class SampleQueue implements TrackOutput {
    */
   private static final int DEFAULT_MAX_NUM_REORDER_SAMPLES = 16;
 
+  private static final long EXPECT_RESUME_MAX_TIMESTAMP_DRIFT_US = 1_000;
+
   private final SampleDataQueue sampleDataQueue;
   private final SampleExtrasHolder extrasHolder;
   private final SpannedData<SharedSampleMetadata> sharedSampleMetadata;
-  @Nullable private final DrmSessionManager drmSessionManager;
-  @Nullable private final DrmSessionEventListener.EventDispatcher drmEventDispatcher;
-  @Nullable private UpstreamFormatChangedListener upstreamFormatChangeListener;
+  private final DecoderInputBuffer scratchNoDataBuffer;
+  private final @Nullable DrmSessionManager drmSessionManager;
+  private final DrmSessionEventListener.@Nullable EventDispatcher drmEventDispatcher;
+  private @Nullable UpstreamFormatChangedListener upstreamFormatChangeListener;
 
-  @Nullable private Format downstreamFormat;
-  @Nullable private DrmSession currentDrmSession;
+  private @Nullable Format downstreamFormat;
+  private @Nullable DrmSession currentDrmSession;
 
   private int capacity;
   private long[] sourceIds;
@@ -94,7 +100,7 @@ public class SampleQueue implements TrackOutput {
   private int[] sizes;
   private int[] flags;
   private long[] timesUs;
-  private @NullableType CryptoData[] cryptoDatas;
+  private @Nullable CryptoData[] cryptoDatas;
 
   private int length;
   private int absoluteFirstIndex;
@@ -117,14 +123,20 @@ public class SampleQueue implements TrackOutput {
   private boolean upstreamKeyframeRequired;
   private boolean upstreamFormatRequired;
   private boolean upstreamFormatAdjustmentRequired;
-  @Nullable private Format unadjustedUpstreamFormat;
-  @Nullable private Format upstreamFormat;
+  private @Nullable Format unadjustedUpstreamFormat;
+  private @Nullable Format upstreamFormat;
   private long upstreamSourceId;
   private boolean discardAllSamplesToStartTime;
   private boolean loggedUnexpectedNonSyncSample;
 
   private long sampleOffsetUs;
   private boolean pendingSplice;
+  private boolean pendingResume;
+  private long resumeEndTimestampUs;
+  private int resumeEndDuplicateCount;
+
+  @GuardedBy("this")
+  private SampleStream.@Nullable Listener sampleAvailableListener;
 
   /**
    * Creates a sample queue without DRM resource management.
@@ -172,23 +184,38 @@ public class SampleQueue implements TrackOutput {
         allocator, checkNotNull(drmSessionManager), checkNotNull(drmEventDispatcher));
   }
 
+  /**
+   * Returns whether samples earlier than {@linkplain #setStartTimeUs the start time} will be
+   * discarded for the given format.
+   *
+   * <p>This returns {@code true} for audio formats where {@linkplain
+   * MimeTypes#allSamplesAreSyncSamples all samples are sync samples}.
+   *
+   * @param format The {@link Format} to check.
+   * @return Whether all samples earlier than the start time will be discarded for the given format.
+   */
+  public static boolean isDiscardingAllSamplesToStartTime(Format format) {
+    return canDiscardAllSamplesToStartTime(format.sampleMimeType, format.codecs);
+  }
+
   protected SampleQueue(
       Allocator allocator,
       @Nullable DrmSessionManager drmSessionManager,
-      @Nullable DrmSessionEventListener.EventDispatcher drmEventDispatcher) {
+      DrmSessionEventListener.@Nullable EventDispatcher drmEventDispatcher) {
     this.drmSessionManager = drmSessionManager;
     this.drmEventDispatcher = drmEventDispatcher;
     sampleDataQueue = new SampleDataQueue(allocator);
     extrasHolder = new SampleExtrasHolder();
-    capacity = SAMPLE_CAPACITY_INCREMENT;
-    sourceIds = new long[capacity];
-    offsets = new long[capacity];
-    timesUs = new long[capacity];
-    flags = new int[capacity];
-    sizes = new int[capacity];
-    cryptoDatas = new CryptoData[capacity];
+    capacity = 0;
+    sourceIds = Util.EMPTY_LONG_ARRAY;
+    offsets = Util.EMPTY_LONG_ARRAY;
+    timesUs = Util.EMPTY_LONG_ARRAY;
+    flags = EMPTY_INT_ARRAY;
+    sizes = EMPTY_INT_ARRAY;
+    cryptoDatas = EMPTY_CRYPTO_DATA_ARRAY;
     sharedSampleMetadata =
         new SpannedData<>(/* removeCallback= */ metadata -> metadata.drmSessionReference.release());
+    scratchNoDataBuffer = DecoderInputBuffer.newNoDataInstance();
     startTimeUs = Long.MIN_VALUE;
     largestDiscardedTimestampUs = Long.MIN_VALUE;
     largestQueuedTimestampUs = Long.MIN_VALUE;
@@ -205,6 +232,7 @@ public class SampleQueue implements TrackOutput {
   /** Calls {@link #reset(boolean) reset(true)} and releases any resources owned by the queue. */
   @CallSuper
   public void release() {
+    clearSampleAvailableListener();
     reset(/* resetUpstreamFormat= */ true);
     releaseDrmSessionReferences();
   }
@@ -236,6 +264,7 @@ public class SampleQueue implements TrackOutput {
     largestDiscardedTimestampUs = Long.MIN_VALUE;
     largestQueuedTimestampUs = Long.MIN_VALUE;
     isLastSampleQueued = false;
+    pendingResume = false;
     sharedSampleMetadata.clear();
     if (resetUpstreamFormat) {
       unadjustedUpstreamFormat = null;
@@ -246,9 +275,9 @@ public class SampleQueue implements TrackOutput {
   }
 
   /**
-   * Sets the start time for the queue. Samples with earlier timestamps will be discarded for audio
-   * formats if {@linkplain MimeTypes#allSamplesAreSyncSamples all samples are sync samples} in the
-   * given input format.
+   * Sets the start time for the queue. Samples with earlier timestamps will be discarded if
+   * {@linkplain #isDiscardingAllSamplesToStartTime(Format) discarding to start time is supported}
+   * for the input format.
    *
    * @param startTimeUs The start time, in microseconds.
    */
@@ -289,6 +318,34 @@ public class SampleQueue implements TrackOutput {
     pendingSplice = true;
   }
 
+  /**
+   * Prepares the queue to resume receiving samples from an earlier timestamp, matching duplicate
+   * overlap samples at the existing queue tail before appending new samples.
+   */
+  public final void expectResume() {
+    if (length > 0) {
+      upstreamKeyframeRequired = false;
+      int relativeTailIndex = getRelativeIndex(length - 1);
+      resumeEndTimestampUs = timesUs[relativeTailIndex];
+
+      int duplicateCount = 0;
+      for (int i = length - 1; i >= 0; i--) {
+        int index = getRelativeIndex(i);
+        if (Math.abs(timesUs[index] - resumeEndTimestampUs)
+            <= EXPECT_RESUME_MAX_TIMESTAMP_DRIFT_US) {
+          duplicateCount++;
+        } else {
+          break;
+        }
+      }
+      resumeEndDuplicateCount = duplicateCount;
+      pendingResume = true;
+    } else {
+      pendingResume = false;
+      resumeEndDuplicateCount = 0;
+    }
+  }
+
   /** Returns the current absolute write index. */
   public final int getWriteIndex() {
     return absoluteFirstIndex + length;
@@ -325,6 +382,7 @@ public class SampleQueue implements TrackOutput {
   /** Calls {@link #discardToEnd()} and releases any resources owned by the queue. */
   @CallSuper
   public void preRelease() {
+    clearSampleAvailableListener();
     discardToEnd();
     releaseDrmSessionReferences();
   }
@@ -359,13 +417,11 @@ public class SampleQueue implements TrackOutput {
    * @return The source id.
    */
   public final synchronized long peekSourceId() {
-    int relativeReadIndex = getRelativeIndex(readPosition);
-    return hasNextSample() ? sourceIds[relativeReadIndex] : upstreamSourceId;
+    return hasNextSample() ? sourceIds[getRelativeIndex(readPosition)] : upstreamSourceId;
   }
 
   /** Returns the upstream {@link Format} in which samples are being queued. */
-  @Nullable
-  public final synchronized Format getUpstreamFormat() {
+  public final synchronized @Nullable Format getUpstreamFormat() {
     return upstreamFormatRequired ? null : upstreamFormat;
   }
 
@@ -434,10 +490,15 @@ public class SampleQueue implements TrackOutput {
   @CallSuper
   public synchronized boolean isReady(boolean loadingFinished) {
     int readIndex = getReadIndex();
+    int readEndTimeAbsoluteIndex = getReadEndTimeAbsoluteIndex(loadingFinished);
     if (readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex >= readEndTimeAbsoluteIndex) {
       return true;
     }
-    if (!hasNextSample() || isReadEndTimeIndexMaybeReached()) {
+    if (isReadEndTimeIndexMaybeReached(loadingFinished)) {
+      // The upstream format may belong to a sample after the read end time, so don't report it.
+      return false;
+    }
+    if (!hasNextSample()) {
       return loadingFinished
           || isLastSampleQueued
           || (upstreamFormat != null && upstreamFormat != downstreamFormat);
@@ -447,6 +508,40 @@ public class SampleQueue implements TrackOutput {
       return true;
     }
     return mayReadSample(getRelativeIndex(readPosition));
+  }
+
+  /**
+   * Returns the exact size of the payload for the next sample to be read, or -1 if no sample is
+   * available.
+   */
+  public final synchronized int peekNextSampleSize() {
+    int readIndex = getReadIndex();
+    boolean readEndTimeReached =
+        readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex >= readEndTimeAbsoluteIndex;
+    // Unlike read, this doesn't hold back the sample before the candidate (see
+    // isReadEndTimeIndexMaybeReached), as it doesn't know whether loading has finished and could
+    // otherwise hold it back forever. So this may return the size of a sample that read doesn't
+    // return yet.
+    boolean readEndTimeIndexCandidateReached =
+        readEndTimeAbsoluteIndexCandidate != C.INDEX_UNSET
+            && readIndex >= readEndTimeAbsoluteIndexCandidate;
+    if (!hasNextSample() || readEndTimeIndexCandidateReached || readEndTimeReached) {
+      return -1;
+    }
+    int relativeReadIndex = getRelativeIndex(readPosition);
+    int sampleSize = sizes[relativeReadIndex];
+    int sampleFlags = this.flags[relativeReadIndex];
+    if ((sampleFlags & C.BUFFER_FLAG_ENCRYPTED) == 0
+        && (sampleFlags & C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA) == 0) {
+      return sampleSize;
+    }
+    extrasHolder.size = sampleSize;
+    extrasHolder.offset = offsets[relativeReadIndex];
+    extrasHolder.cryptoData = cryptoDatas[relativeReadIndex];
+    scratchNoDataBuffer.clear();
+    scratchNoDataBuffer.setFlags(sampleFlags);
+    sampleDataQueue.peekToBuffer(scratchNoDataBuffer, extrasHolder, /* includeSampleData= */ false);
+    return extrasHolder.payloadSize;
   }
 
   /**
@@ -482,12 +577,16 @@ public class SampleQueue implements TrackOutput {
             extrasHolder);
     if (result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream()) {
       boolean peek = (readFlags & FLAG_PEEK) != 0;
-      if ((readFlags & FLAG_OMIT_SAMPLE_DATA) == 0) {
-        if (peek) {
-          sampleDataQueue.peekToBuffer(buffer, extrasHolder);
-        } else {
-          sampleDataQueue.readToBuffer(buffer, extrasHolder);
-        }
+      if (peek) {
+        sampleDataQueue.peekToBuffer(
+            buffer,
+            extrasHolder,
+            /* includeSampleData= */ (readFlags & FLAG_OMIT_SAMPLE_DATA) == 0);
+      } else {
+        sampleDataQueue.readToBuffer(
+            buffer,
+            extrasHolder,
+            /* includeSampleData= */ (readFlags & FLAG_OMIT_SAMPLE_DATA) == 0);
       }
       if (!peek) {
         readPosition++;
@@ -522,8 +621,9 @@ public class SampleQueue implements TrackOutput {
   /**
    * Attempts to seek the read position to the keyframe before or at the specified time.
    *
-   * <p>For audio formats where {@linkplain MimeTypes#allSamplesAreSyncSamples all samples are sync
-   * samples}, it seeks the read position to the first sample at or after the specified time.
+   * <p>For formats where {@linkplain #isDiscardingAllSamplesToStartTime(Format) discarding to start
+   * time is supported}, it seeks the read position to the first sample at or after the specified
+   * time.
    *
    * @param timeUs The time to seek to.
    * @param allowTimeBeyondBuffer Whether the operation can succeed if {@code timeUs} is beyond the
@@ -532,13 +632,15 @@ public class SampleQueue implements TrackOutput {
    */
   public final synchronized boolean seekTo(long timeUs, boolean allowTimeBeyondBuffer) {
     rewind();
+    if (!hasNextSample()) {
+      return false;
+    }
     int relativeReadIndex = getRelativeIndex(readPosition);
     long maxPossibleSeekTimeUs =
         readEndTimeUs != C.TIME_END_OF_SOURCE
             ? min(largestQueuedTimestampUs, readEndTimeUs)
             : largestQueuedTimestampUs;
-    if (!hasNextSample()
-        || timeUs < timesUs[relativeReadIndex]
+    if (timeUs < timesUs[relativeReadIndex]
         || (timeUs > maxPossibleSeekTimeUs && !allowTimeBeyondBuffer)) {
       return false;
     }
@@ -566,8 +668,11 @@ public class SampleQueue implements TrackOutput {
    * @return The number of samples that need to be skipped, which may be equal to 0.
    */
   public final synchronized int getSkipCount(long timeUs, boolean allowEndOfQueue) {
+    if (!hasNextSample()) {
+      return 0;
+    }
     int relativeReadIndex = getRelativeIndex(readPosition);
-    if (!hasNextSample() || timeUs < timesUs[relativeReadIndex]) {
+    if (timeUs < timesUs[relativeReadIndex]) {
       return 0;
     }
     if (timeUs > largestQueuedTimestampUs && allowEndOfQueue) {
@@ -617,6 +722,30 @@ public class SampleQueue implements TrackOutput {
     sampleDataQueue.discardDownstreamTo(discardSampleMetadataToEnd());
   }
 
+  /**
+   * Requests a one-shot {@link SampleStream.Listener#onSampleAvailable()} notification when a
+   * sample or format change may have become available.
+   *
+   * <p>Returns {@code true} and registers {@code listener} only when no sample, format change, or
+   * end-of-stream signal is currently present. Any previously pending listener is replaced or
+   * cleared, and the registered listener is cleared once notified or when {@link #read}, {@link
+   * #preRelease()}, or {@link #release()} is called.
+   *
+   * @param listener The {@link SampleStream.Listener} to notify once.
+   * @param loadingFinished Whether no more samples will be written to the sample queue.
+   * @return Whether {@code listener} was registered for a one-shot notification.
+   */
+  public final synchronized boolean requestSampleAvailableNotification(
+      SampleStream.Listener listener, boolean loadingFinished) {
+    checkNotNull(listener);
+    if (hasNothingToRead(loadingFinished)) {
+      sampleAvailableListener = listener;
+      return true;
+    }
+    sampleAvailableListener = null;
+    return false;
+  }
+
   // Called by the loading thread.
 
   /**
@@ -649,9 +778,19 @@ public class SampleQueue implements TrackOutput {
     Format adjustedUpstreamFormat = getAdjustedUpstreamFormat(format);
     upstreamFormatAdjustmentRequired = false;
     unadjustedUpstreamFormat = format;
-    boolean upstreamFormatChanged = setUpstreamFormat(adjustedUpstreamFormat);
+    boolean upstreamFormatChanged;
+    SampleStream.@Nullable Listener listenerToNotify = null;
+    synchronized (this) {
+      upstreamFormatChanged = setUpstreamFormat(adjustedUpstreamFormat);
+      if (upstreamFormatChanged) {
+        listenerToNotify = consumeSampleAvailableListenerIfReadable();
+      }
+    }
     if (upstreamFormatChangeListener != null && upstreamFormatChanged) {
       upstreamFormatChangeListener.onUpstreamFormatChanged(adjustedUpstreamFormat);
+    }
+    if (listenerToNotify != null) {
+      listenerToNotify.onSampleAvailable();
     }
   }
 
@@ -679,17 +818,42 @@ public class SampleQueue implements TrackOutput {
       format(checkNotNull(unadjustedUpstreamFormat));
     }
 
+    timeUs += sampleOffsetUs;
+
+    if (pendingResume) {
+      boolean isDuplicateMatch =
+          Math.abs(timeUs - resumeEndTimestampUs) <= EXPECT_RESUME_MAX_TIMESTAMP_DRIFT_US;
+      if (isDuplicateMatch) {
+        if (resumeEndDuplicateCount > 1) {
+          resumeEndDuplicateCount--;
+        } else {
+          pendingResume = false;
+        }
+        discardUpstreamSampleBytes(size, offset);
+        return;
+      }
+
+      boolean isKeyframe = (flags & C.BUFFER_FLAG_KEY_FRAME) != 0;
+      if (isKeyframe && timeUs > largestQueuedTimestampUs + EXPECT_RESUME_MAX_TIMESTAMP_DRIFT_US) {
+        pendingResume = false;
+      } else {
+        discardUpstreamSampleBytes(size, offset);
+        return;
+      }
+    }
+
     boolean isKeyframe = (flags & C.BUFFER_FLAG_KEY_FRAME) != 0;
     if (upstreamKeyframeRequired) {
       if (!isKeyframe) {
+        discardUpstreamSampleBytes(size, offset);
         return;
       }
       upstreamKeyframeRequired = false;
     }
 
-    timeUs += sampleOffsetUs;
     if (discardAllSamplesToStartTime) {
       if (timeUs < startTimeUs) {
+        discardUpstreamSampleBytes(size, offset);
         return;
       }
       if ((flags & C.BUFFER_FLAG_KEY_FRAME) == 0) {
@@ -704,13 +868,18 @@ public class SampleQueue implements TrackOutput {
     }
     if (pendingSplice) {
       if (!isKeyframe || !attemptSplice(timeUs)) {
+        discardUpstreamSampleBytes(size, offset);
         return;
       }
       pendingSplice = false;
     }
 
     long absoluteOffset = sampleDataQueue.getTotalBytesWritten() - size - offset;
-    commitSample(timeUs, flags, absoluteOffset, size, cryptoData);
+    SampleStream.@Nullable Listener listenerToNotify =
+        commitSample(timeUs, flags, absoluteOffset, size, cryptoData);
+    if (listenerToNotify != null) {
+      listenerToNotify.onSampleAvailable();
+    }
   }
 
   /**
@@ -745,6 +914,12 @@ public class SampleQueue implements TrackOutput {
 
   // Internal methods.
 
+  private void discardUpstreamSampleBytes(int size, int offset) {
+    if (offset == 0) {
+      sampleDataQueue.discardUpstreamSampleBytes(sampleDataQueue.getTotalBytesWritten() - size);
+    }
+  }
+
   /** Rewinds the read position to the first sample in the queue. */
   private synchronized void rewind() {
     readPosition = 0;
@@ -759,10 +934,16 @@ public class SampleQueue implements TrackOutput {
       boolean loadingFinished,
       SampleExtrasHolder extrasHolder) {
     buffer.waitingForKeys = false;
+    sampleAvailableListener = null;
     int readIndex = getReadIndex();
+    int readEndTimeAbsoluteIndex = getReadEndTimeAbsoluteIndex(loadingFinished);
     boolean readEndTimeReached =
         readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex >= readEndTimeAbsoluteIndex;
-    if (!hasNextSample() || isReadEndTimeIndexMaybeReached() || readEndTimeReached) {
+    if (isReadEndTimeIndexMaybeReached(loadingFinished)) {
+      // The upstream format may belong to a sample after the read end time, so don't read it.
+      return C.RESULT_NOTHING_READ;
+    }
+    if (!hasNextSample() || readEndTimeReached) {
       if (loadingFinished || isLastSampleQueued || readEndTimeReached) {
         buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);
         buffer.timeUs = C.TIME_END_OF_SOURCE;
@@ -788,7 +969,15 @@ public class SampleQueue implements TrackOutput {
     }
 
     buffer.setFlags(flags[relativeReadIndex]);
-    if (readPosition == (length - 1) && (loadingFinished || isLastSampleQueued)) {
+    boolean isLastSampleOfStream =
+        readPosition == (length - 1) && (loadingFinished || isLastSampleQueued);
+    // Reading stops at readEndTimeAbsoluteIndex, so the sample before it is the last one that's
+    // read. Flag it like the last sample of the stream, so that renderers can identify the last
+    // frame, for example to render it after a seek to the end. This sample is held back until
+    // readEndTimeAbsoluteIndex is known, see isReadEndTimeIndexMaybeReached.
+    boolean isLastSampleBeforeReadEndTime =
+        readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex == readEndTimeAbsoluteIndex - 1;
+    if (isLastSampleOfStream || isLastSampleBeforeReadEndTime) {
       buffer.addFlag(C.BUFFER_FLAG_LAST_SAMPLE);
     }
     buffer.timeUs = timesUs[relativeReadIndex];
@@ -799,7 +988,8 @@ public class SampleQueue implements TrackOutput {
     return C.RESULT_BUFFER_READ;
   }
 
-  private synchronized boolean setUpstreamFormat(Format format) {
+  @GuardedBy("this")
+  private boolean setUpstreamFormat(Format format) {
     upstreamFormatRequired = false;
     if (Objects.equals(format, upstreamFormat)) {
       // The format is unchanged. If format and upstreamFormat are different objects, we keep the
@@ -860,7 +1050,38 @@ public class SampleQueue implements TrackOutput {
     }
   }
 
-  private synchronized void commitSample(
+  private synchronized void clearSampleAvailableListener() {
+    sampleAvailableListener = null;
+  }
+
+  @GuardedBy("this")
+  @SuppressWarnings("ReferenceEquality") // See comments in setUpstreamFormat.
+  private boolean hasNothingToRead(boolean loadingFinished) {
+    int readIndex = getReadIndex();
+    int readEndTimeAbsoluteIndex = getReadEndTimeAbsoluteIndex(loadingFinished);
+    if (readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex >= readEndTimeAbsoluteIndex) {
+      return false;
+    }
+    if (isReadEndTimeIndexMaybeReached(loadingFinished)) {
+      return true;
+    }
+    return !hasNextSample()
+        && !loadingFinished
+        && !isLastSampleQueued
+        && (upstreamFormat == null || upstreamFormat == downstreamFormat);
+  }
+
+  @GuardedBy("this")
+  private SampleStream.@Nullable Listener consumeSampleAvailableListenerIfReadable() {
+    if (sampleAvailableListener != null && !hasNothingToRead(/* loadingFinished= */ false)) {
+      SampleStream.@Nullable Listener listenerToNotify = sampleAvailableListener;
+      sampleAvailableListener = null;
+      return listenerToNotify;
+    }
+    return null;
+  }
+
+  private synchronized SampleStream.@Nullable Listener commitSample(
       long timeUs,
       @C.BufferFlags int sampleFlags,
       long offset,
@@ -877,6 +1098,9 @@ public class SampleQueue implements TrackOutput {
     largestQueuedTimestampUs = max(largestQueuedTimestampUs, timeUs);
     updateReadEndTimeState(/* absoluteSampleIndex= */ getWriteIndex(), timeUs, sampleFlags);
 
+    if (length == capacity) {
+      growCapacity();
+    }
     int relativeEndIndex = getRelativeIndex(length);
     timesUs[relativeEndIndex] = timeUs;
     offsets[relativeEndIndex] = offset;
@@ -898,15 +1122,23 @@ public class SampleQueue implements TrackOutput {
     }
 
     length++;
-    if (length == capacity) {
-      // Increase the capacity.
-      int newCapacity = capacity + SAMPLE_CAPACITY_INCREMENT;
-      long[] newSourceIds = new long[newCapacity];
-      long[] newOffsets = new long[newCapacity];
-      long[] newTimesUs = new long[newCapacity];
-      int[] newFlags = new int[newCapacity];
-      int[] newSizes = new int[newCapacity];
-      CryptoData[] newCryptoDatas = new CryptoData[newCapacity];
+    return consumeSampleAvailableListenerIfReadable();
+  }
+
+  private void growCapacity() {
+    int newCapacity =
+        capacity == 0
+            ? INITIAL_SAMPLE_CAPACITY
+            : capacity < SAMPLE_CAPACITY_INCREMENT
+                ? min(capacity * 2, SAMPLE_CAPACITY_INCREMENT)
+                : capacity + SAMPLE_CAPACITY_INCREMENT;
+    long[] newSourceIds = new long[newCapacity];
+    long[] newOffsets = new long[newCapacity];
+    long[] newTimesUs = new long[newCapacity];
+    int[] newFlags = new int[newCapacity];
+    int[] newSizes = new int[newCapacity];
+    @Nullable CryptoData[] newCryptoDatas = new CryptoData[newCapacity];
+    if (capacity > 0) {
       int beforeWrap = capacity - relativeFirstIndex;
       System.arraycopy(offsets, relativeFirstIndex, newOffsets, 0, beforeWrap);
       System.arraycopy(timesUs, relativeFirstIndex, newTimesUs, 0, beforeWrap);
@@ -921,15 +1153,15 @@ public class SampleQueue implements TrackOutput {
       System.arraycopy(sizes, 0, newSizes, beforeWrap, afterWrap);
       System.arraycopy(cryptoDatas, 0, newCryptoDatas, beforeWrap, afterWrap);
       System.arraycopy(sourceIds, 0, newSourceIds, beforeWrap, afterWrap);
-      offsets = newOffsets;
-      timesUs = newTimesUs;
-      flags = newFlags;
-      sizes = newSizes;
-      cryptoDatas = newCryptoDatas;
-      sourceIds = newSourceIds;
-      relativeFirstIndex = 0;
-      capacity = newCapacity;
     }
+    offsets = newOffsets;
+    timesUs = newTimesUs;
+    flags = newFlags;
+    sizes = newSizes;
+    cryptoDatas = newCryptoDatas;
+    sourceIds = newSourceIds;
+    relativeFirstIndex = 0;
+    capacity = newCapacity;
   }
 
   /**
@@ -977,13 +1209,29 @@ public class SampleQueue implements TrackOutput {
   }
 
   /**
-   * Returns whether the read end time index might have been reached, but cannot be confirmed yet
-   * due to potential sample reordering.
+   * Returns the absolute index of the first sample that should not be read due to the read end
+   * time, or {@link C#INDEX_UNSET} if it isn't known.
+   *
+   * <p>Once loading has finished, no more samples are queued that could confirm or replace {@link
+   * #readEndTimeAbsoluteIndexCandidate}, so the candidate is used.
    */
-  private boolean isReadEndTimeIndexMaybeReached() {
-    return readEndTimeAbsoluteIndex == C.INDEX_UNSET
+  private int getReadEndTimeAbsoluteIndex(boolean loadingFinished) {
+    return readEndTimeAbsoluteIndex != C.INDEX_UNSET || !loadingFinished
+        ? readEndTimeAbsoluteIndex
+        : readEndTimeAbsoluteIndexCandidate;
+  }
+
+  /**
+   * Returns whether the last sample before the read end time index might have been reached, but
+   * cannot be confirmed yet due to potential sample reordering.
+   */
+  private boolean isReadEndTimeIndexMaybeReached(boolean loadingFinished) {
+    // Hold back the sample at readEndTimeAbsoluteIndexCandidate - 1 until it's known whether it
+    // needs to be flagged with C.BUFFER_FLAG_LAST_SAMPLE.
+    return !loadingFinished
+        && readEndTimeAbsoluteIndex == C.INDEX_UNSET
         && readEndTimeAbsoluteIndexCandidate != C.INDEX_UNSET
-        && getReadIndex() >= readEndTimeAbsoluteIndexCandidate;
+        && getReadIndex() >= readEndTimeAbsoluteIndexCandidate - 1;
   }
 
   /**
@@ -995,8 +1243,8 @@ public class SampleQueue implements TrackOutput {
    */
   private void onFormatResult(Format newFormat, FormatHolder outputFormatHolder) {
     boolean isFirstFormat = downstreamFormat == null;
-    @Nullable
-    DrmInitData oldDrmInitData = downstreamFormat == null ? null : downstreamFormat.drmInitData;
+    @Nullable DrmInitData oldDrmInitData =
+        downstreamFormat == null ? null : downstreamFormat.drmInitData;
     downstreamFormat = newFormat;
     @Nullable DrmInitData newDrmInitData = newFormat.drmInitData;
 
@@ -1240,21 +1488,22 @@ public class SampleQueue implements TrackOutput {
   }
 
   private static boolean canDiscardAllSamplesToStartTime(
-      @Nullable String mimeType, @Nullable String codec) {
+      @Nullable String mimeType, @Nullable String codecs) {
     // We can only discard up to the start time immediately if the samples are guaranteed to be all
     // sync samples. This optimization is also only possible for audio tracks where the inherent
     // duration of a sample is negligible, and it doesn't affect playback if a partial sample is
     // dropped.
     @C.TrackType int trackType = MimeTypes.getTrackType(mimeType);
-    return trackType == C.TRACK_TYPE_AUDIO && MimeTypes.allSamplesAreSyncSamples(mimeType, codec);
+    return trackType == C.TRACK_TYPE_AUDIO && MimeTypes.allSamplesAreSyncSamples(mimeType, codecs);
   }
 
   /** A holder for sample metadata not held by {@link DecoderInputBuffer}. */
   /* package */ static final class SampleExtrasHolder {
 
     public int size;
+    public int payloadSize;
     public long offset;
-    @Nullable public CryptoData cryptoData;
+    public @Nullable CryptoData cryptoData;
   }
 
   /** A holder for metadata that applies to a span of contiguous samples. */

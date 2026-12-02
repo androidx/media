@@ -44,8 +44,6 @@ import android.media.MediaCodecInfo.VideoCapabilities;
 import android.os.Build;
 import android.util.Pair;
 import android.util.Range;
-import androidx.annotation.Nullable;
-import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -58,12 +56,18 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DecoderReuseEvaluation.DecoderDiscardReasons;
+import com.google.common.base.Strings;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
+import com.google.common.primitives.Ints;
+import com.google.errorprone.annotations.InlineMe;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Information about a {@link MediaCodec} for a given MIME type. */
 @SuppressWarnings("InlinedApi")
 @UnstableApi
-public final class MediaCodecInfo {
+public class MediaCodecInfo {
 
   public static final String TAG = "MediaCodecInfo";
 
@@ -72,6 +76,10 @@ public final class MediaCodecInfo {
    * number of supported instances is unknown.
    */
   public static final int MAX_SUPPORTED_INSTANCES_UNKNOWN = -1;
+
+  private static final Supplier<@Nullable Integer> VENDOR_API_LEVEL =
+      Suppliers.<@Nullable Integer>memoize(
+          () -> Ints.tryParse(Strings.nullToEmpty(Util.getSystemProperty("ro.vendor.api_level"))));
 
   /**
    * The name of the decoder.
@@ -94,7 +102,7 @@ public final class MediaCodecInfo {
    * The capabilities of the decoder, like the profiles/levels it supports, or {@code null} if not
    * known.
    */
-  @Nullable public final CodecCapabilities capabilities;
+  public final @Nullable CodecCapabilities capabilities;
 
   /**
    * Whether the decoder supports seamless resolution switches.
@@ -174,10 +182,37 @@ public final class MediaCodecInfo {
    * @param hardwareAccelerated Whether the {@link MediaCodec} is hardware accelerated.
    * @param softwareOnly Whether the {@link MediaCodec} is software only.
    * @param vendor Whether the {@link MediaCodec} is provided by the vendor.
-   * @param forceDisableAdaptive Whether {@link #adaptive} should be forced to {@code false}.
-   * @param forceSecure Whether {@link #secure} should be forced to {@code true}.
    * @return The created instance.
    */
+  public static MediaCodecInfo newInstance(
+      String name,
+      String mimeType,
+      String codecMimeType,
+      @Nullable CodecCapabilities capabilities,
+      boolean hardwareAccelerated,
+      boolean softwareOnly,
+      boolean vendor) {
+    return new MediaCodecInfo(
+        name,
+        mimeType,
+        codecMimeType,
+        capabilities,
+        hardwareAccelerated,
+        softwareOnly,
+        vendor,
+        /* adaptive= */ capabilities != null
+            && isAdaptive(capabilities)
+            && !needsDisableAdaptationWorkaround(name),
+        /* tunneling= */ capabilities != null && isTunneling(capabilities),
+        /* secure= */ capabilities != null && isSecure(capabilities),
+        isDetachedSurfaceSupported(capabilities));
+  }
+
+  /**
+   * @deprecated Use {@link #newInstance(String, String, String, CodecCapabilities, boolean,
+   *     boolean, boolean)} instead.
+   */
+  @Deprecated
   public static MediaCodecInfo newInstance(
       String name,
       String mimeType,
@@ -196,13 +231,30 @@ public final class MediaCodecInfo {
         hardwareAccelerated,
         softwareOnly,
         vendor,
-        /* adaptive= */ !forceDisableAdaptive && capabilities != null && isAdaptive(capabilities),
+        /* adaptive= */ !forceDisableAdaptive
+            && capabilities != null
+            && isAdaptive(capabilities)
+            && !needsDisableAdaptationWorkaround(name),
         /* tunneling= */ capabilities != null && isTunneling(capabilities),
         /* secure= */ forceSecure || (capabilities != null && isSecure(capabilities)),
         isDetachedSurfaceSupported(capabilities));
   }
 
-  @VisibleForTesting
+  /**
+   * Creates a new instance.
+   *
+   * @param name The name of the codec.
+   * @param mimeType A MIME type for which the codec can be used.
+   * @param codecMimeType The MIME type handled by the codec itself.
+   * @param capabilities The {@link CodecCapabilities} of the codec, or {@code null} if unknown.
+   * @param hardwareAccelerated Whether the codec is hardware accelerated.
+   * @param softwareOnly Whether the codec is software only.
+   * @param vendor Whether the codec is provided by the device vendor.
+   * @param adaptive Whether the codec supports seamless resolution changes.
+   * @param tunneling Whether the codec supports tunneling.
+   * @param secure Whether the codec is secure.
+   * @param detachedSurfaceSupported Whether the codec supports detached surfaces.
+   */
   /* package */ MediaCodecInfo(
       String name,
       String mimeType,
@@ -288,12 +340,11 @@ public final class MediaCodecInfo {
       if (format.width <= 0 || format.height <= 0) {
         return true;
       }
-      return isVideoSizeAndRateSupportedV21(format.width, format.height, format.frameRate);
+      return isVideoSizeAndRateSupported(format.width, format.height, format.frameRate);
     } else { // Audio
-      return (format.sampleRate == Format.NO_VALUE
-              || isAudioSampleRateSupportedV21(format.sampleRate))
+      return (format.sampleRate == Format.NO_VALUE || isAudioSampleRateSupported(format.sampleRate))
           && (format.channelCount == Format.NO_VALUE
-              || isAudioChannelCountSupportedV21(format.channelCount));
+              || isAudioChannelCountSupported(format.channelCount));
     }
   }
 
@@ -334,6 +385,11 @@ public final class MediaCodecInfo {
     }
 
     if (codecProfileAndLevel == null) {
+      if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
+        // Do not assume unknown Dolby Vision profiles are supported, as decoders only support
+        // specific profiles.
+        return false;
+      }
       // If we don't know any better, we assume that the profile and level are supported.
       return true;
     }
@@ -380,11 +436,6 @@ public final class MediaCodecInfo {
       // Some older devices don't report profile levels for AC-4. Estimate them using other data
       // in the codec capabilities.
       profileLevels = estimateLegacyAc4ProfileLevels(context, capabilities);
-    }
-    if (SDK_INT == 23 && MimeTypes.VIDEO_VP9.equals(mimeType) && profileLevels.length == 0) {
-      // Some older devices don't report profile levels for VP9. Estimate them using other data in
-      // the codec capabilities.
-      profileLevels = estimateLegacyVp9ProfileLevels(capabilities);
     }
 
     for (CodecProfileLevel profileLevel : profileLevels) {
@@ -493,11 +544,9 @@ public final class MediaCodecInfo {
 
       if (discardReasons == 0
           && Objects.equals(newFormat.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
-        @Nullable
-        Pair<Integer, Integer> oldCodecProfileLevel =
+        @Nullable Pair<Integer, Integer> oldCodecProfileLevel =
             CodecSpecificDataUtil.getCodecProfileAndLevel(oldFormat);
-        @Nullable
-        Pair<Integer, Integer> newCodecProfileLevel =
+        @Nullable Pair<Integer, Integer> newCodecProfileLevel =
             CodecSpecificDataUtil.getCodecProfileAndLevel(newFormat);
         if (oldCodecProfileLevel == null
             || newCodecProfileLevel == null
@@ -533,11 +582,9 @@ public final class MediaCodecInfo {
       // Some audio formats allow adaptation without reconfiguration or flushing.
       if (discardReasons == 0
           && (mimeType.equals(MimeTypes.AUDIO_AAC) || mimeType.equals(MimeTypes.AUDIO_AC4))) {
-        @Nullable
-        Pair<Integer, Integer> oldCodecProfileLevel =
+        @Nullable Pair<Integer, Integer> oldCodecProfileLevel =
             CodecSpecificDataUtil.getCodecProfileAndLevel(oldFormat);
-        @Nullable
-        Pair<Integer, Integer> newCodecProfileLevel =
+        @Nullable Pair<Integer, Integer> newCodecProfileLevel =
             CodecSpecificDataUtil.getCodecProfileAndLevel(newFormat);
         if (oldCodecProfileLevel != null && newCodecProfileLevel != null) {
           int oldProfile = oldCodecProfileLevel.first;
@@ -604,7 +651,7 @@ public final class MediaCodecInfo {
    *     Format#NO_VALUE} or any value less than or equal to 0.
    * @return Whether the decoder supports video with the given width, height and frame rate.
    */
-  public boolean isVideoSizeAndRateSupportedV21(int width, int height, double frameRate) {
+  public boolean isVideoSizeAndRateSupported(int width, int height, double frameRate) {
     if (capabilities == null) {
       logNoSupport("sizeAndRate.caps");
       return false;
@@ -643,11 +690,20 @@ public final class MediaCodecInfo {
   }
 
   /**
+   * @deprecated Use {@link #isVideoSizeAndRateSupported(int, int, double)} instead.
+   */
+  @Deprecated
+  @InlineMe(replacement = "this.isVideoSizeAndRateSupported(width, height, frameRate)")
+  public final boolean isVideoSizeAndRateSupportedV21(int width, int height, double frameRate) {
+    return isVideoSizeAndRateSupported(width, height, frameRate);
+  }
+
+  /**
    * Returns the max video frame rate that this codec can support at the provided resolution, or
-   * {@link C#RATE_UNSET} if this is not a video codec.
+   * {@link C#RATE_UNSET} if this is not a video codec or frame rate capabilities are unknown.
    */
   public float getMaxSupportedFrameRate(int width, int height) {
-    if (!isVideo) {
+    if (!isVideo || capabilities == null) {
       return C.RATE_UNSET;
     }
     if (maxFrameRate != C.RATE_UNSET
@@ -666,12 +722,12 @@ public final class MediaCodecInfo {
     // that API, we binary search instead.
     float maxFrameRate = 1024;
     float minFrameRate = 0;
-    if (isVideoSizeAndRateSupportedV21(width, height, maxFrameRate)) {
+    if (isVideoSizeAndRateSupported(width, height, maxFrameRate)) {
       return maxFrameRate;
     }
     while (Math.abs(maxFrameRate - minFrameRate) > 5f) {
       float testFrameRate = minFrameRate + (maxFrameRate - minFrameRate) / 2;
-      if (isVideoSizeAndRateSupportedV21(width, height, testFrameRate)) {
+      if (isVideoSizeAndRateSupported(width, height, testFrameRate)) {
         minFrameRate = testFrameRate;
       } else {
         maxFrameRate = testFrameRate;
@@ -690,8 +746,7 @@ public final class MediaCodecInfo {
    *     the {@link MediaCodec}'s width and height alignment requirements, or null if not a video
    *     codec.
    */
-  @Nullable
-  public Point alignVideoSizeV21(int width, int height) {
+  public @Nullable Point alignVideoSize(int width, int height) {
     if (capabilities == null) {
       return null;
     }
@@ -702,13 +757,30 @@ public final class MediaCodecInfo {
     return alignVideoSize(videoCapabilities, width, height);
   }
 
+  private static Point alignVideoSize(VideoCapabilities capabilities, int width, int height) {
+    int widthAlignment = capabilities.getWidthAlignment();
+    int heightAlignment = capabilities.getHeightAlignment();
+    return new Point(
+        Util.ceilDivide(width, widthAlignment) * widthAlignment,
+        Util.ceilDivide(height, heightAlignment) * heightAlignment);
+  }
+
+  /**
+   * @deprecated Use {@link #alignVideoSize(int, int)} instead.
+   */
+  @Deprecated
+  @InlineMe(replacement = "this.alignVideoSize(width, height)")
+  public final @Nullable Point alignVideoSizeV21(int width, int height) {
+    return alignVideoSize(width, height);
+  }
+
   /**
    * Whether the decoder supports audio with a given sample rate.
    *
    * @param sampleRate The sample rate in Hz.
    * @return Whether the decoder supports audio with the given sample rate.
    */
-  public boolean isAudioSampleRateSupportedV21(int sampleRate) {
+  public boolean isAudioSampleRateSupported(int sampleRate) {
     if (capabilities == null) {
       logNoSupport("sampleRate.caps");
       return false;
@@ -726,12 +798,21 @@ public final class MediaCodecInfo {
   }
 
   /**
+   * @deprecated Use {@link #isAudioSampleRateSupported(int)} instead.
+   */
+  @Deprecated
+  @InlineMe(replacement = "this.isAudioSampleRateSupported(sampleRate)")
+  public final boolean isAudioSampleRateSupportedV21(int sampleRate) {
+    return isAudioSampleRateSupported(sampleRate);
+  }
+
+  /**
    * Whether the decoder supports audio with a given channel count.
    *
    * @param channelCount The channel count.
    * @return Whether the decoder supports audio with the given channel count.
    */
-  public boolean isAudioChannelCountSupportedV21(int channelCount) {
+  public boolean isAudioChannelCountSupported(int channelCount) {
     if (capabilities == null) {
       logNoSupport("channelCount.caps");
       return false;
@@ -748,6 +829,15 @@ public final class MediaCodecInfo {
       return false;
     }
     return true;
+  }
+
+  /**
+   * @deprecated Use {@link #isAudioChannelCountSupported(int)} instead.
+   */
+  @Deprecated
+  @InlineMe(replacement = "this.isAudioChannelCountSupported(channelCount)")
+  public final boolean isAudioChannelCountSupportedV21(int channelCount) {
+    return isAudioChannelCountSupported(channelCount);
   }
 
   private void logNoSupport(String message) {
@@ -857,24 +947,13 @@ public final class MediaCodecInfo {
       if (!capabilities.areSizeAndRateSupported(width, height, floorFrameRate)) {
         return false;
       }
-      if (SDK_INT < 24) {
-        return true;
-      }
-      @Nullable
-      Range<Double> achievableFrameRates = capabilities.getAchievableFrameRatesFor(width, height);
+      @Nullable Range<Double> achievableFrameRates =
+          capabilities.getAchievableFrameRatesFor(width, height);
       if (achievableFrameRates == null) {
         return true;
       }
       return floorFrameRate <= achievableFrameRates.getUpper();
     }
-  }
-
-  private static Point alignVideoSize(VideoCapabilities capabilities, int width, int height) {
-    int widthAlignment = capabilities.getWidthAlignment();
-    int heightAlignment = capabilities.getHeightAlignment();
-    return new Point(
-        Util.ceilDivide(width, widthAlignment) * widthAlignment,
-        Util.ceilDivide(height, heightAlignment) * heightAlignment);
   }
 
   /**
@@ -920,53 +999,19 @@ public final class MediaCodecInfo {
   }
 
   /**
-   * Called on devices with {@link Build.VERSION#SDK_INT} 23 and below, for VP9 decoders whose
-   * {@link CodecCapabilities} do not correctly report profile levels. The returned {@link
-   * CodecProfileLevel CodecProfileLevels} are estimated based on other data in the {@link
-   * CodecCapabilities}.
+   * Returns whether the decoder is known to fail when adapting, despite advertising itself as an
+   * adaptive decoder.
    *
-   * @param capabilities The {@link CodecCapabilities} for a VP9 decoder, or {@code null} if not
-   *     known.
-   * @return The estimated {@link CodecProfileLevel CodecProfileLevels} for the decoder.
+   * @param name The decoder name.
    */
-  private static CodecProfileLevel[] estimateLegacyVp9ProfileLevels(
-      @Nullable CodecCapabilities capabilities) {
-    int maxBitrate = 0;
-    if (capabilities != null) {
-      @Nullable VideoCapabilities videoCapabilities = capabilities.getVideoCapabilities();
-      if (videoCapabilities != null) {
-        maxBitrate = videoCapabilities.getBitrateRange().getUpper();
-      }
+  private static boolean needsDisableAdaptationWorkaround(String name) {
+    if (!MediaLibraryInfo.enableWorkarounds()) {
+      return false;
     }
-
-    // Values taken from https://www.webmproject.org/vp9/levels.
-    int level;
-    if (maxBitrate >= 180_000_000) {
-      level = CodecProfileLevel.VP9Level52;
-    } else if (maxBitrate >= 120_000_000) {
-      level = CodecProfileLevel.VP9Level51;
-    } else if (maxBitrate >= 60_000_000) {
-      level = CodecProfileLevel.VP9Level5;
-    } else if (maxBitrate >= 30_000_000) {
-      level = CodecProfileLevel.VP9Level41;
-    } else if (maxBitrate >= 18_000_000) {
-      level = CodecProfileLevel.VP9Level4;
-    } else if (maxBitrate >= 12_000_000) {
-      level = CodecProfileLevel.VP9Level31;
-    } else if (maxBitrate >= 7_200_000) {
-      level = CodecProfileLevel.VP9Level3;
-    } else if (maxBitrate >= 3_600_000) {
-      level = CodecProfileLevel.VP9Level21;
-    } else if (maxBitrate >= 1_800_000) {
-      level = CodecProfileLevel.VP9Level2;
-    } else if (maxBitrate >= 800_000) {
-      level = CodecProfileLevel.VP9Level11;
-    } else { // Assume level 1 is always supported.
-      level = CodecProfileLevel.VP9Level1;
-    }
-
-    // Since this method is for legacy devices only, assume that only profile 0 is supported.
-    return new CodecProfileLevel[] {createCodecProfileLevel(CodecProfileLevel.VP9Profile0, level)};
+    // See https://github.com/androidx/media/issues/3457.
+    return Build.MODEL.equals("MiTV-AYFR0")
+        && (name.equals("OMX.amlogic.avc.decoder.awesome2")
+            || name.equals("OMX.amlogic.avc.decoder.awesome2.secure"));
   }
 
   /**
@@ -1035,13 +1080,12 @@ public final class MediaCodecInfo {
 
   /** Returns whether the device is known to have issues with the detached surface mode. */
   private static boolean needsDetachedSurfaceUnsupportedWorkaround() {
-    if (!MediaLibraryInfo.enableWorkarounds()) {
-      return false;
-    }
-    if (SDK_INT > 37) {
-      // After API 37, we assume that detached surface mode is supported and we don't apply the
-      // workaround. Devices should not declare support for FEATURE_DetachedSurface unless they
-      // actually support it.
+    // We deliberately don't check MediaLibraryInfo.enableWorkarounds() here, because this
+    // workaround needs to remain active even during certification testing (b/535214648).
+    Integer vendorApiLevel = VENDOR_API_LEVEL.get();
+    if (vendorApiLevel == null || vendorApiLevel > 202604) {
+      // Devices with vendor API level higher than SDK_INT 37 must only declare support for
+      // FEATURE_DetachedSurface if they actually support it.
       return false;
     }
     return Build.MANUFACTURER.equals("Xiaomi")

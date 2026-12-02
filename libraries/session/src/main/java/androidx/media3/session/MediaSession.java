@@ -39,7 +39,6 @@ import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.WindowManager;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.VisibleForTesting;
@@ -64,7 +63,6 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.common.util.ExperimentalApi;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSourceBitmapLoader;
@@ -75,7 +73,6 @@ import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.ImmutableIntArray;
-import com.google.common.primitives.Longs;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -86,6 +83,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A session that allows a media app to expose its player functionality, information of the playlist
@@ -227,6 +225,37 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * for backwards compatibility. It's used to handle incoming connections and commands from {@link
  * android.media.session.MediaController} and legacy {@code
  * android.support.v4.media.session.MediaControllerCompat} instances.
+ *
+ * <p>While Media3 allows setting controller-specific configurations (such as available commands,
+ * media button preferences, session activity, session extras, and playback exceptions) for each
+ * connected {@link MediaController}, all platform and legacy controllers interact with this single,
+ * shared platform session.
+ *
+ * <p>Because all platform and legacy controllers share this one platform session,
+ * controller-specific settings cannot be pushed to individual platform or legacy controllers (calls
+ * to controller-specific setters with a {@linkplain ControllerInfo#LEGACY_CONTROLLER_VERSION legacy
+ * controller} are ignored). Instead, to dynamically configure the shared platform session, apps
+ * can:
+ *
+ * <ul>
+ *   <li>Use {@linkplain #getMediaNotificationControllerInfo() the media notification controller} as
+ *       the target controller in controller-specific methods (such as {@link
+ *       #setAvailableCommands(ControllerInfo, SessionCommands, Player.Commands)}, {@link
+ *       #setMediaButtonPreferences(ControllerInfo, List)}, {@link
+ *       #setSessionActivity(ControllerInfo, PendingIntent)}, {@link
+ *       #setSessionExtras(ControllerInfo, Bundle)}, or {@link #setPlaybackException(ControllerInfo,
+ *       PlaybackException)}). When a media notification controller is connected, settings applied
+ *       to it are routed directly to the shared platform session and reflected across all platform
+ *       controllers.
+ *   <li>Use session-wide methods such as {@link #setMediaButtonPreferences(List)}, {@link
+ *       #setSessionExtras(Bundle)}, {@link #setSessionActivity(PendingIntent)}, {@link
+ *       #setPlaybackException(PlaybackException)}, {@link #sendError(SessionError)}, and {@link
+ *       #broadcastCustomCommand(SessionCommand, Bundle)}.
+ *   <li>Configure initial commands, media button preferences, session extras, or session activity
+ *       for the platform session when the media notification controller connects in {@link
+ *       Callback#onConnect} or {@link Callback#onConnectAsync} via {@link
+ *       ConnectionResult.AcceptedResultBuilder}.
+ * </ul>
  *
  * <h2 id="CompatibilityController">Backward compatibility with platform and legacy controller APIs
  * </h2>
@@ -393,33 +422,10 @@ public class MediaSession {
     }
 
     /**
-     * Sets the custom layout of the session.
-     *
-     * <p>This method will be deprecated, prefer to use {@link #setMediaButtonPreferences}. Note
-     * that the media button preferences use {@link CommandButton#slots} to define the allowed
-     * button placement.
-     *
-     * <p>The button are converted to custom actions in the platform media session playback state
-     * for platform or legacy {@code android.support.v4.media.session.MediaControllerCompat}
-     * controllers (see {@code
-     * PlaybackStateCompat.Builder#addCustomAction(PlaybackStateCompat.CustomAction)}). When
-     * converting, the {@linkplain SessionCommand#customExtras custom extras of the session command}
-     * is used for the extras of the platform custom action.
-     *
-     * <p>Controllers that connect have the custom layout of the session available with the initial
-     * connection result by default. A custom layout specific to a controller can be set when the
-     * controller {@linkplain MediaSession.Callback#onConnectAsync connects} by using an {@link
-     * ConnectionResult.AcceptedResultBuilder}.
-     *
-     * <p>Use {@code MediaSession.setCustomLayout(..)} to update the custom layout during the life
-     * time of the session.
-     *
-     * <p>On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is set to
-     * {@code false} if the available commands of a controller do not allow to use a button.
-     *
-     * @param customLayout The ordered list of {@link CommandButton command buttons}.
-     * @return The builder to allow chaining.
+     * @deprecated Use {@link #setMediaButtonPreferences(List)} instead. Note that media button
+     *     preferences use {@link CommandButton#slots} to define the allowed button placement.
      */
+    @Deprecated
     @CanIgnoreReturnValue
     @UnstableApi
     @Override
@@ -430,20 +436,20 @@ public class MediaSession {
     /**
      * Sets the media button preferences.
      *
-     * <p>The button are converted to custom actions in the platform media session playback state
+     * <p>The buttons are converted to custom actions in the platform media session playback state
      * for platform or legacy {@code android.support.v4.media.session.MediaControllerCompat}
      * controllers (see {@code
      * PlaybackStateCompat.Builder#addCustomAction(PlaybackStateCompat.CustomAction)}). When
      * converting, the {@linkplain SessionCommand#customExtras custom extras of the session command}
-     * is used for the extras of the platform custom action.
+     * are used for the extras of the platform custom action.
      *
      * <p>Controllers that connect have the media button preferences of the session available with
      * the initial connection result by default. Media button preferences specific to a controller
      * can be set when the controller {@linkplain MediaSession.Callback#onConnectAsync connects} by
      * using an {@link ConnectionResult.AcceptedResultBuilder}.
      *
-     * <p>Use {@code MediaSession.setMediaButtonPreferences(..)} to update the media button
-     * preferences during the life time of the session.
+     * <p>Use {@link MediaSession#setMediaButtonPreferences} to update the media button preferences
+     * during the lifetime of the session.
      *
      * <p>On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is set to
      * {@code false} if the available commands of a controller do not allow to use a button.
@@ -452,7 +458,6 @@ public class MediaSession {
      * @return The builder to allow chaining.
      */
     @CanIgnoreReturnValue
-    @UnstableApi
     @Override
     public Builder setMediaButtonPreferences(List<CommandButton> mediaButtonPreferences) {
       return super.setMediaButtonPreferences(mediaButtonPreferences);
@@ -595,11 +600,30 @@ public class MediaSession {
      */
     public static final String LEGACY_CONTROLLER_PACKAGE_NAME = RemoteUserInfo.LEGACY_CONTROLLER;
 
+    /**
+     * The {@link #getPackageName()} of a fallback {@link ControllerInfo} created by {@link
+     * MediaSessionService} when a more specific package name is not available (for example, when
+     * the service is started by a media button intent without a component name, or restarted by the
+     * system after a crash).
+     */
+    @UnstableApi
+    public static final String FALLBACK_PACKAGE_NAME =
+        "androidx.media3.session.MediaSessionService";
+
+    /**
+     * The value for {@link MediaSessionService#CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE} in {@link
+     * #getConnectionHints()} when a fallback {@link ControllerInfo} is created because {@link
+     * MediaSessionService} was restarted by the system after a crash with a {@code null} intent
+     * ({@link android.app.Service#START_STICKY}).
+     */
+    @UnstableApi
+    public static final String TYPE_CRASH_RECOVERY = "androidx.media3.session.sticky.crash";
+
     private final RemoteUserInfo remoteUserInfo;
     private final int libraryVersion;
     private final int interfaceVersion;
     private final boolean isTrusted;
-    @Nullable private final ControllerCb controllerCb;
+    private final @Nullable ControllerCb controllerCb;
     private final Bundle connectionHints;
     private final int maxCommandsForMediaItems;
     private final boolean isPackageNameVerified;
@@ -664,7 +688,8 @@ public class MediaSession {
     }
 
     /**
-     * Returns the package name, or {@link #LEGACY_CONTROLLER_PACKAGE_NAME} on API &le; 24.
+     * Returns the package name, or {@link #LEGACY_CONTROLLER_PACKAGE_NAME} if the package name
+     * cannot be obtained.
      *
      * <p>In some cases the correctness of the package name cannot be verified, for example when a
      * controller from another app connects directly with a {@link SessionToken} and the app's
@@ -758,8 +783,7 @@ public class MediaSession {
           + "}";
     }
 
-    @Nullable
-    /* package */ ControllerCb getControllerCb() {
+    /* package */ @Nullable ControllerCb getControllerCb() {
       return controllerCb;
     }
 
@@ -903,8 +927,7 @@ public class MediaSession {
     return MediaSessionImpl.getBitmapDimensionLimit(context);
   }
 
-  @Nullable
-  /* package */ static MediaSession getSession(Uri sessionUri) {
+  /* package */ static @Nullable MediaSession getSession(Uri sessionUri) {
     synchronized (STATIC_LOCK) {
       for (MediaSession session : SESSION_ID_TO_SESSION_MAP.values()) {
         if (Objects.equals(session.getUri(), sessionUri)) {
@@ -924,8 +947,7 @@ public class MediaSession {
    *
    * @return The {@link PendingIntent} to launch an activity belonging to the session.
    */
-  @Nullable
-  public final PendingIntent getSessionActivity() {
+  public final @Nullable PendingIntent getSessionActivity() {
     return impl.getSessionActivity();
   }
 
@@ -935,6 +957,9 @@ public class MediaSession {
    *
    * <p>Note: When a controller is connected to the session that has a version smaller than 1.6.0,
    * then setting the session activity to null has no effect on the controller side.
+   *
+   * <p>Interoperability: Setting the session activity also updates the session activity of the
+   * shared platform session.
    *
    * @param activityPendingIntent The pending intent to start the session activity or null.
    * @throws IllegalArgumentException if the {@link PendingIntent} passed into this method is
@@ -955,8 +980,9 @@ public class MediaSession {
    *
    * <p>Interoperability: This call has no effect when called for a {@linkplain
    * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}. To set the session
-   * activity of the platform session use {@linkplain #getMediaNotificationControllerInfo() the
-   * media notification controller} as the target controller.
+   * activity of the platform session, use {@linkplain #getMediaNotificationControllerInfo() the
+   * media notification controller} as the target controller or use {@link
+   * #setSessionActivity(PendingIntent)}.
    *
    * @param controller The controller to send the session activity to.
    * @param activityPendingIntent The pending intent to start the session activity.
@@ -1037,6 +1063,13 @@ public class MediaSession {
   /**
    * Returns the list of connected controllers.
    *
+   * <p>Interoperability: The returned list includes connected platform or legacy controllers (where
+   * {@link ControllerInfo#getControllerVersion()} equals {@link
+   * ControllerInfo#LEGACY_CONTROLLER_VERSION}). Note that when the media notification controller is
+   * connected, requests from System UI are attributed to {@linkplain
+   * #getMediaNotificationControllerInfo() the media notification controller} and System UI is not
+   * included in this list.
+   *
    * <p>This method must be called from the thread associated with the {@linkplain
    * Player#getApplicationLooper() application looper}.
    */
@@ -1055,14 +1088,17 @@ public class MediaSession {
    * ConnectionResult#availablePlayerCommands available commands} in {@link Callback#onConnectAsync}
    * or set them via {@link #setAvailableCommands}.
    *
+   * <p>Interoperability: For requests originating from System UI, this method returns the {@link
+   * ControllerInfo} of {@linkplain #getMediaNotificationControllerInfo() the media notification
+   * controller} when the notification controller is connected.
+   *
    * <p>This method must be called on the {@linkplain Player#getApplicationLooper() application
    * thread} of the underlying player.
    *
    * @return The {@link ControllerInfo} of the controller that sent the current request, or {@code
    *     null} if not applicable.
    */
-  @Nullable
-  public final ControllerInfo getControllerForCurrentRequest() {
+  public final @Nullable ControllerInfo getControllerForCurrentRequest() {
     return impl.getControllerForCurrentRequest();
   }
 
@@ -1107,12 +1143,18 @@ public class MediaSession {
    * available commands of the underlying player to determine the playback actions of the platform
    * session (see {@code PlaybackStateCompat.getActions()}).
    *
+   * <p>In addition to available commands and media button preferences, this controller info serves
+   * as the designated target to dynamically configure the single shared platform session for {@link
+   * #setSessionActivity(ControllerInfo, PendingIntent)}, {@link #setSessionExtras(ControllerInfo,
+   * Bundle)}, and {@link #setPlaybackException(ControllerInfo, PlaybackException)}. Configurations
+   * applied to this controller info update the shared platform session and reflect across all
+   * connected platform controllers.
+   *
    * <p>This method must be called from the thread associated with the {@linkplain
    * Player#getApplicationLooper() application looper}.
    */
   @UnstableApi
-  @Nullable
-  public ControllerInfo getMediaNotificationControllerInfo() {
+  public @Nullable ControllerInfo getMediaNotificationControllerInfo() {
     return impl.getMediaNotificationControllerInfo();
   }
 
@@ -1120,6 +1162,13 @@ public class MediaSession {
    * Returns whether the given {@link ControllerInfo} belongs to an Automotive OS controller.
    *
    * <p>Note: This is not a security validation.
+   *
+   * <p>Interoperability: If an Automotive OS controller connects as a platform or legacy controller
+   * (see {@link ControllerInfo#LEGACY_CONTROLLER_VERSION}), it interacts via the shared platform
+   * session. In this case, controller-specific settings (such as media button preferences) cannot
+   * be set directly for the controller; configure the shared platform session instead (e.g. via
+   * {@link #setMediaButtonPreferences(List)} or {@linkplain #getMediaNotificationControllerInfo()
+   * the media notification controller}).
    *
    * @param controllerInfo The controller info of the connected controller.
    * @return True if the controller into belongs to a connected Automotive OS controller.
@@ -1135,6 +1184,13 @@ public class MediaSession {
    *
    * <p>Note: This is not a security validation.
    *
+   * <p>Interoperability: If an Android Auto companion app controller connects as a platform or
+   * legacy controller (see {@link ControllerInfo#LEGACY_CONTROLLER_VERSION}), it interacts via the
+   * shared platform session. In this case, controller-specific settings (such as media button
+   * preferences) cannot be set directly for the controller; configure the shared platform session
+   * instead (e.g. via {@link #setMediaButtonPreferences(List)} or {@linkplain
+   * #getMediaNotificationControllerInfo() the media notification controller}).
+   *
    * @param controllerInfo The controller info of the connected controller.
    * @return True if the controller into belongs to a connected Auto companion client app.
    */
@@ -1144,35 +1200,11 @@ public class MediaSession {
   }
 
   /**
-   * Sets the custom layout for the given controller.
-   *
-   * <p>This method will be deprecated, prefer to use {@link
-   * #setMediaButtonPreferences(ControllerInfo, List)}. Note that the media button preferences use
-   * {@link CommandButton#slots} to define the allowed button placement.
-   *
-   * <p>Make sure to have the session commands of all command buttons of the custom layout
-   * {@linkplain MediaController#getAvailableSessionCommands() available for controllers}. Include
-   * the custom session commands a controller should be able to send in the available commands of
-   * the connection result {@linkplain MediaSession.Callback#onConnectAsync(MediaSession,
-   * ControllerInfo) that your app returns when the controller connects}. The {@link
-   * CommandButton#isEnabled} flag is set according to the available commands of the controller and
-   * overrides a value that may have been set by the app.
-   *
-   * <p>On the controller side, {@link
-   * MediaController.Listener#onCustomLayoutChanged(MediaController, List)} is only called if the
-   * new custom layout is different to the custom layout the {@link
-   * MediaController#getCustomLayout() controller already has available}. Note that this comparison
-   * uses {@link CommandButton#equals} and therefore ignores {@link CommandButton#extras}.
-   *
-   * <p>On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is set to
-   * {@code false} if the available commands of the controller do not allow to use a button.
-   *
-   * <p>Interoperability: This call has no effect when called for a {@linkplain
-   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
-   *
-   * @param controller The controller for which to set the custom layout.
-   * @param layout The ordered list of {@linkplain CommandButton command buttons}.
+   * @deprecated Use {@link #setMediaButtonPreferences(ControllerInfo, List)} instead. Note that
+   *     media button preferences use {@link CommandButton#slots} to define the allowed button
+   *     placement.
    */
+  @Deprecated
   @CanIgnoreReturnValue
   public final ListenableFuture<SessionResult> setCustomLayout(
       ControllerInfo controller, List<CommandButton> layout) {
@@ -1182,30 +1214,10 @@ public class MediaSession {
   }
 
   /**
-   * Sets the custom layout for all controllers.
-   *
-   * <p>This method will be deprecated, prefer to use {@link #setMediaButtonPreferences(List)}. Note
-   * that the media button preferences use {@link CommandButton#slots} to define the allowed button
-   * placement.
-   *
-   * <p>Calling this method broadcasts the custom layout to all connected Media3 controllers,
-   * including the {@linkplain #getMediaNotificationControllerInfo() media notification controller}.
-   *
-   * <p>On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is set to
-   * {@code false} if the available commands of a controller do not allow to use a button.
-   *
-   * <p>{@link MediaController.Listener#onCustomLayoutChanged(MediaController, List)} is only called
-   * if the new custom layout is different to the custom layout the {@linkplain
-   * MediaController#getCustomLayout() controller already has available}. Note that {@link Bundle
-   * extras} are ignored when comparing {@linkplain CommandButton command buttons}.
-   *
-   * <p>Controllers that connect after calling this method will have the new custom layout available
-   * with the initial connection result. A custom layout specific to a controller can be set when
-   * the controller {@linkplain MediaSession.Callback#onConnectAsync connects} by using an {@link
-   * ConnectionResult.AcceptedResultBuilder}.
-   *
-   * @param layout The ordered list of {@linkplain CommandButton command buttons}.
+   * @deprecated Use {@link #setMediaButtonPreferences(List)} instead. Note that media button
+   *     preferences use {@link CommandButton#slots} to define the allowed button placement.
    */
+  @Deprecated
   public final void setCustomLayout(List<CommandButton> layout) {
     checkNotNull(layout, "layout must not be null");
     impl.setCustomLayout(ImmutableList.copyOf(layout));
@@ -1233,12 +1245,14 @@ public class MediaSession {
    * {@code false} if the available commands of the controller do not allow to use a button.
    *
    * <p>Interoperability: This call has no effect when called for a {@linkplain
-   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
+   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}. To set the media
+   * button preferences of the platform session, use {@linkplain
+   * #getMediaNotificationControllerInfo() the media notification controller} as the target
+   * controller or use {@link #setMediaButtonPreferences(List)}.
    *
    * @param controller The controller for which to set the media button preferences.
    * @param mediaButtonPreferences The ordered list of {@linkplain CommandButton command buttons}.
    */
-  @UnstableApi
   @CanIgnoreReturnValue
   public final ListenableFuture<SessionResult> setMediaButtonPreferences(
       ControllerInfo controller, List<CommandButton> mediaButtonPreferences) {
@@ -1270,7 +1284,6 @@ public class MediaSession {
    *
    * @param mediaButtonPreferences The ordered list of {@linkplain CommandButton command buttons}.
    */
-  @UnstableApi
   public final void setMediaButtonPreferences(List<CommandButton> mediaButtonPreferences) {
     checkNotNull(mediaButtonPreferences, "media button preferences must not be null");
     impl.setMediaButtonPreferences(ImmutableList.copyOf(mediaButtonPreferences));
@@ -1289,6 +1302,12 @@ public class MediaSession {
    * <p>Passing in a playback exception that has {@link
    * PlaybackException#areErrorInfosEqual(PlaybackException, PlaybackException) equal error info} to
    * the previously set exception for the given controller, results in a no-op.
+   *
+   * <p>Interoperability: This call has no effect when called for a {@linkplain
+   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}. To set the playback
+   * exception of the platform session, use {@linkplain #getMediaNotificationControllerInfo() the
+   * media notification controller} as the target controller or use {@link
+   * #setPlaybackException(PlaybackException)}.
    *
    * @param controllerInfo The controller for which to set the playback exception.
    * @param playbackException The {@link PlaybackException} or null.
@@ -1326,6 +1345,13 @@ public class MediaSession {
    * Player#getAvailableCommands() available commands} of the underlying {@link Player} and the
    * controller will only be able to call the commonly available commands.
    *
+   * <p>Interoperability: Calling this method for a {@linkplain
+   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller} updates internal
+   * command permissions for that controller, but does not alter the visible playback actions or
+   * custom actions of the shared platform session. To update the available commands and actions of
+   * the shared platform session, use {@linkplain #getMediaNotificationControllerInfo() the media
+   * notification controller} as the target controller.
+   *
    * @param controller The controller to change allowed commands.
    * @param sessionCommands The new available session commands.
    * @param playerCommands The new available player commands.
@@ -1339,19 +1365,10 @@ public class MediaSession {
   }
 
   /**
-   * Returns the custom layout of the session.
-   *
-   * <p>This method will be deprecated, prefer to use {@link #getMediaButtonPreferences()} instead.
-   * Note that the media button preferences use {@link CommandButton#slots} to define the allowed
-   * button placement.
-   *
-   * <p>For informational purpose only. Mutations on the {@link Bundle} of either a {@link
-   * CommandButton} or a {@link SessionCommand} do not have effect. To change the custom layout use
-   * {@link #setCustomLayout(List)} or {@link #setCustomLayout(ControllerInfo, List)}.
-   *
-   * <p>This method must be called from the thread associated with the {@linkplain
-   * Player#getApplicationLooper() application looper}.
+   * @deprecated Use {@link #getMediaButtonPreferences()} instead. Note that media button
+   *     preferences use {@link CommandButton#slots} to define the allowed button placement.
    */
+  @Deprecated
   @UnstableApi
   public ImmutableList<CommandButton> getCustomLayout() {
     return impl.getCustomLayout();
@@ -1362,13 +1379,13 @@ public class MediaSession {
    *
    * <p>For informational purpose only. Mutations on the {@link Bundle} of either a {@link
    * CommandButton} or a {@link SessionCommand} do not have effect. To change the media button
-   * preferences use {@link #setMediaButtonPreferences}.
+   * preferences use {@link #setMediaButtonPreferences(List)} or {@link
+   * #setMediaButtonPreferences(ControllerInfo, List)}.
    *
    * <p>This method must be called from the thread associated with the {@linkplain
    * Player#getApplicationLooper() application looper}.
    */
-  @UnstableApi
-  public ImmutableList<CommandButton> getMediaButtonPreferences() {
+  public final ImmutableList<CommandButton> getMediaButtonPreferences() {
     return impl.getMediaButtonPreferences();
   }
 
@@ -1432,7 +1449,9 @@ public class MediaSession {
    * <p>This call immediately returns and doesn't wait for a result from the controller.
    *
    * <p>Interoperability: This call has no effect when called for a {@linkplain
-   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
+   * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}. To set the session
+   * extras of the platform session, use {@linkplain #getMediaNotificationControllerInfo() the media
+   * notification controller} as the target controller or use {@link #setSessionExtras(Bundle)}.
    *
    * @param controller The controller to send the extras to.
    * @param sessionExtras The session extras.
@@ -1498,8 +1517,6 @@ public class MediaSession {
    *
    * @param controllerInfo The controller to send the error to.
    * @param sessionError The session error.
-   * @throws IllegalArgumentException thrown if an error is attempted to be sent to a legacy
-   *     controller.
    */
   @UnstableApi
   public final void sendError(ControllerInfo controllerInfo, SessionError sessionError) {
@@ -1544,8 +1561,7 @@ public class MediaSession {
     impl.connectFromService(controller, controllerInfo);
   }
 
-  @Nullable
-  /* package */ final IBinder getLegacyBrowserServiceBinder() {
+  /* package */ final @Nullable IBinder getLegacyBrowserServiceBinder() {
     return impl.getLegacyBrowserServiceBinder();
   }
 
@@ -1669,6 +1685,14 @@ public class MediaSession {
      * legacy controllers will connect to the session, you should ensure that the callback returns
      * quickly to avoid blocking the main thread for a long period of time.
      *
+     * <p>Media button preferences, session extras, and session activities returned in the {@link
+     * ConnectionResult} for a platform or legacy controller are ignored by the platform session. To
+     * configure initial commands, media button preferences, or custom actions for the shared
+     * platform session, configure the {@link ConnectionResult} returned when {@linkplain
+     * #getMediaNotificationControllerInfo() the media notification controller} connects. When the
+     * notification controller is connected, System UI does not invoke this callback and
+     * automatically adopts the platform session configuration.
+     *
      * @param session The session for this event.
      * @param controller The {@linkplain ControllerInfo controller} information.
      * @return A {@link ListenableFuture} of the {@link ConnectionResult}.
@@ -1717,7 +1741,17 @@ public class MediaSession {
      * legacy controller} is connecting to the session then this callback may block the main thread,
      * even if it's called on a different application thread. If it's possible that platform or
      * legacy controllers will connect to the session, you should ensure that the callback returns
-     * quickly to avoid blocking the main thread for a long period of time.
+     * quickly to avoid blocking the main thread for a long period of time. In particular, the
+     * returned future must not be completed on or by posting to the application thread (or main
+     * thread), as this will cause a deadlock while the thread is blocked.
+     *
+     * <p>Media button preferences, session extras, and session activities returned in the {@link
+     * ConnectionResult} for a platform or legacy controller are ignored by the platform session. To
+     * configure initial commands, media button preferences, or custom actions for the shared
+     * platform session, configure the {@link ConnectionResult} returned when {@linkplain
+     * #getMediaNotificationControllerInfo() the media notification controller} connects. When the
+     * notification controller is connected, System UI does not invoke this callback and
+     * automatically adopts the platform session configuration.
      *
      * @param session The session for this event.
      * @param controller The {@linkplain ControllerInfo controller} information.
@@ -1827,11 +1861,15 @@ public class MediaSession {
      * available session commands} in {@link #onConnectAsync} or set via {@link
      * #setAvailableCommands}.
      *
-     * <p>Interoperability: This will be also called by {@code
-     * android.support.v4.media.MediaBrowserCompat.sendCustomAction()}. If so, {@code extras} from
-     * {@code android.support.v4.media.MediaBrowserCompat.sendCustomAction()} will be considered as
-     * {@code args} and the custom command will have {@code null} {@link
-     * SessionCommand#customExtras}.
+     * <p>Interoperability: This will also be called when custom action buttons in the media
+     * notification or on Android Auto / Automotive OS are clicked, or when legacy controller APIs
+     * are used (such as {@code MediaControllerCompat.TransportControls#sendCustomAction(String,
+     * Bundle)}, {@code MediaControllerCompat#sendCommand(String, Bundle, ResultReceiver)}, or
+     * {@code android.support.v4.media.MediaBrowserCompat#sendCustomAction(String, Bundle,
+     * CustomActionCallback)}). If the controller connects as a platform or legacy controller (note
+     * that the media notification, Android Auto, and Automotive OS may connect as either platform
+     * or Media3 controllers), the incoming extras will be considered as {@code args} and the custom
+     * command will have empty {@link SessionCommand#customExtras}.
      *
      * <p>Return a {@link ListenableFuture} to send a {@link SessionResult} back to the controller
      * asynchronously. You can also return a {@link SessionResult} directly by using Guava's {@link
@@ -1870,11 +1908,15 @@ public class MediaSession {
      * available session commands} in {@link #onConnectAsync} or set via {@link
      * #setAvailableCommands}.
      *
-     * <p>Interoperability: This will be also called by {@code
-     * android.support.v4.media.MediaBrowserCompat.sendCustomAction()}. If so, {@code extras} from
-     * {@code android.support.v4.media.MediaBrowserCompat.sendCustomAction()} will be considered as
-     * {@code args} and the custom command will have {@code null} {@link
-     * SessionCommand#customExtras}.
+     * <p>Interoperability: This will also be called when custom action buttons in the media
+     * notification or on Android Auto / Automotive OS are clicked, or when legacy controller APIs
+     * are used (such as {@code MediaControllerCompat.TransportControls#sendCustomAction(String,
+     * Bundle)}, {@code MediaControllerCompat#sendCommand(String, Bundle, ResultReceiver)}, or
+     * {@code android.support.v4.media.MediaBrowserCompat#sendCustomAction(String, Bundle,
+     * CustomActionCallback)}). If the controller connects as a platform or legacy controller (note
+     * that the media notification, Android Auto, and Automotive OS may connect as either platform
+     * or Media3 controllers), the incoming extras will be considered as {@code args} and the custom
+     * command will have empty {@link SessionCommand#customExtras}.
      *
      * <p>Return a {@link ListenableFuture} to send a {@link SessionResult} back to the controller
      * asynchronously. You can also return a {@link SessionResult} directly by using Guava's {@link
@@ -2039,7 +2081,7 @@ public class MediaSession {
         long startPositionMs) {
       return Util.transformFutureAsync(
           onAddMediaItems(mediaSession, controller, mediaItems),
-          (mediaItemList) ->
+          mediaItemList ->
               immediateFuture(
                   new MediaItemsWithStartPosition(mediaItemList, startIndex, startPositionMs)));
     }
@@ -2214,7 +2256,7 @@ public class MediaSession {
     public int hashCode() {
       int result = mediaItems.hashCode();
       result = 31 * result + startIndex;
-      result = 31 * result + Longs.hashCode(startPositionMs);
+      result = 31 * result + Long.hashCode(startPositionMs);
       return result;
     }
   }
@@ -2230,10 +2272,10 @@ public class MediaSession {
     public static class AcceptedResultBuilder {
       private SessionCommands availableSessionCommands;
       private Player.Commands availablePlayerCommands;
-      @Nullable private ImmutableList<CommandButton> customLayout;
-      @Nullable private ImmutableList<CommandButton> mediaButtonPreferences;
-      @Nullable private Bundle sessionExtras;
-      @Nullable private PendingIntent sessionActivity;
+      private @Nullable ImmutableList<CommandButton> customLayout;
+      private @Nullable ImmutableList<CommandButton> mediaButtonPreferences;
+      private @Nullable Bundle sessionExtras;
+      private @Nullable PendingIntent sessionActivity;
 
       /**
        * @deprecated Use {@link #AcceptedResultBuilder(MediaSession, ControllerInfo)} instead to
@@ -2303,6 +2345,14 @@ public class MediaSession {
        * <p>The default is {@link ConnectionResult#DEFAULT_SESSION_AND_LIBRARY_COMMANDS} for a
        * {@link MediaLibrarySession} and {@link ConnectionResult#DEFAULT_SESSION_COMMANDS} for a
        * {@link MediaSession}.
+       *
+       * <p>Interoperability: When accepting a connection from a {@linkplain
+       * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}, this sets the
+       * internal command permissions for that controller, but does not alter the visible custom
+       * actions of the shared platform session. Setting available session commands when accepting
+       * {@linkplain MediaSession#getMediaNotificationControllerInfo() the media notification
+       * controller} sets the session commands of the shared platform session, which determines
+       * which custom actions are enabled on the platform session.
        */
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setAvailableSessionCommands(
@@ -2321,6 +2371,16 @@ public class MediaSession {
        * available to a controller.
        *
        * <p>The default is {@link ConnectionResult#DEFAULT_PLAYER_COMMANDS}.
+       *
+       * <p>Interoperability: When accepting a connection from a {@linkplain
+       * ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}, this sets the
+       * internal player command permissions for that controller, but does not alter the visible
+       * playback actions of the shared platform session. Setting available player commands when
+       * accepting {@linkplain MediaSession#getMediaNotificationControllerInfo() the media
+       * notification controller} sets the available player commands of the shared platform session,
+       * which determines the visible playback actions ({@link
+       * android.support.v4.media.session.PlaybackStateCompat#getActions()}) of the platform
+       * session.
        */
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setAvailablePlayerCommands(
@@ -2330,21 +2390,10 @@ public class MediaSession {
       }
 
       /**
-       * Sets the custom layout, overriding the {@linkplain MediaSession#getCustomLayout() custom
-       * layout of the session}.
-       *
-       * <p>This method will be deprecated, prefer to use {@link #setMediaButtonPreferences}. Note
-       * that the media button preferences use {@link CommandButton#slots} to define the allowed
-       * button placement.
-       *
-       * <p>The default is null to indicate that the custom layout of the session should be used.
-       *
-       * <p>Make sure to have the session commands of all command buttons of the custom layout
-       * included in the {@linkplain #setAvailableSessionCommands(SessionCommands) available session
-       * commands}. On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is
-       * set to {@code false} if the available commands of the controller do not allow to use a
-       * button.
+       * @deprecated Use {@link #setMediaButtonPreferences(List)} instead. Note that media button
+       *     preferences use {@link CommandButton#slots} to define the allowed button placement.
        */
+      @Deprecated
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setCustomLayout(@Nullable List<CommandButton> customLayout) {
         this.customLayout = customLayout == null ? null : ImmutableList.copyOf(customLayout);
@@ -2363,6 +2412,12 @@ public class MediaSession {
        * available session commands}. On the controller side, the {@linkplain
        * CommandButton#isEnabled enabled} flag is set to {@code false} if the available commands of
        * the controller do not allow to use a button.
+       *
+       * <p>Interoperability: This setting has no effect when accepting a connection from a
+       * {@linkplain ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
+       * Setting media button preferences when accepting {@linkplain
+       * MediaSession#getMediaNotificationControllerInfo() the media notification controller} sets
+       * the media button preferences and custom actions of the shared platform session.
        */
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setMediaButtonPreferences(
@@ -2377,6 +2432,12 @@ public class MediaSession {
        * of the session}.
        *
        * <p>The default is null to indicate that the extras of the session should be used.
+       *
+       * <p>Interoperability: This setting has no effect when accepting a connection from a
+       * {@linkplain ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
+       * Setting session extras when accepting {@linkplain
+       * MediaSession#getMediaNotificationControllerInfo() the media notification controller} sets
+       * the extras of the shared platform session.
        */
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setSessionExtras(Bundle sessionExtras) {
@@ -2389,6 +2450,12 @@ public class MediaSession {
        * session activity of the session}.
        *
        * <p>The default is null to indicate that the session activity of the session should be used.
+       *
+       * <p>Interoperability: This setting has no effect when accepting a connection from a
+       * {@linkplain ControllerInfo#LEGACY_CONTROLLER_VERSION platform or legacy controller}.
+       * Setting a session activity when accepting {@linkplain
+       * MediaSession#getMediaNotificationControllerInfo() the media notification controller} sets
+       * the session activity of the shared platform session.
        */
       @CanIgnoreReturnValue
       public AcceptedResultBuilder setSessionActivity(@Nullable PendingIntent sessionActivity) {
@@ -2470,20 +2537,23 @@ public class MediaSession {
     /** Available player commands. */
     public final Player.Commands availablePlayerCommands;
 
-    /** The custom layout or null if the custom layout of the session should be used. */
-    @UnstableApi @Nullable public final ImmutableList<CommandButton> customLayout;
+    /**
+     * @deprecated Use {@link #mediaButtonPreferences} instead. Note that media button preferences
+     *     use {@link CommandButton#slots} to define the allowed button placement.
+     */
+    @Deprecated @UnstableApi public final @Nullable ImmutableList<CommandButton> customLayout;
 
     /**
      * The media button preferences or null if the media button preferences of the session should be
      * used.
      */
-    @UnstableApi @Nullable public final ImmutableList<CommandButton> mediaButtonPreferences;
+    @UnstableApi public final @Nullable ImmutableList<CommandButton> mediaButtonPreferences;
 
     /** The session extras. */
-    @UnstableApi @Nullable public final Bundle sessionExtras;
+    @UnstableApi public final @Nullable Bundle sessionExtras;
 
     /** The session activity. */
-    @UnstableApi @Nullable public final PendingIntent sessionActivity;
+    @UnstableApi public final @Nullable PendingIntent sessionActivity;
 
     /** Creates a new instance with the given available session and player commands. */
     private ConnectionResult(
@@ -2715,7 +2785,7 @@ public class MediaSession {
       BuilderT extends BuilderBase<SessionT, BuilderT, CallbackT>,
       CallbackT extends Callback> {
 
-    private static final AtomicReference<@NullableType ImmutableIntArray> bitmapSizesToAvoidApi29 =
+    private static final AtomicReference<@Nullable ImmutableIntArray> bitmapSizesToAvoidApi29 =
         new AtomicReference<>(/* initialValue= */ null);
 
     /* package */ final Context context;
@@ -2847,13 +2917,13 @@ public class MediaSession {
       if (bitmapLoader == null) {
         bitmapLoader =
             new DataSourceBitmapLoader.Builder(context)
-                .setMaximumOutputDimension(dimensionLimit)
-                .setMakeShared(true)
+                // Relax limit to allow power-of-2 decoder to select size close to target,
+                // which is then scaled down precisely by SizeLimitedBitmapLoader.
+                .setMaximumOutputDimension(dimensionLimit * 2 - 1)
                 .build();
-      } else {
-        bitmapLoader =
-            new SizeLimitedBitmapLoader(bitmapLoader, dimensionLimit, /* makeShared= */ true);
       }
+      bitmapLoader =
+          new SizeLimitedBitmapLoader(bitmapLoader, dimensionLimit, /* makeShared= */ true);
       if (SDK_INT == 29) {
         bitmapLoader =
             new SizeAvoidingBitmapLoader(bitmapLoader, getBitmapSizesToAvoidApi29(context));

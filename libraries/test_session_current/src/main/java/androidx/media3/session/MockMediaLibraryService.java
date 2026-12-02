@@ -66,6 +66,7 @@ import static androidx.media3.test.session.common.MediaBrowserConstants.SUBSCRIB
 import static androidx.media3.test.session.common.MediaBrowserConstants.SUBSCRIBE_PARENT_ID_2;
 import static androidx.media3.test.session.common.MediaSessionConstants.CONNECTION_HINT_KEY_ASYNC_CONNECTION_DELAY_MS;
 import static androidx.media3.test.session.common.MediaSessionConstants.CONNECTION_HINT_KEY_ASYNC_CONNECTION_REJECT_DELAY_MS;
+import static androidx.media3.test.session.common.MediaSessionConstants.CONNECTION_HINT_KEY_ASYNC_LIBRARY_ROOT_DELAY_MS;
 import static androidx.media3.test.session.common.MediaSessionConstants.EXTRA_KEY_ASYNC_CONNECTION_CONFIRMATION;
 import static androidx.media3.test.session.common.MediaSessionConstants.KEY_CONTROLLER;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -81,7 +82,6 @@ import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.ConditionVariable;
@@ -106,6 +106,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.jspecify.annotations.Nullable;
 
 /** A mock MediaLibraryService */
 public class MockMediaLibraryService extends MediaLibraryService {
@@ -141,10 +142,9 @@ public class MockMediaLibraryService extends MediaLibraryService {
   private static boolean assertLibraryParams;
 
   @GuardedBy("MockMediaLibraryService.class")
-  @Nullable
-  private static LibraryParams expectedParams;
+  private static @Nullable LibraryParams expectedParams;
 
-  @Nullable private static byte[] testArtworkData;
+  private static byte @Nullable [] testArtworkData;
   private final AtomicInteger boundControllerCount;
   private final ConditionVariable allControllersUnbound;
 
@@ -400,6 +400,16 @@ public class MockMediaLibraryService extends MediaLibraryService {
         rootExtras.putBoolean(EXTRA_KEY_ASYNC_CONNECTION_CONFIRMATION, true);
         rootParams = new LibraryParams.Builder().setExtras(rootExtras).build();
       }
+      if (params != null
+          && params.extras.containsKey(CONNECTION_HINT_KEY_ASYNC_LIBRARY_ROOT_DELAY_MS)) {
+        long delayMs = params.extras.getLong(CONNECTION_HINT_KEY_ASYNC_LIBRARY_ROOT_DELAY_MS);
+        SettableFuture<LibraryResult<MediaItem>> future = SettableFuture.create();
+        MediaItem finalRootItem = rootItem;
+        LibraryParams finalRootParams = rootParams;
+        handler.postDelayed(
+            () -> future.set(LibraryResult.ofItem(finalRootItem, finalRootParams)), delayMs);
+        return future;
+      }
       return immediateFuture(LibraryResult.ofItem(rootItem, rootParams));
     }
 
@@ -616,15 +626,14 @@ public class MockMediaLibraryService extends MediaLibraryService {
         ControllerInfo controller,
         SessionCommand sessionCommand,
         Bundle args,
-        @Nullable MediaSession.ProgressReporter progressReporter) {
+        MediaSession.@Nullable ProgressReporter progressReporter) {
       switch (sessionCommand.customAction) {
         case CUSTOM_ACTION:
           return immediateFuture(
               new SessionResult(SessionResult.RESULT_SUCCESS, CUSTOM_ACTION_EXTRAS));
         case CUSTOM_ACTION_ASSERT_PARAMS:
           @Nullable Bundle paramsBundle = args.getBundle(CUSTOM_ACTION_ASSERT_PARAMS);
-          @Nullable
-          LibraryParams params =
+          @Nullable LibraryParams params =
               paramsBundle == null ? null : LibraryParams.fromBundle(paramsBundle);
           setAssertLibraryParams(params);
           return immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));

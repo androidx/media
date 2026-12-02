@@ -15,45 +15,50 @@
  */
 package androidx.media3.effect;
 
-import static android.os.Build.VERSION.SDK_INT;
-import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
+import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
-import android.hardware.SyncFence;
 import android.opengl.EGL14;
-import android.opengl.EGL15;
+import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
-import android.opengl.EGLExt;
-import android.opengl.EGLSync;
 import android.opengl.GLES20;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.VideoFrameProcessingException;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.GlUtil.GlException;
 import androidx.media3.common.util.Log;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.ImagePlanesFrame;
+import androidx.media3.common.video.ImagePlanesFrame.Plane;
 import androidx.media3.common.video.SyncFenceWrapper;
-import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListeningExecutorService;
-import java.time.Duration;
+import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
+/** Utility methods for FrameProcessor implementations. */
 @ExperimentalApi // TODO: b/505721737 Remove once FrameProcessor is production ready.
-@RequiresApi(26)
-/* package */ final class FrameProcessorUtils {
+public final class FrameProcessorUtils {
 
   private static final String TAG = "FrameProcessorUtils";
   private static final long TIMEOUT_MS = 500;
-  private static final Duration FENCE_TIMEOUT_DURATION = Duration.ofMillis(TIMEOUT_MS);
+  private static final int YUV_420_BYTES_PER_SAMPLE = 1;
+  private static final int LUMA_PIXEL_STRIDE = 1;
+  private static final int PLANAR_CHROMA_PIXEL_STRIDE = 1;
 
   /** Data class holding handles to {@code EglImage}, texture ID and frame buffer object ID. */
   public static final class EglImageTextureWrapper {
@@ -84,17 +89,70 @@ import java.util.concurrent.Callable;
     }
   }
 
+  /** OpenGL ES 2.0 context created. */
+  public static final int OPEN_GL_VERSION_2 = 2;
+
+  /** 10-bit HDR-capable OpenGL ES 3.0 context created. */
+  public static final int OPEN_GL_VERSION_3 = 3;
+
+  /* package */ static final int RGBA_8888_BYTES_PER_PIXEL = 4;
+  /* package */ static final int SEMI_PLANAR_CHROMA_PIXEL_STRIDE = 2;
+
   /**
-   * Sets up the OpenGL resources.
+   * Sets up the OpenGL context on the current thread.
    *
-   * <p>This method must run on the thread that owns the OpenGL context.
+   * <p>Attempts to create an OpenGL ES 3.0 context with 10-bit HDR configuration ({@link
+   * GlUtil#EGL_CONFIG_ATTRIBUTES_RGBA_1010102}) if surfaceless contexts are supported. This allows
+   * the pipeline to handle SDR and HDR contents without recreating the context.
+   *
+   * <p>Falls back to OpenGL ES 2.0 with {@link GlUtil#EGL_CONFIG_ATTRIBUTES_RGBA_8888} if
+   * surfaceless contexts are unsupported (e.g., on emulators) or if ES 3.0 context creation fails.
+   *
+   * @param glObjectsProvider The {@link GlObjectsProvider}.
+   * @return The created OpenGL version ({@link #OPEN_GL_VERSION_3} or {@link #OPEN_GL_VERSION_2}).
    */
-  public static void setupOpenGl(GlObjectsProvider glObjectsProvider) throws GlException {
+  public static int setupOpenGl(GlObjectsProvider glObjectsProvider) throws GlException {
+    return setupOpenGl(glObjectsProvider, GlUtil.isSurfacelessContextExtensionSupported());
+  }
+
+  /* package */ static int setupOpenGl(
+      GlObjectsProvider glObjectsProvider, boolean isSurfacelessContextExtensionSupported)
+      throws GlException {
     EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
-    glObjectsProvider.createFocusedPlaceholderEglSurface(
+    // 10-bit contexts require EGL_KHR_surfaceless_context support because placeholder surfaces
+    // default to 8-bit RGBA_8888, which causes EGL_BAD_MATCH on non-surfaceless platforms (like
+    // emulators).
+    if (isSurfacelessContextExtensionSupported) {
+      EGLContext eglContext = null;
+      try {
+        eglContext =
+            glObjectsProvider.createEglContext(
+                eglDisplay, /* openGlVersion= */ 3, GlUtil.EGL_CONFIG_ATTRIBUTES_RGBA_1010102);
+        glObjectsProvider.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+        return OPEN_GL_VERSION_3;
+      } catch (GlException e) {
+        Log.w(TAG, "Failed to create OpenGL ES 3.0 context or surface", e);
+        if (eglContext != null) {
+          GlUtil.destroyEglContext(eglDisplay, eglContext);
+        }
+      }
+    }
+
+    return setupOpenGl2(glObjectsProvider);
+  }
+
+  private static int setupOpenGl2(GlObjectsProvider glObjectsProvider) throws GlException {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    EGLContext eglContext =
         glObjectsProvider.createEglContext(
-            eglDisplay, /* openGlVersion= */ 2, GlUtil.EGL_CONFIG_ATTRIBUTES_RGBA_8888),
-        eglDisplay);
+            eglDisplay, /* openGlVersion= */ 2, GlUtil.EGL_CONFIG_ATTRIBUTES_RGBA_8888);
+    try {
+      glObjectsProvider.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+      return OPEN_GL_VERSION_2;
+    } catch (GlException e) {
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+      throw e;
+    }
   }
 
   /**
@@ -106,8 +164,8 @@ import java.util.concurrent.Callable;
     glObjectsProvider.release(GlUtil.getDefaultEglDisplay());
   }
 
-  /** Shuts down the passed in {@link ListeningExecutorService} with a timeout. */
-  public static void shutdownGlExecutorService(ListeningExecutorService glExecutorService) {
+  /** Shuts down the passed in {@link ExecutorService} with a timeout. */
+  public static void shutdownGlExecutorService(ExecutorService glExecutorService) {
     glExecutorService.shutdown();
     try {
       if (!glExecutorService.awaitTermination(TIMEOUT_MS, MILLISECONDS)) {
@@ -123,6 +181,7 @@ import java.util.concurrent.Callable;
    *
    * <p>This method should only be called on the thread that owns the OpenGL context.
    */
+  @RequiresApi(26)
   public static EglImageTextureWrapper createAndBindEglImage(
       EGLDisplay eglDisplay,
       HardwareBuffer buffer,
@@ -155,10 +214,16 @@ import java.util.concurrent.Callable;
   }
 
   /** Releases the EGL image, focused frame buffer object, and texture. */
+  @RequiresApi(26)
   public static void releaseEglImageTexture(
       EglImageTextureWrapper eglImageTextureWrapper, HardwareBufferJniWrapper jniWrapper)
       throws GlException {
-    long eglDisplay = GlUtil.getDefaultEglDisplay().getNativeHandle();
+    EGLDisplay currentEglDisplay = EGL14.eglGetCurrentDisplay();
+    long eglDisplay =
+        (currentEglDisplay != null && !currentEglDisplay.equals(EGL14.EGL_NO_DISPLAY)
+                ? currentEglDisplay
+                : GlUtil.getDefaultEglDisplay())
+            .getNativeHandle();
     if (eglImageTextureWrapper.fboId != C.INDEX_UNSET) {
       GlUtil.deleteFbo(eglImageTextureWrapper.fboId);
     }
@@ -169,57 +234,14 @@ import java.util.concurrent.Callable;
     boolean unused = jniWrapper.nativeDestroyEGLImage(eglDisplay, eglImageTextureWrapper.eglImage);
   }
 
-  /** Generates the requested number of native sync fences. Must be called on the GL thread. */
-  public static ImmutableList<SyncFenceWrapper> generateSyncFences(int count) throws GlException {
-    // TODO: b/505721737 - Move to utility class.
-    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
-    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
-    if (SDK_INT < 33 || !extensions.contains("EGL_ANDROID_native_fence_sync")) {
-      return ImmutableList.of();
-    }
-    EGLSync eglSync = EGL15.EGL_NO_SYNC;
-    ImmutableList.Builder<SyncFenceWrapper> fences = new ImmutableList.Builder<>();
-    try {
-      eglSync =
-          EGL15.eglCreateSync(
-              eglDisplay,
-              EGLExt.EGL_SYNC_NATIVE_FENCE_ANDROID,
-              /* attrib_list= */ new long[] {EGL14.EGL_NONE},
-              /* offset= */ 0);
-      GlUtil.checkEglException("eglCreateSync failed");
-      if (eglSync == EGL15.EGL_NO_SYNC) {
-        return ImmutableList.of();
-      }
-      SyncFence syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-      GlUtil.checkEglException("eglDupNativeFenceFDANDROID failed");
-      if (!syncFence.isValid()) {
-        // Calling eglDupNativeFenceAndroid may produce an invalid fence the first time it
-        // is called. See b/18052459.
-        GLES20.glFlush();
-        syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-        GlUtil.checkEglException("eglDupNativeFenceFDANDROID failed after glFlush");
-      }
-      if (!syncFence.isValid()) {
-        return ImmutableList.of();
-      }
-      fences.add(SyncFenceWrapper.of(syncFence));
-      for (int i = 0; i < count - 1; i++) {
-        SyncFence duplicatedFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-        GlUtil.checkEglException("eglDupNativeFenceFDANDROID failed for input frame");
-        checkState(duplicatedFence.isValid());
-        fences.add(SyncFenceWrapper.of(duplicatedFence));
-      }
-
-    } finally {
-      EGL15.eglDestroySync(eglDisplay, eglSync);
-      GlUtil.checkEglException("eglDestroySync failed");
-    }
-    return fences.build();
-  }
-
   /**
-   * Awaits the acquire fence on the {@link AsyncFrame}. Returns {@code true} if the fence was
-   * signaled before the timeout, {@code false} otherwise.
+   * Awaits the acquire fence on the {@link AsyncFrame} and closes it. Returns {@code true} if the
+   * fence was signaled before the timeout (or a GPU-side wait was enqueued), {@code false}
+   * otherwise.
+   *
+   * <p>Only GPU-backed {@link HardwareBufferFrame} instances can synchronize via a GPU-side wait;
+   * CPU-backed frames (such as {@link ImagePlanesFrame}) always perform a CPU wait before their
+   * {@link ByteBuffer}s are read or written.
    */
   public static boolean waitAndCloseFence(AsyncFrame asyncFrame) {
     @Nullable SyncFenceWrapper acquireFence = asyncFrame.acquireFence;
@@ -227,7 +249,10 @@ import java.util.concurrent.Callable;
       return true;
     }
 
-    boolean fenceSignaled = acquireFence.await(FENCE_TIMEOUT_DURATION);
+    boolean fenceSignaled =
+        asyncFrame.frame instanceof HardwareBufferFrame
+            ? acquireFence.awaitEglSyncOrCpuMs(TIMEOUT_MS)
+            : acquireFence.awaitMs(TIMEOUT_MS);
     acquireFence.close();
     return fenceSignaled;
   }
@@ -253,6 +278,198 @@ import java.util.concurrent.Callable;
           }
         },
         directExecutor());
+  }
+
+  /**
+   * Executes multiple throwing actions sequentially, ensuring all are run even if some fail.
+   *
+   * <p>If multiple exceptions are thrown, they are accumulated using {@link
+   * Throwable#addSuppressed}.
+   *
+   * @param actions The throwing actions to execute.
+   * @throws VideoFrameProcessingException If any of the actions fail.
+   */
+  public static void runAllAndAccumulateExceptions(ThrowingRunnable<?>... actions)
+      throws VideoFrameProcessingException {
+    @Nullable VideoFrameProcessingException exception =
+        runAllAndAccumulateExceptionInternal(actions);
+    if (exception != null) {
+      throw exception;
+    }
+  }
+
+  /**
+   * Executes multiple throwing actions sequentially, ensuring all are run even if some fail.
+   *
+   * <p>If multiple exceptions are thrown, they are accumulated using {@link
+   * Throwable#addSuppressed}.
+   *
+   * @param errorConsumer The {@link Consumer} to which the accumulated {@link
+   *     VideoFrameProcessingException} is routed.
+   * @param actions The throwing actions to execute.
+   */
+  public static void runAllAndAccumulateExceptions(
+      Consumer<VideoFrameProcessingException> errorConsumer, ThrowingRunnable<?>... actions) {
+    @Nullable VideoFrameProcessingException exception =
+        runAllAndAccumulateExceptionInternal(actions);
+    if (exception != null) {
+      errorConsumer.accept(exception);
+    }
+  }
+
+  private static @Nullable VideoFrameProcessingException runAllAndAccumulateExceptionInternal(
+      ThrowingRunnable<?>... actions) {
+    @Nullable VideoFrameProcessingException firstException = null;
+    for (ThrowingRunnable<?> action : actions) {
+      if (action == null) {
+        continue;
+      }
+      try {
+        action.run();
+      } catch (Exception e) {
+        VideoFrameProcessingException vfpe = VideoFrameProcessingException.from(e);
+        if (firstException == null) {
+          firstException = vfpe;
+        } else {
+          firstException.addSuppressed(vfpe);
+        }
+      }
+    }
+    return firstException;
+  }
+
+  /**
+   * Returns whether the color space requires high precision (16-bit floating-point) color
+   * components.
+   */
+  public static boolean useHighPrecisionColorComponents(@Nullable ColorInfo colorInfo) {
+    if (colorInfo == null) {
+      return false;
+    }
+    return colorInfo.colorTransfer == C.COLOR_TRANSFER_LINEAR
+        || ColorInfo.isTransferHdr(colorInfo)
+        || ColorInfo.isWideColorGamut(colorInfo)
+        || colorInfo.lumaBitdepth > 8;
+  }
+
+  /**
+   * Validates {@link PixelFormat#RGBA_8888} planes for a frame of the given dimensions.
+   *
+   * <p>Checks that {@code planes} contains a single plane with a pixel stride of {@link
+   * #RGBA_8888_BYTES_PER_PIXEL} and sufficient row stride and buffer capacity for {@code width} and
+   * {@code height}.
+   */
+  /* package */ static void validateRgba8888Planes(List<Plane> planes, int width, int height) {
+    checkArgument(
+        planes.size() == 1 && planes.get(0).getPixelStride() == RGBA_8888_BYTES_PER_PIXEL,
+        "Expected 1 plane with pixelStride of %s for RGBA_8888",
+        RGBA_8888_BYTES_PER_PIXEL);
+    validatePlaneDimensions(planes.get(0), width, height, RGBA_8888_BYTES_PER_PIXEL);
+  }
+
+  /**
+   * Validates planar or semi-planar 8-bit YUV 4:2:0 planes for a {@code width}-by-{@code height}
+   * frame.
+   */
+  /* package */ static void validateYuv420Planes(List<Plane> planes, int width, int height) {
+    checkArgument(planes.size() == 3, "Expected 3 planes for YUV 4:2:0, got: %s", planes.size());
+    if (planes.get(1).getPixelStride() == SEMI_PLANAR_CHROMA_PIXEL_STRIDE) {
+      validateSemiPlanarYuv420Planes(planes, width, height);
+    } else {
+      validatePlanarYuv420Planes(planes, width, height);
+    }
+  }
+
+  /** Validates planar 8-bit YUV 4:2:0 planes for a {@code width}-by-{@code height} frame. */
+  /* package */ static void validatePlanarYuv420Planes(List<Plane> planes, int width, int height) {
+    checkArgument(planes.size() == 3, "Expected 3 planes for YUV 4:2:0, got: %s", planes.size());
+    checkArgument(
+        planes.get(0).getPixelStride() == LUMA_PIXEL_STRIDE
+            && planes.get(1).getPixelStride() == PLANAR_CHROMA_PIXEL_STRIDE
+            && planes.get(2).getPixelStride() == PLANAR_CHROMA_PIXEL_STRIDE,
+        "Expected luma pixelStride %s and chroma pixelStride %s for planar YUV",
+        LUMA_PIXEL_STRIDE,
+        PLANAR_CHROMA_PIXEL_STRIDE);
+    validateYuv420PlaneDimensions(planes, width, height);
+  }
+
+  /** Validates semi-planar 8-bit YUV 4:2:0 planes for a {@code width}-by-{@code height} frame. */
+  /* package */ static void validateSemiPlanarYuv420Planes(
+      List<Plane> planes, int width, int height) {
+    checkArgument(planes.size() == 3, "Expected 3 planes for YUV 4:2:0, got: %s", planes.size());
+    Plane uPlane = planes.get(1);
+    Plane vPlane = planes.get(2);
+    checkArgument(
+        planes.get(0).getPixelStride() == LUMA_PIXEL_STRIDE
+            && uPlane.getPixelStride() == SEMI_PLANAR_CHROMA_PIXEL_STRIDE
+            && vPlane.getPixelStride() == SEMI_PLANAR_CHROMA_PIXEL_STRIDE,
+        "Expected luma pixelStride %s and chroma pixelStride %s for semi-planar YUV",
+        LUMA_PIXEL_STRIDE,
+        SEMI_PLANAR_CHROMA_PIXEL_STRIDE);
+    checkArgument(
+        uPlane.getRowStride() == vPlane.getRowStride(),
+        "U and V planes of interleaved chroma must have the same rowStride, got %s and %s",
+        uPlane.getRowStride(),
+        vPlane.getRowStride());
+    validateYuv420PlaneDimensions(planes, width, height);
+  }
+
+  private static void validateYuv420PlaneDimensions(List<Plane> planes, int width, int height) {
+    validatePlaneDimensions(planes.get(0), width, height, YUV_420_BYTES_PER_SAMPLE);
+
+    // Round up odd dimensions so the subsampled UV planes cover the full Y plane.
+    int chromaWidth = (width + 1) / 2;
+    int chromaHeight = (height + 1) / 2;
+    validatePlaneDimensions(planes.get(1), chromaWidth, chromaHeight, YUV_420_BYTES_PER_SAMPLE);
+    validatePlaneDimensions(planes.get(2), chromaWidth, chromaHeight, YUV_420_BYTES_PER_SAMPLE);
+  }
+
+  /**
+   * Validates the row stride and remaining buffer capacity of a {@link Plane}.
+   *
+   * <p>Checks that {@code plane} (where each sample occupies {@code bytesPerSample} bytes and
+   * samples are spaced {@link Plane#getPixelStride()} bytes apart) can hold {@code width} by {@code
+   * height} samples at its {@linkplain Plane#getPixelStride() pixel stride} and {@linkplain
+   * Plane#getRowStride() row stride}.
+   */
+  private static void validatePlaneDimensions(
+      Plane plane, int width, int height, int bytesPerSample) {
+    checkArgument(width > 0 && height > 0, "Invalid plane dimensions: %sx%s", width, height);
+    ByteBuffer buffer = plane.getBuffer();
+    int rowStride = plane.getRowStride();
+    int pixelStride = plane.getPixelStride();
+    int rowBytes = width * pixelStride;
+    checkArgument(
+        rowStride >= rowBytes,
+        "rowStride (%s) must be at least rowBytes (%s)",
+        rowStride,
+        rowBytes);
+    // Producers such as ImageReader end each plane's buffer right after its own last sample,
+    // without trailing row-stride padding or interleaved bytes from another plane. For example,
+    // in a 3-sample-wide NV12 chroma row (width = 3, pixelStride = 2, bytesPerSample = 1):
+    //
+    //   Interleaved memory: [U0, V0, U1, V1, U2, V2]  (rowBytes = 3 * 2 = 6 bytes)
+    //   uPlane final row:   [U0, V0, U1, V1, U2]      (5 bytes: ends at U2, without V2)
+    //   vPlane final row:       [V0, U1, V1, U2, V2]  (5 bytes: starts at V0, ends at V2)
+    //
+    // In general, the first (width - 1) samples in the final row span (width - 1) * pixelStride
+    // bytes and the last sample occupies bytesPerSample bytes, so the minimum final row length
+    // (minimumFinalRowBytes) is (width - 1) * pixelStride + bytesPerSample:
+    // - For tightly packed planes (pixelStride == bytesPerSample, such as RGBA or planar YUV),
+    //   minimumFinalRowBytes equals width * pixelStride (rowBytes).
+    // - For semi-planar chroma (pixelStride == 2, bytesPerSample == 1), minimumFinalRowBytes
+    //   equals width * pixelStride - 1 (rowBytes - 1).
+    int fullStrideRowsBytes = rowStride * (height - 1);
+    int finalRowOffsetToLastSample = (width - 1) * pixelStride;
+    int minimumFinalRowBytes = finalRowOffsetToLastSample + bytesPerSample;
+    int minimumBufferSize = fullStrideRowsBytes + minimumFinalRowBytes;
+    checkArgument(
+        buffer.remaining() >= minimumBufferSize,
+        "Plane buffer holds %s bytes, but rowStride (%s) and height (%s) require at least %s",
+        buffer.remaining(),
+        rowStride,
+        height,
+        minimumBufferSize);
   }
 
   private FrameProcessorUtils() {}

@@ -25,7 +25,6 @@ import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.GlUtil;
@@ -40,6 +39,7 @@ import javax.microedition.khronos.egl.EGLContext;
 import javax.microedition.khronos.egl.EGLDisplay;
 import javax.microedition.khronos.egl.EGLSurface;
 import javax.microedition.khronos.opengles.GL10;
+import org.jspecify.annotations.Nullable;
 
 /**
  * {@link GLSurfaceView} that creates a GL context (optionally for protected content) and passes
@@ -77,9 +77,9 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
   private final VideoRenderer renderer;
   private final Handler mainHandler;
 
-  @Nullable private SurfaceTexture surfaceTexture;
-  @Nullable private Surface surface;
-  @Nullable private ExoPlayer player;
+  private @Nullable SurfaceTexture surfaceTexture;
+  private @Nullable Surface surface;
+  private @Nullable ExoPlayer player;
 
   /**
    * Creates a new instance. Pass {@code true} for {@code requireSecureContext} if the {@link
@@ -91,7 +91,6 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
    *     created, if supported by the device.
    * @param videoProcessor Processor that draws to the view.
    */
-  @SuppressWarnings("InlinedApi")
   public VideoProcessingGLSurfaceView(
       Context context, boolean requireSecureContext, VideoProcessor videoProcessor) {
     super(context);
@@ -178,31 +177,29 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
   protected void onDetachedFromWindow() {
     super.onDetachedFromWindow();
     // Post to make sure we occur in order with any onSurfaceTextureAvailable calls.
-    mainHandler.post(
-        () -> {
-          if (surface != null) {
-            if (player != null) {
-              player.setVideoSurface(null);
-            }
-            releaseSurface(surfaceTexture, surface);
-            surfaceTexture = null;
-            surface = null;
-          }
-        });
+    mainHandler.post(() -> {
+      if (surface != null) {
+        if (player != null) {
+          player.setVideoSurface(null);
+        }
+        releaseSurface(surfaceTexture, surface);
+        surfaceTexture = null;
+        surface = null;
+      }
+    });
   }
 
   private void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture) {
-    mainHandler.post(
-        () -> {
-          SurfaceTexture oldSurfaceTexture = this.surfaceTexture;
-          Surface oldSurface = VideoProcessingGLSurfaceView.this.surface;
-          this.surfaceTexture = surfaceTexture;
-          this.surface = new Surface(surfaceTexture);
-          releaseSurface(oldSurfaceTexture, oldSurface);
-          if (player != null) {
-            player.setVideoSurface(surface);
-          }
-        });
+    mainHandler.post(() -> {
+      SurfaceTexture oldSurfaceTexture = this.surfaceTexture;
+      Surface oldSurface = VideoProcessingGLSurfaceView.this.surface;
+      this.surfaceTexture = surfaceTexture;
+      this.surface = new Surface(surfaceTexture);
+      releaseSurface(oldSurfaceTexture, oldSurface);
+      if (player != null) {
+        player.setVideoSurface(surface);
+      }
+    });
   }
 
   private static void releaseSurface(
@@ -223,7 +220,7 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
     private final float[] transformMatrix;
 
     private int texture;
-    @Nullable private SurfaceTexture surfaceTexture;
+    private @Nullable SurfaceTexture surfaceTexture;
 
     private boolean initialized;
     private int width;
@@ -248,11 +245,10 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
         Log.e(TAG, "Failed to create an external texture", e);
       }
       surfaceTexture = new SurfaceTexture(texture);
-      surfaceTexture.setOnFrameAvailableListener(
-          surfaceTexture -> {
-            frameAvailable.set(true);
-            requestRender();
-          });
+      surfaceTexture.setOnFrameAvailableListener(surfaceTexture -> {
+        frameAvailable.set(true);
+        requestRender();
+      });
       onSurfaceTextureAvailable(surfaceTexture);
     }
 

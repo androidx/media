@@ -26,8 +26,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.media.MediaDescription;
@@ -54,25 +52,24 @@ import android.view.KeyEvent;
 import android.view.ViewConfiguration;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import androidx.versionedparcelable.ParcelUtils;
 import androidx.versionedparcelable.VersionedParcelable;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Allows interaction with media controllers, volume keys, media buttons, and transport controls.
@@ -202,25 +199,6 @@ public class MediaSessionCompat {
   public static final String ARGUMENT_MEDIA_ATTRIBUTE_VALUE =
       "android.support.v4.media.session.ARGUMENT_MEDIA_ATTRIBUTE_VALUE";
 
-  /** Custom action to invoke playFromUri() for the forward compatibility. */
-  public static final String ACTION_PLAY_FROM_URI =
-      "android.support.v4.media.session.action.PLAY_FROM_URI";
-
-  /** Custom action to invoke prepare() for the forward compatibility. */
-  public static final String ACTION_PREPARE = "android.support.v4.media.session.action.PREPARE";
-
-  /** Custom action to invoke prepareFromMediaId() for the forward compatibility. */
-  public static final String ACTION_PREPARE_FROM_MEDIA_ID =
-      "android.support.v4.media.session.action.PREPARE_FROM_MEDIA_ID";
-
-  /** Custom action to invoke prepareFromSearch() for the forward compatibility. */
-  public static final String ACTION_PREPARE_FROM_SEARCH =
-      "android.support.v4.media.session.action.PREPARE_FROM_SEARCH";
-
-  /** Custom action to invoke prepareFromUri() for the forward compatibility. */
-  public static final String ACTION_PREPARE_FROM_URI =
-      "android.support.v4.media.session.action.PREPARE_FROM_URI";
-
   /** Custom action to invoke setCaptioningEnabled() for the forward compatibility. */
   public static final String ACTION_SET_CAPTIONING_ENABLED =
       "android.support.v4.media.session.action.SET_CAPTIONING_ENABLED";
@@ -240,21 +218,6 @@ public class MediaSessionCompat {
   /** Custom action to invoke setPlaybackSpeed() with extra fields. */
   public static final String ACTION_SET_PLAYBACK_SPEED =
       "android.support.v4.media.session.action.SET_PLAYBACK_SPEED";
-
-  /** Argument for use with {@link #ACTION_PREPARE_FROM_MEDIA_ID} indicating media id to play. */
-  public static final String ACTION_ARGUMENT_MEDIA_ID =
-      "android.support.v4.media.session.action.ARGUMENT_MEDIA_ID";
-
-  /** Argument for use with {@link #ACTION_PREPARE_FROM_SEARCH} indicating search query. */
-  public static final String ACTION_ARGUMENT_QUERY =
-      "android.support.v4.media.session.action.ARGUMENT_QUERY";
-
-  /**
-   * Argument for use with {@link #ACTION_PREPARE_FROM_URI} and {@link #ACTION_PLAY_FROM_URI}
-   * indicating URI to play.
-   */
-  public static final String ACTION_ARGUMENT_URI =
-      "android.support.v4.media.session.action.ARGUMENT_URI";
 
   /** Argument for use with {@link #ACTION_SET_RATING} indicating the rate to be set. */
   public static final String ACTION_ARGUMENT_RATING =
@@ -293,26 +256,17 @@ public class MediaSessionCompat {
   public static final String KEY_SESSION2_TOKEN = "android.support.v4.media.session.SESSION_TOKEN2";
 
   /**
-   * Creates a new session with a specified media button receiver (a component name and/or a pending
-   * intent). You must call {@link #release()} when finished with the session.
+   * Creates a new session. You must call {@link #release()} when finished with the session.
    *
    * <p>The session will automatically be registered with the system but will not be published until
    * {@link #setActive(boolean) setActive(true)} is called.
    *
-   * <p>For API 20 or earlier, note that a media button receiver is required for handling {@link
-   * Intent#ACTION_MEDIA_BUTTON}. This constructor will attempt to find an appropriate {@link
-   * BroadcastReceiver} from your manifest if it's not specified. See {@link MediaButtonReceiver}
-   * for more details. The {@code sessionInfo} can include additional unchanging information about
-   * this session. For example, it can include the version of the application, or other app-specific
-   * unchanging information.
+   * <p>The {@code sessionInfo} can include additional unchanging information about this session.
+   * For example, it can include the version of the application, or other app-specific unchanging
+   * information.
    *
    * @param context The context to use to create the session.
    * @param tag A short name for debugging purposes.
-   * @param mbrComponent The component name for your media button receiver.
-   * @param mbrIntent The PendingIntent for your receiver component that handles media button
-   *     events. This is optional and will be used on between {@link
-   *     android.os.Build.VERSION_CODES#JELLY_BEAN_MR2} and {@link
-   *     android.os.Build.VERSION_CODES#KITKAT_WATCH} instead of the component name.
    * @param sessionInfo A bundle for additional information about this session, or {@link
    *     Bundle#EMPTY} if none. Controllers can get this information by calling {@link
    *     MediaControllerCompat#getSessionInfo()}. An {@link IllegalArgumentException} will be thrown
@@ -328,8 +282,6 @@ public class MediaSessionCompat {
   public MediaSessionCompat(
       Context context,
       String tag,
-      @Nullable ComponentName mbrComponent,
-      @Nullable PendingIntent mbrIntent,
       @Nullable Bundle sessionInfo,
       @Nullable String packageNameOverride) {
     if (TextUtils.isEmpty(tag)) {
@@ -342,25 +294,6 @@ public class MediaSessionCompat {
           "must have OVERRIDE_MEDIA_SESSION_OWNER permission to override package name");
     }
 
-    if (mbrComponent == null) {
-      mbrComponent = MediaButtonReceiver.getMediaButtonReceiverComponent(context);
-      if (mbrComponent == null) {
-        Log.i(TAG, "Couldn't find a unique registered media button receiver in the given context.");
-      }
-    }
-    if (mbrComponent != null && mbrIntent == null) {
-      // construct a PendingIntent for the media button
-      Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
-      // the associated intent will be handled by the component being registered
-      mediaButtonIntent.setComponent(mbrComponent);
-      mbrIntent =
-          PendingIntent.getBroadcast(
-              context,
-              0 /* requestCode, ignored */,
-              mediaButtonIntent,
-              Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-    }
-
     if (VERSION.SDK_INT >= 37) {
       impl = new MediaSessionImplApi37(context, tag, sessionInfo, packageNameOverride);
     } else if (Build.VERSION.SDK_INT >= 29) {
@@ -368,13 +301,12 @@ public class MediaSessionCompat {
     } else if (Build.VERSION.SDK_INT >= 28) {
       impl = new MediaSessionImplApi28(context, tag, sessionInfo, packageNameOverride);
     } else {
-      impl = new MediaSessionImplApi23(context, tag, sessionInfo, packageNameOverride);
+      impl = new MediaSessionImplBase(context, tag, sessionInfo, packageNameOverride);
     }
     // Set default callback to respond to controllers' extra binder requests.
     Looper myLooper = Looper.myLooper();
     Handler handler = new Handler(myLooper != null ? myLooper : Looper.getMainLooper());
     setCallback(new Callback() {}, handler);
-    impl.setMediaButtonReceiver(mbrIntent);
 
     controller = new MediaControllerCompat(context, this);
   }
@@ -409,12 +341,9 @@ public class MediaSessionCompat {
    * session has been stopped. If your app is started in this way an {@link
    * Intent#ACTION_MEDIA_BUTTON} intent will be sent via the pending intent.
    *
-   * <p>This method will only work on {@link android.os.Build.VERSION_CODES#LOLLIPOP} and later.
-   * Earlier platform versions must include the media button receiver in the constructor.
-   *
    * @param mbr The {@link PendingIntent} to send the media button event to.
    */
-  public void setMediaButtonReceiver(PendingIntent mbr) {
+  public void setMediaButtonReceiver(@Nullable PendingIntent mbr) {
     impl.setMediaButtonReceiver(mbr);
   }
 
@@ -446,10 +375,6 @@ public class MediaSessionCompat {
    * {@link #setPlaybackToLocal} was previously called that stream will stop receiving volume
    * changes for this session.
    *
-   * <p>On platforms earlier than {@link android.os.Build.VERSION_CODES#LOLLIPOP} this will only
-   * allow an app to handle volume commands sent directly to the session by a {@link
-   * MediaControllerCompat}. System routing of volume keys will not use the volume provider.
-   *
    * @param volumeProvider The provider that will handle volume changes. May not be null.
    */
   public void setPlaybackToRemote(VolumeProviderCompat volumeProvider) {
@@ -460,9 +385,6 @@ public class MediaSessionCompat {
    * Sets if this session is currently active and ready to receive commands. If set to false your
    * session's controller may not be discoverable. You must set the session to active before it can
    * start receiving media button events or transport commands.
-   *
-   * <p>On platforms earlier than {@link android.os.Build.VERSION_CODES#LOLLIPOP}, a media button
-   * event receiver should be set via the constructor to receive media button events.
    *
    * @param active Whether this session is active or not.
    */
@@ -506,10 +428,6 @@ public class MediaSessionCompat {
    * Retrieves a token object that can be used by apps to create a {@link MediaControllerCompat} for
    * interacting with this session. The owner of the session is responsible for deciding how to
    * distribute these tokens.
-   *
-   * <p>On platform versions before {@link android.os.Build.VERSION_CODES#LOLLIPOP} this token may
-   * only be used within your app as there is no way to guarantee other apps are using the same
-   * version of the support library.
    *
    * @return A token that can be used to create a media controller for this session.
    */
@@ -644,12 +562,9 @@ public class MediaSessionCompat {
   /**
    * Gets the underlying framework {@link android.media.session.MediaSession} object.
    *
-   * <p>This method is only supported on API 21+.
-   *
    * @return The underlying {@link android.media.session.MediaSession} object, or null if none.
    */
-  @Nullable
-  public Object getMediaSession() {
+  public @Nullable Object getMediaSession() {
     return impl.getMediaSession();
   }
 
@@ -658,24 +573,21 @@ public class MediaSessionCompat {
    *
    * <p>Note: This is only valid while in a request callback, such as {@link Callback#onPlay}.
    *
-   * <p>Note: From API 21 to 23, this method returns a fake {@link RemoteUserInfo} which has
-   * following values:
-   *
-   * <ul>
-   *   <li>Package name is {@link MediaSessionManager.RemoteUserInfo#LEGACY_CONTROLLER}.
-   *   <li>PID and UID will have negative values.
-   * </ul>
-   *
    * <p>Note: From API 24 to 27, the {@link RemoteUserInfo} returned from this method will have
    * negative uid and pid. Most of the cases it will have the correct package name, but sometimes it
    * will fail to get the right one.
    *
    * @see MediaSessionManager.RemoteUserInfo#LEGACY_CONTROLLER
-   * @see MediaSessionManager#isTrustedForMediaControl(RemoteUserInfo)
+   * @see MediaSessionManager#isTrustedForMediaControl(RemoteUserInfo, boolean)
    */
-  @Nullable
-  public final RemoteUserInfo getCurrentControllerInfo() {
+  public final @Nullable RemoteUserInfo getCurrentControllerInfo() {
     return impl.getCurrentControllerInfo();
+  }
+
+  /** Overrides the current controller info for testing. */
+  @VisibleForTesting
+  public final void setCurrentControllerInfo(@Nullable RemoteUserInfo remoteUserInfo) {
+    impl.setCurrentControllerInfo(remoteUserInfo);
   }
 
   /** A helper method for setting the application class loader to the given {@link Bundle}. */
@@ -685,9 +597,8 @@ public class MediaSessionCompat {
     }
   }
 
-  @Nullable
   @SuppressWarnings("WeakerAccess") /* synthetic access */
-  static PlaybackStateCompat getStateWithUpdatedPosition(
+  static @Nullable PlaybackStateCompat getStateWithUpdatedPosition(
       @Nullable PlaybackStateCompat state, @Nullable MediaMetadataCompat metadata) {
     if (state == null || state.getPosition() == PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN) {
       return state;
@@ -734,10 +645,8 @@ public class MediaSessionCompat {
     @GuardedBy("lock")
     WeakReference<MediaSessionImpl> sessionImpl;
 
-    @Nullable
     @GuardedBy("lock")
-    @SuppressWarnings("WeakerAccess") /* synthetic access */
-    CallbackHandler callbackHandler;
+    private @Nullable CallbackHandler callbackHandler;
 
     public Callback() {
       callbackFwk = new MediaSessionCallback();
@@ -1069,7 +978,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onCommand(String command, @Nullable Bundle extras, @Nullable ResultReceiver cb) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1134,7 +1043,7 @@ public class MediaSessionCompat {
 
       @Override
       public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return false;
         }
@@ -1146,7 +1055,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onPlay() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1157,7 +1066,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onPlayFromMediaId(String mediaId, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1169,7 +1078,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onPlayFromSearch(String search, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1181,7 +1090,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onPlayFromUri(Uri uri, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1193,7 +1102,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onSkipToQueueItem(long id) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1204,7 +1113,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onPause() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1215,7 +1124,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onSkipToNext() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1226,7 +1135,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onSkipToPrevious() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1237,7 +1146,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onFastForward() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1248,7 +1157,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onRewind() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1259,7 +1168,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onStop() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1270,7 +1179,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onSeekTo(long pos) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1281,7 +1190,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onSetRating(Rating ratingFwk) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1292,7 +1201,7 @@ public class MediaSessionCompat {
 
       @Override
       public void onCustomAction(String action, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1300,33 +1209,7 @@ public class MediaSessionCompat {
         setCurrentControllerInfo(sessionImpl);
 
         try {
-          if (action.equals(ACTION_PLAY_FROM_URI)) {
-            if (extras != null) {
-              Uri uri = extras.getParcelable(ACTION_ARGUMENT_URI);
-              Bundle bundle = convertToNullIfInvalid(extras.getBundle(ACTION_ARGUMENT_EXTRAS));
-              Callback.this.onPlayFromUri(uri, bundle);
-            }
-          } else if (action.equals(ACTION_PREPARE)) {
-            Callback.this.onPrepare();
-          } else if (action.equals(ACTION_PREPARE_FROM_MEDIA_ID)) {
-            if (extras != null) {
-              String mediaId = extras.getString(ACTION_ARGUMENT_MEDIA_ID);
-              Bundle bundle = convertToNullIfInvalid(extras.getBundle(ACTION_ARGUMENT_EXTRAS));
-              Callback.this.onPrepareFromMediaId(mediaId, bundle);
-            }
-          } else if (action.equals(ACTION_PREPARE_FROM_SEARCH)) {
-            if (extras != null) {
-              String query = extras.getString(ACTION_ARGUMENT_QUERY);
-              Bundle bundle = convertToNullIfInvalid(extras.getBundle(ACTION_ARGUMENT_EXTRAS));
-              Callback.this.onPrepareFromSearch(query, bundle);
-            }
-          } else if (action.equals(ACTION_PREPARE_FROM_URI)) {
-            if (extras != null) {
-              Uri uri = extras.getParcelable(ACTION_ARGUMENT_URI);
-              Bundle bundle = convertToNullIfInvalid(extras.getBundle(ACTION_ARGUMENT_EXTRAS));
-              Callback.this.onPrepareFromUri(uri, bundle);
-            }
-          } else if (action.equals(ACTION_SET_CAPTIONING_ENABLED)) {
+          if (action.equals(ACTION_SET_CAPTIONING_ENABLED)) {
             if (extras != null) {
               boolean enabled = extras.getBoolean(ACTION_ARGUMENT_CAPTIONING_ENABLED);
               Callback.this.onSetCaptioningEnabled(enabled);
@@ -1364,10 +1247,9 @@ public class MediaSessionCompat {
         clearCurrentControllerInfo(sessionImpl);
       }
 
-      @RequiresApi(24)
       @Override
       public void onPrepare() {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1376,10 +1258,9 @@ public class MediaSessionCompat {
         clearCurrentControllerInfo(sessionImpl);
       }
 
-      @RequiresApi(24)
       @Override
       public void onPrepareFromMediaId(@Nullable String mediaId, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1389,10 +1270,9 @@ public class MediaSessionCompat {
         clearCurrentControllerInfo(sessionImpl);
       }
 
-      @RequiresApi(24)
       @Override
       public void onPrepareFromSearch(@Nullable String query, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1402,10 +1282,9 @@ public class MediaSessionCompat {
         clearCurrentControllerInfo(sessionImpl);
       }
 
-      @RequiresApi(24)
       @Override
       public void onPrepareFromUri(@Nullable Uri uri, @Nullable Bundle extras) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1418,7 +1297,7 @@ public class MediaSessionCompat {
       @RequiresApi(29)
       @Override
       public void onSetPlaybackSpeed(float speed) {
-        MediaSessionImplApi23 sessionImpl = getSessionImplIfCallbackIsSet();
+        MediaSessionImplBase sessionImpl = getSessionImplIfCallbackIsSet();
         if (sessionImpl == null) {
           return;
         }
@@ -1446,14 +1325,13 @@ public class MediaSessionCompat {
         sessionImpl.setCurrentControllerInfo(null);
       }
 
-      // Returns the MediaSessionImplApi23 if this callback is still set by the session.
+      // Returns the MediaSessionImplBase if this callback is still set by the session.
       // This prevent callback methods to be called after session is release() or
       // callback is changed.
-      @Nullable
-      private MediaSessionImplApi23 getSessionImplIfCallbackIsSet() {
-        MediaSessionImplApi23 sessionImpl;
+      private @Nullable MediaSessionImplBase getSessionImplIfCallbackIsSet() {
+        MediaSessionImplBase sessionImpl;
         synchronized (lock) {
-          sessionImpl = (MediaSessionImplApi23) Callback.this.sessionImpl.get();
+          sessionImpl = (MediaSessionImplBase) Callback.this.sessionImpl.get();
         }
         return sessionImpl != null && MediaSessionCompat.Callback.this == sessionImpl.getCallback()
             ? sessionImpl
@@ -1490,13 +1368,11 @@ public class MediaSessionCompat {
     private final Object lock = new Object();
     private final MediaSession.Token inner;
 
-    @Nullable
     @GuardedBy("lock")
-    private IMediaSession extraBinder;
+    private @Nullable IMediaSession extraBinder;
 
-    @Nullable
     @GuardedBy("lock")
-    private VersionedParcelable session2Token;
+    private @Nullable VersionedParcelable session2Token;
 
     Token(MediaSession.Token inner) {
       this(inner, /* extraBinder= */ null);
@@ -1576,8 +1452,7 @@ public class MediaSessionCompat {
       return inner;
     }
 
-    @Nullable
-    /* package */ IMediaSession getExtraBinder() {
+    /* package */ @Nullable IMediaSession getExtraBinder() {
       synchronized (lock) {
         return extraBinder;
       }
@@ -1590,8 +1465,7 @@ public class MediaSessionCompat {
     }
 
     /** */
-    @Nullable
-    public VersionedParcelable getSession2Token() {
+    public @Nullable VersionedParcelable getSession2Token() {
       synchronized (lock) {
         return session2Token;
       }
@@ -1628,8 +1502,7 @@ public class MediaSessionCompat {
      * @param tokenBundle The {@link Bundle} of this token.
      * @return A compat Token for use with {@link MediaControllerCompat}.
      */
-    @Nullable
-    public static Token fromBundle(@Nullable Bundle tokenBundle) {
+    public static @Nullable Token fromBundle(@Nullable Bundle tokenBundle) {
       if (tokenBundle == null) {
         return null;
       }
@@ -1670,7 +1543,7 @@ public class MediaSessionCompat {
     private final MediaDescriptionCompat description;
     private final long id;
 
-    @Nullable private MediaSession.QueueItem itemFwk;
+    private MediaSession.@Nullable QueueItem itemFwk;
 
     /**
      * Creates a new {@link MediaSessionCompat.QueueItem}.
@@ -1684,7 +1557,7 @@ public class MediaSessionCompat {
     }
 
     private QueueItem(
-        @Nullable MediaSession.QueueItem queueItem, MediaDescriptionCompat description, long id) {
+        MediaSession.@Nullable QueueItem queueItem, MediaDescriptionCompat description, long id) {
       if (id == UNKNOWN_ID) {
         throw new IllegalArgumentException("Id cannot be QueueItem.UNKNOWN_ID");
       }
@@ -1752,13 +1625,10 @@ public class MediaSessionCompat {
      * Creates a list of {@link QueueItem} objects from a framework {@link
      * android.media.session.MediaSession.QueueItem} object list.
      *
-     * <p>This method is only supported on API 21+. On API 20 and below, it returns null.
-     *
      * @param itemList A list of {@link android.media.session.MediaSession.QueueItem} objects.
      * @return An equivalent list of {@link QueueItem} objects, or null if none.
      */
-    @Nullable
-    public static List<QueueItem> fromQueueItemList(
+    public static @Nullable List<QueueItem> fromQueueItemList(
         @Nullable List<MediaSession.QueueItem> itemList) {
       if (itemList == null) {
         return null;
@@ -1847,8 +1717,7 @@ public class MediaSessionCompat {
 
     void setPlaybackState(PlaybackStateCompat state);
 
-    @Nullable
-    PlaybackStateCompat getPlaybackState();
+    @Nullable PlaybackStateCompat getPlaybackState();
 
     void setMetadata(@Nullable MediaMetadataCompat metadata);
 
@@ -1868,24 +1737,20 @@ public class MediaSessionCompat {
 
     void setExtras(@Nullable Bundle extras);
 
-    @Nullable
-    Object getMediaSession();
+    @Nullable Object getMediaSession();
 
-    @Nullable
-    String getCallingPackage();
+    @Nullable String getCallingPackage();
 
-    @Nullable
-    RemoteUserInfo getCurrentControllerInfo();
+    @Nullable RemoteUserInfo getCurrentControllerInfo();
 
     void setCurrentControllerInfo(@Nullable RemoteUserInfo remoteUserInfo);
 
-    @Nullable
-    Callback getCallback();
+    @Nullable Callback getCallback();
   }
 
-  static class MediaSessionImplApi23 implements MediaSessionImpl {
+  static class MediaSessionImplBase implements MediaSessionImpl {
     final MediaSession sessionFwk;
-    final ExtraSession extraSession;
+    private final ExtraSession extraSession;
     final Token token;
     final Object lock = new Object();
     @Nullable Bundle sessionInfo;
@@ -1901,17 +1766,14 @@ public class MediaSessionCompat {
     @PlaybackStateCompat.RepeatMode int repeatMode;
     @PlaybackStateCompat.ShuffleMode int shuffleMode;
 
-    @Nullable
     @GuardedBy("lock")
-    Callback callback;
+    @Nullable Callback callback;
 
-    @Nullable
     @GuardedBy("lock")
-    RegistrationCallbackHandler registrationCallbackHandler;
+    @Nullable RegistrationCallbackHandler registrationCallbackHandler;
 
-    @Nullable
     @GuardedBy("lock")
-    RemoteUserInfo remoteUserInfo;
+    @Nullable RemoteUserInfo remoteUserInfo;
 
     // Sharing this in constructor
     @SuppressWarnings({
@@ -1919,7 +1781,7 @@ public class MediaSessionCompat {
       "assignment.type.incompatible",
       "argument.type.incompatible"
     })
-    MediaSessionImplApi23(
+    MediaSessionImplBase(
         Context context,
         String tag,
         @Nullable Bundle sessionInfo,
@@ -2030,9 +1892,8 @@ public class MediaSessionCompat {
       sessionFwk.setPlaybackState(state.getPlaybackState());
     }
 
-    @Nullable
     @Override
-    public PlaybackStateCompat getPlaybackState() {
+    public @Nullable PlaybackStateCompat getPlaybackState() {
       return playbackState;
     }
 
@@ -2119,9 +1980,8 @@ public class MediaSessionCompat {
       sessionFwk.setExtras(extras);
     }
 
-    @Nullable
     @Override
-    public Object getMediaSession() {
+    public @Nullable Object getMediaSession() {
       return sessionFwk;
     }
 
@@ -2132,33 +1992,26 @@ public class MediaSessionCompat {
       }
     }
 
-    @Nullable
     @Override
-    public String getCallingPackage() {
-      if (android.os.Build.VERSION.SDK_INT < 24) {
-        return null;
-      } else {
-        try {
-          Method getCallingPackageMethod = sessionFwk.getClass().getMethod("getCallingPackage");
-          return (String) getCallingPackageMethod.invoke(sessionFwk);
-        } catch (Exception e) {
-          Log.e(TAG, "Cannot execute MediaSession.getCallingPackage()", e);
-        }
-        return null;
+    public @Nullable String getCallingPackage() {
+      try {
+        Method getCallingPackageMethod = sessionFwk.getClass().getMethod("getCallingPackage");
+        return (String) getCallingPackageMethod.invoke(sessionFwk);
+      } catch (Exception e) {
+        Log.e(TAG, "Cannot execute MediaSession.getCallingPackage()", e);
       }
+      return null;
     }
 
-    @Nullable
     @Override
-    public RemoteUserInfo getCurrentControllerInfo() {
+    public @Nullable RemoteUserInfo getCurrentControllerInfo() {
       synchronized (lock) {
         return remoteUserInfo;
       }
     }
 
-    @Nullable
     @Override
-    public Callback getCallback() {
+    public @Nullable Callback getCallback() {
       synchronized (lock) {
         return callback;
       }
@@ -2166,9 +2019,9 @@ public class MediaSessionCompat {
 
     private static class ExtraSession extends IMediaSession.Stub {
 
-      private final WeakReference<@NullableType MediaSessionImplApi23> mediaSessionImplRef;
+      private final WeakReference<@Nullable MediaSessionImplBase> mediaSessionImplRef;
 
-      ExtraSession(MediaSessionImplApi23 mediaSessionImpl) {
+      ExtraSession(MediaSessionImplBase mediaSessionImpl) {
         mediaSessionImplRef = new WeakReference<>(mediaSessionImpl);
       }
 
@@ -2179,7 +2032,7 @@ public class MediaSessionCompat {
 
       @Override
       public void registerCallbackListener(@Nullable IMediaControllerCallback cb) {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         if (mediaSessionImpl == null || cb == null) {
           return;
         }
@@ -2198,7 +2051,7 @@ public class MediaSessionCompat {
 
       @Override
       public void unregisterCallbackListener(@Nullable IMediaControllerCallback cb) {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         if (mediaSessionImpl == null || cb == null) {
           return;
         }
@@ -2214,19 +2067,17 @@ public class MediaSessionCompat {
         }
       }
 
-      @Nullable
       @Override
-      public Bundle getSessionInfo() {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+      public @Nullable Bundle getSessionInfo() {
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         return mediaSessionImpl != null && mediaSessionImpl.sessionInfo != null
             ? new Bundle(mediaSessionImpl.sessionInfo)
             : null;
       }
 
-      @Nullable
       @Override
-      public PlaybackStateCompat getPlaybackState() {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+      public @Nullable PlaybackStateCompat getPlaybackState() {
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         if (mediaSessionImpl != null) {
           return getStateWithUpdatedPosition(
               mediaSessionImpl.playbackState, mediaSessionImpl.metadata);
@@ -2237,14 +2088,14 @@ public class MediaSessionCompat {
 
       @Override
       public boolean isCaptioningEnabled() {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         return mediaSessionImpl != null && mediaSessionImpl.captioningEnabled;
       }
 
       @Override
       @PlaybackStateCompat.RepeatMode
       public int getRepeatMode() {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         return mediaSessionImpl != null
             ? mediaSessionImpl.repeatMode
             : PlaybackStateCompat.REPEAT_MODE_INVALID;
@@ -2253,7 +2104,7 @@ public class MediaSessionCompat {
       @Override
       @PlaybackStateCompat.ShuffleMode
       public int getShuffleMode() {
-        MediaSessionImplApi23 mediaSessionImpl = mediaSessionImplRef.get();
+        MediaSessionImplBase mediaSessionImpl = mediaSessionImplRef.get();
         return mediaSessionImpl != null
             ? mediaSessionImpl.shuffleMode
             : PlaybackStateCompat.SHUFFLE_MODE_INVALID;
@@ -2262,7 +2113,7 @@ public class MediaSessionCompat {
   }
 
   @RequiresApi(28)
-  static class MediaSessionImplApi28 extends MediaSessionImplApi23 {
+  static class MediaSessionImplApi28 extends MediaSessionImplBase {
     MediaSessionImplApi28(
         Context context,
         String tag,
@@ -2272,13 +2123,11 @@ public class MediaSessionCompat {
     }
 
     @Override
-    public void setCurrentControllerInfo(@Nullable RemoteUserInfo remoteUserInfo) {
-      // No-op. {@link MediaSession#getCurrentControllerInfo} would work.
-    }
-
-    @Nullable
-    @Override
-    public final RemoteUserInfo getCurrentControllerInfo() {
+    public final @Nullable RemoteUserInfo getCurrentControllerInfo() {
+      @Nullable RemoteUserInfo overrideInfo = super.getCurrentControllerInfo();
+      if (overrideInfo != null) {
+        return overrideInfo;
+      }
       android.media.session.MediaSessionManager.RemoteUserInfo info =
           sessionFwk.getCurrentControllerInfo();
       return new RemoteUserInfo(info);
@@ -2316,23 +2165,15 @@ public class MediaSessionCompat {
     }
 
     @Override
+    @SuppressLint("MissingPermission") // Checked at runtime in MediaSessionCompat constructor.
     public MediaSession createFwkMediaSession(
         Context context,
         String tag,
         @Nullable Bundle sessionInfo,
         @Nullable String packageNameOverride) {
       if (packageNameOverride != null) {
-        // TODO: b/500320224- Replace reflection with actual API once the compileSdk version is
-        //  bumped to 37.
-        try {
-          Constructor<MediaSession> constructor =
-              MediaSession.class.getConstructor(
-                  Context.class, String.class, Bundle.class, String.class);
-          return constructor.newInstance(
-              context, tag, sessionInfo == null ? Bundle.EMPTY : sessionInfo, packageNameOverride);
-        } catch (ReflectiveOperationException e) {
-          throw new IllegalStateException("Unable to create session with overridden owner", e);
-        }
+        return new MediaSession(
+            context, tag, sessionInfo == null ? Bundle.EMPTY : sessionInfo, packageNameOverride);
       } else {
         return new MediaSession(context, tag, sessionInfo);
       }

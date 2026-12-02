@@ -16,41 +16,71 @@
 package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
+import static androidx.media3.test.utils.TestUtil.createByteArray;
+import static androidx.media3.test.utils.TestUtil.extractAllSamplesFromFile;
 import static androidx.media3.test.utils.TestUtil.extractAllSamplesFromFilePath;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.truth.Truth.assertWithMessage;
 
-import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaFormat;
 import android.os.Handler;
+import android.util.Rational;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
+import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.ChannelMixingAudioProcessor;
 import androidx.media3.common.audio.ChannelMixingMatrix;
 import androidx.media3.common.audio.SonicAudioProcessor;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
+import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
 import androidx.media3.common.video.FrameProcessor;
+import androidx.media3.common.video.ImagePlanesFrame;
 import androidx.media3.effect.HardwareBufferJniWrapper;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.test.utils.AssetInfo;
+import androidx.media3.test.utils.CapturingFrameProcessor;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeExtractorOutput;
+import androidx.media3.test.utils.FakeHardwareBufferJniWrapper;
 import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.PassthroughAudioProcessor;
+import androidx.media3.test.utils.robolectric.TestPlayerRunHelper;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import java.io.IOException;
+import java.math.RoundingMode;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.StringJoiner;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 
 /** Utility class for {@link Transformer} unit tests */
 @UnstableApi
@@ -89,12 +119,76 @@ public final class TestUtil {
   public static final String FILE_PNG = "png/media3test.png";
   private static final String DUMP_FILE_OUTPUT_DIRECTORY = "transformerdumps";
   private static final String DUMP_FILE_EXTENSION = "dump";
+  public static final Rational FPS_10 = new Rational(10, 1);
+  public static final Rational FPS_30 = new Rational(30, 1);
+  public static final Rational FPS_60 = new Rational(60, 1);
+  public static final Rational FPS_HALF = new Rational(1, 2);
+
+  /**
+   * An H.264 {@link Format} with the SPS and PPS that muxers need to write the samples from {@link
+   * #createFakeVideoSample()}.
+   */
+  public static final Format FAKE_VIDEO_TRACK_FORMAT =
+      new Format.Builder()
+          .setSampleMimeType(MimeTypes.VIDEO_H264)
+          .setWidth(1080)
+          .setHeight(720)
+          .setInitializationData(
+              ImmutableList.of(
+                  // Annex-B start code, then an SPS NAL unit (0x67): High profile (0x64), level 3.1
+                  // (0x1F), 4:2:0, 8-bit, 1080x720.
+                  createByteArray(
+                      0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9, 0x40, 0x44, 0x05,
+                      0xBE, 0x5F, 0x01, 0x10, 0x00, 0x00, 0x3E, 0x90, 0x00, 0x0E, 0xA6, 0x00, 0xF1,
+                      0x83, 0x19, 0x60),
+                  // Annex-B start code, then a PPS NAL unit (0x68) that refers to the SPS above.
+                  createByteArray(0x00, 0x00, 0x00, 0x01, 0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0)))
+          .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+          .build();
+
+  /** An AAC {@link Format} with the initialization data that muxers need. */
+  public static final Format FAKE_AUDIO_TRACK_FORMAT =
+      new Format.Builder()
+          .setSampleMimeType(MimeTypes.AUDIO_AAC)
+          .setSampleRate(40000)
+          .setChannelCount(2)
+          .setInitializationData(ImmutableList.of(createByteArray(0x12, 0x08)))
+          .build();
 
   private TestUtil() {}
 
   public static Effects createAudioEffects(AudioProcessor... audioProcessors) {
     return new Effects(
         ImmutableList.copyOf(audioProcessors), /* videoEffects= */ ImmutableList.of());
+  }
+
+  /** Creates a Robolectric video encoder {@link MediaCodecInfo} with the given supported range. */
+  public static MediaCodecInfo createVideoEncoderInfo(
+      String name,
+      String mimeType,
+      int minWidth,
+      int maxWidth,
+      int minHeight,
+      int maxHeight,
+      CodecProfileLevel... profileLevels) {
+    MediaFormat encoderSupportedFormat = new MediaFormat();
+    encoderSupportedFormat.setString(MediaFormat.KEY_MIME, mimeType);
+    encoderSupportedFormat.setInteger(MediaFormat.KEY_WIDTH, minWidth);
+    encoderSupportedFormat.setInteger(MediaFormat.KEY_MAX_WIDTH, maxWidth);
+    encoderSupportedFormat.setInteger(MediaFormat.KEY_HEIGHT, minHeight);
+    encoderSupportedFormat.setInteger(MediaFormat.KEY_MAX_HEIGHT, maxHeight);
+    return MediaCodecInfoBuilder.newBuilder()
+        .setName(name)
+        .setIsEncoder(true)
+        .setCapabilities(
+            MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                .setMediaFormat(encoderSupportedFormat)
+                .setIsEncoder(true)
+                .setColorFormats(
+                    new int[] {MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible})
+                .setProfileLevels(profileLevels)
+                .build())
+        .build();
   }
 
   public static SonicAudioProcessor createSampleRateChangingAudioProcessor(int sampleRate) {
@@ -180,6 +274,26 @@ public final class TestUtil {
   }
 
   /**
+   * Returns an H.264 key frame sample of SPS, PPS and IDR slice NAL units, each with an Annex-B
+   * start code.
+   */
+  public static ByteBuffer createFakeVideoSample() {
+    return ByteBuffer.wrap(
+        createByteArray(
+            0x00, 0x00, 0x00, 0x01, 0x67, 0xF4, 0x00, 0x0A, 0x91, 0x9B, 0x2B, 0xF3, 0xCB, 0x36,
+            0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0C, 0x83, 0xC4, 0x89, 0x65, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xEB, 0xE3, 0xC4, 0x48, 0x00, 0x00, 0x01, 0x65, 0x88,
+            0x84, 0x00, 0x2B, 0xFF, 0xFE, 0xF5, 0xDB, 0xF3, 0x2C, 0xAE, 0x4A, 0x43, 0xFF));
+  }
+
+  /** Extracts all samples of the MP4 file at {@code filePath} with an {@link Mp4Extractor}. */
+  public static FakeExtractorOutput extractAllSamplesFromMp4File(String filePath)
+      throws IOException {
+    return extractAllSamplesFromFilePath(
+        new Mp4Extractor(new DefaultSubtitleParserFactory()), filePath);
+  }
+
+  /**
    * Returns the video timestamps of the given file from the {@link FakeTrackOutput}.
    *
    * @param filePath The {@link String filepath} to get video timestamps for.
@@ -205,6 +319,27 @@ public final class TestUtil {
         extractAllSamplesFromFilePath(mp4Extractor, checkNotNull(filePath));
     return Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_AUDIO))
         .getSampleTimesUs();
+  }
+
+  /**
+   * Returns the sample data of the {@code it35} track of an MP4 asset, keyed by sample time.
+   *
+   * <p>The asset must not have other metadata tracks.
+   *
+   * @param assetPath The path of the asset, relative to the assets directory.
+   */
+  public static ImmutableMap<Long, byte[]> getIt35SampleDataByTimeUs(String assetPath)
+      throws IOException {
+    Mp4Extractor mp4Extractor = new Mp4Extractor(new DefaultSubtitleParserFactory());
+    FakeExtractorOutput fakeExtractorOutput =
+        extractAllSamplesFromFile(mp4Extractor, getApplicationContext(), assetPath);
+    FakeTrackOutput it35TrackOutput =
+        Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_METADATA));
+    ImmutableMap.Builder<Long, byte[]> sampleDataByTimeUs = new ImmutableMap.Builder<>();
+    for (int i = 0; i < it35TrackOutput.getSampleCount(); i++) {
+      sampleDataByTimeUs.put(it35TrackOutput.getSampleTimeUs(i), it35TrackOutput.getSampleData(i));
+    }
+    return sampleDataByTimeUs.buildOrThrow();
   }
 
   /**
@@ -244,6 +379,107 @@ public final class TestUtil {
         .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET);
   }
 
+  /**
+   * Sets up a {@link CompositionPlayer} with fake hardware buffer components, sets the given {@link
+   * Composition}, and prepares the player, waiting for it to reach {@link Player#STATE_READY}.
+   *
+   * @param composition The {@link Composition} to set.
+   * @param frameProcessorFactory The {@link FrameProcessor.Factory} to use.
+   * @return The prepared {@link CompositionPlayer} in {@link Player#STATE_READY} state.
+   * @throws PlaybackException If a fatal playback error occurs during preparation.
+   * @throws TimeoutException If the player fails to reach {@link Player#STATE_READY} within the
+   *     timeout.
+   */
+  public static CompositionPlayer setupAndPrepareHardwareBufferPlayer(
+      Composition composition, FrameProcessor.Factory frameProcessorFactory)
+      throws PlaybackException, TimeoutException {
+    CompositionPlayer player =
+        createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    TestPlayerRunHelper.advance(player).untilState(Player.STATE_READY);
+    return player;
+  }
+
+  /**
+   * Asserts that the deltas between consecutive timestamps match the expected frame rate.
+   *
+   * @param timestampsUs The list of timestamps in microseconds.
+   * @param expectedFps The expected frame rate.
+   */
+  public static void assertTimestampsMatchFrameRate(List<Long> timestampsUs, Rational expectedFps) {
+    assertWithMessage("Expected at least two timestamps to verify frame rate")
+        .that(timestampsUs.size())
+        .isAtLeast(2);
+    long expectedDeltaUs =
+        Util.scaleLargeValue(
+            1_000_000L,
+            expectedFps.getDenominator(),
+            expectedFps.getNumerator(),
+            RoundingMode.HALF_UP);
+    for (int i = 1; i < timestampsUs.size(); i++) {
+      long deltaUs = timestampsUs.get(i) - timestampsUs.get(i - 1);
+      // Absolute timestamps rounded to the nearest microsecond can cause
+      // deltas to fluctuate by 1us from the exact mathematical duration.
+      assertWithMessage(
+              "Time between frames %s (%s) and %s (%s) does not match expected %s fps",
+              i - 1, timestampsUs.get(i - 1), i, timestampsUs.get(i), expectedFps)
+          .that(deltaUs)
+          .isWithin(1L)
+          .of(expectedDeltaUs);
+    }
+  }
+
+  /**
+   * Extracts the first timestamp of each queued frame group from the {@link
+   * CapturingFrameProcessor}.
+   *
+   * @param frameProcessor The {@link CapturingFrameProcessor} to query.
+   * @return An {@link ImmutableList} of queued content timestamps in microseconds.
+   */
+  public static ImmutableList<Long> getQueuedContentTimesUs(
+      CapturingFrameProcessor frameProcessor) {
+    return frameProcessor.getQueuedContentTimesUs().stream()
+        .map(list -> Iterables.getFirst(list, C.TIME_UNSET))
+        .filter(timeUs -> timeUs != C.TIME_UNSET)
+        .collect(toImmutableList());
+  }
+
+  /**
+   * Builds a {@link Composition} from a list of asset sequences.
+   *
+   * <p>The composition is configured with the specified video frame aggregation frame rate.
+   *
+   * @param sequencesAssets A list of sequences, where each sequence is a list of {@link
+   *     AssetInfo}s.
+   * @param aggregationFrameRate The target frame rate for video frame aggregation, or {@code null}
+   *     to use the default aggregation behavior (follows the primary sequence's physical
+   *     timestamps).
+   * @return The constructed {@link Composition}.
+   */
+  public static Composition buildComposition(
+      List<List<AssetInfo>> sequencesAssets, @Nullable Rational aggregationFrameRate) {
+    ImmutableList.Builder<EditedMediaItemSequence> sequences = ImmutableList.builder();
+    for (List<AssetInfo> sequenceAssets : sequencesAssets) {
+      ImmutableList.Builder<EditedMediaItem> editedMediaItems = ImmutableList.builder();
+      for (AssetInfo asset : sequenceAssets) {
+        checkArgument(
+            asset.videoDurationUs != C.TIME_UNSET, "Asset duration is unset: %s", asset.uri);
+        editedMediaItems.add(
+            new EditedMediaItem.Builder(MediaItem.fromUri(asset.uri))
+                .setDurationUs(asset.videoDurationUs)
+                .build());
+      }
+      sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(editedMediaItems.build()));
+    }
+    return new Composition.Builder(sequences.build())
+        .setVideoFrameAggregationParameters(
+            new VideoFrameAggregationParameters.Builder()
+                .setFrameRate(aggregationFrameRate)
+                .build())
+        .build();
+  }
+
   public static final class FormatCapturingAudioProcessor extends PassthroughAudioProcessor {
     public final AtomicReference<AudioFormat> inputFormat = new AtomicReference<>();
 
@@ -258,12 +494,13 @@ public final class TestUtil {
   /**
    * A fake implementation of {@link ImageAdapter} for testing.
    *
-   * <p>This class simply holds a presentation timestamp and an optional {@link HardwareBuffer}
-   * without relying on a real platform {@link android.media.Image}.
+   * <p>This class holds a presentation timestamp and an optional {@link HardwareBuffer}, and
+   * returns 16x16 YUV 4:2:0 {@linkplain #getPlanes() planes} without relying on a real platform
+   * {@link android.media.Image}.
    */
   public static final class FakeImageAdapter implements ImageAdapter {
     private final long timestampNs;
-    @Nullable private final HardwareBuffer hardwareBuffer;
+    private final @Nullable HardwareBuffer hardwareBuffer;
 
     public FakeImageAdapter(long timestampNs, @Nullable HardwareBuffer hardwareBuffer) {
       this.timestampNs = timestampNs;
@@ -276,14 +513,23 @@ public final class TestUtil {
     }
 
     @Override
-    @Nullable
-    public HardwareBuffer getHardwareBuffer() {
+    public @Nullable HardwareBuffer getHardwareBuffer() {
       return hardwareBuffer;
     }
 
     @Override
-    @Nullable
-    public Image getInternalImage() {
+    public ImmutableList<ImagePlanesFrame.Plane> getPlanes() {
+      return ImmutableList.of(
+          new DefaultPlane(
+              ByteBuffer.allocateDirect(16 * 16), /* rowStride= */ 16, /* pixelStride= */ 1),
+          new DefaultPlane(
+              ByteBuffer.allocateDirect(8 * 8), /* rowStride= */ 8, /* pixelStride= */ 1),
+          new DefaultPlane(
+              ByteBuffer.allocateDirect(8 * 8), /* rowStride= */ 8, /* pixelStride= */ 1));
+    }
+
+    @Override
+    public @Nullable Image getInternalImage() {
       return null;
     }
 
@@ -304,18 +550,18 @@ public final class TestUtil {
    */
   public static final class FakeImageReaderAdapter implements ImageReaderAdapter {
     private final Queue<ImageAdapter> images;
-    @Nullable private Consumer<ImageReaderAdapter> listener;
-    @Nullable private Handler handler;
-    @Nullable private SurfaceTexture surfaceTexture;
-    @Nullable private Surface surface;
+    private @Nullable Consumer<ImageReaderAdapter> listener;
+    private @Nullable Handler handler;
+    private @Nullable SurfaceTexture surfaceTexture;
+    private @Nullable Surface surface;
+    private boolean isClosed;
 
     public FakeImageReaderAdapter() {
       images = new ArrayDeque<>();
     }
 
     @Override
-    @Nullable
-    public ImageAdapter acquireNextImage() {
+    public @Nullable ImageAdapter acquireNextImage() {
       return images.poll();
     }
 
@@ -356,6 +602,7 @@ public final class TestUtil {
 
     @Override
     public void close() {
+      isClosed = true;
       if (surface != null) {
         surface.release();
       }
@@ -365,6 +612,10 @@ public final class TestUtil {
       while (!images.isEmpty()) {
         checkNotNull(images.poll()).close();
       }
+    }
+
+    public boolean isClosed() {
+      return isClosed;
     }
   }
 
@@ -378,33 +629,79 @@ public final class TestUtil {
     }
   }
 
-  /** A no-op {@link HardwareBufferJniWrapper} that always succeeds. */
-  private static final class FakeHardwareBufferJniWrapper implements HardwareBufferJniWrapper {
-    @Override
-    public long nativeCreateEglImageFromHardwareBuffer(
-        long displayHandle, HardwareBuffer hardwareBuffer) {
-      return 1L;
+  /**
+   * An {@link AssetLoader.Listener} that records the frames registered to its {@link
+   * SampleConsumer}, with their metadata.
+   */
+  public static final class MetadataRecordingAssetLoaderListener implements AssetLoader.Listener {
+
+    /**
+     * The metadata of each registered video frame, keyed by the presentation time of the frame in
+     * microseconds.
+     */
+    public final Map<Long, ImmutableMap<String, Object>> metadataByFrameTimeUs;
+
+    /** Whether the end of the video input has been signaled. */
+    public final AtomicBoolean videoInputEnded;
+
+    /** The reported error, or {@code null} if there is none. */
+    public final AtomicReference<ExportException> exception;
+
+    MetadataRecordingAssetLoaderListener() {
+      metadataByFrameTimeUs = Collections.synchronizedMap(new HashMap<>());
+      videoInputEnded = new AtomicBoolean();
+      exception = new AtomicReference<>();
     }
 
     @Override
-    public boolean nativeBindEGLImage(int target, long eglImageHandle) {
+    public void onDurationUs(long durationUs) {}
+
+    @Override
+    public void onTrackCount(int trackCount) {}
+
+    @Override
+    public boolean onTrackAdded(Format inputFormat, int supportedOutputTypes) {
       return true;
     }
 
     @Override
-    public boolean nativeDestroyEGLImage(long displayHandle, long imageHandle) {
-      return true;
+    public SampleConsumer onOutputFormat(Format format) {
+      return new SampleConsumer() {
+        private final Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+
+        @Override
+        public Surface getInputSurface() {
+          return surface;
+        }
+
+        @Override
+        public int getPendingVideoFrameCount() {
+          return 0;
+        }
+
+        @Override
+        public boolean registerVideoFrame(long presentationTimeUs) {
+          return registerVideoFrame(
+              presentationTimeUs, /* additionalMetadata= */ ImmutableMap.of());
+        }
+
+        @Override
+        public boolean registerVideoFrame(
+            long presentationTimeUs, ImmutableMap<String, Object> additionalMetadata) {
+          metadataByFrameTimeUs.put(presentationTimeUs, additionalMetadata);
+          return true;
+        }
+
+        @Override
+        public void signalEndOfVideoInput() {
+          videoInputEnded.set(true);
+        }
+      };
     }
 
     @Override
-    public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
-      return true;
-    }
-
-    @Override
-    public boolean nativeCopyHardwareBufferToHardwareBuffer(
-        HardwareBuffer srcHb, HardwareBuffer dstHb) {
-      return true;
+    public void onError(ExportException exportException) {
+      exception.set(exportException);
     }
   }
 }

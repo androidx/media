@@ -28,7 +28,7 @@ import static java.lang.Math.min;
 import android.net.Uri;
 import android.os.Handler;
 import android.util.SparseIntArray;
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.DrmInitData;
@@ -38,7 +38,6 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource;
@@ -49,6 +48,7 @@ import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.drm.DrmSession;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
+import androidx.media3.exoplayer.hls.playlist.HlsRedundantGroup;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
@@ -90,6 +90,7 @@ import java.util.Set;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Loads {@link HlsMediaChunk}s obtained from a {@link HlsChunkSource}, and provides {@link
@@ -140,7 +141,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private final Callback callback;
   private final HlsChunkSource chunkSource;
   private final Allocator allocator;
-  @Nullable private final Format muxedAudioFormat;
+  private final @Nullable Format muxedAudioFormat;
   private final DrmSessionManager drmSessionManager;
   private final DrmSessionEventListener.EventDispatcher drmEventDispatcher;
   private final LoadErrorHandlingPolicy loadErrorHandlingPolicy;
@@ -157,19 +158,19 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private final ArrayList<HlsSampleStream> hlsSampleStreams;
   private final Map<String, DrmInitData> overridingDrmInitData;
 
-  @Nullable private Chunk loadingChunk;
+  private @Nullable Chunk loadingChunk;
   private HlsSampleQueue[] sampleQueues;
   private int[] sampleQueueTrackIds;
   private Set<Integer> sampleQueueMappingDoneByType;
   private SparseIntArray sampleQueueIndicesByType;
-  private @MonotonicNonNull TrackOutput emsgUnwrappingTrackOutput;
+  private @MonotonicNonNull EmsgUnwrappingTrackOutput emsgUnwrappingTrackOutput;
   private int primarySampleQueueType;
   private int primarySampleQueueIndex;
   private boolean sampleQueuesBuilt;
   private boolean prepared;
   private int enabledTrackGroupCount;
   private @MonotonicNonNull Format upstreamTrackFormat;
-  @Nullable private Format downstreamTrackFormat;
+  private @Nullable Format downstreamTrackFormat;
   private boolean released;
 
   // Tracks are complicated in HLS. See documentation of buildTracksFromSampleStreams for details.
@@ -193,8 +194,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   // Accessed only by the loading thread.
   private boolean tracksEnded;
   private long sampleOffsetUs;
-  @Nullable private DrmInitData drmInitData;
-  @Nullable private HlsMediaChunk sourceChunk;
+  private @Nullable DrmInitData drmInitData;
+  private @Nullable HlsMediaChunk sourceChunk;
 
   /**
    * @param uid A identifier for this sample stream wrapper. Identifiers must be unique within the
@@ -362,9 +363,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    *     part of the track selection.
    */
   public boolean selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs,
       boolean forceReset) {
@@ -519,10 +520,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     if (chunkSource.hasIndependentSegments()) {
       for (int i = 0; i < mediaChunks.size(); i++) {
         HlsMediaChunk mediaChunk = mediaChunks.get(i);
+        if (mediaChunk.shouldSpliceIn()) {
+          // A spliced-in chunk potentially removed sample metadata from previous chunks.
+          seekToMediaChunk = null;
+          continue;
+        }
         long mediaChunkStartTimeUs = mediaChunk.startTimeUs;
-        if (mediaChunkStartTimeUs == positionUs) {
+        if (seekToMediaChunk == null && mediaChunkStartTimeUs == positionUs) {
           seekToMediaChunk = mediaChunk;
-          break;
         }
       }
     }
@@ -595,6 +600,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     for (SampleQueue sampleQueue : sampleQueues) {
       sampleQueue.release();
     }
+    if (emsgUnwrappingTrackOutput != null) {
+      emsgUnwrappingTrackOutput.reset();
+    }
   }
 
   public void setIsPrimaryTimestampSource(boolean isPrimaryTimestampSource) {
@@ -614,7 +622,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       // Return early if the chunk source doesn't deliver chunks for the failing playlist.
       return false;
     }
-    @Nullable LoadErrorHandlingPolicy.FallbackSelection fallbackSelection = null;
+    LoadErrorHandlingPolicy.@Nullable FallbackSelection fallbackSelection = null;
     if (!forceRetry) {
       LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
           chunkSource.createFallbackOptions(playlistUrl);
@@ -643,6 +651,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   }
 
   // SampleStream implementation.
+
+  public boolean requestSampleAvailableNotification(
+      int sampleQueueIndex, SampleStream.Listener listener) {
+    return sampleQueues[sampleQueueIndex].requestSampleAvailableNotification(
+        listener, loadingFinished);
+  }
 
   public boolean isReady(int sampleQueueIndex) {
     return !isPendingReset() && sampleQueues[sampleQueueIndex].isReady(loadingFinished);
@@ -733,6 +747,40 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
     sampleQueue.skip(skipCount);
     return skipCount;
+  }
+
+  /**
+   * Returns the stream flags for the given track group index.
+   *
+   * @param trackGroupIndex The index of the track group.
+   * @return The {@link SampleStream.Flags} for the stream.
+   */
+  public @SampleStream.Flags int getStreamFlags(int trackGroupIndex) {
+    assertIsPrepared();
+    Format playlistFormat = trackGroups.get(trackGroupIndex).getFormat(0);
+    if (SampleQueue.isDiscardingAllSamplesToStartTime(playlistFormat)) {
+      return 0;
+    }
+    if (mediaChunks.isEmpty()) {
+      return loadingFinished || loader.hasFatalError() ? 0 : SampleStream.FLAG_MAYBE_HAS_PREROLL;
+    }
+    long resetPositionUs = isPendingReset() ? pendingResetPositionUs : lastSeekPositionUs;
+    if (resetPositionUs == C.TIME_UNSET || mediaChunks.get(0).startTimeUs >= resetPositionUs) {
+      return 0;
+    }
+    if (trackGroupToSampleQueueIndex != null) {
+      int sampleQueueIndex = trackGroupToSampleQueueIndex[trackGroupIndex];
+      if (sampleQueueIndex == C.INDEX_UNSET) {
+        return 0;
+      }
+      @Nullable Format upstreamFormat = sampleQueues[sampleQueueIndex].getUpstreamFormat();
+      if (upstreamFormat != null) {
+        return SampleQueue.isDiscardingAllSamplesToStartTime(upstreamFormat)
+            ? 0
+            : SampleStream.FLAG_HAS_PREROLL;
+      }
+    }
+    return loadingFinished || loader.hasFatalError() ? 0 : SampleStream.FLAG_MAYBE_HAS_PREROLL;
   }
 
   /**
@@ -961,19 +1009,18 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   @Override
   public void onLoadStarted(
       Chunk loadable, long elapsedRealtimeMs, long loadDurationMs, int retryCount) {
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                loadable.getUri(),
-                loadable.getResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                loadable.bytesLoaded());
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setSteeredPathwayId(loadable.steeredPathwayId);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(loadable.getUri())
+          .setResponseHeaders(loadable.getResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(loadable.bytesLoaded());
+    }
     mediaSourceEventDispatcher.loadStarted(
-        loadEventInfo,
+        loadEventInfo.build(),
         loadable.type,
         trackType,
         loadable.trackFormat,
@@ -989,14 +1036,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     loadingChunk = null;
     chunkSource.onChunkLoadCompleted(loadable);
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCompleted(
         loadEventInfo,
@@ -1019,14 +1065,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       Chunk loadable, long elapsedRealtimeMs, long loadDurationMs, boolean released) {
     loadingChunk = null;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCanceled(
         loadEventInfo,
@@ -1057,7 +1102,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     boolean isMediaChunk = isMediaChunk(loadable);
     if (isMediaChunk
         && !((HlsMediaChunk) loadable).isPublished()
-        && error instanceof HttpDataSource.InvalidResponseCodeException) {
+        && error instanceof HttpDataSource.InvalidResponseCodeException
+        && errorCount <= loadErrorHandlingPolicy.getMinimumLoadableRetryCount(loadable.type)) {
       int responseCode = ((HttpDataSource.InvalidResponseCodeException) error).responseCode;
       if (responseCode == 410 || responseCode == 404) {
         // According to RFC 8216, Section 6.2.6 a server should respond with an HTTP 404 (Not found)
@@ -1068,14 +1114,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
     long bytesLoaded = loadable.bytesLoaded();
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            bytesLoaded);
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(bytesLoaded)
+            .build();
     MediaLoadData mediaLoadData =
         new MediaLoadData(
             loadable.type,
@@ -1090,8 +1135,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     LoadErrorAction loadErrorAction;
     LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
         chunkSource.createFallbackOptions(loadable);
-    @Nullable
-    LoadErrorHandlingPolicy.FallbackSelection fallbackSelection =
+    LoadErrorHandlingPolicy.@Nullable FallbackSelection fallbackSelection =
         loadErrorHandlingPolicy.getFallbackSelectionFor(fallbackOptions, loadErrorInfo);
     boolean exclusionSucceeded = chunkSource.onChunkError(loadable, fallbackSelection);
 
@@ -1100,14 +1144,17 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         HlsMediaChunk removed = mediaChunks.remove(mediaChunks.size() - 1);
         checkState(removed == loadable);
         if (mediaChunks.isEmpty()) {
-          pendingResetPositionUs = lastSeekPositionUs;
+          pendingResetPositionUs = max(lastSeekPositionUs, removed.startTimeUs);
         } else {
           getLast(mediaChunks).invalidateExtractor();
         }
       }
       loadErrorAction = Loader.DONT_RETRY;
     } else /* did not exclude */ {
-      long retryDelayMs = loadErrorHandlingPolicy.getRetryDelayMsFor(loadErrorInfo);
+      long retryDelayMs =
+          errorCount > loadErrorHandlingPolicy.getMinimumLoadableRetryCount(loadable.type)
+              ? C.TIME_UNSET
+              : loadErrorHandlingPolicy.getRetryDelayMsFor(loadErrorInfo);
       loadErrorAction =
           retryDelayMs != C.TIME_UNSET
               ? Loader.createRetryAction(/* resetErrorCount= */ false, retryDelayMs)
@@ -1184,7 +1231,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     long endTimeUs = getLastMediaChunk().endTimeUs;
     HlsMediaChunk firstRemovedChunk = discardUpstreamMediaChunksFromIndex(newQueueSize);
     if (mediaChunks.isEmpty()) {
-      pendingResetPositionUs = lastSeekPositionUs;
+      pendingResetPositionUs = max(lastSeekPositionUs, firstRemovedChunk.startTimeUs);
     } else {
       getLast(mediaChunks).invalidateExtractor();
     }
@@ -1244,8 +1291,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    * @param type The type of the track, must be one of {@link #MAPPABLE_TYPES}.
    * @return The mapped {@link TrackOutput}, or null if it's not been created yet.
    */
-  @Nullable
-  private TrackOutput getMappedTrackOutput(int id, int type) {
+  private @Nullable TrackOutput getMappedTrackOutput(int id, int type) {
     checkArgument(MAPPABLE_TYPES.contains(type));
     int sampleQueueIndex = sampleQueueIndicesByType.get(type, C.INDEX_UNSET);
     if (sampleQueueIndex == C.INDEX_UNSET) {
@@ -1314,6 +1360,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   /** Called when an {@link HlsMediaChunk} starts extracting media with a new {@link Extractor}. */
   public void onNewExtractor() {
     sampleQueueMappingDoneByType.clear();
+    if (emsgUnwrappingTrackOutput != null) {
+      emsgUnwrappingTrackOutput.reset();
+    }
   }
 
   /**
@@ -1366,9 +1415,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
   }
 
+  /** Returns the redundant groups for this sample stream wrapper. */
+  public ImmutableList<HlsRedundantGroup> getRedundantGroups() {
+    return chunkSource.getRedundantGroups();
+  }
+
   // Internal methods.
 
-  private void updateSampleStreams(@NullableType SampleStream[] streams) {
+  private void updateSampleStreams(@Nullable SampleStream[] streams) {
     hlsSampleStreams.clear();
     for (@Nullable SampleStream stream : streams) {
       if (stream != null) {
@@ -1423,6 +1477,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private void resetSampleQueues() {
     for (SampleQueue sampleQueue : sampleQueues) {
       sampleQueue.reset(pendingResetUpstreamFormats);
+    }
+    if (emsgUnwrappingTrackOutput != null) {
+      emsgUnwrappingTrackOutput.reset();
     }
     pendingResetUpstreamFormats = false;
   }
@@ -1515,8 +1572,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     int primaryExtractorTrackIndex = C.INDEX_UNSET;
     int extractorTrackCount = sampleQueues.length;
     for (int i = 0; i < extractorTrackCount; i++) {
-      @Nullable
-      String sampleMimeType = checkNotNull(sampleQueues[i].getUpstreamFormat()).sampleMimeType;
+      @Nullable String sampleMimeType =
+          checkNotNull(sampleQueues[i].getUpstreamFormat()).sampleMimeType;
       int trackType;
       if (MimeTypes.isVideo(sampleMimeType)) {
         trackType = C.TRACK_TYPE_VIDEO;
@@ -1570,8 +1627,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         trackGroups[i] = new TrackGroup(uid, formats);
         primaryTrackGroupIndex = i;
       } else {
-        @Nullable
-        Format playlistFormat =
+        @Nullable Format playlistFormat =
             primaryExtractorTrackType == C.TRACK_TYPE_VIDEO
                     && MimeTypes.isAudio(sampleFormat.sampleMimeType)
                 ? muxedAudioFormat
@@ -1812,7 +1868,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     // private long maxAllowedSampleTimeUs;
 
     private final Map<String, DrmInitData> overridingDrmInitData;
-    @Nullable private DrmInitData drmInitData;
+    private @Nullable DrmInitData drmInitData;
 
     private HlsSampleQueue(
         Allocator allocator,
@@ -1846,11 +1902,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     @SuppressWarnings("ReferenceEquality")
     @Override
     public Format getAdjustedUpstreamFormat(Format format) {
-      @Nullable
-      DrmInitData drmInitData = this.drmInitData != null ? this.drmInitData : format.drmInitData;
+      @Nullable DrmInitData drmInitData =
+          this.drmInitData != null ? this.drmInitData : format.drmInitData;
       if (drmInitData != null) {
-        @Nullable
-        DrmInitData overridingDrmInitData = this.overridingDrmInitData.get(drmInitData.schemeType);
+        @Nullable DrmInitData overridingDrmInitData =
+            this.overridingDrmInitData.get(drmInitData.schemeType);
         if (overridingDrmInitData != null) {
           drmInitData = overridingDrmInitData;
         }
@@ -1866,8 +1922,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
      * Strips the private timestamp frame from metadata, if present. See:
      * https://github.com/google/ExoPlayer/issues/5063
      */
-    @Nullable
-    private Metadata getAdjustedMetadata(@Nullable Metadata metadata) {
+    private @Nullable Metadata getAdjustedMetadata(@Nullable Metadata metadata) {
       if (metadata == null) {
         return null;
       }
@@ -1918,7 +1973,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
   }
 
-  private static class EmsgUnwrappingTrackOutput implements TrackOutput {
+  @VisibleForTesting
+  /* package */ static class EmsgUnwrappingTrackOutput implements TrackOutput {
+    private static final int MAX_RETAINED_BUFFER_SIZE = 16 * 1024;
 
     // TODO: Create a Formats util class with common constants like this.
     private static final Format ID3_FORMAT =
@@ -1926,12 +1983,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     private static final Format EMSG_FORMAT =
         new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_EMSG).build();
 
+    @VisibleForTesting /* package */ byte[] buffer;
+
     private final EventMessageDecoder emsgDecoder;
     private final TrackOutput delegate;
     private final Format delegateFormat;
-    private @MonotonicNonNull Format format;
+    private final ParsableByteArray scratch;
 
-    private byte[] buffer;
+    private @Nullable Format format;
     private int bufferPosition;
 
     public EmsgUnwrappingTrackOutput(
@@ -1949,20 +2008,40 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
           throw new IllegalArgumentException("Unknown metadataType: " + metadataType);
       }
 
-      this.buffer = new byte[0];
+      this.buffer = Util.EMPTY_BYTE_ARRAY;
       this.bufferPosition = 0;
+      this.scratch = new ParsableByteArray();
+    }
+
+    /* package */ void reset() {
+      format = null;
+      buffer = Util.EMPTY_BYTE_ARRAY;
+      bufferPosition = 0;
     }
 
     @Override
     public void format(Format format) {
+      boolean wasFormatUnset = this.format == null;
       this.format = format;
       delegate.format(delegateFormat);
+      if (Objects.equals(format.sampleMimeType, delegateFormat.sampleMimeType)) {
+        if (wasFormatUnset && bufferPosition > 0) {
+          scratch.reset(buffer, bufferPosition);
+          delegate.sampleData(scratch, bufferPosition, TrackOutput.SAMPLE_DATA_PART_MAIN);
+          scratch.reset(Util.EMPTY_BYTE_ARRAY);
+        }
+        buffer = Util.EMPTY_BYTE_ARRAY;
+        bufferPosition = 0;
+      }
     }
 
     @Override
     public int sampleData(
         DataReader input, int length, boolean allowEndOfInput, @SampleDataPart int sampleDataPart)
         throws IOException {
+      if (format != null && Objects.equals(format.sampleMimeType, delegateFormat.sampleMimeType)) {
+        return delegate.sampleData(input, length, allowEndOfInput, sampleDataPart);
+      }
       ensureBufferCapacity(bufferPosition + length);
       int numBytesRead = input.read(buffer, bufferPosition, length);
       if (numBytesRead == C.RESULT_END_OF_INPUT) {
@@ -1978,6 +2057,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
     @Override
     public void sampleData(ParsableByteArray data, int length, @SampleDataPart int sampleDataPart) {
+      if (format != null && Objects.equals(format.sampleMimeType, delegateFormat.sampleMimeType)) {
+        delegate.sampleData(data, length, sampleDataPart);
+        return;
+      }
       ensureBufferCapacity(bufferPosition + length);
       data.readBytes(this.buffer, bufferPosition, length);
       bufferPosition += length;
@@ -1990,15 +2073,25 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         int size,
         int offset,
         @Nullable CryptoData cryptoData) {
-      checkNotNull(format);
-      ParsableByteArray sample = getSampleAndTrimBuffer(size, offset);
-      ParsableByteArray sampleForDelegate;
+      Format format = checkNotNull(this.format);
       if (Objects.equals(format.sampleMimeType, delegateFormat.sampleMimeType)) {
         // Incoming format matches delegate track's format, so pass straight through.
-        sampleForDelegate = sample;
-      } else if (MimeTypes.APPLICATION_EMSG.equals(format.sampleMimeType)) {
-        // Incoming sample is EMSG, and delegate track is not expecting EMSG, so try unwrapping.
-        EventMessage emsg = emsgDecoder.decode(sample);
+        delegate.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+        return;
+      }
+
+      int sampleEnd = bufferPosition - offset;
+      int sampleStart = sampleEnd - size;
+
+      try {
+        if (!Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_EMSG)) {
+          Log.w(TAG, "Ignoring sample for unsupported format: " + format.sampleMimeType);
+          return;
+        }
+
+        scratch.reset(buffer, sampleEnd);
+        scratch.setPosition(sampleStart);
+        EventMessage emsg = emsgDecoder.decode(scratch);
         if (!emsgContainsExpectedWrappedFormat(emsg)) {
           Log.w(
               TAG,
@@ -2007,16 +2100,22 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
                   delegateFormat.sampleMimeType, emsg.getWrappedMetadataFormat()));
           return;
         }
-        sampleForDelegate = new ParsableByteArray(checkNotNull(emsg.getWrappedMetadataBytes()));
-      } else {
-        Log.w(TAG, "Ignoring sample for unsupported format: " + format.sampleMimeType);
-        return;
+        byte[] wrappedBytes = checkNotNull(emsg.getWrappedMetadataBytes());
+        scratch.reset(wrappedBytes);
+        int sampleSize = scratch.bytesLeft();
+        delegate.sampleData(scratch, sampleSize, TrackOutput.SAMPLE_DATA_PART_MAIN);
+        delegate.sampleMetadata(timeUs, flags, sampleSize, /* offset= */ 0, cryptoData);
+      } finally {
+        scratch.reset(Util.EMPTY_BYTE_ARRAY);
+        if (offset != 0) {
+          System.arraycopy(buffer, sampleEnd, buffer, 0, offset);
+        }
+        bufferPosition = offset;
+        if (buffer.length > MAX_RETAINED_BUFFER_SIZE
+            && bufferPosition <= MAX_RETAINED_BUFFER_SIZE) {
+          buffer = Arrays.copyOf(buffer, MAX_RETAINED_BUFFER_SIZE);
+        }
       }
-
-      int sampleSize = sampleForDelegate.bytesLeft();
-
-      delegate.sampleData(sampleForDelegate, sampleSize);
-      delegate.sampleMetadata(timeUs, flags, sampleSize, /* offset= */ 0, cryptoData);
     }
 
     private boolean emsgContainsExpectedWrappedFormat(EventMessage emsg) {
@@ -2029,26 +2128,6 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       if (buffer.length < requiredLength) {
         buffer = Arrays.copyOf(buffer, requiredLength + requiredLength / 2);
       }
-    }
-
-    /**
-     * Removes a complete sample from the {@link #buffer} field & reshuffles the tail data skipped
-     * by {@code offset} to the head of the array.
-     *
-     * @param size see {@code size} param of {@link #sampleMetadata}.
-     * @param offset see {@code offset} param of {@link #sampleMetadata}.
-     * @return A {@link ParsableByteArray} containing the sample removed from {@link #buffer}.
-     */
-    private ParsableByteArray getSampleAndTrimBuffer(int size, int offset) {
-      int sampleEnd = bufferPosition - offset;
-      int sampleStart = sampleEnd - size;
-
-      byte[] sampleBytes = Arrays.copyOfRange(buffer, sampleStart, sampleEnd);
-      ParsableByteArray sample = new ParsableByteArray(sampleBytes);
-
-      System.arraycopy(buffer, sampleEnd, buffer, 0, offset);
-      bufferPosition = offset;
-      return sample;
     }
   }
 }

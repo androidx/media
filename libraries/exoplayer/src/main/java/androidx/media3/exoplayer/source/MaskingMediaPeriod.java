@@ -19,10 +19,8 @@ import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.StreamKey;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.SeekParameters;
@@ -32,6 +30,7 @@ import androidx.media3.exoplayer.upstream.Allocator;
 import java.io.IOException;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Media period that defers calling {@link MediaSource#createPeriod(MediaPeriodId, Allocator, long)}
@@ -64,11 +63,10 @@ public final class MaskingMediaPeriod implements MediaPeriod, MediaPeriod.Callba
   private @MonotonicNonNull MediaSource mediaSource;
 
   private @MonotonicNonNull MediaPeriod mediaPeriod;
-  @Nullable private Callback callback;
-  @Nullable private PrepareListener listener;
+  private @Nullable Callback callback;
+  private @Nullable PrepareListener listener;
   private boolean notifiedPrepareError;
   private long preparePositionOverrideUs;
-  private boolean usesStreamPrerollFlags;
 
   /**
    * Creates a new masking media period. The media source must be set via {@link
@@ -132,9 +130,6 @@ public final class MaskingMediaPeriod implements MediaPeriod, MediaPeriod.Callba
   public void createPeriod(MediaPeriodId id) {
     long preparePositionUs = getPreparePositionWithOverride(this.preparePositionUs);
     mediaPeriod = checkNotNull(mediaSource).createPeriod(id, allocator, preparePositionUs);
-    if (usesStreamPrerollFlags) {
-      mediaPeriod.setUsesStreamPrerollFlags();
-    }
     if (callback != null) {
       mediaPeriod.prepare(/* callback= */ this, preparePositionUs);
     }
@@ -187,9 +182,9 @@ public final class MaskingMediaPeriod implements MediaPeriod, MediaPeriod.Callba
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     if (preparePositionOverrideUs != C.TIME_UNSET && positionUs == preparePositionUs) {
@@ -207,10 +202,12 @@ public final class MaskingMediaPeriod implements MediaPeriod, MediaPeriod.Callba
 
   @Override
   public void setUsesStreamPrerollFlags() {
-    this.usesStreamPrerollFlags = true;
-    if (mediaPeriod != null) {
-      mediaPeriod.setUsesStreamPrerollFlags();
-    }
+    castNonNull(mediaPeriod).setUsesStreamPrerollFlags();
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return castNonNull(mediaPeriod).supportsStreamPrerollFlags();
   }
 
   @Override

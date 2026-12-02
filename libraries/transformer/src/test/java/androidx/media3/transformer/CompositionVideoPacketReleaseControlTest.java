@@ -15,81 +15,114 @@
  */
 package androidx.media3.transformer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.msToUs;
-import static androidx.media3.effect.HardwareBufferFrame.END_OF_STREAM_FRAME;
+import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED;
+import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_STARTED;
+import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
-import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
+import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
-import androidx.annotation.Nullable;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
+import androidx.media3.common.video.DefaultImagePlanesFrame;
+import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
 import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
-import androidx.media3.effect.HardwareBufferFrame;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.video.VideoFrameReleaseControl;
 import androidx.media3.exoplayer.video.VideoFrameReleaseControl.FrameTimingEvaluator;
+import androidx.media3.test.utils.CapturingFrameProcessor;
+import androidx.media3.test.utils.CapturingFrameProcessor.EosEvent;
+import androidx.media3.test.utils.CapturingFrameProcessor.Event;
+import androidx.media3.test.utils.CapturingFrameProcessor.FramesEvent;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeFrameProcessor;
-import androidx.media3.test.utils.FakeFrameProcessor.EosEvent;
-import androidx.media3.test.utils.FakeFrameProcessor.Event;
-import androidx.media3.test.utils.FakeFrameProcessor.FramesEvent;
 import androidx.media3.transformer.CompositionVideoPacketReleaseControl.Listener;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import java.util.HashSet;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.annotation.Config;
 
 /** Unit tests for {@link CompositionVideoPacketReleaseControl}. */
 @RunWith(AndroidJUnit4.class)
+@Config(sdk = Config.ALL_SDKS) // TODO(b/507008072): Remove when ALL_SDKS is the default.
 public class CompositionVideoPacketReleaseControlTest {
+
+  private static final Format IMAGE_PLANES_FORMAT =
+      new Format.Builder().setWidth(1).setHeight(1).setPixelFormat(PixelFormat.RGBA_8888).build();
 
   private CompositionVideoPacketReleaseControl compositionVideoPacketReleaseControl;
   private VideoFrameReleaseControl videoFrameReleaseControl;
   private FakeFrameTimingEvaluator fakeFrameTimingEvaluator;
   private FakeClock fakeClock;
-  private FakeFrameProcessor frameProcessor;
-  private Set<Long> releasedFrameTimestamps;
-  private HardwareBuffer placeholderBuffer;
+  private CapturingFrameProcessor frameProcessor;
+  private List<Long> releasedFrameTimestamps;
+  private @Nullable HardwareBuffer placeholderBuffer;
   // The first packet is required to be sent to the CompositionVideoPacketReleaseControl to
   // initialize the VideoFrameReleaseControl so subsequent behaviour can be tested.
-  private ImmutableList<HardwareBufferFrame> firstPacket;
+  private ImmutableList<AsyncFrame> firstPacket;
 
   @Before
   public void setUp() {
     Context context = ApplicationProvider.getApplicationContext();
-    releasedFrameTimestamps = new HashSet<>();
-    placeholderBuffer =
-        HardwareBuffer.create(
-            /* width= */ 16,
-            /* height= */ 16,
-            /* format= */ HardwareBuffer.RGBA_8888,
-            /* layers= */ 1,
-            /* usage= */ 0);
+    releasedFrameTimestamps = new ArrayList<>();
+    if (SDK_INT >= 28) {
+      placeholderBuffer =
+          HardwareBuffer.create(
+              /* width= */ 16,
+              /* height= */ 16,
+              /* format= */ HardwareBuffer.RGBA_8888,
+              /* layers= */ 1,
+              /* usage= */ 0);
+    }
     firstPacket = createPacket(/* presentationTimeUs= */ 0, /* sequencePresentationTimeUs= */ 0);
     fakeFrameTimingEvaluator = new FakeFrameTimingEvaluator();
     fakeClock = new FakeClock(/* initialTimeMs= */ 0);
     videoFrameReleaseControl =
         new VideoFrameReleaseControl(
-            context, fakeFrameTimingEvaluator, /* allowedJoiningTimeMs= */ 0);
+            context,
+            fakeFrameTimingEvaluator,
+            /* allowedJoiningTimeMs= */ 0,
+            /* skipBuffersWithIdenticalReleaseTime= */ false);
     videoFrameReleaseControl.setClock(fakeClock);
+    FakeFrameProcessor.Factory fakeFrameProcessorFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ false);
     frameProcessor =
-        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ false)
-            .create(new NoOpFrameWriter());
+        new CapturingFrameProcessor.Factory(fakeFrameProcessorFactory)
+            .create(
+                new NoOpFrameWriter(),
+                /* listenerExecutor= */ directExecutor(),
+                new FrameProcessor.Listener() {
+                  @Override
+                  public void onWakeup() {}
+
+                  @Override
+                  public void onError(VideoFrameProcessingException e) {}
+
+                  @Override
+                  public void onFrameProcessed(
+                      Frame frame, @Nullable SyncFenceWrapper onCompleteFence) {}
+                });
     compositionVideoPacketReleaseControl =
         new CompositionVideoPacketReleaseControl(
             videoFrameReleaseControl,
@@ -105,6 +138,14 @@ public class CompositionVideoPacketReleaseControlTest {
             });
   }
 
+  private ImmutableList<AsyncFrame> getLastFrames() {
+    ImmutableList<Event> events = frameProcessor.getQueuedEvents();
+    assertThat(events).isNotEmpty();
+    Event lastEvent = events.get(events.size() - 1);
+    assertThat(lastEvent).isInstanceOf(FramesEvent.class);
+    return ((FramesEvent) lastEvent).frames;
+  }
+
   @After
   public void tearDown() {
     if (placeholderBuffer != null) {
@@ -115,7 +156,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onRender_releaseActionDrop_releasesFrame() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 49_999, /* sequencePresentationTimeUs= */ 49_999);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -133,13 +174,13 @@ public class CompositionVideoPacketReleaseControlTest {
         /* compositionTimeOutputStreamStartPositionUs= */ 0);
 
     assertOutputEvents(/* ignoreReleaseTime= */ true, toFramesEvent(firstPacket));
-    assertThat(releasedFrameTimestamps).containsExactly(packet.get(0).presentationTimeUs);
+    assertThat(releasedFrameTimestamps).containsExactly(packet.get(0).frame.getContentTimeUs());
   }
 
   @Test
   public void onRender_releaseActionTryAgainLater_keepsFrame() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -163,7 +204,7 @@ public class CompositionVideoPacketReleaseControlTest {
   public void onRender_releaseActionImmediate_forwardsFrameDownstream()
       throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -188,9 +229,9 @@ public class CompositionVideoPacketReleaseControlTest {
   public void onRender_releaseActionSchedule_forwardsFrameDownstreamWithReleaseTime()
       throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 120_000, /* sequencePresentationTimeUs= */ 120_000);
-    ImmutableList<HardwareBufferFrame> expectedPacket =
+    ImmutableList<AsyncFrame> expectedPacket =
         updatePacketWithReleaseTime(packet, /* releaseTimeNs= */ 120_000_000);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -209,10 +250,9 @@ public class CompositionVideoPacketReleaseControlTest {
     // Update the release time of the first packet to match, to verify that scheduled release time
     // is correct.
     FramesEvent firstEvent = (FramesEvent) frameProcessor.getQueuedEvents().get(0);
-    DefaultHardwareBufferFrame firstFrame =
-        (DefaultHardwareBufferFrame) firstEvent.frames.get(0).frame;
+    Frame firstFrame = firstEvent.frames.get(0).frame;
     long releaseTimeNs = (Long) firstFrame.getMetadata().get(Frame.KEY_DISPLAY_TIME_NS);
-    ImmutableList<HardwareBufferFrame> expectedFirstFrame =
+    ImmutableList<AsyncFrame> expectedFirstFrame =
         updatePacketWithReleaseTime(firstPacket, releaseTimeNs);
     assertOutputEvents(
         /* ignoreReleaseTime= */ false,
@@ -223,7 +263,7 @@ public class CompositionVideoPacketReleaseControlTest {
 
   @Test
   public void onRender_forwardsFirstFrameImmediately() throws ExoPlaybackException {
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
 
     compositionVideoPacketReleaseControl.queue(packet);
@@ -238,9 +278,9 @@ public class CompositionVideoPacketReleaseControlTest {
 
   @Test
   public void queue_backwardSeekWithoutFlush_doesNotReleaseHeldFrames() {
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 200, /* sequencePresentationTimeUs= */ 200);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 100, /* sequencePresentationTimeUs= */ 100);
 
     compositionVideoPacketReleaseControl.queue(packet1);
@@ -253,9 +293,9 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void queueWhenStopped_afterFlush_forwardsFirstFrameAfterFlushImmediately()
       throws ExoPlaybackException {
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
     compositionVideoPacketReleaseControl.onStarted();
     compositionVideoPacketReleaseControl.onStopped();
@@ -277,14 +317,20 @@ public class CompositionVideoPacketReleaseControlTest {
 
     assertOutputEvents(
         /* ignoreReleaseTime= */ true, toFramesEvent(packet1), toFramesEvent(packet2));
+    // packet1 is not released yet because it is in-flight.
     assertThat(releasedFrameTimestamps).isEmpty();
+
+    // Complete packet1
+    AsyncFrame asyncFrame1 = getFirstQueuedFrameInPacket(0);
+    compositionVideoPacketReleaseControl.onFrameProcessed(asyncFrame1.frame, null);
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
   }
 
   @Test
   public void queueWhenStopped_withoutFlush_doesNotForwardFirstFrame() throws ExoPlaybackException {
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
     compositionVideoPacketReleaseControl.onStarted();
     compositionVideoPacketReleaseControl.onStopped();
@@ -309,11 +355,11 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void queue_lowerPresentationTimeButHigherSequenceTime_doesNotFlush() {
     // Simulate a frame from the end of the first media item.
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(
             /* presentationTimeUs= */ 2_000_000, /* sequencePresentationTimeUs= */ 2_000_000);
     // Simulate a frame from the start of the second media item.
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 0, /* sequencePresentationTimeUs= */ 2_033_333);
 
     compositionVideoPacketReleaseControl.queue(packet1);
@@ -328,14 +374,14 @@ public class CompositionVideoPacketReleaseControlTest {
   public void queue_lowerPresentationTimeButHigherSequenceTime_forwardsFrameDownstream()
       throws ExoPlaybackException {
     // Simulate a frame from the end of the first media item.
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     // Simulate a frame from the start of the second media item.
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 0, /* sequencePresentationTimeUs= */ 220_000);
-    ImmutableList<HardwareBufferFrame> expectedPacket1 =
+    ImmutableList<AsyncFrame> expectedPacket1 =
         updatePacketWithReleaseTime(packet1, /* releaseTimeNs= */ 120_000_000);
-    ImmutableList<HardwareBufferFrame> expectedPacket2 =
+    ImmutableList<AsyncFrame> expectedPacket2 =
         updatePacketWithReleaseTime(packet2, /* releaseTimeNs= */ 220_000_000);
     compositionVideoPacketReleaseControl.onStarted();
     compositionVideoPacketReleaseControl.queue(firstPacket);
@@ -373,9 +419,9 @@ public class CompositionVideoPacketReleaseControlTest {
   public void flushPrimarySequence_releasesHeldFramesAndResetsReleaseControl()
       throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100, /* sequencePresentationTimeUs= */ 100);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 200, /* sequencePresentationTimeUs= */ 200);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -390,16 +436,33 @@ public class CompositionVideoPacketReleaseControlTest {
     compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
 
     assertThat(videoFrameReleaseControl.isReady(/* otherwiseReady= */ true)).isFalse();
+    // Only packet1 and packet2 (which were in queue) are released.
+    // firstPacket (in-flight) is NOT released.
     assertThat(releasedFrameTimestamps)
-        .containsExactly(packet1.get(0).presentationTimeUs, packet2.get(0).presentationTimeUs);
+        .containsExactly(
+            packet1.get(0).frame.getContentTimeUs(), packet2.get(0).frame.getContentTimeUs())
+        .inOrder();
+
+    // Now complete the in-flight frame.
+    AsyncFrame asyncFrame = getFirstQueuedFrameInPacket(0);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        asyncFrame.frame, /* releaseFence= */ null);
+
+    // Now it should be released.
+    assertThat(releasedFrameTimestamps)
+        .containsExactly(
+            packet1.get(0).frame.getContentTimeUs(),
+            packet2.get(0).frame.getContentTimeUs(),
+            firstPacket.get(0).frame.getContentTimeUs())
+        .inOrder();
   }
 
   @Test
   public void flushSecondarySequence_isIgnored() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100, /* sequencePresentationTimeUs= */ 100);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 200, /* sequencePresentationTimeUs= */ 200);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -424,14 +487,14 @@ public class CompositionVideoPacketReleaseControlTest {
 
   @Test
   public void queue_eosPacket_doesNotIsEndedWhenOnRenderNotCalled() {
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     assertThat(compositionVideoPacketReleaseControl.isEnded()).isFalse();
   }
 
   @Test
   public void onRender_eosPacket_setsIsEndedTrue() throws Exception {
     compositionVideoPacketReleaseControl.onStarted();
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 0,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -445,7 +508,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onRender_eosPacketAfterFrames_setsIsEndedTrue() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -456,7 +519,7 @@ public class CompositionVideoPacketReleaseControlTest {
     assertOutputEvents(/* ignoreReleaseTime= */ true, toFramesEvent(firstPacket));
 
     compositionVideoPacketReleaseControl.queue(packet);
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 100_000,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -474,7 +537,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onRender_eosPacketBeforeFrames_doesNotSetIsEndedTrue() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     compositionVideoPacketReleaseControl.queue(firstPacket);
     compositionVideoPacketReleaseControl.onRender(
@@ -484,7 +547,7 @@ public class CompositionVideoPacketReleaseControlTest {
     fakeClock.advanceTime(/* timeDiffMs= */ 100);
     assertOutputEvents(/* ignoreReleaseTime= */ true, toFramesEvent(firstPacket));
 
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.queue(packet);
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 100_000,
@@ -500,7 +563,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onStarted_afterEos_doesNotFlushIsEndedToFalse() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 0,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -516,7 +579,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void flushPrimarySequence_afterEos_resetsIsEndedToFalse() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 0,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -533,7 +596,7 @@ public class CompositionVideoPacketReleaseControlTest {
   public void resetSecondarySequence_afterEos_doesNotFlushIsEndedToFalse()
       throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 0,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -549,7 +612,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onRender_emptyQueueWhenEnded_isEndedRemainsTrue() throws ExoPlaybackException {
     compositionVideoPacketReleaseControl.onStarted();
-    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_FRAME));
+    compositionVideoPacketReleaseControl.queue(ImmutableList.of(END_OF_STREAM_ASYNC_FRAME));
     compositionVideoPacketReleaseControl.onRender(
         /* compositionTimePositionUs= */ 0,
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
@@ -568,7 +631,7 @@ public class CompositionVideoPacketReleaseControlTest {
   @Test
   public void onFrameProcessed_completionListenerCalled_releasesMatchingFrame() throws Exception {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     compositionVideoPacketReleaseControl.queue(packet);
     compositionVideoPacketReleaseControl.onRender(
@@ -576,13 +639,19 @@ public class CompositionVideoPacketReleaseControlTest {
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
         /* compositionTimeOutputStreamStartPositionUs= */ 0);
 
-    assertThat(frameProcessor.lastFrames).hasSize(1);
-    AsyncFrame asyncFrame = frameProcessor.lastFrames.get(0);
+    ImmutableList<AsyncFrame> lastFrames = getLastFrames();
+    assertThat(lastFrames).hasSize(1);
+    AsyncFrame asyncFrame = lastFrames.get(0);
     assertThat(releasedFrameTimestamps).isEmpty();
 
     compositionVideoPacketReleaseControl.onFrameProcessed(
         asyncFrame.frame, /* releaseFence= */ null);
 
+    // With caching, the frame is still held in cache.
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    // Flushing clears the cache and releases the frame.
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
     assertThat(releasedFrameTimestamps).containsExactly(100_000L);
   }
 
@@ -590,9 +659,9 @@ public class CompositionVideoPacketReleaseControlTest {
   public void onFrameProcessed_multipleFramesInFlight_releasesInOrderAndOutOfOrder()
       throws Exception {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet1 =
+    ImmutableList<AsyncFrame> packet1 =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
-    ImmutableList<HardwareBufferFrame> packet2 =
+    ImmutableList<AsyncFrame> packet2 =
         createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
 
     compositionVideoPacketReleaseControl.queue(packet1);
@@ -610,25 +679,122 @@ public class CompositionVideoPacketReleaseControlTest {
 
     assertThat(releasedFrameTimestamps).isEmpty();
 
-    ImmutableList<FakeFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+    ImmutableList<Event> events = frameProcessor.getQueuedEvents();
     assertThat(events).hasSize(2);
-    AsyncFrame asyncFrame2 = ((FakeFrameProcessor.FramesEvent) events.get(1)).frames.get(0);
+    AsyncFrame asyncFrame2 = ((FramesEvent) events.get(1)).frames.get(0);
     compositionVideoPacketReleaseControl.onFrameProcessed(
         asyncFrame2.frame, /* releaseFence= */ null);
 
-    assertThat(releasedFrameTimestamps).containsExactly(200_000L);
+    // 200_000 is still in cache, so it is not released.
+    assertThat(releasedFrameTimestamps).isEmpty();
 
-    AsyncFrame asyncFrame1 = ((FakeFrameProcessor.FramesEvent) events.get(0)).frames.get(0);
+    AsyncFrame asyncFrame1 = ((FramesEvent) events.get(0)).frames.get(0);
     compositionVideoPacketReleaseControl.onFrameProcessed(
         asyncFrame1.frame, /* releaseFence= */ null);
 
-    assertThat(releasedFrameTimestamps).containsExactly(200_000L, 100_000L);
+    // 100_000 is not in cache, so it is released.
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+
+    // Flushing clears cache and releases 200_000.
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L, 200_000L);
   }
 
   @Test
-  public void onFrameProcessed_nonMatchingFrame_doesNotRelease() throws Exception {
+  public void onFrameProcessed_nonMatchingFrame_ignoresFrame() throws Exception {
     compositionVideoPacketReleaseControl.onStarted();
-    ImmutableList<HardwareBufferFrame> packet =
+    ImmutableList<AsyncFrame> packet =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+    compositionVideoPacketReleaseControl.queue(packet);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    Frame nonMatchingFrame =
+        createPacket(/* presentationTimeUs= */ 0, /* sequencePresentationTimeUs= */ 0).get(0).frame;
+
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        nonMatchingFrame, /* releaseFence= */ null);
+
+    assertThat(releasedFrameTimestamps).isEmpty();
+  }
+
+  @Test
+  public void onRender_whenTryAgainLater_doesNotCallOnFrameReleasedIsFirstFrame()
+      throws ExoPlaybackException {
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_STARTED);
+    compositionVideoPacketReleaseControl.queue(
+        createPacket(/* presentationTimeUs= */ 1000, /* sequencePresentationTimeUs= */ 1000));
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ 0,
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    assertThat(videoFrameReleaseControl.onFrameReleasedIsFirstFrame()).isTrue();
+  }
+
+  @Test
+  public void onRender_whenReleasedImmediately_callsOnFrameReleasedIsFirstFrame()
+      throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(
+        createPacket(/* presentationTimeUs= */ 2000, /* sequencePresentationTimeUs= */ 2000));
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ 0,
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    assertThat(videoFrameReleaseControl.onFrameReleasedIsFirstFrame()).isFalse();
+  }
+
+  @Test
+  public void onRender_whenReleasedScheduled_callsOnFrameReleasedIsFirstFrame()
+      throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(firstPacket);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED);
+    fakeClock.advanceTime(/* timeDiffMs= */ 100);
+
+    compositionVideoPacketReleaseControl.queue(
+        createPacket(/* presentationTimeUs= */ 120_000, /* sequencePresentationTimeUs= */ 120_000));
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 200_000);
+
+    assertThat(videoFrameReleaseControl.onFrameReleasedIsFirstFrame()).isFalse();
+  }
+
+  @Test
+  public void onRender_whenDropped_doesNotCallOnFrameReleasedIsFirstFrame()
+      throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(firstPacket);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED);
+    fakeClock.advanceTime(/* timeDiffMs= */ 100);
+
+    compositionVideoPacketReleaseControl.queue(
+        createPacket(/* presentationTimeUs= */ 49_999, /* sequencePresentationTimeUs= */ 49_999));
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 200_000);
+
+    assertThat(videoFrameReleaseControl.onFrameReleasedIsFirstFrame()).isTrue();
+  }
+
+  @Test
+  public void onFrameProcessed_afterFlush_releasesFrame() throws Exception {
+    compositionVideoPacketReleaseControl.onStarted();
+    ImmutableList<AsyncFrame> packet =
         createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
     compositionVideoPacketReleaseControl.queue(packet);
     compositionVideoPacketReleaseControl.onRender(
@@ -636,54 +802,312 @@ public class CompositionVideoPacketReleaseControlTest {
         /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
         /* compositionTimeOutputStreamStartPositionUs= */ 0);
 
-    DefaultHardwareBufferFrame frame =
-        new DefaultHardwareBufferFrame.Builder(checkNotNull(placeholderBuffer))
-            .setFormat(new Format.Builder().build())
-            .setContentTimeUs(0)
-            .build();
-
-    assertThrows(
-        NullPointerException.class,
-        () ->
-            compositionVideoPacketReleaseControl.onFrameProcessed(frame, /* releaseFence= */ null));
+    AsyncFrame asyncFrame = getLastFrames().get(0);
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    // Not released yet.
     assertThat(releasedFrameTimestamps).isEmpty();
+
+    // Release the frame after flush.
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        asyncFrame.frame, /* releaseFence= */ null);
+    // Now it is released.
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
   }
 
-  private ImmutableList<HardwareBufferFrame> createPacket(
+  @Test
+  public void redraw_withNoCachedFrame_doesNotQueueDownstream() {
+    compositionVideoPacketReleaseControl.redraw();
+
+    assertThat(frameProcessor.getQueuedEvents()).isEmpty();
+  }
+
+  @Test
+  public void redraw_afterFrameReleased_queuesFrameImmediately() throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(firstPacket);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    // Verify first packet is sent downstream.
+    assertThat(frameProcessor.getQueuedEvents()).hasSize(1);
+
+    compositionVideoPacketReleaseControl.redraw();
+
+    // Verify that the packet was queued again (size should be 2 now).
+    ImmutableList<Event> events = frameProcessor.getQueuedEvents();
+    assertThat(events).hasSize(2);
+    AsyncFrame redrawnFrame = ((FramesEvent) events.get(1)).frames.get(0);
+    assertFramesEqual(
+        redrawnFrame.frame,
+        ((FramesEvent) events.get(0)).frames.get(0).frame,
+        /* ignoreReleaseTime= */ true);
+  }
+
+  @Test
+  public void redraw_afterFlush_ignoresRedraw() throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(firstPacket);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    assertThat(frameProcessor.getQueuedEvents()).hasSize(1);
+
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    compositionVideoPacketReleaseControl.redraw();
+
+    // Verify no new frame is sent downstream.
+    assertThat(frameProcessor.getQueuedEvents()).hasSize(1);
+  }
+
+  @Test
+  public void redraw_afterReset_ignoresRedraw() throws ExoPlaybackException {
+    compositionVideoPacketReleaseControl.onStarted();
+    compositionVideoPacketReleaseControl.queue(firstPacket);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 0,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    assertThat(frameProcessor.getQueuedEvents()).hasSize(1);
+
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    compositionVideoPacketReleaseControl.redraw();
+
+    // Verify no new frame is sent downstream.
+    assertThat(frameProcessor.getQueuedEvents()).hasSize(1);
+  }
+
+  @Test
+  public void onRender_normalPlaybackAndRedraw_managesRefCountsCorrectly() throws Exception {
+    compositionVideoPacketReleaseControl.onStarted();
+    ImmutableList<AsyncFrame> packet0 =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+    ImmutableList<AsyncFrame> packet1 =
+        createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
+
+    compositionVideoPacketReleaseControl.queue(packet0);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    AsyncFrame asyncFrame0 = getFirstQueuedFrameInPacket(0);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        asyncFrame0.frame, /* releaseFence= */ null);
+    // 100_000 still referenced by redraw frame, not released
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    compositionVideoPacketReleaseControl.redraw();
+    AsyncFrame redrawedAsyncFrame0 = getFirstQueuedFrameInPacket(1);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        redrawedAsyncFrame0.frame, /* releaseFence= */ null);
+    // 100_000 replayed, but is still kept for redraw.
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    // queue packet1, it evicts packet0 from the cache
+    fakeClock.advanceTime(/* timeDiffMs= */ 100);
+    compositionVideoPacketReleaseControl.queue(packet1);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 200_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    // Queueing frame1 should purge frame0 - thus releasing it.
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+
+    AsyncFrame asyncFrame1 = getFirstQueuedFrameInPacket(2);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        asyncFrame1.frame, /* releaseFence= */ null);
+    // 200_000 is still in-cache for redraw, so not released
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+
+    // Flush clears the cache and releases the frame
+    compositionVideoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L, 200_000L);
+  }
+
+  @Test
+  public void onRender_multipleRedrawsWhilePaused_managesRefCountsCorrectly() throws Exception {
+    compositionVideoPacketReleaseControl.onStarted();
+    ImmutableList<AsyncFrame> packet0 =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+
+    // Initial render
+    compositionVideoPacketReleaseControl.queue(packet0);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        getFirstQueuedFrameInPacket(0).frame, /* releaseFence= */ null);
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    // Multiple redraws while paused
+    // The frame should not be released because it'll be ready for redraw.
+    compositionVideoPacketReleaseControl.redraw();
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        getFirstQueuedFrameInPacket(1).frame, /* releaseFence= */ null);
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    compositionVideoPacketReleaseControl.redraw();
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        getFirstQueuedFrameInPacket(2).frame, /* releaseFence= */ null);
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    compositionVideoPacketReleaseControl.redraw();
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        getFirstQueuedFrameInPacket(3).frame, /* releaseFence= */ null);
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    // Queueing the next packet should evict the first.
+    ImmutableList<AsyncFrame> packet1 =
+        createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
+    compositionVideoPacketReleaseControl.queue(packet1);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 200_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+  }
+
+  @Test
+  public void queue_downstreamFails_releasesRetainedFrames() throws Exception {
+    FrameProcessor rejectQueueingFrameProcessor =
+        new FrameProcessor() {
+          @Override
+          public boolean queue(List<AsyncFrame> frames) {
+            return false;
+          }
+
+          @Override
+          public void signalEndOfStream() {}
+
+          @Override
+          public void close() {}
+        };
+
+    CompositionVideoPacketReleaseControl releaseControl =
+        new CompositionVideoPacketReleaseControl(
+            videoFrameReleaseControl,
+            rejectQueueingFrameProcessor,
+            new Listener() {
+              @Override
+              public void onFrameProcessed() {}
+
+              @Override
+              public void onError(Exception e) {}
+            });
+
+    releaseControl.onStarted();
+
+    ImmutableList<AsyncFrame> packet =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+
+    releaseControl.queue(packet);
+
+    // The downstream rejects, so the frame has ref-count 1, waiting to be released.
+    releaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    for (AsyncFrame frame : packet) {
+      TransformerUtil.releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
+
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+  }
+
+  @Test
+  public void redraw_frameInFlightWhenNextPacketQueued_doesNotReleaseFrameUntilProcessed()
+      throws Exception {
+    compositionVideoPacketReleaseControl.onStarted();
+    ImmutableList<AsyncFrame> packet0 =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+    ImmutableList<AsyncFrame> packet1 =
+        createPacket(/* presentationTimeUs= */ 200_000, /* sequencePresentationTimeUs= */ 200_000);
+
+    compositionVideoPacketReleaseControl.queue(packet0);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 100_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+    AsyncFrame asyncFrame0 = getFirstQueuedFrameInPacket(0);
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        asyncFrame0.frame, /* releaseFence= */ null);
+
+    compositionVideoPacketReleaseControl.redraw();
+    AsyncFrame replayedFrame0 = getFirstQueuedFrameInPacket(1);
+
+    // Queue and render packet1 to evict packet0 from the lastQueuedPacket cache
+    fakeClock.advanceTime(/* timeDiffMs= */ 100);
+    compositionVideoPacketReleaseControl.queue(packet1);
+    compositionVideoPacketReleaseControl.onRender(
+        /* compositionTimePositionUs= */ 200_000,
+        /* elapsedRealtimeUs= */ msToUs(fakeClock.elapsedRealtime()),
+        /* compositionTimeOutputStreamStartPositionUs= */ 0);
+
+    // Assert that frame0 is not released yet because replayedFrame0 is still in flight
+    assertThat(releasedFrameTimestamps).isEmpty();
+
+    compositionVideoPacketReleaseControl.onFrameProcessed(
+        replayedFrame0.frame, /* releaseFence= */ null);
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+  }
+
+  private AsyncFrame getFirstQueuedFrameInPacket(int index) {
+    return ((FramesEvent) frameProcessor.getQueuedEvents().get(index)).frames.get(0);
+  }
+
+  private ImmutableList<AsyncFrame> createPacket(
       long presentationTimeUs, long sequencePresentationTimeUs) {
-    HardwareBufferFrame hardwareBufferFrame =
-        new HardwareBufferFrame.Builder(
+    if (SDK_INT < 28) {
+      return createImagePlanesPacket(presentationTimeUs, sequencePresentationTimeUs);
+    }
+    DefaultHardwareBufferFrame commonFrame =
+        new DefaultHardwareBufferFrame.Builder(
                 checkNotNull(placeholderBuffer),
                 directExecutor(),
-                (releaseFence) -> releasedFrameTimestamps.add(presentationTimeUs))
-            .setPresentationTimeUs(presentationTimeUs)
-            .setSequencePresentationTimeUs(sequencePresentationTimeUs)
+                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+            .setContentTimeUs(sequencePresentationTimeUs)
+            .setMetadata(
+                ImmutableMap.of(
+                    Frame.KEY_PRESENTATION_TIME_US,
+                    presentationTimeUs,
+                    Frame.KEY_DISPLAY_TIME_NS,
+                    C.TIME_UNSET))
             .build();
-    return ImmutableList.of(hardwareBufferFrame);
+    return ImmutableList.of(new AsyncFrame(commonFrame, /* acquireFence= */ null));
   }
 
-  private static FramesEvent toFramesEvent(List<HardwareBufferFrame> packet) {
-    ImmutableList.Builder<AsyncFrame> asyncFrameListBuilder = ImmutableList.builder();
-    for (HardwareBufferFrame effectFrame : packet) {
-      ImmutableMap.Builder<String, Object> metadataBuilder =
-          ImmutableMap.<String, Object>builder()
-              .put(Frame.KEY_PRESENTATION_TIME_US, effectFrame.presentationTimeUs)
-              .put(Frame.KEY_DISPLAY_TIME_NS, effectFrame.releaseTimeNs);
-      if (effectFrame.getMetadata() instanceof CompositionFrameMetadata) {
-        metadataBuilder.put(
-            CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA, effectFrame.getMetadata());
-      }
+  private ImmutableList<AsyncFrame> createImagePlanesPacket(
+      long presentationTimeUs, long sequencePresentationTimeUs) {
+    DefaultPlane plane =
+        new DefaultPlane(ByteBuffer.allocateDirect(4), /* rowStride= */ 4, /* pixelStride= */ 4);
+    DefaultImagePlanesFrame frame =
+        new DefaultImagePlanesFrame.Builder(
+                ImmutableList.of(plane),
+                IMAGE_PLANES_FORMAT,
+                directExecutor(),
+                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+            .setContentTimeUs(sequencePresentationTimeUs)
+            .setMetadata(
+                ImmutableMap.of(
+                    Frame.KEY_PRESENTATION_TIME_US,
+                    presentationTimeUs,
+                    Frame.KEY_DISPLAY_TIME_NS,
+                    C.TIME_UNSET))
+            .build();
+    return ImmutableList.of(new AsyncFrame(frame, /* acquireFence= */ null));
+  }
 
-      DefaultHardwareBufferFrame commonFrame =
-          new DefaultHardwareBufferFrame.Builder(checkNotNull(effectFrame.hardwareBuffer))
-              .setFormat(effectFrame.format)
-              .setContentTimeUs(effectFrame.sequencePresentationTimeUs)
-              .setMetadata(metadataBuilder.buildOrThrow())
-              .setInternalImage(effectFrame.internalFrame)
-              .build();
-      asyncFrameListBuilder.add(new AsyncFrame(commonFrame, effectFrame.acquireFence));
-    }
-    return new FramesEvent(asyncFrameListBuilder.build());
+  private static FramesEvent toFramesEvent(List<AsyncFrame> packet) {
+    return new FramesEvent(ImmutableList.copyOf(packet));
   }
 
   /** Verifies that the {@link #frameProcessor} received the expected {@link Event}. */
@@ -695,39 +1119,44 @@ public class CompositionVideoPacketReleaseControlTest {
       Event expectedEvent = expectedEvents[i];
       assertThat(receivedEvent).isInstanceOf(expectedEvent.getClass());
       if (expectedEvent instanceof FramesEvent) {
+        FramesEvent framesEvent = (FramesEvent) expectedEvent;
         assertThat(receivedEvent).isInstanceOf(FramesEvent.class);
-        List<AsyncFrame> receivedFrames = ((FramesEvent) receivedEvent).frames;
-        List<AsyncFrame> expectedFrames = ((FramesEvent) expectedEvent).frames;
+        ImmutableList<AsyncFrame> receivedFrames = ((FramesEvent) receivedEvent).frames;
+        ImmutableList<AsyncFrame> expectedFrames = framesEvent.frames;
         assertThat(receivedFrames).hasSize(expectedFrames.size());
         for (int j = 0; j < receivedFrames.size(); j++) {
           AsyncFrame receivedAsyncFrame = receivedFrames.get(j);
-          assertThat(receivedAsyncFrame.frame).isInstanceOf(DefaultHardwareBufferFrame.class);
-          DefaultHardwareBufferFrame receivedFrame =
-              (DefaultHardwareBufferFrame) receivedAsyncFrame.frame;
-
           AsyncFrame expectedAsyncFrame = expectedFrames.get(j);
-          assertThat(expectedAsyncFrame.frame).isInstanceOf(DefaultHardwareBufferFrame.class);
-          DefaultHardwareBufferFrame expectedFrame =
-              (DefaultHardwareBufferFrame) expectedAsyncFrame.frame;
-
-          assertFramesEqual(receivedFrame, expectedFrame, ignoreReleaseTime);
+          assertFramesEqual(receivedAsyncFrame.frame, expectedAsyncFrame.frame, ignoreReleaseTime);
         }
       }
     }
   }
 
-  /**
-   * Verifies that the fields on the received and expected {@link DefaultHardwareBufferFrame} are
-   * equal.
-   */
-  private static void assertFramesEqual(
-      DefaultHardwareBufferFrame received,
-      DefaultHardwareBufferFrame expected,
-      boolean ignoreReleaseTime) {
+  /** Verifies that the fields on the received and expected {@link Frame} are equal. */
+  private static void assertFramesEqual(Frame received, Frame expected, boolean ignoreReleaseTime) {
+    assertThat(received.getClass()).isEqualTo(expected.getClass());
     assertThat(received.getContentTimeUs()).isEqualTo(expected.getContentTimeUs());
-    assertThat(received.getHardwareBuffer()).isEqualTo(expected.getHardwareBuffer());
     assertThat(received.getFormat()).isEqualTo(expected.getFormat());
-    assertThat(received.getInternalImage()).isEqualTo(expected.getInternalImage());
+    if (SDK_INT >= 26 && received instanceof DefaultHardwareBufferFrame) {
+      DefaultHardwareBufferFrame receivedHardwareBufferFrame =
+          (DefaultHardwareBufferFrame) received;
+      DefaultHardwareBufferFrame expectedHardwareBufferFrame =
+          (DefaultHardwareBufferFrame) expected;
+      assertThat(receivedHardwareBufferFrame.getHardwareBuffer())
+          .isEqualTo(expectedHardwareBufferFrame.getHardwareBuffer());
+      assertThat(receivedHardwareBufferFrame.getInternalImage())
+          .isEqualTo(expectedHardwareBufferFrame.getInternalImage());
+    } else if (received instanceof DefaultImagePlanesFrame) {
+      DefaultImagePlanesFrame receivedImagePlanesFrame = (DefaultImagePlanesFrame) received;
+      DefaultImagePlanesFrame expectedImagePlanesFrame = (DefaultImagePlanesFrame) expected;
+      assertThat(receivedImagePlanesFrame.getPlanes())
+          .isEqualTo(expectedImagePlanesFrame.getPlanes());
+      assertThat(receivedImagePlanesFrame.getInternalImage())
+          .isEqualTo(expectedImagePlanesFrame.getInternalImage());
+    } else {
+      throw new IllegalArgumentException("Unsupported frame type: " + received);
+    }
 
     Long receivedPresentationTimeUs =
         (Long) received.getMetadata().get(Frame.KEY_PRESENTATION_TIME_US);
@@ -742,11 +1171,37 @@ public class CompositionVideoPacketReleaseControlTest {
     }
   }
 
-  private static ImmutableList<HardwareBufferFrame> updatePacketWithReleaseTime(
-      ImmutableList<HardwareBufferFrame> packet, long releaseTimeNs) {
-    ImmutableList.Builder<HardwareBufferFrame> updatedPacketBuilder = new ImmutableList.Builder<>();
-    for (HardwareBufferFrame frame : packet) {
-      updatedPacketBuilder.add(frame.buildUpon().setReleaseTimeNs(releaseTimeNs).build());
+  private static ImmutableList<AsyncFrame> updatePacketWithReleaseTime(
+      ImmutableList<AsyncFrame> packet, long releaseTimeNs) {
+    ImmutableList.Builder<AsyncFrame> updatedPacketBuilder = new ImmutableList.Builder<>();
+    for (AsyncFrame asyncFrame : packet) {
+      ImmutableMap.Builder<String, Object> metadataBuilder =
+          ImmutableMap.<String, Object>builder().putAll(asyncFrame.frame.getMetadata());
+      metadataBuilder.put(Frame.KEY_DISPLAY_TIME_NS, releaseTimeNs);
+      ImmutableMap<String, Object> updatedMetadata = metadataBuilder.buildKeepingLast();
+      Frame updatedFrame;
+      if (SDK_INT >= 26 && asyncFrame.frame instanceof DefaultHardwareBufferFrame) {
+        DefaultHardwareBufferFrame commonFrame = (DefaultHardwareBufferFrame) asyncFrame.frame;
+        updatedFrame =
+            new DefaultHardwareBufferFrame.Builder(commonFrame.getHardwareBuffer())
+                .setFormat(commonFrame.getFormat())
+                .setContentTimeUs(commonFrame.getContentTimeUs())
+                .setMetadata(updatedMetadata)
+                .setInternalImage(commonFrame.getInternalImage())
+                .build();
+      } else if (asyncFrame.frame instanceof DefaultImagePlanesFrame) {
+        DefaultImagePlanesFrame imagePlanesFrame = (DefaultImagePlanesFrame) asyncFrame.frame;
+        updatedFrame =
+            new DefaultImagePlanesFrame.Builder(
+                    imagePlanesFrame.getPlanes(), imagePlanesFrame.getFormat())
+                .setContentTimeUs(imagePlanesFrame.getContentTimeUs())
+                .setMetadata(updatedMetadata)
+                .setInternalImage(imagePlanesFrame.getInternalImage())
+                .build();
+      } else {
+        throw new IllegalArgumentException("Unsupported frame type: " + asyncFrame.frame);
+      }
+      updatedPacketBuilder.add(new AsyncFrame(updatedFrame, asyncFrame.acquireFence));
     }
     return updatedPacketBuilder.build();
   }
@@ -762,8 +1217,8 @@ public class CompositionVideoPacketReleaseControlTest {
     public void configure(Format format, @Frame.Usage long usage) {}
 
     @Override
-    @Nullable
-    public AsyncFrame dequeueInputFrame(Executor wakeupExecutor, Runnable wakeupListener) {
+    public @Nullable AsyncFrame dequeueInputFrame(
+        Executor wakeupExecutor, Runnable wakeupListener) {
       return null;
     }
 

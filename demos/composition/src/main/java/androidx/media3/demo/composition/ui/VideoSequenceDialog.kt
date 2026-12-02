@@ -15,8 +15,6 @@
  */
 package androidx.media3.demo.composition.ui
 
-import android.os.Build.VERSION.SDK_INT
-import android.os.LocaleList
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +44,6 @@ import androidx.media3.demo.composition.data.Gap
 import androidx.media3.demo.composition.data.Item
 import androidx.media3.demo.composition.data.Media
 import androidx.media3.demo.composition.ui.theme.spacing
-import java.util.Locale
 import kotlin.time.DurationUnit
 import kotlin.time.toDuration
 
@@ -94,7 +92,7 @@ internal fun VideoSequenceDialog(
               val duration = item.durationUs.toDuration(DurationUnit.MICROSECONDS)
               val durationString =
                 String.format(
-                  getLocaleWithSdk(),
+                  LocalLocale.current.platformLocale,
                   "%02d:%02d",
                   duration.inWholeMinutes,
                   duration.inWholeSeconds % 60,
@@ -111,13 +109,5 @@ internal fun VideoSequenceDialog(
         }
       }
     }
-  }
-}
-
-private fun getLocaleWithSdk(): Locale {
-  return if (SDK_INT >= 24) {
-    LocaleList.getDefault().get(0) ?: Locale.getDefault()
-  } else {
-    Locale.getDefault()
   }
 }

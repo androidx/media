@@ -54,6 +54,7 @@ import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.os.SystemClock;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -65,8 +66,8 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.StyleSpan;
-import androidx.annotation.Nullable;
 import androidx.media.VolumeProviderCompat;
+import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -87,6 +88,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.ext.truth.os.BundleSubject;
 import androidx.test.filters.MediumTest;
+import androidx.test.filters.SdkSuppress;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Range;
@@ -100,6 +102,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.ClassRule;
@@ -176,15 +179,11 @@ public class MediaControllerWithMediaSessionCompatTest {
 
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              assertThat(
-                      controller
-                          .getAvailableCommands()
-                          .contains(Player.COMMAND_SET_SPEED_AND_PITCH))
-                  .isTrue();
-              controller.setPlaybackSpeed(2.0f);
-            });
+        .postAndSync(() -> {
+          assertThat(controller.getAvailableCommands().contains(Player.COMMAND_SET_SPEED_AND_PITCH))
+              .isTrue();
+          controller.setPlaybackSpeed(2.0f);
+        });
 
     assertThat(countDownLatch.await(1000, MILLISECONDS)).isTrue();
     assertThat(parametersRef.get().speed).isEqualTo(2.0f);
@@ -203,13 +202,10 @@ public class MediaControllerWithMediaSessionCompatTest {
 
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                assertThat(
-                        controller
-                            .getAvailableCommands()
-                            .contains(Player.COMMAND_SET_SPEED_AND_PITCH))
-                    .isFalse());
+        .postAndSync(() ->
+            assertThat(
+                    controller.getAvailableCommands().contains(Player.COMMAND_SET_SPEED_AND_PITCH))
+                .isFalse());
   }
 
   @Test
@@ -226,13 +222,10 @@ public class MediaControllerWithMediaSessionCompatTest {
 
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () ->
-                assertThat(
-                        controller
-                            .getAvailableCommands()
-                            .contains(Player.COMMAND_SEEK_TO_MEDIA_ITEM))
-                    .isTrue());
+        .postAndSync(() ->
+            assertThat(
+                    controller.getAvailableCommands().contains(Player.COMMAND_SEEK_TO_MEDIA_ITEM))
+                .isTrue());
   }
 
   @Test
@@ -274,6 +267,39 @@ public class MediaControllerWithMediaSessionCompatTest {
         controllerTestRule.createController(session.getSessionToken(), /* listener= */ null);
 
     assertThat(controller.isConnected()).isTrue();
+  }
+
+  @Test
+  @SdkSuppress(
+      minSdkVersion = 33) // Duplicate ArrayMap key validation in Bundle was added in API 33
+  public void createController_withInvalidMediaMetadataBundle_doesNotThrow() throws Exception {
+    MediaSessionCompat localSession = new MediaSessionCompat(context, TAG + "InvalidMetadata");
+    try {
+      localSession.setCallback(new MediaSessionCompat.Callback() {}, threadTestRule.getHandler());
+      localSession.setActive(true);
+      Bundle invalidBundle = MediaTestUtils.createInvalidBundle();
+      Parcel parcel = Parcel.obtain();
+      android.media.MediaMetadata invalidFwkMetadata;
+      try {
+        parcel.writeBundle(invalidBundle);
+        parcel.setDataPosition(0);
+        invalidFwkMetadata = android.media.MediaMetadata.CREATOR.createFromParcel(parcel);
+      } finally {
+        parcel.recycle();
+      }
+      ((android.media.session.MediaSession) localSession.getMediaSession())
+          .setMetadata(invalidFwkMetadata);
+
+      MediaController controller =
+          controllerTestRule.createController(localSession.getSessionToken(), /* listener= */ null);
+      MediaMetadata mediaMetadata =
+          threadTestRule.getHandler().postAndSync(controller::getMediaMetadata);
+
+      assertThat(controller.isConnected()).isTrue();
+      assertThat(mediaMetadata).isNotNull();
+    } finally {
+      localSession.release();
+    }
   }
 
   @Test
@@ -404,25 +430,24 @@ public class MediaControllerWithMediaSessionCompatTest {
     AtomicLong durationInTimelineRef = new AtomicLong();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              positionRef.set(controller.getCurrentPosition());
-              bufferedPositionRef.set(controller.getBufferedPosition());
-              speedRef.set(controller.getPlaybackParameters().speed);
-              mediaItemRef.set(controller.getCurrentMediaItem());
-              playWhenReadyRef.set(controller.getPlayWhenReady());
-              playbackStateRef.set(controller.getPlaybackState());
-              repeatModeRef.set(controller.getRepeatMode());
-              shuffleModeEnabledRef.set(controller.getShuffleModeEnabled());
-              playlistMetadataRef.set(controller.getPlaylistMetadata());
-              isPlayingAdRef.set(controller.isPlayingAd());
-              durationRef.set(controller.getDuration());
-              durationInTimelineRef.set(
-                  controller
-                      .getCurrentTimeline()
-                      .getWindow(/* windowIndex= */ 0, new Timeline.Window())
-                      .getDurationMs());
-            });
+        .postAndSync(() -> {
+          positionRef.set(controller.getCurrentPosition());
+          bufferedPositionRef.set(controller.getBufferedPosition());
+          speedRef.set(controller.getPlaybackParameters().speed);
+          mediaItemRef.set(controller.getCurrentMediaItem());
+          playWhenReadyRef.set(controller.getPlayWhenReady());
+          playbackStateRef.set(controller.getPlaybackState());
+          repeatModeRef.set(controller.getRepeatMode());
+          shuffleModeEnabledRef.set(controller.getShuffleModeEnabled());
+          playlistMetadataRef.set(controller.getPlaylistMetadata());
+          isPlayingAdRef.set(controller.isPlayingAd());
+          durationRef.set(controller.getDuration());
+          durationInTimelineRef.set(
+              controller
+                  .getCurrentTimeline()
+                  .getWindow(/* windowIndex= */ 0, new Timeline.Window())
+                  .getDurationMs());
+        });
 
     assertThat(positionRef.get())
         .isIn(Range.closedOpen(position, position + (long) (speed * TIMEOUT_MS)));
@@ -761,6 +786,49 @@ public class MediaControllerWithMediaSessionCompatTest {
   }
 
   @Test
+  public void setMetadata_withActiveQueueItem_notifiesTimelineChangedWithSourceUpdate()
+      throws Exception {
+    List<MediaItem> testList =
+        MediaTestUtils.createMediaItems(/* size= */ 3, /* buildWithUri= */ true);
+    List<QueueItem> testQueue = MediaTestUtils.convertToQueueItemsWithoutBitmap(testList);
+    session.setQueue(testQueue);
+    session.setPlaybackState(
+        new PlaybackStateCompat.Builder()
+            .setActiveQueueItemId(testQueue.get(1).getQueueId())
+            .build());
+    MediaController controller = controllerTestRule.createController(session.getSessionToken());
+    CountDownLatch latch = new CountDownLatch(1);
+    AtomicReference<Timeline> timelineRef = new AtomicReference<>();
+    AtomicInteger timelineChangeReasonRef = new AtomicInteger(C.INDEX_UNSET);
+    Player.Listener listener =
+        new Player.Listener() {
+          @Override
+          public void onTimelineChanged(
+              Timeline timeline, @Player.TimelineChangeReason int reason) {
+            timelineRef.set(timeline);
+            timelineChangeReasonRef.set(reason);
+            latch.countDown();
+          }
+        };
+    threadTestRule.getHandler().postAndSync(() -> controller.addListener(listener));
+    MediaMetadataCompat metadataCompat =
+        new MediaMetadataCompat.Builder()
+            .putText(METADATA_KEY_TITLE, "updatedTitle")
+            .putLong(METADATA_KEY_DURATION, 10_000L)
+            .build();
+
+    session.setMetadata(metadataCompat);
+
+    assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(timelineChangeReasonRef.get())
+        .isEqualTo(Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
+    Timeline.Window window =
+        timelineRef.get().getWindow(/* windowIndex= */ 1, new Timeline.Window());
+    assertThat(window.mediaItem.mediaMetadata.title.toString()).isEqualTo("updatedTitle");
+    assertThat(window.getDurationMs()).isEqualTo(10_000L);
+  }
+
+  @Test
   public void isPlayingAd_withMetadataWithAd_returnsTrue() throws Exception {
     MediaController controller = controllerTestRule.createController(session.getSessionToken());
     CountDownLatch latch = new CountDownLatch(1);
@@ -936,11 +1004,13 @@ public class MediaControllerWithMediaSessionCompatTest {
     session.setMetadata(testMetadataCompat);
     MediaController controller = controllerTestRule.createController(session.getSessionToken());
     CountDownLatch latch = new CountDownLatch(1);
+    AtomicInteger timelineChangeReasonRef = new AtomicInteger(C.INDEX_UNSET);
     Player.Listener listener =
         new Player.Listener() {
           @Override
           public void onTimelineChanged(
               Timeline timeline, @Player.TimelineChangeReason int reason) {
+            timelineChangeReasonRef.set(reason);
             latch.countDown();
           }
         };
@@ -952,6 +1022,8 @@ public class MediaControllerWithMediaSessionCompatTest {
             .build());
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(timelineChangeReasonRef.get())
+        .isEqualTo(Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
 
     int mediaItemCount = threadTestRule.getHandler().postAndSync(controller::getMediaItemCount);
 
@@ -1994,11 +2066,10 @@ public class MediaControllerWithMediaSessionCompatTest {
     long currentPositionMs =
         threadTestRule
             .getHandler()
-            .postAndSync(
-                () -> {
-                  Thread.sleep(100);
-                  return controller.getCurrentPosition();
-                });
+            .postAndSync(() -> {
+              Thread.sleep(100);
+              return controller.getCurrentPosition();
+            });
 
     assertThat(currentPositionMs).isEqualTo(500);
   }
@@ -2019,13 +2090,12 @@ public class MediaControllerWithMediaSessionCompatTest {
     AtomicLong currentPositionMs = new AtomicLong();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              Thread.sleep(100);
-              timeBeforeGetCurrentPosition.set(SystemClock.elapsedRealtime());
-              currentPositionMs.set(controller.getCurrentPosition());
-              timeAfterGetCurrentPosition.set(SystemClock.elapsedRealtime());
-            });
+        .postAndSync(() -> {
+          Thread.sleep(100);
+          timeBeforeGetCurrentPosition.set(SystemClock.elapsedRealtime());
+          currentPositionMs.set(controller.getCurrentPosition());
+          timeAfterGetCurrentPosition.set(SystemClock.elapsedRealtime());
+        });
 
     long minTimeElapsedMs = timeBeforeGetCurrentPosition.get() - timeAfterControllerCreated;
     long maxTimeElapsedMs = timeAfterGetCurrentPosition.get() - timeBeforeSetPlaybackState;
@@ -2139,13 +2209,11 @@ public class MediaControllerWithMediaSessionCompatTest {
   }
 
   @Test
-  public void prepare_withMetadata_callsPrepareFromMediaId() throws Exception {
+  public void prepare_withMetadata_callsPrepare() throws Exception {
     session.setPlaybackState(
         new PlaybackStateCompat.Builder()
             .setState(PlaybackStateCompat.STATE_NONE, /* position= */ 0, /* playbackSpeed= */ 0.0f)
-            .setActions(
-                PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID
-                    | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID)
+            .setActions(PlaybackStateCompat.ACTION_PREPARE | PlaybackStateCompat.ACTION_PLAY)
             .build());
     session.setMetadata(
         new MediaMetadataCompat.Builder()
@@ -2178,20 +2246,17 @@ public class MediaControllerWithMediaSessionCompatTest {
     // Assert whether the correct preparation method has been called and received by the session.
     assertThat(countDownLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     int callbackMethodCount =
-        session.getCallbackMethodCount(
-            MediaSessionCompatProviderService.METHOD_ON_PREPARE_FROM_MEDIA_ID);
+        session.getCallbackMethodCount(MediaSessionCompatProviderService.METHOD_ON_PREPARE);
     assertThat(callbackMethodCount).isEqualTo(1);
   }
 
   @Test
-  public void prepare_withMetadataAndActiveQueueItemId_callsPrepareFromMediaId() throws Exception {
+  public void prepare_withMetadataAndActiveQueueItemId_callsPrepare() throws Exception {
     session.setPlaybackState(
         new PlaybackStateCompat.Builder()
             .setActiveQueueItemId(4)
             .setState(PlaybackStateCompat.STATE_NONE, /* position= */ 0, /* playbackSpeed= */ 0.0f)
-            .setActions(
-                PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID
-                    | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID)
+            .setActions(PlaybackStateCompat.ACTION_PREPARE | PlaybackStateCompat.ACTION_PLAY)
             .build());
     session.setMetadata(
         new MediaMetadataCompat.Builder()
@@ -2224,8 +2289,7 @@ public class MediaControllerWithMediaSessionCompatTest {
     // Assert whether the correct preparation method has been called and received by the session.
     assertThat(countDownLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     int callbackMethodCount =
-        session.getCallbackMethodCount(
-            MediaSessionCompatProviderService.METHOD_ON_PREPARE_FROM_MEDIA_ID);
+        session.getCallbackMethodCount(MediaSessionCompatProviderService.METHOD_ON_PREPARE);
     assertThat(callbackMethodCount).isEqualTo(1);
   }
 
@@ -2309,16 +2373,14 @@ public class MediaControllerWithMediaSessionCompatTest {
   }
 
   @Test
-  public void prepare_withQueueAndMetadata_callsPrepareFromMediaId() throws Exception {
+  public void prepare_withQueueAndMetadata_callsPrepare() throws Exception {
     List<MediaItem> testMediaItems =
         MediaTestUtils.createMediaItems(/* size= */ 10, /* buildWithUri= */ true);
     List<QueueItem> testQueue = MediaTestUtils.convertToQueueItemsWithoutBitmap(testMediaItems);
     session.setPlaybackState(
         new PlaybackStateCompat.Builder()
             .setState(PlaybackStateCompat.STATE_NONE, /* position= */ 0, /* playbackSpeed= */ 0.0f)
-            .setActions(
-                PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID
-                    | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID)
+            .setActions(PlaybackStateCompat.ACTION_PREPARE | PlaybackStateCompat.ACTION_PLAY)
             .build());
     session.setMetadata(
         new MediaMetadataCompat.Builder()
@@ -2352,8 +2414,7 @@ public class MediaControllerWithMediaSessionCompatTest {
     // Assert whether the correct preparation method has been called and received by the session.
     assertThat(countDownLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     int callbackMethodCount =
-        session.getCallbackMethodCount(
-            MediaSessionCompatProviderService.METHOD_ON_PREPARE_FROM_MEDIA_ID);
+        session.getCallbackMethodCount(MediaSessionCompatProviderService.METHOD_ON_PREPARE);
     assertThat(callbackMethodCount).isEqualTo(1);
   }
 
@@ -2447,8 +2508,43 @@ public class MediaControllerWithMediaSessionCompatTest {
     assertThat(callbackMethodCount).isEqualTo(1);
   }
 
-  @Nullable
-  private Bitmap getBitmapFromMetadata(MediaMetadata metadata) throws Exception {
+  @Test
+  public void play_withLegacySessionMetadataAndNoMediaIdAndNoQueue_callsPlay() throws Exception {
+    MediaMetadataCompat metadata =
+        new MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, "title")
+            .build();
+    session.setMetadata(metadata);
+
+    PlaybackStateCompat playbackState =
+        new PlaybackStateCompat.Builder()
+            .setState(
+                PlaybackStateCompat.STATE_PAUSED, /* position= */ 0, /* playbackSpeed= */ 1.0f)
+            .setActions(PlaybackStateCompat.ACTION_PLAY)
+            .build();
+    session.setPlaybackState(playbackState);
+
+    MediaController controller = controllerTestRule.createController(session.getSessionToken());
+    CountDownLatch latch = new CountDownLatch(1);
+    controller.addListener(
+        new Player.Listener() {
+          @Override
+          public void onEvents(Player player, Player.Events events) {
+            if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) {
+              latch.countDown();
+            }
+          }
+        });
+
+    threadTestRule.getHandler().postAndSync(controller::play);
+
+    assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    int callbackMethodCount =
+        session.getCallbackMethodCount(MediaSessionCompatProviderService.METHOD_ON_PLAY);
+    assertThat(callbackMethodCount).isEqualTo(1);
+  }
+
+  private @Nullable Bitmap getBitmapFromMetadata(MediaMetadata metadata) throws Exception {
     @Nullable Bitmap bitmap = null;
     @Nullable ListenableFuture<Bitmap> bitmapFuture = bitmapLoader.loadBitmapFromMetadata(metadata);
     if (bitmapFuture != null) {

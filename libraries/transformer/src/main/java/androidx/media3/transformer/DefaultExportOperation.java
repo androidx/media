@@ -15,11 +15,11 @@
  */
 package androidx.media3.transformer;
 
+import static androidx.media3.transformer.TransformerUtil.releaseMuxerWrapperQuietly;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
 import android.media.metrics.LogSessionId;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C.TrackType;
 import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.Format;
@@ -32,6 +32,8 @@ import androidx.media3.muxer.Muxer;
 import androidx.media3.transformer.ExportResult.ProcessedInput;
 import androidx.media3.transformer.Transformer.ProgressState;
 import com.google.common.collect.ImmutableList;
+import java.io.IOException;
+import org.jspecify.annotations.Nullable;
 
 /** An {@link ExportOperation} implementation for single export operations. */
 /* package */ final class DefaultExportOperation implements ExportOperation {
@@ -39,7 +41,7 @@ import com.google.common.collect.ImmutableList;
   private final Context context;
   private final Composition composition;
   private final TransformationRequest transformationRequest;
-  @Nullable private final AssetLoader.Factory assetLoaderFactory;
+  private final AssetLoader.@Nullable Factory assetLoaderFactory;
   private final AudioMixer.Factory audioMixerFactory;
   private final VideoFrameProcessor.Factory videoFrameProcessorFactory;
   private final Codec.EncoderFactory encoderFactory;
@@ -47,29 +49,27 @@ import com.google.common.collect.ImmutableList;
   private final int maxFramesInEncoder;
   private final ExportOperation.Listener listener;
   private final FallbackListener fallbackListener;
-  private final HandlerWrapper applicationHandler;
   private final DebugViewProvider debugViewProvider;
   private final Clock clock;
 
-  @Nullable private final FrameProcessor.Factory frameProcessorFactory;
+  private final FrameProcessor.@Nullable Factory frameProcessorFactory;
 
-  @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
+  private final @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
 
-  @Nullable private final LogSessionId logSessionId;
+  private final @Nullable LogSessionId logSessionId;
   private final boolean applyMp4EditListTrim;
   private final Muxer.Factory muxerFactory;
-  private final String outputFilePath;
+  private final TransformerOutputResolver outputResolver;
   private final boolean fileStartsOnVideoFrameEnabled;
   private final ExportResult.Builder exportResultBuilder;
   private final ComponentListener componentListener;
-
-  @Nullable private TransformerInternal transformerInternal;
+  private final ExportOperationRunner runner;
 
   public DefaultExportOperation(
       Context context,
       Composition composition,
       TransformationRequest transformationRequest,
-      @Nullable AssetLoader.Factory assetLoaderFactory,
+      AssetLoader.@Nullable Factory assetLoaderFactory,
       AudioMixer.Factory audioMixerFactory,
       VideoFrameProcessor.Factory videoFrameProcessorFactory,
       Codec.EncoderFactory encoderFactory,
@@ -80,12 +80,12 @@ import com.google.common.collect.ImmutableList;
       HandlerWrapper applicationHandler,
       DebugViewProvider debugViewProvider,
       Clock clock,
-      @Nullable FrameProcessor.Factory frameProcessorFactory,
+      FrameProcessor.@Nullable Factory frameProcessorFactory,
       @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper,
       @Nullable LogSessionId logSessionId,
       boolean applyMp4EditListTrim,
       Muxer.Factory muxerFactory,
-      String outputFilePath,
+      TransformerOutput transformerOutput,
       boolean fileStartsOnVideoFrameEnabled) {
     this.context = context;
     this.composition = composition;
@@ -98,101 +98,151 @@ import com.google.common.collect.ImmutableList;
     this.maxFramesInEncoder = maxFramesInEncoder;
     this.listener = listener;
     this.fallbackListener = fallbackListener;
-    this.applicationHandler = applicationHandler;
     this.debugViewProvider = debugViewProvider;
     this.clock = clock;
     this.frameProcessorFactory = frameProcessorFactory;
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
     this.logSessionId = logSessionId;
     this.muxerFactory = muxerFactory;
-    this.outputFilePath = outputFilePath;
+    this.outputResolver = new TransformerOutputResolver(context, transformerOutput);
     this.fileStartsOnVideoFrameEnabled = fileStartsOnVideoFrameEnabled;
     this.applyMp4EditListTrim = applyMp4EditListTrim;
     exportResultBuilder = new ExportResult.Builder();
     componentListener = new ComponentListener();
+    runner =
+        new ExportOperationRunner(
+            "Transformer:DefaultExport", clock, applicationHandler, componentListener);
   }
 
   @Override
   public void start() {
-    MuxerWrapper muxerWrapper =
-        new MuxerWrapper(
-            outputFilePath,
-            muxerFactory,
-            componentListener,
-            MuxerWrapper.MUXER_MODE_DEFAULT,
-            /* dropSamplesBeforeFirstVideoSample= */ fileStartsOnVideoFrameEnabled,
-            /* appendVideoFormat= */ null);
-    transformerInternal =
-        new TransformerInternal(
-            context,
-            composition,
-            transformationRequest,
-            assetLoaderFactory,
-            audioMixerFactory,
-            videoFrameProcessorFactory,
-            encoderFactory,
-            allowedEncodingRotationDegrees,
-            maxFramesInEncoder,
-            muxerWrapper,
-            componentListener,
-            fallbackListener,
-            applicationHandler,
-            debugViewProvider,
-            clock,
-            frameProcessorFactory,
-            hardwareBufferJniWrapper,
-            /* videoSampleTimestampOffsetUs= */ 0,
-            logSessionId,
-            applyMp4EditListTrim,
-            /* forceRemuxing= */ false);
-    transformerInternal.start();
+    runner.start(this::startInternal);
   }
 
   @Override
   public @ProgressState int getProgress(ProgressHolder progressHolder) {
+    @Nullable TransformerInternal transformerInternal = runner.getTransformerInternal();
     return transformerInternal == null
-        ? Transformer.PROGRESS_STATE_NOT_STARTED
+        ? Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY
         : transformerInternal.getProgress(progressHolder);
   }
 
   @Override
   public void cancel() {
-    if (transformerInternal != null) {
-      transformerInternal.cancel();
-    }
+    // Blocks until the export has been released, closing the file descriptor, so that the
+    // MediaStore entry can be safely deleted below. The entry also needs deleting if the export
+    // completed but its result was dropped because of the cancellation.
+    runner.cancel();
+    outputResolver.deleteIfPresent();
   }
 
   @Override
   public void endWithException(ExportException exportException) {
-    checkNotNull(transformerInternal).endWithException(exportException);
+    runner.endWithException(exportException);
   }
 
-  private final class ComponentListener
-      implements TransformerInternal.Listener, MuxerWrapper.Listener {
+  private void startInternal() throws ExportException {
+    MuxerWrapper muxerWrapper;
+    try {
+      muxerWrapper =
+          outputResolver.createMuxerWrapper(
+              muxerFactory,
+              componentListener,
+              MuxerWrapper.MUXER_MODE_DEFAULT,
+              /* dropSamplesBeforeFirstVideoSample= */ fileStartsOnVideoFrameEnabled,
+              /* appendVideoFormat= */ null);
+    } catch (IOException e) {
+      throw ExportException.createForMuxer(e, ExportException.ERROR_CODE_MUXING_FAILED);
+    }
+    TransformerInternal transformerInternal;
+    try {
+      transformerInternal =
+          new TransformerInternal(
+              context,
+              composition,
+              transformationRequest,
+              assetLoaderFactory,
+              audioMixerFactory,
+              videoFrameProcessorFactory,
+              encoderFactory,
+              allowedEncodingRotationDegrees,
+              maxFramesInEncoder,
+              muxerWrapper,
+              runner.getTransformerInternalListener(),
+              fallbackListener,
+              runner.getInternalHandlerThread(),
+              debugViewProvider,
+              clock,
+              frameProcessorFactory,
+              hardwareBufferJniWrapper,
+              /* videoSampleTimestampOffsetUs= */ 0,
+              logSessionId,
+              applyMp4EditListTrim,
+              /* forceRemuxing= */ false);
+    } catch (RuntimeException e) {
+      // The muxer is only released by the TransformerInternal when it ends, so release it here
+      // to close the output file descriptor.
+      releaseMuxerWrapperQuietly(muxerWrapper);
+      throw e;
+    }
+    runner.startTransformerInternal(transformerInternal);
+  }
 
-    // TransformerInternal.Listener implementation
+  private void reportCompletedInternal() {
+    ExportResult exportResult = exportResultBuilder.build();
+    // Publish the output on the application thread, so that it isn't published if the export is
+    // cancelled before the callback runs.
+    runner.reportCompleted(() -> {
+      outputResolver.clearPendingFlag();
+      listener.onCompleted(exportResult);
+    });
+  }
+
+  private void reportErrorInternal(ExportException exportException) {
+    ExportResult exportResult = exportResultBuilder.setExportException(exportException).build();
+    runner.reportError(() -> listener.onError(exportResult, exportException));
+  }
+
+  /**
+   * Listener for components ({@link ExportOperationRunner} and {@link MuxerWrapper}). All methods
+   * are called on the internal thread.
+   */
+  private final class ComponentListener
+      implements ExportOperationRunner.Listener, MuxerWrapper.Listener {
+
+    // ExportOperationRunner.Listener implementation
 
     @Override
-    public void onCompleted(
+    public void onTransformerInternalCompleted(
         ImmutableList<ProcessedInput> processedInputs,
         @Nullable String audioEncoderName,
         @Nullable String videoEncoderName) {
       ExportResultUtil.updateProcessingDetails(
           exportResultBuilder, processedInputs, audioEncoderName, videoEncoderName);
-      listener.onCompleted(exportResultBuilder.build());
+      reportCompletedInternal();
     }
 
     @Override
-    @SuppressWarnings("UngroupedOverloads") // Grouped by interface.
-    public void onError(
+    public void onTransformerInternalError(
         ImmutableList<ProcessedInput> processedInputs,
         @Nullable String audioEncoderName,
         @Nullable String videoEncoderName,
         ExportException exportException) {
       ExportResultUtil.updateProcessingDetails(
           exportResultBuilder, processedInputs, audioEncoderName, videoEncoderName);
-      listener.onError(
-          exportResultBuilder.setExportException(exportException).build(), exportException);
+      reportErrorInternal(exportException);
+    }
+
+    @Override
+    public void onStageError(ExportException exportException) {
+      reportErrorInternal(exportException);
+    }
+
+    @Override
+    public void onReleased(boolean discardOutput) {
+      if (discardOutput) {
+        outputResolver.deleteIfPresent();
+      }
     }
 
     // MuxerWrapper.Listener implementation
@@ -212,7 +262,7 @@ import com.google.common.collect.ImmutableList;
     @Override
     public void onEnded(long approximateDurationMs) {
       exportResultBuilder.setApproximateDurationMs(approximateDurationMs);
-      checkNotNull(transformerInternal).endWithCompletion();
+      checkNotNull(runner.getTransformerInternal()).endWithCompletion();
     }
 
     @Override
@@ -221,9 +271,8 @@ import com.google.common.collect.ImmutableList;
     }
 
     @Override
-    @SuppressWarnings("UngroupedOverloads") // Grouped by interface.
     public void onError(ExportException exportException) {
-      endWithException(exportException);
+      runner.endWithException(exportException);
     }
   }
 }

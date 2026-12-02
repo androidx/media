@@ -16,11 +16,9 @@
 package androidx.media3.exoplayer.source;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -38,6 +36,7 @@ import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link MediaPeriod} that puts a {@link Charsets#UTF_8}-encoded {@link Uri} into the sample
@@ -67,11 +66,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public void prepare(Callback callback, long positionUs) {
-    callback.onPrepared(this);
     loadingFuture = externalLoader.load(new LoadRequest(uri));
     Futures.addCallback(
         loadingFuture,
-        new FutureCallback<@NullableType Object>() {
+        new FutureCallback<@Nullable Object>() {
           @Override
           public void onSuccess(@Nullable Object result) {
             loadingFinished.set(true);
@@ -83,6 +81,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           }
         },
         MoreExecutors.directExecutor());
+    callback.onPrepared(this);
   }
 
   @Override
@@ -97,9 +96,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     for (int i = 0; i < selections.length; i++) {
@@ -120,6 +119,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void discardBuffer(long positionUs, boolean toKeyframe) {
     // Do nothing.
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return true;
   }
 
   @Override
@@ -147,22 +151,31 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long getNextLoadPositionUs() {
-    return loadingFinished.get() ? C.TIME_END_OF_SOURCE : 0;
+    // Loading is started in prepare() rather than driven by continueLoading(), so there is never a
+    // next load position to report.
+    return C.TIME_END_OF_SOURCE;
   }
 
   @Override
   public boolean continueLoading(LoadingInfo loadingInfo) {
-    return !loadingFinished.get();
+    return false;
   }
 
   @Override
   public boolean isLoading() {
-    return !loadingFinished.get();
+    return loadingFuture != null && !loadingFinished.get() && loadingThrowable.get() == null;
   }
 
   @Override
   public void reevaluateBuffer(long positionUs) {
     // Do nothing.
+  }
+
+  @Override
+  public long setEndPositionUs(long endPositionUs) {
+    // Only a single sample at timestamp 0 is provided, so no samples exist beyond the end
+    // position.
+    return endPositionUs;
   }
 
   public void releasePeriod() {
@@ -195,8 +208,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     @Override
     public void maybeThrowError() throws IOException {
-      @Nullable
-      Throwable loadingThrowable = ExternallyLoadedMediaPeriod.this.loadingThrowable.get();
+      @Nullable Throwable loadingThrowable =
+          ExternallyLoadedMediaPeriod.this.loadingThrowable.get();
       if (loadingThrowable != null) {
         throw new IOException(loadingThrowable);
       }

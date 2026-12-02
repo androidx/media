@@ -34,8 +34,7 @@ import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Looper;
 import android.util.Pair;
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -51,32 +50,37 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackBufferSizeProv
 import androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackProvider;
 import androidx.media3.exoplayer.audio.DefaultAudioSink.OutputMode;
 import androidx.media3.extractor.DtsUtil;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A default implementation of {@link AudioOutputProvider}. */
 public final class AudioTrackAudioOutputProvider implements AudioOutputProvider {
 
   private static final String TAG = "ATAudioOutputProvider";
 
+  private static final Supplier<Boolean> COMPRESSED_OFFLOAD_EXPLICIT_AAC_ENABLED =
+      Suppliers.memoize(AudioTrackAudioOutputProvider::isCompressedOffloadExplicitAacEnabled);
+
   /** A builder to create {@link AudioTrackAudioOutputProvider} instances. */
   public static final class Builder {
 
-    @Nullable private final Context context;
+    private final @Nullable Context context;
 
-    @Nullable private BiConsumer<AudioTrack.Builder, OutputConfig> audioTrackBuilderModifier;
+    private @Nullable BiConsumer<AudioTrack.Builder, OutputConfig> audioTrackBuilderModifier;
     private @MonotonicNonNull AudioOffloadSupportProvider audioOffloadSupportProvider;
     private AudioTrackBufferSizeProvider bufferSizeProvider;
-    @Nullable private AudioCapabilities audioCapabilities;
+    private @Nullable AudioCapabilities audioCapabilities;
     private float maxPlaybackSpeed;
 
     @SuppressWarnings("deprecation") // Supporting deprecated AudioTrack customization path.
-    @Nullable
-    private AudioTrackProvider audioTrackProvider;
+    private @Nullable AudioTrackProvider audioTrackProvider;
 
     /**
      * Creates a new builder.
@@ -101,7 +105,6 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
      * @return This builder.
      */
     @CanIgnoreReturnValue
-    @RequiresApi(24)
     public Builder setAudioTrackBuilderModifier(
         BiConsumer<AudioTrack.Builder, OutputConfig> audioTrackBuilderModifier) {
       this.audioTrackBuilderModifier = audioTrackBuilderModifier;
@@ -191,24 +194,24 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
     }
   }
 
-  @Nullable private final Context context;
+  private final @Nullable Context context;
 
   @SuppressWarnings("deprecation") // Supporting deprecated AudioTrack customization path.
-  @Nullable
-  private final AudioTrackProvider audioTrackProvider;
+  private final @Nullable AudioTrackProvider audioTrackProvider;
 
-  @Nullable private final BiConsumer<AudioTrack.Builder, OutputConfig> builderModifier;
+  private final @Nullable BiConsumer<AudioTrack.Builder, OutputConfig> builderModifier;
   private final AudioTrackBufferSizeProvider audioTrackBufferSizeProvider;
   private final AudioOffloadSupportProvider audioOffloadSupportProvider;
-  @Nullable private final CapabilityChangeListener capabilityChangeListener;
+  private final @Nullable CapabilityChangeListener capabilityChangeListener;
   private final float maxPlaybackSpeed;
+  @VisibleForTesting /* package */ final AudioTrackAudioOutput.VolumeRampBuffer volumeRampBuffer;
 
   private @MonotonicNonNull ListenerSet<Listener> listeners;
   private Clock clock;
   private @MonotonicNonNull AudioCapabilities audioCapabilities;
   private @MonotonicNonNull AudioCapabilitiesReceiver audioCapabilitiesReceiver;
-  @Nullable private Looper playbackLooper;
-  @Nullable private Context contextWithDeviceId;
+  private @Nullable Looper playbackLooper;
+  private @Nullable Context contextWithDeviceId;
 
   private AudioTrackAudioOutputProvider(Builder builder) {
     this.context = builder.context;
@@ -219,6 +222,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
     this.audioTrackProvider = builder.audioTrackProvider;
     this.capabilityChangeListener = builder.context == null ? null : new CapabilityChangeListener();
     this.maxPlaybackSpeed = builder.maxPlaybackSpeed;
+    this.volumeRampBuffer = new AudioTrackAudioOutput.VolumeRampBuffer();
     this.clock = Clock.DEFAULT;
   }
 
@@ -269,13 +273,21 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         outputMode = OUTPUT_MODE_OFFLOAD;
         outputEncoding = MimeTypes.getEncoding(checkNotNull(format.sampleMimeType), format.codecs);
         outputChannelConfig = getAudioOutputChannelConfig(format);
+        if ((outputEncoding == C.ENCODING_AAC_HE_V1 || outputEncoding == C.ENCODING_AAC_HE_V2)
+            && outputSampleRate >= 16000
+            && !COMPRESSED_OFFLOAD_EXPLICIT_AAC_ENABLED.get()) {
+          if (outputEncoding == C.ENCODING_AAC_HE_V2 && format.channelCount == 2) {
+            outputChannelConfig = AudioFormat.CHANNEL_OUT_MONO;
+          }
+          outputEncoding = C.ENCODING_AAC_LC;
+          outputSampleRate /= 2;
+        }
         // Offload requires AudioTrack playback parameters to apply speed changes quickly.
         usePlaybackParameters = true;
         useOffloadGapless = audioOffloadSupport.isGaplessSupported;
       } else {
         outputMode = OUTPUT_MODE_PASSTHROUGH;
-        @Nullable
-        Pair<Integer, Integer> encodingAndChannelConfig =
+        @Nullable Pair<Integer, Integer> encodingAndChannelConfig =
             audioCapabilities.getEncodingAndChannelConfigForPassthrough(
                 format, formatConfig.audioAttributes);
         if (encodingAndChannelConfig == null) {
@@ -309,6 +321,18 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
                 bitrate,
                 usePlaybackParameters ? maxPlaybackSpeed : DEFAULT_PLAYBACK_SPEED);
 
+    @Nullable String originalMimeType =
+        SDK_INT >= 37
+                && outputMode == OUTPUT_MODE_PCM
+                && MimeTypes.isAudio(formatConfig.originalMimeType)
+                && !Objects.equals(formatConfig.originalMimeType, MimeTypes.AUDIO_RAW)
+                && formatConfig.audioAttributes.spatializationBehavior
+                    != C.SPATIALIZATION_BEHAVIOR_NEVER
+                && !formatConfig.audioAttributes.isContentSpatialized
+                && audioCapabilities.getSpatializerChannelMasks().contains(outputChannelConfig)
+            ? formatConfig.originalMimeType
+            : null;
+
     return new OutputConfig.Builder()
         .setSampleRate(outputSampleRate)
         .setChannelMask(outputChannelConfig)
@@ -321,6 +345,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         .setUsePlaybackParameters(usePlaybackParameters)
         .setUseOffloadGapless(useOffloadGapless)
         .setVirtualDeviceId(formatConfig.virtualDeviceId)
+        .setOriginalMimeType(originalMimeType)
         .build();
   }
 
@@ -367,7 +392,10 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         if (SDK_INT >= 34 && contextForAudioTrack != null) {
           audioTrackBuilder.setContext(contextForAudioTrack);
         }
-        if (builderModifier != null && SDK_INT >= 24) {
+        if (SDK_INT >= 37 && config.originalMimeType != null) {
+          audioTrackBuilder = audioTrackBuilder.setCodecProvenance(config.originalMimeType);
+        }
+        if (builderModifier != null) {
           builderModifier.accept(audioTrackBuilder, config);
         }
         audioTrack = audioTrackBuilder.build();
@@ -385,7 +413,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
       throw new InitializationException();
     }
     return new AudioTrackAudioOutput(
-        audioTrack, config, capabilityChangeListener, maxPlaybackSpeed, clock);
+        audioTrack, config, capabilityChangeListener, maxPlaybackSpeed, clock, volumeRampBuffer);
   }
 
   @Override
@@ -410,8 +438,15 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
     this.clock = clock;
   }
 
+  @UnstableApi
+  @Override
+  public boolean hasPendingReleases() {
+    return AudioTrackAudioOutput.hasPendingReleases();
+  }
+
   @Override
   public void release() {
+    volumeRampBuffer.release();
     if (listeners != null) {
       listeners.release();
     }
@@ -422,8 +457,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
 
   /** Returns the {@link AudioCapabilities}. */
   @UnstableApi
-  @Nullable
-  public AudioCapabilities getAudioCapabilities() {
+  public @Nullable AudioCapabilities getAudioCapabilities() {
     return audioCapabilities;
   }
 
@@ -567,5 +601,11 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         audioCapabilitiesReceiver.setRoutedDevice(routedDevice);
       }
     }
+  }
+
+  private static boolean isCompressedOffloadExplicitAacEnabled() {
+    return SDK_INT > 37
+        && Objects.equals(
+            Util.getSystemProperty("persist.audio.compressed_offload_implicit_aac"), "false");
   }
 }

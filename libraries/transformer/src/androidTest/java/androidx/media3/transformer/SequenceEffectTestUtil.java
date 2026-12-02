@@ -27,7 +27,6 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.os.Build;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
@@ -35,10 +34,12 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.test.utils.BitmapPixelTestUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Utility class for checking testing {@link EditedMediaItemSequence} instances. */
 public final class SequenceEffectTestUtil {
@@ -116,13 +117,28 @@ public final class SequenceEffectTestUtil {
   }
 
   /**
-   * Assert that the bitmaps output in {@link #PNG_ASSET_BASE_PATH} match those written in {code
-   * actualBitmaps}.
+   * Asserts that the bitmaps output in {@link #PNG_ASSET_BASE_PATH} match those written in {@code
+   * actualBitmaps} with luma threshold {@link
+   * BitmapPixelTestUtil#MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_LUMA}.
    *
    * <p>Also saves {@code actualBitmaps} bitmaps, in case they differ from expected bitmaps, stored
    * at {@link #PNG_ASSET_BASE_PATH}/{@code testId}_id.png.
    */
   public static void assertBitmapsMatchExpectedAndSave(List<Bitmap> actualBitmaps, String testId)
+      throws IOException {
+    assertBitmapsMatchExpectedAndSave(
+        actualBitmaps, testId, MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_LUMA);
+  }
+
+  /**
+   * Asserts that the bitmaps output in {@link #PNG_ASSET_BASE_PATH} match those written in {@code
+   * actualBitmaps} with {@code maxAveragePixelAbsoluteDifference}.
+   *
+   * <p>Also saves {@code actualBitmaps} bitmaps, in case they differ from expected bitmaps, stored
+   * at {@link #PNG_ASSET_BASE_PATH}/{@code testId}_id.png.
+   */
+  public static void assertBitmapsMatchExpectedAndSave(
+      List<Bitmap> actualBitmaps, String testId, float maxAveragePixelAbsoluteDifference)
       throws IOException {
     for (int i = 0; i < actualBitmaps.size(); i++) {
       maybeSaveTestBitmap(
@@ -139,7 +155,7 @@ public final class SequenceEffectTestUtil {
               expectedBitmap, actualBitmaps.get(i), subTestId);
       assertWithMessage("For expected bitmap " + expectedPath)
           .that(averagePixelAbsoluteDifference)
-          .isAtMost(MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_LUMA);
+          .isAtMost(maxAveragePixelAbsoluteDifference);
     }
   }
 
@@ -193,8 +209,7 @@ public final class SequenceEffectTestUtil {
    * @return The {@link ExportTestResult} when successful, or {@code null} if decoding fails.
    * @throws Exception The cause of the export not completing.
    */
-  @Nullable
-  public static ExportTestResult tryToExportCompositionWithDecoder(
+  public static @Nullable ExportTestResult tryToExportCompositionWithDecoder(
       String testId, Context context, MediaCodecInfo decoderMediaCodecInfo, Composition composition)
       throws Exception {
     try {
@@ -222,9 +237,8 @@ public final class SequenceEffectTestUtil {
       Context context, MediaCodecInfo decoderMediaCodecInfo) {
     Codec.DecoderFactory decoderFactory =
         new DefaultDecoderFactory.Builder(context)
-            .setMediaCodecSelector(
-                (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
-                    ImmutableList.of(decoderMediaCodecInfo))
+            .setMediaCodecSelector((mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+                ImmutableList.of(decoderMediaCodecInfo))
             .build();
     AssetLoader.Factory assetLoaderFactory =
         new DefaultAssetLoaderFactory(

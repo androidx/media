@@ -24,14 +24,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdPlaybackState.AdGroup;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
@@ -47,6 +45,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.upstream.Allocator;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -59,13 +58,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link MediaSource} that inserts ads linearly into a provided content media source.
  *
  * <p>The wrapped content media source can contain multiple {@linkplain Timeline.Period periods}.
- * Note that multi-period ad insertion is not supported by all {@link AdsLoader} implementations
- * (for example, the IMA extension's {@code ImaAdsLoader} only supports single-period Timelines).
+ * The ad group times in the {@link AdPlaybackState} provided by the {@link AdsLoader} must be
+ * relative to the start of the first period of the content timeline. Note that multi-period ad
+ * insertion is not supported by all {@link AdsLoader} implementations (for example, the IMA
+ * extension's {@code ImaAdsLoader} only supports single-period Timelines).
  */
 @UnstableApi
 public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
@@ -143,7 +145,7 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       new MediaPeriodId(/* periodUid= */ new Object());
 
   private final MaskingMediaSource contentMediaSource;
-  @Nullable final MediaItem.DrmConfiguration contentDrmConfiguration;
+  final MediaItem.@Nullable DrmConfiguration contentDrmConfiguration;
   private final MediaSource.Factory adMediaSourceFactory;
   private final AdsLoader adsLoader;
   private final AdViewProvider adViewProvider;
@@ -157,12 +159,11 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
   private final Map<ClippingMediaPeriod, MediaPeriodId> activeContentClippingMediaPeriods;
 
   // Accessed on the player thread.
-  @Nullable private ComponentListener componentListener;
-  @Nullable private Timeline contentTimeline;
-  @Nullable private Timeline activeTimeline;
-  @Nullable private AdPlaybackState adPlaybackState;
-  private @NullableType AdMediaSourceHolder[][] adMediaSourceHolders;
-  @Nullable private Handler playerHandler;
+  private @Nullable ComponentListener componentListener;
+  private @Nullable Timeline contentTimeline;
+  private @Nullable Timeline activeTimeline;
+  private @Nullable AdPlaybackState adPlaybackState;
+  private @Nullable AdMediaSourceHolder[][] adMediaSourceHolders;
 
   /**
    * Constructs a new source that inserts ads linearly with the content specified by {@code
@@ -276,19 +277,13 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
   @Override
   protected void prepareSourceInternal(@Nullable TransferListener mediaTransferListener) {
     super.prepareSourceInternal(mediaTransferListener);
-    this.playerHandler = Util.createHandlerForCurrentLooper();
-    ComponentListener componentListener = new ComponentListener(playerHandler);
+    ComponentListener componentListener = new ComponentListener();
     this.componentListener = componentListener;
     contentTimeline = contentMediaSource.getTimeline();
     prepareChildSource(CHILD_SOURCE_MEDIA_PERIOD_ID, contentMediaSource);
-    mainHandler.post(
-        () ->
-            adsLoader.start(
-                /* adsMediaSource= */ this,
-                adTagDataSpec,
-                adsId,
-                adViewProvider,
-                componentListener));
+    mainHandler.post(() ->
+        adsLoader.start(
+            /* adsMediaSource= */ this, adTagDataSpec, adsId, adViewProvider, componentListener));
   }
 
   @Override
@@ -302,8 +297,7 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
         adMediaSourceHolders[adGroupIndex] =
             Arrays.copyOf(adMediaSourceHolders[adGroupIndex], adCount);
       }
-      @Nullable
-      AdMediaSourceHolder adMediaSourceHolder =
+      @Nullable AdMediaSourceHolder adMediaSourceHolder =
           adMediaSourceHolders[adGroupIndex][adIndexInAdGroup];
       if (adMediaSourceHolder == null) {
         long endPositionUs = C.TIME_END_OF_SOURCE;
@@ -376,7 +370,6 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
     super.releaseSourceInternal();
     ComponentListener componentListener = checkNotNull(this.componentListener);
     this.componentListener = null;
-    this.playerHandler = null;
     componentListener.stop();
     contentTimeline = null;
     activeTimeline = null;
@@ -396,16 +389,16 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       maybeUpdateSourceInfo();
     } else {
       contentTimeline = newTimeline;
-      mainHandler.post(
-          () -> {
-            boolean sourceInfoUpdated = adsLoader.handleContentTimelineChanged(this, newTimeline);
-            // The ad playback state must not be updated when lazy preparation is used.
-            checkState(!sourceInfoUpdated || !useLazyContentSourcePreparation);
-            // If the source isn't updated by the ads loader we do, if not already published.
-            if (!sourceInfoUpdated && !useLazyContentSourcePreparation) {
-              checkNotNull(playerHandler).post(this::maybeUpdateSourceInfo);
-            }
-          });
+      ComponentListener componentListener = checkNotNull(this.componentListener);
+      mainHandler.post(() -> {
+        boolean sourceInfoUpdated = adsLoader.handleContentTimelineChanged(this, newTimeline);
+        // The ad playback state must not be updated when lazy preparation is used.
+        checkState(!sourceInfoUpdated || !useLazyContentSourcePreparation);
+        // If the source isn't updated by the ads loader we do, if not already published.
+        if (!sourceInfoUpdated && !useLazyContentSourcePreparation) {
+          componentListener.onContentTimelineChanged();
+        }
+      });
       if (useLazyContentSourcePreparation) {
         // If lazy preparation is used, the ads loader is not allowed to update the ad playback
         // state on timeline change. We can synchronously publish the timeline as early as possible.
@@ -442,10 +435,12 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
         for (int i = 0; i < activeMediaSourceHolders.size(); i++) {
           AdMediaSourceHolder adMediaSourceHolder = activeMediaSourceHolders.get(i);
           MediaPeriodId id = adMediaSourceHolder.id;
-          long adDurationUs =
-              adPlaybackState.getAdGroup(id.adGroupIndex).durationsUs[id.adIndexInAdGroup];
-          if (adDurationUs != C.TIME_UNSET) {
-            adMediaSourceHolder.setEndPositionUs(adDurationUs);
+          long[] durationsUs = adPlaybackState.getAdGroup(id.adGroupIndex).durationsUs;
+          if (durationsUs.length > id.adIndexInAdGroup) {
+            long adDurationUs = durationsUs[id.adIndexInAdGroup];
+            if (adDurationUs != C.TIME_UNSET) {
+              adMediaSourceHolder.setEndPositionUs(adDurationUs);
+            }
           }
         }
       }
@@ -455,13 +450,15 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
     maybeUpdateSourceInfo();
   }
 
-  private static int checkValidAdPlaybackStateUpdate(
+  @CanIgnoreReturnValue
+  /* package */ static int checkValidAdPlaybackStateUpdate(
       AdPlaybackState oldAdPlaybackState, AdPlaybackState newAdPlaybackState) {
     checkState(
         oldAdPlaybackState.endsWithLivePostrollPlaceHolder()
             == newAdPlaybackState.endsWithLivePostrollPlaceHolder());
     int insertionCount = newAdPlaybackState.adGroupCount - oldAdPlaybackState.adGroupCount;
     checkState(insertionCount >= 0);
+    checkState(newAdPlaybackState.removedAdGroupCount >= oldAdPlaybackState.removedAdGroupCount);
     for (int i = newAdPlaybackState.removedAdGroupCount; i < oldAdPlaybackState.adGroupCount; i++) {
       AdGroup oldAdGroup = oldAdPlaybackState.getAdGroup(i);
       if (oldAdGroup.isLivePostrollPlaceholder()) {
@@ -484,10 +481,10 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
     return insertionCount;
   }
 
-  private static @NullableType AdMediaSourceHolder[][] growAdMediaSourceHolderGrid(
-      @NullableType AdMediaSourceHolder[][] grid, int insertionCount) {
-    @NullableType
-    AdMediaSourceHolder[][] grownGrid = new AdMediaSourceHolder[grid.length + insertionCount][];
+  private static @Nullable AdMediaSourceHolder[][] growAdMediaSourceHolderGrid(
+      @Nullable AdMediaSourceHolder[][] grid, int insertionCount) {
+    @Nullable AdMediaSourceHolder[][] grownGrid =
+        new AdMediaSourceHolder[grid.length + insertionCount][];
     System.arraycopy(grid, 0, grownGrid, 0, grid.length);
     for (int i = grid.length; i < grownGrid.length; i++) {
       grownGrid[i] = new AdMediaSourceHolder[0];
@@ -508,8 +505,7 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       for (int adIndexInAdGroup = 0;
           adIndexInAdGroup < this.adMediaSourceHolders[adGroupIndex].length;
           adIndexInAdGroup++) {
-        @Nullable
-        AdMediaSourceHolder adMediaSourceHolder =
+        @Nullable AdMediaSourceHolder adMediaSourceHolder =
             this.adMediaSourceHolders[adGroupIndex][adIndexInAdGroup];
         AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
         if (adMediaSourceHolder != null
@@ -586,14 +582,16 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
     return adDurationsUs;
   }
 
-  @Nullable
-  private static MediaItem.AdsConfiguration getAdsConfiguration(MediaItem mediaItem) {
+  private static MediaItem.@Nullable AdsConfiguration getAdsConfiguration(MediaItem mediaItem) {
     return mediaItem.localConfiguration == null
         ? null
         : mediaItem.localConfiguration.adsConfiguration;
   }
 
-  /** Listener for component events. All methods are called on the main thread. */
+  /**
+   * Listener for component events. All listener methods are called on the main thread, while the
+   * constructor and {@link #stop()} are called on the playback thread.
+   */
   private final class ComponentListener implements AdsLoader.EventListener {
 
     private final Handler playerHandler;
@@ -604,8 +602,8 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
      * Creates new listener which forwards ad playback states on the creating thread and all other
      * events on the external event listener thread.
      */
-    public ComponentListener(Handler playerHandler) {
-      this.playerHandler = playerHandler;
+    private ComponentListener() {
+      playerHandler = Util.createHandlerForCurrentLooper();
     }
 
     /** Stops event delivery from this instance. */
@@ -614,18 +612,29 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       playerHandler.removeCallbacksAndMessages(null);
     }
 
+    private void onContentTimelineChanged() {
+      if (stopped) {
+        return;
+      }
+      playerHandler.post(() -> {
+        if (stopped) {
+          return;
+        }
+        AdsMediaSource.this.maybeUpdateSourceInfo();
+      });
+    }
+
     @Override
     public void onAdPlaybackState(final AdPlaybackState adPlaybackState) {
       if (stopped) {
         return;
       }
-      playerHandler.post(
-          () -> {
-            if (stopped) {
-              return;
-            }
-            AdsMediaSource.this.onAdPlaybackState(adPlaybackState);
-          });
+      playerHandler.post(() -> {
+        if (stopped) {
+          return;
+        }
+        AdsMediaSource.this.onAdPlaybackState(adPlaybackState);
+      });
     }
 
     @Override
@@ -635,10 +644,11 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       }
       createEventDispatcher(/* mediaPeriodId= */ null)
           .loadError(
-              new LoadEventInfo(
-                  LoadEventInfo.getNewId(),
-                  dataSpec,
-                  /* elapsedRealtimeMs= */ SystemClock.elapsedRealtime()),
+              new LoadEventInfo.Builder(
+                      LoadEventInfo.getNewId(),
+                      dataSpec,
+                      /* elapsedRealtimeMs= */ SystemClock.elapsedRealtime())
+                  .build(),
               C.DATA_TYPE_AD,
               error,
               /* wasCanceled= */ true);
@@ -655,32 +665,31 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
 
     @Override
     public void onPrepareComplete(MediaPeriodId mediaPeriodId) {
-      mainHandler.post(
-          () ->
-              adsLoader.handlePrepareComplete(
-                  /* adsMediaSource= */ AdsMediaSource.this,
-                  mediaPeriodId.adGroupIndex,
-                  mediaPeriodId.adIndexInAdGroup));
+      mainHandler.post(() ->
+          adsLoader.handlePrepareComplete(
+              /* adsMediaSource= */ AdsMediaSource.this,
+              mediaPeriodId.adGroupIndex,
+              mediaPeriodId.adIndexInAdGroup));
     }
 
     @Override
     public void onPrepareError(MediaPeriodId mediaPeriodId, IOException exception) {
       createEventDispatcher(mediaPeriodId)
           .loadError(
-              new LoadEventInfo(
-                  LoadEventInfo.getNewId(),
-                  new DataSpec(checkNotNull(adMediaItem.localConfiguration).uri),
-                  /* elapsedRealtimeMs= */ SystemClock.elapsedRealtime()),
+              new LoadEventInfo.Builder(
+                      LoadEventInfo.getNewId(),
+                      new DataSpec(checkNotNull(adMediaItem.localConfiguration).uri),
+                      /* elapsedRealtimeMs= */ SystemClock.elapsedRealtime())
+                  .build(),
               C.DATA_TYPE_AD,
               AdLoadException.createForAd(exception),
               /* wasCanceled= */ true);
-      mainHandler.post(
-          () ->
-              adsLoader.handlePrepareError(
-                  /* adsMediaSource= */ AdsMediaSource.this,
-                  mediaPeriodId.adGroupIndex,
-                  mediaPeriodId.adIndexInAdGroup,
-                  exception));
+      mainHandler.post(() ->
+          adsLoader.handlePrepareError(
+              /* adsMediaSource= */ AdsMediaSource.this,
+              mediaPeriodId.adGroupIndex,
+              mediaPeriodId.adIndexInAdGroup,
+              exception));
     }
   }
 

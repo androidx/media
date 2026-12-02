@@ -27,6 +27,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.MediaFormatUtil;
+import androidx.media3.common.util.Util;
 import androidx.media3.inspector.MediaExtractorCompat;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
@@ -37,6 +38,57 @@ import java.util.Objects;
 
 /** Utilities for muxer test cases. */
 /* package */ class MuxerTestUtil {
+
+  /**
+   * A {@link SeekableMuxerOutput} that forwards all calls to another output, but throws an {@link
+   * IOException} from {@link #close()} after closing it.
+   */
+  public static final class FailingCloseSeekableMuxerOutput implements SeekableMuxerOutput {
+
+    public static final String CLOSE_FAILURE_MESSAGE = "Simulated close failure";
+
+    private final SeekableMuxerOutput output;
+
+    public FailingCloseSeekableMuxerOutput(SeekableMuxerOutput output) {
+      this.output = output;
+    }
+
+    @Override
+    public int write(ByteBuffer src) throws IOException {
+      return output.write(src);
+    }
+
+    @Override
+    public boolean isOpen() {
+      return output.isOpen();
+    }
+
+    @Override
+    public void close() throws IOException {
+      output.close();
+      throw new IOException(CLOSE_FAILURE_MESSAGE);
+    }
+
+    @Override
+    public long getPosition() throws IOException {
+      return output.getPosition();
+    }
+
+    @Override
+    public void setPosition(long position) throws IOException {
+      output.setPosition(position);
+    }
+
+    @Override
+    public long getSize() throws IOException {
+      return output.getSize();
+    }
+
+    @Override
+    public void truncate(long size) throws IOException {
+      output.truncate(size);
+    }
+  }
 
   public static final byte[] FAKE_CSD_0 =
       createByteArray(
@@ -72,19 +124,27 @@ import java.util.Objects;
           0x00, 0x01, 0x68, 0xeb, 0xe3, 0xc4, 0x48, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x2b,
           0xff, 0xfe, 0xf5, 0xdb, 0xf3, 0x2c, 0xae, 0x4a, 0x43, 0xff);
 
+  private static final String MEDIA_ASSET_DIRECTORY = "asset:///media/";
   private static final String DUMP_FILE_OUTPUT_DIRECTORY = "muxerdumps";
   private static final String DUMP_FILE_EXTENSION = "dump";
 
   public static String getExpectedDumpFilePath(String originalFileName) {
-    return DUMP_FILE_OUTPUT_DIRECTORY + '/' + originalFileName + '.' + DUMP_FILE_EXTENSION;
+    return DUMP_FILE_OUTPUT_DIRECTORY
+        + '/'
+        + originalFileName.replaceFirst("^" + MEDIA_ASSET_DIRECTORY, "")
+        + '.'
+        + DUMP_FILE_EXTENSION;
   }
 
   public static String getSubstitutedPath(String originalAssetPath, String newSubDir) {
-    return originalAssetPath.replaceFirst("[^/]+/", newSubDir + "/");
+    return originalAssetPath
+        .replaceFirst("^" + MEDIA_ASSET_DIRECTORY, "")
+        .replaceFirst("[^/]+/", newSubDir + "/");
   }
 
   public static String getExpectedMp4DumpFilePath(String mp4FileName) {
-    return getExpectedDumpFilePath(MP4 + '/' + mp4FileName);
+    return getExpectedDumpFilePath(
+        MP4 + '/' + mp4FileName.replace(MEDIA_ASSET_DIRECTORY + MP4 + '/', ""));
   }
 
   public static Pair<ByteBuffer, BufferInfo> getFakeSampleAndSampleInfo(
@@ -128,8 +188,10 @@ import java.util.Objects;
       if (removeInitializationData && MimeTypes.isVideo(format.sampleMimeType)) {
         format = format.buildUpon().setInitializationData(null).build();
       }
-      // Skip ID3 tracks as AacMuxer does not handle them.
-      if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ID3)) {
+      // Skip ID3 tracks as AacMuxer does not handle them, and mebx tracks as Mp4Muxer and
+      // FragmentedMp4Muxer do not handle them.
+      if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ID3)
+          || Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_MEBX)) {
         trackMapping.add(-1); // We are not adding this track, mapping to -1.
         continue;
       }
@@ -155,14 +217,34 @@ import java.util.Objects;
       sampleBuffer.rewind();
       Format format =
           MediaFormatUtil.createFormatFromMediaFormat(extractor.getTrackFormat(sampleTrackIndex));
-      if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ID3)) {
-        // Skip sample data for ID3 tracks.
+      if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ID3)
+          || Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_MEBX)) {
+        // Skip ID3 data as AacMuxer does not handle them, and mebx data as Mp4Muxer and
+        // FragmentedMp4Muxer do not handle them.
         continue;
       }
       muxer.writeSampleData(trackMapping.get(sampleTrackIndex), sampleBuffer, bufferInfo);
     } while (extractor.advance());
 
     extractor.release();
+  }
+
+  /**
+   * Returns whether the {@code ftyp} box at the start of {@code outputFileBytes} declares {@code
+   * compatibleBrand} as one of its compatible brands.
+   */
+  public static boolean ftypBoxContainsCompatibleBrand(
+      byte[] outputFileBytes, String compatibleBrand) {
+    ByteBuffer buffer = ByteBuffer.wrap(outputFileBytes);
+    int ftypBoxSize = buffer.getInt();
+    buffer.position(16); // Skip box size, "ftyp", major_brand and minor_version.
+    int compatibleBrandCode = Util.getIntegerCodeForString(compatibleBrand);
+    while (buffer.position() < ftypBoxSize) {
+      if (buffer.getInt() == compatibleBrandCode) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private MuxerTestUtil() {}

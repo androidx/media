@@ -15,11 +15,10 @@
  */
 package androidx.media3.test.utils;
 
-import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
-import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.video.AsyncFrame;
@@ -27,21 +26,70 @@ import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterables;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 
-/** A no-op {@link FrameProcessor} that holds a reference to all queued frames for testing. */
-@RequiresApi(26)
+/** A fake {@link FrameProcessor} implementation. */
 @ExperimentalApi // TODO: b/498176910 Remove once FrameProcessor is production ready.
 public class FakeFrameProcessor implements FrameProcessor {
+
+  /** A fake {@link FrameProcessor.Listener} implementation for tests. */
+  public static class Listener implements FrameProcessor.Listener {
+
+    private static final long DEFAULT_FENCE_TIMEOUT_MS = 10_000;
+
+    public final List<Frame> processedFrames;
+    public final AtomicReference<VideoFrameProcessingException> error;
+
+    private final long fenceTimeoutMs;
+
+    /** Creates a new instance with a default fence timeout of 10 seconds. */
+    public Listener() {
+      this(DEFAULT_FENCE_TIMEOUT_MS);
+    }
+
+    /**
+     * Creates a new instance.
+     *
+     * @param fenceTimeoutMs The timeout in milliseconds when awaiting {@code onCompleteFence} in
+     *     {@link #onFrameProcessed}.
+     */
+    public Listener(long fenceTimeoutMs) {
+      this.fenceTimeoutMs = fenceTimeoutMs;
+      processedFrames = new CopyOnWriteArrayList<>();
+      error = new AtomicReference<>();
+    }
+
+    @Override
+    public void onWakeup() {}
+
+    @Override
+    public void onError(VideoFrameProcessingException exception) {
+      error.set(exception);
+    }
+
+    @Override
+    public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper onCompleteFence) {
+      if (onCompleteFence != null) {
+        try {
+          checkState(onCompleteFence.awaitMs(fenceTimeoutMs), "Fence wait timeout");
+        } finally {
+          onCompleteFence.close();
+        }
+      }
+      processedFrames.add(frame);
+    }
+  }
 
   /** A factory for {@link FakeFrameProcessor} implementations. */
   public static class Factory implements FrameProcessor.Factory {
 
-    @Nullable public FakeFrameProcessor createdProcessor;
+    public @Nullable FakeFrameProcessor createdProcessor;
+
     private final boolean shouldCompleteIncomingFrames;
 
     /**
@@ -56,7 +104,7 @@ public class FakeFrameProcessor implements FrameProcessor {
 
     @Override
     public FakeFrameProcessor create(
-        FrameWriter output, Executor listenerExecutor, Listener listener) {
+        FrameWriter output, Executor listenerExecutor, FrameProcessor.Listener listener) {
       createdProcessor =
           new FakeFrameProcessor(output, listenerExecutor, listener, shouldCompleteIncomingFrames);
       return createdProcessor;
@@ -64,59 +112,30 @@ public class FakeFrameProcessor implements FrameProcessor {
 
     /** Helper create method for tests that don't need to specify listener. */
     public FakeFrameProcessor create(FrameWriter output) {
-      createdProcessor =
-          new FakeFrameProcessor(
-              output,
-              /* listenerExecutor= */ Runnable::run,
-              new Listener() {
-                @Override
-                public void onWakeup() {}
-
-                @Override
-                public void onError(VideoFrameProcessingException exception) {}
-
-                @Override
-                public void onFrameProcessed(
-                    Frame frame, @Nullable SyncFenceWrapper onCompleteFence) {}
-              },
-              shouldCompleteIncomingFrames);
-      return createdProcessor;
+      return create(output, directExecutor(), new Listener());
     }
   }
 
-  /** Marker interface for ordering frames and EOS signals. */
-  public interface Event {}
+  public final FrameWriter output;
+  public final AtomicBoolean eosSignaled;
+  public final AtomicBoolean closed;
 
-  /** Holds the frames queued in a {@link #queue} call. */
-  public static final class FramesEvent implements Event {
-    public final List<AsyncFrame> frames;
+  public int queuedFramesCount;
 
-    public FramesEvent(List<AsyncFrame> frames) {
-      this.frames = frames;
-    }
-  }
-
-  /** Marker class representing a {@link #signalEndOfStream()} call. */
-  public static final class EosEvent implements Event {}
-
-  private final FrameWriter output;
   private final Executor listenerExecutor;
-  private final Listener listener;
-
-  /** All the frames and EOS events queued to this {@link FrameProcessor}. */
-  private final List<Event> queuedEvents;
-
+  private final FrameProcessor.Listener listener;
   private final boolean shouldCompleteIncomingFrames;
 
-  @Nullable public List<AsyncFrame> lastFrames;
+  private boolean configured;
 
   private FakeFrameProcessor(
       FrameWriter output,
       Executor listenerExecutor,
-      Listener listener,
+      FrameProcessor.Listener listener,
       boolean shouldCompleteIncomingFrames) {
-    this.queuedEvents = new ArrayList<>();
     this.output = output;
+    this.eosSignaled = new AtomicBoolean();
+    this.closed = new AtomicBoolean();
     this.listenerExecutor = listenerExecutor;
     this.listener = listener;
     this.shouldCompleteIncomingFrames = shouldCompleteIncomingFrames;
@@ -124,8 +143,24 @@ public class FakeFrameProcessor implements FrameProcessor {
 
   @Override
   public boolean queue(List<AsyncFrame> frames) {
-    queuedEvents.add(new FramesEvent(frames));
-    this.lastFrames = frames;
+    queuedFramesCount++;
+    if (!configured && !frames.isEmpty()) {
+      // Input frames are not written to output; only output's own placeholderFrame is queued below.
+      // Clear pixelFormat so output selects its default format, matching DefaultGlFrameProcessor.
+      Format outputFormat =
+          frames.get(0).frame.getFormat().buildUpon().setPixelFormat(Format.NO_VALUE).build();
+      output.configure(outputFormat, /* usage= */ 0);
+      configured = true;
+      @Nullable AsyncFrame placeholderFrame =
+          output.dequeueInputFrame(directExecutor(), /* wakeupListener= */ () -> {});
+      if (placeholderFrame != null) {
+        if (placeholderFrame.acquireFence != null) {
+          placeholderFrame.acquireFence.close();
+        }
+        // This forces lazy configuration on some FrameWriter implementations.
+        output.queueInputFrame(placeholderFrame.frame, /* writeCompleteFence= */ null);
+      }
+    }
     if (shouldCompleteIncomingFrames) {
       for (AsyncFrame asyncFrame : frames) {
         listenerExecutor.execute(
@@ -137,41 +172,13 @@ public class FakeFrameProcessor implements FrameProcessor {
 
   @Override
   public void signalEndOfStream() {
-    queuedEvents.add(new EosEvent());
+    eosSignaled.set(true);
     output.signalEndOfStream();
   }
 
   @Override
-  public void close() {}
-
-  /** Returns true if the last {@link Event} queued was an {@link EosEvent}. */
-  public boolean isEnded() {
-    return !queuedEvents.isEmpty() && Iterables.getLast(queuedEvents) instanceof EosEvent;
-  }
-
-  /** Returns an {@link ImmutableList} of all queued events. */
-  public ImmutableList<Event> getQueuedEvents() {
-    return ImmutableList.copyOf(queuedEvents);
-  }
-
-  /**
-   * Returns an {@link ImmutableList} of content timestamps for all queued frames. EOS frames return
-   * {@link C#TIME_UNSET}.
-   */
-  public ImmutableList<ImmutableList<Long>> getQueuedContentTimesUs() {
-    ImmutableList<Event> currentEvents = getQueuedEvents();
-    return currentEvents.stream()
-        .map(
-            event -> {
-              if (event instanceof EosEvent) {
-                return ImmutableList.of(C.TIME_UNSET);
-              }
-              FramesEvent framesEvent = (FramesEvent) event;
-              return framesEvent.frames.stream()
-                  .map(asyncFrame -> asyncFrame.frame.getContentTimeUs())
-                  .collect(toImmutableList());
-            })
-        .collect(toImmutableList());
+  public void close() {
+    closed.set(true);
   }
 
   /** Simulates a video frame processing error by notifying the listener. */

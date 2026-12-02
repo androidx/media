@@ -27,12 +27,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.BitmapLoader;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -43,13 +41,21 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import org.checkerframework.checker.initialization.qual.NotOnlyInitialized;
 import org.checkerframework.checker.initialization.qual.UnderInitialization;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Browses media content offered by a {@link MediaLibraryService} in addition to the {@link
  * MediaController} functions.
+ *
+ * <h2 id="BackwardCompatibility">Backward interoperability</h2>
+ *
+ * <p>The browser is backwards-compatible when connected to a legacy {@code
+ * androidx.media.MediaBrowserServiceCompat} or {@code android.service.media.MediaBrowserService}
+ * (unless otherwise stated).
  */
 public final class MediaBrowser extends MediaController {
 
@@ -513,7 +519,8 @@ public final class MediaBrowser extends MediaController {
     return createDisconnectedFuture();
   }
 
-  private static <V> ListenableFuture<LibraryResult<V>> createDisconnectedFuture() {
+  private static <V extends @Nullable Object>
+      ListenableFuture<LibraryResult<V>> createDisconnectedFuture() {
     return Futures.immediateFuture(LibraryResult.ofError(ERROR_SESSION_DISCONNECTED));
   }
 

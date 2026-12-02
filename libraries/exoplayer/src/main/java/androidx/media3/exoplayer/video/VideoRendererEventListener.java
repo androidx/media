@@ -23,7 +23,6 @@ import android.media.MediaCodec.CodecException;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
@@ -33,6 +32,7 @@ import androidx.media3.exoplayer.CodecParameters;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.Renderer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Listener of video {@link Renderer} events. All methods have no-op default implementations to
@@ -160,8 +160,8 @@ public interface VideoRendererEventListener {
   /** Dispatches events to a {@link VideoRendererEventListener}. */
   final class EventDispatcher {
 
-    @Nullable private final Handler handler;
-    @Nullable private final VideoRendererEventListener listener;
+    private final @Nullable Handler handler;
+    private final @Nullable VideoRendererEventListener listener;
 
     /**
      * @param handler A handler for dispatching events, or null if events should not be dispatched.
@@ -185,11 +185,10 @@ public interface VideoRendererEventListener {
     public void decoderInitialized(
         String decoderName, long initializedTimestampMs, long initializationDurationMs) {
       if (handler != null) {
-        handler.post(
-            () ->
-                castNonNull(listener)
-                    .onVideoDecoderInitialized(
-                        decoderName, initializedTimestampMs, initializationDurationMs));
+        handler.post(() ->
+            castNonNull(listener)
+                .onVideoDecoderInitialized(
+                    decoderName, initializedTimestampMs, initializationDurationMs));
       }
     }
 
@@ -215,10 +214,9 @@ public interface VideoRendererEventListener {
     /** Invokes {@link VideoRendererEventListener#onVideoFrameProcessingOffset}. */
     public void reportVideoFrameProcessingOffset(long totalProcessingOffsetUs, int frameCount) {
       if (handler != null) {
-        handler.post(
-            () ->
-                castNonNull(listener)
-                    .onVideoFrameProcessingOffset(totalProcessingOffsetUs, frameCount));
+        handler.post(() ->
+            castNonNull(listener)
+                .onVideoFrameProcessingOffset(totalProcessingOffsetUs, frameCount));
       }
     }
 
@@ -249,11 +247,10 @@ public interface VideoRendererEventListener {
     public void disabled(DecoderCounters counters) {
       counters.ensureUpdated();
       if (handler != null) {
-        handler.post(
-            () -> {
-              counters.ensureUpdated();
-              castNonNull(listener).onVideoDisabled(counters);
-            });
+        handler.post(() -> {
+          counters.ensureUpdated();
+          castNonNull(listener).onVideoDisabled(counters);
+        });
       }
     }
 

@@ -11,10 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android {
   namespace = "androidx.media3.inspector"
@@ -28,7 +25,6 @@ android {
 dependencies {
   api(project(":lib-exoplayer"))
   implementation(libs.androidx.annotation)
-  implementation(libs.androidx.concurrent.futures)
   compileOnly(libs.androidx.exifinterface)
   testImplementation(project(":test-utils"))
   testImplementation(libs.robolectric)

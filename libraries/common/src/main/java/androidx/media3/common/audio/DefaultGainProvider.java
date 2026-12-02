@@ -26,11 +26,12 @@ import androidx.annotation.IntRange;
 import androidx.media3.common.C;
 import androidx.media3.common.audio.GainProcessor.GainProvider;
 import androidx.media3.common.util.UnstableApi;
-import com.google.common.base.Function;
 import com.google.common.collect.Range;
+import com.google.common.collect.RangeMap;
 import com.google.common.collect.TreeRangeMap;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Map.Entry;
+import java.util.function.Function;
 
 /**
  * Provides gain automation information to be applied on an audio stream.
@@ -57,7 +58,7 @@ public final class DefaultGainProvider implements GainProvider {
       gainMap = TreeRangeMap.create();
       // Add default value for all possible positions.
       this.defaultGain = defaultGain;
-      gainMap.put(Range.all(), (a) -> GAIN_UNSET);
+      gainMap.put(Range.all(), a -> GAIN_UNSET);
     }
 
     /**
@@ -75,7 +76,7 @@ public final class DefaultGainProvider implements GainProvider {
       checkArgument(durationUs > 1);
       gainMap.put(
           Range.closedOpen(positionUs, positionUs + durationUs),
-          (positionSampleRatePair) -> {
+          positionSampleRatePair -> {
             int sampleRate = positionSampleRatePair.second;
             long relativeSamplePosition =
                 positionSampleRatePair.first - durationUsToSampleCount(positionUs, sampleRate);

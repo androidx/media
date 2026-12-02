@@ -20,17 +20,15 @@ import static com.google.common.base.Preconditions.checkState;
 
 import android.content.Context;
 import android.media.MediaCodec;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.SparseArray;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
-import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Flags;
 import androidx.media3.common.util.Clock;
-import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
-import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RenderersFactory;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
@@ -59,8 +57,10 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link RenderersFactory} that captures interactions with the audio and video {@link
@@ -78,7 +78,6 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
 
   private ImageDecoder.Factory imageDecoderFactory;
   private TextRendererFactory textRendererFactory;
-  private boolean parseAv1SampleDependencies;
 
   /**
    * Creates an instance.
@@ -105,7 +104,7 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
     this.audioSink = capturingAudioSink;
     this.imageDecoderFactory = new BitmapFactoryImageDecoder.Factory(context);
     this.textRendererFactory = TextRenderer::new;
-    ExoPlayer.Builder.experimentalEnableStuckPlayingDetection = true;
+    Flags.enableFlag(Flags.FLAG_ENABLE_STUCK_PLAYING_DETECTION);
   }
 
   /**
@@ -133,25 +132,6 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
   @CanIgnoreReturnValue
   public CapturingRenderersFactory setTextRendererFactory(TextRendererFactory textRendererFactory) {
     this.textRendererFactory = textRendererFactory;
-    return this;
-  }
-
-  /**
-   * Sets whether {@link MimeTypes#VIDEO_AV1} bitstream parsing for sample dependency information is
-   * enabled. Knowing which input frames are not depended on can speed up seeking and reduce dropped
-   * frames.
-   *
-   * <p>Defaults to {@code false}.
-   *
-   * <p>This method is experimental and will be renamed or removed in a future release.
-   *
-   * @param parseAv1SampleDependencies Whether bitstream parsing is enabled.
-   */
-  @CanIgnoreReturnValue
-  @ExperimentalApi // TODO: b/470365670 - Remove method once config is enabled by default.
-  public final CapturingRenderersFactory experimentalSetParseAv1SampleDependencies(
-      boolean parseAv1SampleDependencies) {
-    this.parseAv1SampleDependencies = parseAv1SampleDependencies;
     return this;
   }
 
@@ -216,8 +196,7 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
         /* enableDecoderFallback= */ false,
         eventHandler,
         videoRendererEventListener,
-        DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-        parseAv1SampleDependencies);
+        DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY);
   }
 
   /**
@@ -248,8 +227,7 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
         boolean enableDecoderFallback,
         @Nullable Handler eventHandler,
         @Nullable VideoRendererEventListener eventListener,
-        int maxDroppedFramesToNotify,
-        boolean parseAv1SampleDependencies) {
+        int maxDroppedFramesToNotify) {
       super(
           new Builder(context)
               .setCodecAdapterFactory(codecAdapterFactory)
@@ -259,9 +237,10 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
               .setEventHandler(eventHandler)
               .setEventListener(eventListener)
               .setMaxDroppedFramesToNotify(maxDroppedFramesToNotify)
-              .experimentalSetParseAv1SampleDependencies(parseAv1SampleDependencies)
               // Do not drop input buffers due to slow processing.
-              .experimentalSetLateThresholdToDropDecoderInputUs(C.TIME_UNSET));
+              .experimentalSetLateThresholdToDropDecoderInputUs(C.TIME_UNSET)
+              // Do not skip buffers with identical vsync times as we can't control this from tests.
+              .setSkipBuffersWithIdenticalReleaseTime(false));
     }
 
     @Override
@@ -275,12 +254,6 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
     protected boolean shouldDropBuffersToKeyframe(
         long earlyUs, long elapsedRealtimeUs, boolean isLastBuffer) {
       // Do not drop output buffers due to slow processing.
-      return false;
-    }
-
-    @Override
-    protected boolean shouldSkipBuffersWithIdenticalReleaseTime() {
-      // Do not skip buffers with identical vsync times as we can't control this from tests.
       return false;
     }
   }
@@ -326,6 +299,7 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
 
     private static final String INPUT_BUFFER_INTERACTION_TYPE = "inputBuffers";
     private static final String OUTPUT_BUFFER_INTERACTION_TYPE = "outputBuffers";
+    private static final String SET_PARAMETERS_INTERACTION_TYPE = "setParameters";
 
     // TODO(internal b/175710547): Consider using MediaCodecInfo, but currently Robolectric (v4.5)
     // doesn't correctly implement MediaCodec#getCodecInfo() (getName() works).
@@ -364,9 +338,8 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
       return index;
     }
 
-    @Nullable
     @Override
-    public ByteBuffer getInputBuffer(int index) {
+    public @Nullable ByteBuffer getInputBuffer(int index) {
       @Nullable ByteBuffer inputBuffer = super.getInputBuffer(index);
       if (inputBuffer != null) {
         dequeuedInputBuffers.put(index, inputBuffer);
@@ -430,6 +403,15 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
       dequeuedOutputBuffers.clear();
       isReleased.set(true);
       super.release();
+    }
+
+    @Override
+    public void setParameters(Bundle bundle) {
+      if (!bundle.isEmpty()) {
+        capturedInteractions.put(
+            SET_PARAMETERS_INTERACTION_TYPE, new CapturedSetParameters(new Bundle(bundle)));
+      }
+      super.setParameters(bundle);
     }
 
     @Override
@@ -528,6 +510,38 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
         }
         dumper.add("size", bufferSize);
         dumper.add("rendered", rendered);
+        dumper.endBlock();
+      }
+    }
+
+    /** Records the data passed to {@link CapturingMediaCodecAdapter#setParameters(Bundle)}. */
+    private static class CapturedSetParameters implements CapturedInteraction {
+      private final Bundle bundle;
+
+      private CapturedSetParameters(Bundle bundle) {
+        this.bundle = new Bundle(bundle);
+      }
+
+      @Override
+      public void dump(Dumper dumper) {
+        dumper.startBlock("set parameters");
+        ImmutableList<String> sortedKeys = ImmutableList.sortedCopyOf(bundle.keySet());
+        for (int i = 0; i < sortedKeys.size(); i++) {
+          String key = sortedKeys.get(i);
+          Object value = bundle.get(key);
+          if (value instanceof byte[]) {
+            dumper.add(key, (byte[]) value);
+          } else if (value instanceof Float) {
+            float rounded = Float.parseFloat(String.format(Locale.US, "%.2f", (Float) value));
+            dumper.add(key, rounded);
+          } else if (value instanceof Integer) {
+            dumper.add(key, value);
+          } else if (value instanceof Long) {
+            dumper.add(key, value);
+          } else {
+            dumper.add(key, String.valueOf(value));
+          }
+        }
         dumper.endBlock();
       }
     }

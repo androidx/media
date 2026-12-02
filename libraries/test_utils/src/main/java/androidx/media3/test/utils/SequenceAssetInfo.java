@@ -23,13 +23,14 @@ import androidx.media3.transformer.EditedMediaItemSequence;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import java.util.List;
 import java.util.Set;
 
 /** Test assets that describe various {@link EditedMediaItemSequence} configurations. */
 @UnstableApi
 public final class SequenceAssetInfo {
   public final ImmutableList<EditedMediaItemAssetInfo> assets;
-  private final ImmutableSet<@TrackType Integer> trackTypes;
+  public final ImmutableSet<@TrackType Integer> trackTypes;
   private final boolean isLooping;
 
   public SequenceAssetInfo(
@@ -54,15 +55,20 @@ public final class SequenceAssetInfo {
     EditedMediaItemSequence.Builder sequenceBuilder =
         new EditedMediaItemSequence.Builder(trackTypes);
     for (EditedMediaItemAssetInfo asset : assets) {
-      sequenceBuilder.addItem(checkNotNull(asset.editedMediaItem));
+      sequenceBuilder.addItem(checkNotNull(asset.getEditedMediaItem()));
     }
     sequenceBuilder.setIsLooping(isLooping);
     return sequenceBuilder.build();
   }
 
   public ImmutableList<Long> getExpectedVideoTimestampsUs() {
+    return getExpectedVideoTimestampsUs(assets, /* offsetUs= */ 0);
+  }
+
+  public static ImmutableList<Long> getExpectedVideoTimestampsUs(
+      List<EditedMediaItemAssetInfo> assets, long offsetUs) {
     ImmutableList.Builder<Long> expectedVideoTimestampsUs = new ImmutableList.Builder<>();
-    long previousDuration = 0;
+    long previousDuration = offsetUs;
     for (EditedMediaItemAssetInfo asset : assets) {
       long finalPreviousDuration = previousDuration;
       ImmutableList<Long> videoTimestampsUs =
@@ -70,7 +76,7 @@ public final class SequenceAssetInfo {
       expectedVideoTimestampsUs.addAll(
           Iterables.transform(
               videoTimestampsUs, timestampUs -> finalPreviousDuration + timestampUs));
-      previousDuration += checkNotNull(asset.editedMediaItem).getPresentationDurationUs();
+      previousDuration += checkNotNull(asset.getEditedMediaItem()).getPresentationDurationUs();
     }
     return expectedVideoTimestampsUs.build();
   }

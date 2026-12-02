@@ -15,12 +15,18 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.common.util.Util.getPcmFormat;
+import static androidx.media3.common.util.Util.getPcmFrameSize;
+import static androidx.media3.common.util.Util.isFloatPcmEncoding;
+import static androidx.media3.common.util.Util.isPcmEncodingBigEndian;
 import static androidx.media3.muxer.Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS;
 import static androidx.media3.muxer.Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_TO_ZERO;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_AUDIO_FORMAT;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_CSD_0;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_VIDEO_FORMAT;
+import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Arrays.asList;
 import static org.junit.Assert.assertThrows;
 
@@ -30,20 +36,24 @@ import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.MdtaMetadataEntry;
 import androidx.media3.container.Mp4LocationData;
+import androidx.media3.container.XmpData;
 import androidx.media3.muxer.FragmentedMp4Writer.SampleMetadata;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.DumpableMp4Box;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.io.BaseEncoding;
 import com.google.common.truth.Correspondence;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -52,9 +62,10 @@ import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit tests for {@link Boxes}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class BoxesTest {
   // A typical timescale is ~90_000. We're using 100_000 here to simplify calculations.
   // This makes one time unit equal to 10 microseconds.
@@ -233,6 +244,17 @@ public class BoxesTest {
   }
 
   @Test
+  public void createUdtaBox_withAltitude_containsAltitudeString() {
+    Mp4LocationData mp4Location = new Mp4LocationData(33.0f, -120f, 150.5f);
+
+    ByteBuffer udtaBox = Boxes.udta(mp4Location);
+
+    String boxContentsString =
+        new String(udtaBox.array(), udtaBox.arrayOffset(), udtaBox.remaining(), UTF_8);
+    assertThat(boxContentsString).contains("+33.0000-120.0000+150.5000/");
+  }
+
+  @Test
   public void createKeysBox_matchesExpected() throws Exception {
     List<MdtaMetadataEntry> metadataEntries = new ArrayList<>();
     metadataEntries.add(
@@ -279,7 +301,7 @@ public class BoxesTest {
     ByteBuffer xmpData =
         ByteBuffer.wrap(TestUtil.getByteArray(context, "media/xmp/sample_datetime_xmp.xmp"));
 
-    ByteBuffer xmpUuidBox = Boxes.uuid(Boxes.XMP_UUID, xmpData);
+    ByteBuffer xmpUuidBox = Boxes.uuid(XmpData.XMP_UUID, xmpData);
 
     DumpableMp4Box dumpableBox = new DumpableMp4Box(xmpUuidBox);
     DumpFileAsserts.assertOutput(
@@ -290,7 +312,7 @@ public class BoxesTest {
   public void createuuidBox_withEmptyXmpData_throws() {
     ByteBuffer xmpData = ByteBuffer.allocate(0);
 
-    assertThrows(IllegalArgumentException.class, () -> Boxes.uuid(Boxes.XMP_UUID, xmpData));
+    assertThrows(IllegalArgumentException.class, () -> Boxes.uuid(XmpData.XMP_UUID, xmpData));
   }
 
   @Test
@@ -381,6 +403,39 @@ public class BoxesTest {
   }
 
   @Test
+  public void createAudioSampleEntryBox_forOpus_convertsOpusHeadToBigEndianDops() {
+    byte[] opusHead =
+        ByteBuffer.allocate(19)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .put("OpusHead".getBytes(UTF_8))
+            .put((byte) 1) // Version
+            .put((byte) 2) // OutputChannelCount
+            .putShort((short) 312) // PreSkip
+            .putInt(48_000) // InputSampleRate
+            .putShort((short) 258) // OutputGain (non-palindromic 0x0102)
+            .put((byte) 0) // ChannelMappingFamily
+            .array();
+    Format format =
+        FAKE_AUDIO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(opusHead))
+            .build();
+
+    ByteBuffer audioSampleEntryBox = Boxes.audioSampleEntry(format);
+
+    // dOps box payload starts at offset 44 (8 Opus box header + 28 AudioSampleEntry + 8 dOps box
+    // header). Verify multi-byte fields are big-endian per Opus-in-ISOBMFF Section 4.3.2.
+    assertThat(audioSampleEntryBox.get(/* index= */ 44)).isEqualTo((byte) 0); // Version
+    assertThat(audioSampleEntryBox.get(/* index= */ 45)).isEqualTo((byte) 2); // OutputChannelCount
+    assertThat(audioSampleEntryBox.getShort(/* index= */ 46)).isEqualTo((short) 312); // PreSkip
+    assertThat(audioSampleEntryBox.getInt(/* index= */ 48)).isEqualTo(48_000); // InputSampleRate
+    assertThat(audioSampleEntryBox.getShort(/* index= */ 52)).isEqualTo((short) 258); // OutputGain
+    assertThat(audioSampleEntryBox.get(/* index= */ 54))
+        .isEqualTo((byte) 0); // ChannelMappingFamily
+  }
+
+  @Test
   public void createAudioSampleEntryBox_forVorbis_matchesExpected() throws Exception {
     Format format =
         FAKE_AUDIO_FORMAT
@@ -401,6 +456,48 @@ public class BoxesTest {
         context,
         dumpableBox,
         MuxerTestUtil.getExpectedMp4DumpFilePath("audio_sample_entry_box_vorbis"));
+  }
+
+  @Test
+  public void createAudioSampleEntryBox_withPcmCBox_matchesExpected(
+      @TestParameter(valuesProvider = PcmCEncodingValuesProvider.class) @C.PcmEncoding
+          int pcmEncoding) {
+    Format format = getPcmFormat(pcmEncoding, /* channels= */ 2, /* sampleRate= */ 48_000);
+
+    ByteBuffer audioSampleEntryBox = Boxes.audioSampleEntry(format);
+    ParsableByteArray parsableByteArray =
+        new ParsableByteArray(createByteArray(audioSampleEntryBox));
+
+    assertThat(parsableByteArray.readInt()).isEqualTo(50); // Box size
+    String expectedFourcc = isFloatPcmEncoding(pcmEncoding) ? "fpcm" : "ipcm";
+    assertThat(parsableByteArray.readString(4)).isEqualTo(expectedFourcc);
+    parsableByteArray.skipBytes(6); // reserved
+    assertThat(parsableByteArray.readUnsignedShort())
+        .isEqualTo(1); // data reference index (points to first dref table entry)
+    parsableByteArray.skipBytes(8); // reserved
+    assertThat(parsableByteArray.readUnsignedShort()).isEqualTo(2); // channel count
+    // In AudioSampleEntry v0, sample_size is fixed to 16 as a template value (ISO/IEC 14496-12).
+    // The actual PCM bit depth for fpcm/ipcm is specified in the pcmC box.
+    assertThat(parsableByteArray.readUnsignedShort()).isEqualTo(16); // sample size
+    parsableByteArray.skipBytes(4); // predefined + reserved
+    assertThat(parsableByteArray.readInt())
+        .isEqualTo(48_000 << 16); // sample_rate in 16.16 fixed-point format
+    // pcmC box
+    assertThat(parsableByteArray.readInt()).isEqualTo(14); // pcmC size
+    assertThat(parsableByteArray.readString(4)).isEqualTo("pcmC");
+    assertThat(parsableByteArray.readInt()).isEqualTo(0); // version + flags
+    byte expectedFlags = isPcmEncodingBigEndian(pcmEncoding) ? (byte) 0 : (byte) 1;
+    assertThat(parsableByteArray.readUnsignedByte()).isEqualTo(expectedFlags);
+    int expectedBitDepth = getPcmFrameSize(pcmEncoding, /* channelCount= */ 1) * 8;
+    assertThat(parsableByteArray.readUnsignedByte()).isEqualTo(expectedBitDepth);
+    assertThat(parsableByteArray.bytesLeft()).isEqualTo(0);
+  }
+
+  @Test
+  public void createAudioSampleEntryBox_with8BitPcm_throws() {
+    Format format = getPcmFormat(C.ENCODING_PCM_8BIT, /* channels= */ 2, /* sampleRate= */ 48_000);
+
+    assertThrows(IllegalArgumentException.class, () -> Boxes.audioSampleEntry(format));
   }
 
   @Test
@@ -858,6 +955,39 @@ public class BoxesTest {
   }
 
   @Test
+  public void stsz_withIdenticallySizedSamples_matchesExpected() throws IOException {
+    List<BufferInfo> sampleBufferInfos = createBufferInfoListWithSampleSizes(150, 150, 150, 150);
+
+    ByteBuffer stszBox = Boxes.stsz(sampleBufferInfos);
+
+    DumpableMp4Box dumpableBox = new DumpableMp4Box(stszBox);
+    DumpFileAsserts.assertOutput(
+        context,
+        dumpableBox,
+        MuxerTestUtil.getExpectedMp4DumpFilePath("stsz_box_with_identically_sized_samples"));
+  }
+
+  @Test
+  public void stsz_withIdenticallySizedSamples_omitsSampleTableAndSetsHeaderSampleSize()
+      throws Exception {
+    List<BufferInfo> sampleBufferInfos = createBufferInfoListWithSampleSizes(150, 150, 150, 150);
+
+    ByteBuffer stszBox = Boxes.stsz(sampleBufferInfos);
+
+    // Verify total box size is 20 bytes (8-byte header + 12-byte payload, omitting 4x4 entry array)
+    assertThat(stszBox.remaining()).isEqualTo(20);
+
+    // Parse ISO 14496-12 fields: version/flags (4 bytes), sample_size (4 bytes), sample_count (4
+    // bytes)
+    stszBox.position(12);
+    int sampleSize = stszBox.getInt();
+    int sampleCount = stszBox.getInt();
+
+    assertThat(sampleSize).isEqualTo(150);
+    assertThat(sampleCount).isEqualTo(4);
+  }
+
+  @Test
   public void createStscBox_withDifferentChunks_matchesExpected() throws IOException {
     ImmutableList<Integer> chunkSampleCounts = ImmutableList.of(100, 500, 200, 100);
 
@@ -916,11 +1046,42 @@ public class BoxesTest {
 
   @Test
   public void createFtypBox_matchesExpected() throws IOException {
-    ByteBuffer ftypBox = Boxes.ftyp();
+    ByteBuffer ftypBox = Boxes.ftyp(/* additionalCompatibleBrands= */ ImmutableList.of());
 
     DumpableMp4Box dumpableBox = new DumpableMp4Box(ftypBox);
     DumpFileAsserts.assertOutput(
         context, dumpableBox, MuxerTestUtil.getExpectedMp4DumpFilePath("ftyp_box"));
+  }
+
+  @Test
+  public void createFtypBox_withInvalidCompatibleBrandLength_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Boxes.ftyp(/* additionalCompatibleBrands= */ ImmutableList.of("dby")));
+  }
+
+  @Test
+  public void createFtypBox_forDolbyVision_containsDby1CompatibleBrand() {
+    ByteBuffer ftypBox = Boxes.ftyp(/* additionalCompatibleBrands= */ ImmutableList.of("dby1"));
+
+    assertThat(ftypBox.getInt()).isEqualTo(32);
+    byte[] type = new byte[4];
+    ftypBox.get(type);
+    assertThat(type).isEqualTo(Util.getUtf8Bytes("ftyp"));
+    assertThat(ftypBox.getInt()).isEqualTo(Util.getIntegerCodeForString("isom"));
+    assertThat(ftypBox.getInt()).isEqualTo(0x020000);
+
+    List<Integer> compatibleBrands = new ArrayList<>();
+    while (ftypBox.hasRemaining()) {
+      compatibleBrands.add(ftypBox.getInt());
+    }
+    assertThat(compatibleBrands)
+        .containsExactly(
+            Util.getIntegerCodeForString("isom"),
+            Util.getIntegerCodeForString("iso2"),
+            Util.getIntegerCodeForString("mp41"),
+            Util.getIntegerCodeForString("dby1"))
+        .inOrder();
   }
 
   @Test
@@ -1062,6 +1223,27 @@ public class BoxesTest {
   }
 
   @Test
+  public void createDec3Box_withAudioEAc3Joc_matchesExpectedDec3Box() {
+    Format format =
+        FAKE_AUDIO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .setInitializationData(ImmutableList.of(new byte[] {0x00, 0x00, 0x00, 0x03, 0x00}))
+            .build();
+
+    ByteBuffer dec3Box = Boxes.codecSpecificBox(format);
+
+    int expectedTotalSize = 4 + 4 + 5;
+    assertThat(dec3Box.getInt()).isEqualTo(expectedTotalSize);
+    byte[] type = new byte[4];
+    dec3Box.get(type);
+    assertThat(type).isEqualTo(Util.getUtf8Bytes("dec3"));
+    byte[] payload = new byte[5];
+    dec3Box.get(payload);
+    assertThat(payload).isEqualTo(new byte[] {0x00, 0x00, 0x00, 0x03, 0x00});
+  }
+
+  @Test
   public void createAudioSampleEntryBox_forIamf_matchesExpected() {
     Format format =
         FAKE_AUDIO_FORMAT
@@ -1135,6 +1317,25 @@ public class BoxesTest {
         MuxerTestUtil.getExpectedMp4DumpFilePath("tref_box_with_multiple_track_reference"));
   }
 
+  @Test
+  public void tfdt_withBaseMediaDecodeTime_matchesExpected() {
+    long baseMediaDecodeTime = 90_000L;
+
+    ByteBuffer tfdtBox = Boxes.tfdt(baseMediaDecodeTime);
+
+    // Box size (8-byte header + 12-byte payload = 20 bytes total).
+    assertThat(tfdtBox.remaining()).isEqualTo(20);
+    assertThat(tfdtBox.getInt()).isEqualTo(20);
+    // Box header type ("tfdt").
+    byte[] boxType = new byte[4];
+    tfdtBox.get(boxType);
+    assertThat(new String(boxType, UTF_8)).isEqualTo("tfdt");
+    // FullBox version 1 (64-bit decode time support) and flags (0).
+    assertThat(tfdtBox.getInt()).isEqualTo(0x01000000);
+    // 64-bit baseMediaDecodeTime payload.
+    assertThat(tfdtBox.getLong()).isEqualTo(baseMediaDecodeTime);
+  }
+
   private static List<Long> durationsVuToPresentationTimestamps(
       List<Integer> durationsVu, int videoUnitTimescale) {
     List<Long> timestampsUs = new ArrayList<>();
@@ -1184,5 +1385,20 @@ public class BoxesTest {
     }
 
     return bufferInfoList;
+  }
+
+  private static final class PcmCEncodingValuesProvider extends TestParameterValuesProvider {
+    @Override
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          value(C.ENCODING_PCM_FLOAT).withName("ENCODING_PCM_FLOAT"),
+          value(C.ENCODING_PCM_FLOAT_BIG_ENDIAN).withName("ENCODING_PCM_FLOAT_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_DOUBLE).withName("ENCODING_PCM_DOUBLE"),
+          value(C.ENCODING_PCM_DOUBLE_BIG_ENDIAN).withName("ENCODING_PCM_DOUBLE_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_24BIT).withName("ENCODING_PCM_24BIT"),
+          value(C.ENCODING_PCM_24BIT_BIG_ENDIAN).withName("ENCODING_PCM_24BIT_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_32BIT).withName("ENCODING_PCM_32BIT"),
+          value(C.ENCODING_PCM_32BIT_BIG_ENDIAN).withName("ENCODING_PCM_32BIT_BIG_ENDIAN"));
+    }
   }
 }

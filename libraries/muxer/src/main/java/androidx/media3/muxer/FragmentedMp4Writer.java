@@ -19,10 +19,12 @@ import static androidx.media3.muxer.AnnexBUtils.doesSampleContainAnnexBNalUnits;
 import static androidx.media3.muxer.Av1ConfigUtil.createAv1CodecConfigurationRecord;
 import static androidx.media3.muxer.Boxes.BOX_HEADER_SIZE;
 import static androidx.media3.muxer.Boxes.MFHD_BOX_CONTENT_SIZE;
+import static androidx.media3.muxer.Boxes.TFDT_BOX_CONTENT_SIZE;
 import static androidx.media3.muxer.Boxes.TFHD_BOX_CONTENT_SIZE;
 import static androidx.media3.muxer.Boxes.getTrunBoxContentSize;
 import static androidx.media3.muxer.Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS;
 import static androidx.media3.muxer.MuxerUtil.UNSIGNED_INT_MAX_VALUE;
+import static androidx.media3.muxer.MuxerUtil.isEmptySample;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -100,10 +102,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final AnnexBToAvccConverter annexBToAvccConverter;
   private final long fragmentDurationUs;
   private final boolean sampleCopyEnabled;
+  private final boolean fragmentsMustStartWithKeyFrame;
   private final @Mp4Muxer.LastSampleDurationBehavior int lastSampleDurationBehavior;
   private final List<Track> tracks;
   private final LinearByteBufferAllocator linearByteBufferAllocator;
 
+  private boolean isClosed;
   private @MonotonicNonNull Track videoTrack;
   private int currentFragmentSequenceNumber;
   private boolean headerCreated;
@@ -121,27 +125,32 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    *     AVCC format (which uses length prefixes).
    * @param fragmentDurationMs The fragment duration (in milliseconds).
    * @param sampleCopyEnabled Whether sample copying is enabled.
+   * @param fragmentsMustStartWithKeyFrame Whether fragments must start with a key frame.
    */
   public FragmentedMp4Writer(
       WritableByteChannel outputChannel,
       MetadataCollector metadataCollector,
       AnnexBToAvccConverter annexBToAvccConverter,
       long fragmentDurationMs,
-      boolean sampleCopyEnabled) {
+      boolean sampleCopyEnabled,
+      boolean fragmentsMustStartWithKeyFrame) {
     this.outputChannel = new PositionTrackingOutputChannel(outputChannel);
     this.metadataCollector = metadataCollector;
     this.annexBToAvccConverter = annexBToAvccConverter;
     this.fragmentDurationUs = fragmentDurationMs * 1_000;
     this.sampleCopyEnabled = sampleCopyEnabled;
+    this.fragmentsMustStartWithKeyFrame = fragmentsMustStartWithKeyFrame;
     lastSampleDurationBehavior =
         LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS;
     tracks = new ArrayList<>();
     minInputPresentationTimeUs = Long.MAX_VALUE;
     currentFragmentSequenceNumber = 1;
+    nextTrackId = 1;
     linearByteBufferAllocator = new LinearByteBufferAllocator(/* initialCapacity= */ 0);
   }
 
   public Track addTrack(int sortKey, Format format) {
+    checkState(!isClosed, "FragmentedMp4Writer is closed.");
     Track track = new Track(nextTrackId++, format, sampleCopyEnabled);
     tracks.add(track);
     if (MimeTypes.isVideo(format.sampleMimeType)) {
@@ -152,19 +161,25 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   public void writeSampleData(Track track, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws IOException {
-    if (Objects.equals(track.format.sampleMimeType, MimeTypes.VIDEO_AV1)
+    checkState(!isClosed, "FragmentedMp4Writer is closed.");
+    boolean isSampleEmpty = isEmptySample(byteBuffer, bufferInfo);
+    if (!isSampleEmpty
+        && Objects.equals(track.format.sampleMimeType, MimeTypes.VIDEO_AV1)
         && track.format.initializationData.isEmpty()
         && track.parsedCsd == null) {
       track.parsedCsd = createAv1CodecConfigurationRecord(byteBuffer.duplicate());
+    }
+    if (!isSampleEmpty && shouldFlushPendingSamples(track, bufferInfo)) {
+      createFragment(/* nextFragmentFirstSampleTimeUs= */ bufferInfo.presentationTimeUs);
+    }
+    track.writeSampleData(byteBuffer, bufferInfo);
+    if (track.pendingSamplesBufferInfo.isEmpty()) {
+      return;
     }
     if (!headerCreated) {
       createHeader();
       headerCreated = true;
     }
-    if (shouldFlushPendingSamples(track, bufferInfo)) {
-      createFragment();
-    }
-    track.writeSampleData(byteBuffer, bufferInfo);
     BufferInfo firstPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekFirst());
     BufferInfo lastPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekLast());
     minInputPresentationTimeUs =
@@ -175,11 +190,36 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             lastPendingSample.presentationTimeUs - firstPendingSample.presentationTimeUs);
   }
 
+  /**
+   * Finalizes output and closes the writer.
+   *
+   * <p>This method can be called only once. The {@link FragmentedMp4Writer} cannot be used anymore
+   * once this method returns.
+   *
+   * @throws IOException If an error occurs while finalizing output or closing the output channel.
+   */
   public void close() throws IOException {
+    checkState(!isClosed, "FragmentedMp4Writer is closed.");
+    isClosed = true;
     try {
-      createFragment();
+      // There is no next fragment, so the last sample duration keeps the end of track behaviour.
+      createFragment(/* nextFragmentFirstSampleTimeUs= */ C.TIME_UNSET);
+      writeMfraBox();
     } finally {
       outputChannel.close();
+    }
+  }
+
+  private void writeMfraBox() throws IOException {
+    List<ByteBuffer> tfraBoxes = new ArrayList<>();
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.get(i);
+      if (!track.tfraEntries.isEmpty()) {
+        tfraBoxes.add(Boxes.tfra(track.id, track.tfraEntries));
+      }
+    }
+    if (!tfraBoxes.isEmpty()) {
+      outputChannel.write(Boxes.mfra(tfraBoxes));
     }
   }
 
@@ -196,6 +236,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       trafBoxes.add(
           Boxes.traf(
               Boxes.tfhd(currentTrackInfo.trackId, /* baseDataOffset= */ moofBoxStartPosition),
+              Boxes.tfdt(currentTrackInfo.baseMediaDecodeTime),
               Boxes.trun(
                   currentTrackInfo.trackFormat,
                   currentTrackInfo.pendingSamplesMetadata,
@@ -212,15 +253,18 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         mfhd
         traf
            tfhd
+           tfdt
            trun
         traf
            tfhd
+           tfdt
            trun
      */
     int moofBoxHeaderSize = BOX_HEADER_SIZE;
     int mfhdBoxSize = BOX_HEADER_SIZE + MFHD_BOX_CONTENT_SIZE;
     int trafBoxHeaderSize = BOX_HEADER_SIZE;
     int tfhdBoxSize = BOX_HEADER_SIZE + TFHD_BOX_CONTENT_SIZE;
+    int tfdtBoxSize = BOX_HEADER_SIZE + TFDT_BOX_CONTENT_SIZE;
     int trunBoxHeaderFixedSize = BOX_HEADER_SIZE;
     int trafBoxesSize = 0;
     for (int i = 0; i < trackInfos.size(); i++) {
@@ -228,39 +272,47 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       int trunBoxSize =
           trunBoxHeaderFixedSize
               + getTrunBoxContentSize(trackInfo.pendingSamplesMetadata.size(), trackInfo.hasBFrame);
-      trafBoxesSize += trafBoxHeaderSize + tfhdBoxSize + trunBoxSize;
+      trafBoxesSize += trafBoxHeaderSize + tfhdBoxSize + tfdtBoxSize + trunBoxSize;
     }
 
     return moofBoxHeaderSize + mfhdBoxSize + trafBoxesSize;
   }
 
   private void createHeader() throws IOException {
-    outputChannel.write(Boxes.ftyp());
+    outputChannel.write(Boxes.ftyp(MuxerUtil.getFtypCompatibleBrands(tracks)));
     outputChannel.write(
         Boxes.moov(
             tracks, metadataCollector, /* isFragmentedMp4= */ true, lastSampleDurationBehavior));
   }
 
   private boolean shouldFlushPendingSamples(Track track, BufferInfo nextSampleBufferInfo) {
-    // If video track is present then fragment will be created based on group of pictures and
-    // track's duration so far.
+    // LINT.IfChange(fragmentation_logic)
     if (videoTrack != null) {
-      // Video samples can be written only when complete group of pictures are present.
-      if (track.equals(videoTrack)
-          && track.hadKeyframe
-          && ((nextSampleBufferInfo.flags & C.BUFFER_FLAG_KEY_FRAME) > 0)) {
-        BufferInfo firstPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekFirst());
-        BufferInfo lastPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekLast());
-        return lastPendingSample.presentationTimeUs - firstPendingSample.presentationTimeUs
-            >= fragmentDurationUs;
+      if (!track.equals(videoTrack) || !track.hadKeyframe) {
+        return false;
       }
-      return false;
+      BufferInfo firstPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekFirst());
+      BufferInfo lastPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekLast());
+      boolean isKeyFrame = (nextSampleBufferInfo.flags & C.BUFFER_FLAG_KEY_FRAME) > 0;
+      boolean advancesPresentationTime =
+          nextSampleBufferInfo.presentationTimeUs > lastPendingSample.presentationTimeUs;
+      boolean canStartFragment =
+          isKeyFrame || (!fragmentsMustStartWithKeyFrame && advancesPresentationTime);
+      return canStartFragment
+          && lastPendingSample.presentationTimeUs - firstPendingSample.presentationTimeUs
+              >= fragmentDurationUs;
     } else {
       return maxTrackDurationUs >= fragmentDurationUs;
     }
+    // LINT.ThenChange(:mfra_indexing_logic)
   }
 
-  private void createFragment() throws IOException {
+  /**
+   * Writes all pending samples into a new fragment.
+   *
+   * <p>Pass {@link C#TIME_UNSET} for the last fragment.
+   */
+  private void createFragment(long nextFragmentFirstSampleTimeUs) throws IOException {
     /* Each fragment looks like:
     moof
         mfhd
@@ -272,9 +324,33 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
            trun
      mdat
      */
-    ImmutableList<ProcessedTrackInfo> trackInfos = processAllTracks();
-    ImmutableList<ByteBuffer> trafBoxes =
-        createTrafBoxes(trackInfos, /* moofBoxStartPosition= */ outputChannel.getPosition());
+    long moofBoxStartPosition = outputChannel.getPosition();
+    // The 1-based index of the 'traf' box within the 'moof' box for the current track.
+    int activeTrafIndex = 1;
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.get(i);
+      if (!track.pendingSamplesBufferInfo.isEmpty()) {
+        BufferInfo firstPendingSample = checkNotNull(track.pendingSamplesBufferInfo.peekFirst());
+        // LINT.IfChange(mfra_indexing_logic)
+        // Index video keyframes, audio keyframes, and the first sample of metadata/text tracks.
+        boolean isRandomAccessPoint =
+            (firstPendingSample.flags & C.BUFFER_FLAG_KEY_FRAME) != 0
+                || (!MimeTypes.isVideo(track.format.sampleMimeType)
+                    && !MimeTypes.isAudio(track.format.sampleMimeType));
+        // LINT.ThenChange(:fragmentation_logic)
+        if (isRandomAccessPoint) {
+          long ptsInTimescale =
+              Util.scaleLargeTimestamp(
+                  firstPendingSample.presentationTimeUs, track.videoUnitTimebase(), 1_000_000L);
+          track.tfraEntries.add(
+              new Boxes.TfraEntry(ptsInTimescale, moofBoxStartPosition, activeTrafIndex));
+        }
+        activeTrafIndex++;
+      }
+    }
+
+    ImmutableList<ProcessedTrackInfo> trackInfos = processAllTracks(nextFragmentFirstSampleTimeUs);
+    ImmutableList<ByteBuffer> trafBoxes = createTrafBoxes(trackInfos, moofBoxStartPosition);
     if (trafBoxes.isEmpty()) {
       return;
     }
@@ -321,17 +397,21 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     linearByteBufferAllocator.reset();
   }
 
-  private ImmutableList<ProcessedTrackInfo> processAllTracks() {
+  private ImmutableList<ProcessedTrackInfo> processAllTracks(long nextFragmentFirstSampleTimeUs) {
     ImmutableList.Builder<ProcessedTrackInfo> trackInfos = new ImmutableList.Builder<>();
     for (int i = 0; i < tracks.size(); i++) {
-      if (!tracks.get(i).pendingSamplesBufferInfo.isEmpty()) {
-        trackInfos.add(processTrack(/* trackId= */ i + 1, tracks.get(i)));
+      Track track = tracks.get(i);
+      if (!track.pendingSamplesBufferInfo.isEmpty()) {
+        long trackNextSampleTimeUs =
+            track.equals(videoTrack) ? nextFragmentFirstSampleTimeUs : C.TIME_UNSET;
+        trackInfos.add(processTrack(track.id, track, trackNextSampleTimeUs));
       }
     }
     return trackInfos.build();
   }
 
-  private ProcessedTrackInfo processTrack(int trackId, Track track) {
+  private ProcessedTrackInfo processTrack(
+      int trackId, Track track, long nextFragmentFirstSampleTimeUs) {
     checkState(track.pendingSamplesByteBuffer.size() == track.pendingSamplesBufferInfo.size());
 
     ImmutableList.Builder<ByteBuffer> pendingSamplesByteBuffer = new ImmutableList.Builder<>();
@@ -360,12 +440,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     boolean hasBFrame = false;
     ImmutableList<BufferInfo> pendingSamplesBufferInfo = pendingSamplesBufferInfoBuilder.build();
+    long fragmentEndTimestampUs =
+        nextFragmentFirstSampleTimeUs != C.TIME_UNSET
+            ? nextFragmentFirstSampleTimeUs
+            : track.endOfStreamTimestampUs;
     List<Integer> sampleDurations =
         Boxes.convertPresentationTimestampsToDurationsVu(
             pendingSamplesBufferInfo,
             track.videoUnitTimebase(),
             LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS,
-            track.endOfStreamTimestampUs);
+            fragmentEndTimestampUs);
 
     List<Integer> sampleCompositionTimeOffsets =
         Boxes.calculateSampleCompositionTimeOffsets(
@@ -386,10 +470,24 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               hasBFrame ? sampleCompositionTimeOffsets.get(i) : 0));
     }
 
+    BufferInfo firstPendingSample = checkNotNull(pendingSamplesBufferInfo.get(0));
+    // The baseMediaDecodeTime is scaled to the track's timescale (unit timebase) per
+    // ISO/IEC 14496-12 Section 8.8.8 and CMAF ISO/IEC 23000-19 Section 7.5.16. Initial
+    // presentation timestamps can be negative (e.g. audio pre-roll or encoder delay in Opus or
+    // IAMF streams). Since baseMediaDecodeTime in tfdt is an unsigned integer, it is clamped to 0.
+    long baseMediaDecodeTime =
+        max(
+            0L,
+            Util.scaleLargeTimestamp(
+                /* timestamp= */ firstPendingSample.presentationTimeUs,
+                /* multiplier= */ track.videoUnitTimebase(),
+                /* divisor= */ 1_000_000L));
+
     return new ProcessedTrackInfo(
         trackId,
         track.format,
         totalSamplesSize,
+        baseMediaDecodeTime,
         hasBFrame,
         pendingSamplesByteBuffer.build(),
         pendingSamplesMetadata.build());
@@ -399,6 +497,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     public final int trackId;
     public final Format trackFormat;
     public final int totalSamplesSize;
+    public final long baseMediaDecodeTime;
     public final boolean hasBFrame;
     public final ImmutableList<ByteBuffer> pendingSamplesByteBuffer;
     public final ImmutableList<SampleMetadata> pendingSamplesMetadata;
@@ -407,12 +506,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         int trackId,
         Format trackFormat,
         int totalSamplesSize,
+        long baseMediaDecodeTime,
         boolean hasBFrame,
         ImmutableList<ByteBuffer> pendingSamplesByteBuffer,
         ImmutableList<SampleMetadata> pendingSamplesMetadata) {
       this.trackId = trackId;
       this.trackFormat = trackFormat;
       this.totalSamplesSize = totalSamplesSize;
+      this.baseMediaDecodeTime = baseMediaDecodeTime;
       this.hasBFrame = hasBFrame;
       this.pendingSamplesByteBuffer = pendingSamplesByteBuffer;
       this.pendingSamplesMetadata = pendingSamplesMetadata;

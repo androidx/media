@@ -15,52 +15,52 @@
  */
 package androidx.media3.transformer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_FRAME_DISCONTINUITY_NUMBER;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_IMMEDIATELY;
+import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.SystemClock;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
+import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.SyncFenceWrapper;
-import androidx.media3.effect.GlTextureFrame;
-import androidx.media3.effect.HardwareBufferFrame;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.video.FixedFrameRateEstimator;
 import androidx.media3.exoplayer.video.VideoFrameReleaseControl;
 import androidx.media3.transformer.SequenceRenderersFactory.CompositionRendererListener;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.ArrayDeque;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import org.jspecify.annotations.Nullable;
 
 // TODO: b/449956936 - This is a placeholder implementation, revisit the threading logic to make it
 //  more robust.
-/** Computes the release time for each {@linkplain List<HardwareBufferFrame> packet}. */
-@RequiresApi(26)
+/** Computes the release time for each {@linkplain List<AsyncFrame> packet}. */
 @ExperimentalApi // TODO: b/449956776 - Remove once FrameConsumer API is finalized.
-/* package */ class CompositionVideoPacketReleaseControl implements CompositionRendererListener {
+/* package */ class CompositionVideoPacketReleaseControl
+    implements CompositionRendererListener, AutoCloseable {
 
   private final VideoFrameReleaseControl videoFrameReleaseControl;
   private final FrameProcessor downstreamFrameProcessor;
-  private final ConcurrentLinkedDeque<ImmutableList<HardwareBufferFrame>> packetQueue;
+  private final InFlightFrameManager inFlightFrameManager;
+  // Accessed on the playback thread only.
+  private final ArrayDeque<ImmutableList<AsyncFrame>> packetQueue;
   private final VideoFrameReleaseControl.FrameReleaseInfo videoFrameReleaseInfo;
   private final FixedFrameRateEstimator frameRateEstimator;
   private volatile boolean isEnded;
   private final Listener listener;
   // Accessed on the playback thread only.
   private int currentStreamDiscontinuityNumber;
-  private final Map<Frame, HardwareBufferFrame> inFlightFrames;
+
+  private @Nullable ImmutableList<AsyncFrame> lastQueuedPacket;
 
   /** Listener for {@link CompositionVideoPacketReleaseControl} events. */
   public interface Listener {
@@ -77,9 +77,8 @@ import java.util.concurrent.ConcurrentLinkedDeque;
    * Creates a new {@link CompositionVideoPacketReleaseControl}.
    *
    * @param videoFrameReleaseControl Controls when frames are released.
-   * @param downstreamFrameProcessor Receives the {@linkplain List<HardwareBufferFrame> packet},
-   *     with each {@link HardwareBufferFrame} having the same {@linkplain
-   *     HardwareBufferFrame#releaseTimeNs} release time}.
+   * @param downstreamFrameProcessor Receives the {@linkplain List<AsyncFrame> packet}, with each
+   *     {@link Frame} having the same release time.
    * @param listener The listener for {@link CompositionVideoPacketReleaseControl} events.
    */
   public CompositionVideoPacketReleaseControl(
@@ -93,23 +92,24 @@ import java.util.concurrent.ConcurrentLinkedDeque;
             frameRate -> videoFrameReleaseControl.setSurfaceMediaFrameRate(frameRate));
     this.listener = listener;
     this.downstreamFrameProcessor = downstreamFrameProcessor;
-    packetQueue = new ConcurrentLinkedDeque<>();
+    inFlightFrameManager = new InFlightFrameManager();
+    packetQueue = new ArrayDeque<>();
     videoFrameReleaseInfo = new VideoFrameReleaseControl.FrameReleaseInfo();
-    inFlightFrames = Collections.synchronizedMap(new HashMap<>());
     // Allow the first frame to be rendered before playback starts.
     videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
   }
 
   /**
-   * Queues a {@linkplain List<HardwareBufferFrame> packet}.
+   * Queues a {@linkplain List<AsyncFrame> packet}.
    *
-   * <p>Once called, the caller must not modify the {@link HardwareBufferFrame}s in the packet.
+   * <p>Once called, the caller must not modify the {@linkplain AsyncFrame async frames} in the
+   * packet.
    *
    * <p>Called on the playback thread.
    *
-   * @param packet The {@link List<HardwareBufferFrame>} to queue.
+   * @param packet The {@link List<AsyncFrame>} to queue.
    */
-  public void queue(List<HardwareBufferFrame> packet) {
+  public void queue(List<AsyncFrame> packet) {
     checkArgument(!packet.isEmpty());
     packetQueue.add(ImmutableList.copyOf(packet));
   }
@@ -117,7 +117,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
   /**
    * {@inheritDoc}
    *
-   * <p>Computes the release action and release time of queued {@linkplain List<HardwareBufferFrame>
+   * <p>Computes the release action and release time of queued {@linkplain List<AsyncFrame>
    * packets}, forwards them {@linkplain #downstreamFrameProcessor downstream} if applicable or
    * drops them. Continues until a packet should be held until a later {@code positionUs}.
    *
@@ -131,10 +131,10 @@ import java.util.concurrent.ConcurrentLinkedDeque;
       throws ExoPlaybackException {
     // Remove packet from the packet queue to ensure frames are not simultaneously released by
     // queueFrame and forwarded downstream.
-    @Nullable ImmutableList<HardwareBufferFrame> packet;
+    @Nullable ImmutableList<AsyncFrame> packet;
     while ((packet = packetQueue.poll()) != null) {
       checkState(!packet.isEmpty());
-      if (packet.get(0).equals(HardwareBufferFrame.END_OF_STREAM_FRAME)) {
+      if (packet.get(0) == END_OF_STREAM_ASYNC_FRAME) {
         if (packetQueue.peek() == null) {
           isEnded = true;
           downstreamFrameProcessor.signalEndOfStream();
@@ -144,7 +144,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
         // Ignore EOS frames if there are more frames to be rendered.
         continue;
       }
-      long presentationTimeUs = checkNotNull(packet).get(0).sequencePresentationTimeUs;
+      long presentationTimeUs = checkNotNull(packet).get(0).frame.getContentTimeUs();
       frameRateEstimator.onNextFrame(presentationTimeUs * 1000);
       @VideoFrameReleaseControl.FrameReleaseAction
       int frameReleaseAction =
@@ -163,14 +163,13 @@ import java.util.concurrent.ConcurrentLinkedDeque;
         return;
       }
       listener.onFrameProcessed();
-      videoFrameReleaseControl.onFrameReleasedIsFirstFrame();
     }
   }
 
   /**
-   * {@linkplain HardwareBufferFrame#release Releases} all frames that have not been sent
-   * downstream, and {@link VideoFrameReleaseControl#reset() resets} the release control, when the
-   * primary sequence is flushed.
+   * Releases all frames that have not been sent downstream, and {@link
+   * VideoFrameReleaseControl#reset() resets} the release control, when the primary sequence is
+   * flushed.
    *
    * <p>Called on the playback thread.
    */
@@ -207,100 +206,193 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 
   /** Called when a frame has been fully processed by the downstream {@link FrameProcessor}. */
   public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper releaseFence) {
-    checkNotNull(inFlightFrames.remove(frame)).release(releaseFence);
+    inFlightFrameManager.onFrameProcessed(frame, releaseFence);
   }
 
   /**
-   * {@linkplain HardwareBufferFrame#release Releases} all frames that have not been sent
-   * downstream, and {@link VideoFrameReleaseControl#reset() resets} the release control.
+   * Releases all frames that have not been sent downstream, and {@link
+   * VideoFrameReleaseControl#reset() resets} the release control.
+   *
+   * <p>This method does not release the in-flight frames which have been sent downstream. The
+   * {@link #downstreamFrameProcessor} is responsible for releasing in flight frames.
    */
   private void reset() {
-    @Nullable ImmutableList<HardwareBufferFrame> packet;
+    @Nullable ImmutableList<AsyncFrame> packet;
     while ((packet = packetQueue.poll()) != null) {
       releasePacket(packet);
     }
+    releasePacket(lastQueuedPacket);
+    lastQueuedPacket = null;
     videoFrameReleaseControl.reset();
     isEnded = false;
   }
 
   /**
-   * Determines how the {@link HardwareBufferFrame} should be handled given the release action.
+   * Redraws the last released frame packet immediately, bypassing playback clock scheduling. Has no
+   * effect if no frame has been queued downstream yet.
+   *
+   * <p>This method must be called on the playback thread.
+   */
+  public void redraw() {
+    // TODO: b/517020679 - Add androidTest after integrating FrameProcessor.
+    if (lastQueuedPacket == null) {
+      return;
+    }
+    boolean unused =
+        setReleaseTimeAndQueueDownstream(
+            lastQueuedPacket, /* releaseTimeNs= */ SystemClock.DEFAULT.nanoTime());
+  }
+
+  @Override
+  public void close() {
+    releaseRetainedFrames();
+  }
+
+  /** Releases any resources held by this release control. */
+  private void releaseRetainedFrames() {
+    inFlightFrameManager.releaseAll();
+    releasePacket(lastQueuedPacket);
+    lastQueuedPacket = null;
+  }
+
+  private void updateLastQueuedPacket(ImmutableList<AsyncFrame> newlyQueuedPacket) {
+    ImmutableList<AsyncFrame> lastQueuedPacket = this.lastQueuedPacket;
+    // The newlyQueuedPacket is retained so that it's kept alive for replays.
+    this.lastQueuedPacket = retainFrames(newlyQueuedPacket);
+    // When replaying, the newly queued packet is the same as the last queued packet. When queueing
+    // the same packet again to the downstream, inflightFrames adds mappings that point to the same
+    // frames again. We thus need to skip releasing those frames, or the refCount of the frame would
+    // drop to zero and the frame resource is released.
+    if (newlyQueuedPacket != lastQueuedPacket) {
+      releasePacket(lastQueuedPacket);
+    }
+  }
+
+  private ImmutableList<AsyncFrame> retainFrames(ImmutableList<AsyncFrame> newlyQueuedPacket) {
+    ImmutableList.Builder<AsyncFrame> retainedFrames = new ImmutableList.Builder<>();
+    try {
+      for (int i = 0; i < newlyQueuedPacket.size(); i++) {
+        AsyncFrame asyncFrame = newlyQueuedPacket.get(i);
+        Frame retainedFrame = retainFrame(asyncFrame.frame);
+        retainedFrames.add(new AsyncFrame(retainedFrame, asyncFrame.acquireFence));
+      }
+      return retainedFrames.build();
+    } catch (RuntimeException e) {
+      releasePacket(retainedFrames.build());
+      throw e;
+    }
+  }
+
+  /**
+   * Determines how the {@link AsyncFrame} should be handled given the release action.
    *
    * @param frameReleaseAction The release action for this frame.
-   * @param packet The {@link ImmutableList<HardwareBufferFrame>} to send downstream.
-   * @return {@code true} if the {@link HardwareBufferFrame} should be removed from the internal
-   *     {@link #packetQueue}.
+   * @param packet The {@link ImmutableList<AsyncFrame>} to send downstream.
+   * @return {@code true} if the {@link AsyncFrame} should be removed from the internal {@link
+   *     #packetQueue}.
    */
   private boolean maybeQueuePacketDownstream(
       @VideoFrameReleaseControl.FrameReleaseAction int frameReleaseAction,
-      ImmutableList<HardwareBufferFrame> packet) {
+      ImmutableList<AsyncFrame> packet) {
     switch (frameReleaseAction) {
-      case VideoFrameReleaseControl.FRAME_RELEASE_SKIP:
       case VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER:
       case VideoFrameReleaseControl.FRAME_RELEASE_IGNORE:
         return false;
+      case VideoFrameReleaseControl.FRAME_RELEASE_SKIP:
       case VideoFrameReleaseControl.FRAME_RELEASE_DROP:
         releasePacket(packet);
         return true;
       case VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY:
-        return setReleaseTimeAndQueueDownstream(
-            packet, /* releaseTimeNs= */ SystemClock.DEFAULT.nanoTime());
+        boolean queuedImmediately =
+            setReleaseTimeAndQueueDownstream(
+                packet, /* releaseTimeNs= */ SystemClock.DEFAULT.nanoTime());
+        if (queuedImmediately) {
+          videoFrameReleaseControl.onFrameReleasedIsFirstFrame();
+        }
+        return queuedImmediately;
       case VideoFrameReleaseControl.FRAME_RELEASE_SCHEDULED:
-        return setReleaseTimeAndQueueDownstream(
-            packet, /* releaseTimeNs= */ videoFrameReleaseInfo.getReleaseTimeNs());
+        boolean queuedScheduled =
+            setReleaseTimeAndQueueDownstream(
+                packet, /* releaseTimeNs= */ videoFrameReleaseInfo.getReleaseTimeNs());
+        if (queuedScheduled) {
+          videoFrameReleaseControl.onFrameReleasedIsFirstFrame();
+        }
+        return queuedScheduled;
       default:
         throw new IllegalStateException(String.valueOf(frameReleaseAction));
     }
   }
 
-  private void releasePacket(ImmutableList<HardwareBufferFrame> packet) {
-    for (int i = 0; i < packet.size(); i++) {
-      packet.get(i).release(/* releaseFence= */ null);
-    }
-  }
-
   /**
-   * Updates the release time of all {@link HardwareBufferFrame}s and forwards them to a downstream
-   * consumer of {@link GlTextureFrame}.
+   * Updates the release time of all {@link AsyncFrame} instances and forwards them to a downstream
+   * consumer.
    *
-   * <p>The downstream consumer is responsible for releasing the {@link GlTextureFrame} packet.
+   * <p>The downstream consumer is responsible for releasing the packet.
    *
-   * @param packet The list of {@link HardwareBufferFrame} to send downstream.
+   * @param packet The list of {@link AsyncFrame} to send downstream.
    * @param releaseTimeNs The time the packet should be rendered on screen.
    * @return Whether the frame was queued downstream.
    */
   private boolean setReleaseTimeAndQueueDownstream(
-      ImmutableList<HardwareBufferFrame> packet, long releaseTimeNs) {
-    ImmutableList.Builder<AsyncFrame> asyncFrameListBuilder = ImmutableList.builder();
-    Map<Frame, HardwareBufferFrame> pendingInFlightFrames = new HashMap<>();
-    for (int i = 0; i < packet.size(); i++) {
-      HardwareBufferFrame effectFrame = packet.get(i);
-      ImmutableMap.Builder<String, Object> metadataBuilder =
-          ImmutableMap.<String, Object>builder()
-              .put(Frame.KEY_PRESENTATION_TIME_US, effectFrame.presentationTimeUs)
-              .put(Frame.KEY_DISPLAY_TIME_NS, releaseTimeNs);
-      if (effectFrame.getMetadata() instanceof CompositionFrameMetadata) {
-        CompositionFrameMetadata frameMetadata =
-            (CompositionFrameMetadata) effectFrame.getMetadata();
-        metadataBuilder.put(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA, frameMetadata);
+      ImmutableList<AsyncFrame> packet, long releaseTimeNs) {
+    ImmutableList.Builder<AsyncFrame> downstreamAsyncFrames = ImmutableList.builder();
+    boolean queued = false;
+    try {
+      for (int i = 0; i < packet.size(); i++) {
+        AsyncFrame asyncFrame = packet.get(i);
+        Frame inputFrame = asyncFrame.frame;
+
+        ImmutableMap.Builder<String, Object> metadataBuilder =
+            ImmutableMap.<String, Object>builder()
+                .putAll(inputFrame.getMetadata())
+                .put(Frame.KEY_DISPLAY_TIME_NS, releaseTimeNs)
+                .put(KEY_FRAME_DISCONTINUITY_NUMBER, currentStreamDiscontinuityNumber);
+
+        Frame downstreamFrame = retainFrame(inputFrame, metadataBuilder.buildKeepingLast());
+
+        downstreamAsyncFrames.add(new AsyncFrame(downstreamFrame, asyncFrame.acquireFence));
       }
-      metadataBuilder.put(KEY_FRAME_DISCONTINUITY_NUMBER, currentStreamDiscontinuityNumber);
-      DefaultHardwareBufferFrame commonFrame =
-          new DefaultHardwareBufferFrame.Builder(checkNotNull(effectFrame.hardwareBuffer))
-              .setFormat(effectFrame.format)
-              .setContentTimeUs(effectFrame.sequencePresentationTimeUs)
-              .setMetadata(metadataBuilder.buildOrThrow())
-              .setInternalImage(effectFrame.internalFrame)
-              .build();
-
-      asyncFrameListBuilder.add(new AsyncFrame(commonFrame, effectFrame.acquireFence));
-      pendingInFlightFrames.put(commonFrame, effectFrame);
+      queued =
+          inFlightFrameManager.trackIfSuccessful(
+              downstreamFrameProcessor::queue, downstreamAsyncFrames.build());
+      return queued;
+    } finally {
+      if (queued) {
+        updateLastQueuedPacket(packet);
+        releasePacket(packet);
+      } else {
+        releasePacket(downstreamAsyncFrames.build());
+      }
     }
+  }
 
-    boolean queued = downstreamFrameProcessor.queue(asyncFrameListBuilder.build());
-    if (queued) {
-      inFlightFrames.putAll(pendingInFlightFrames);
+  private static Frame retainFrame(Frame frame) {
+    return retainFrame(frame, frame.getMetadata());
+  }
+
+  private static Frame retainFrame(Frame frame, ImmutableMap<String, Object> metadata) {
+    if (SDK_INT >= 26 && frame instanceof DefaultHardwareBufferFrame) {
+      return ((DefaultHardwareBufferFrame) frame)
+          .buildUpon()
+          .shouldIncrementReferenceCount()
+          .setMetadata(metadata)
+          .build();
+    } else if (frame instanceof DefaultImagePlanesFrame) {
+      return ((DefaultImagePlanesFrame) frame)
+          .buildUpon()
+          .shouldIncrementReferenceCount()
+          .setMetadata(metadata)
+          .build();
     }
-    return queued;
+    throw new IllegalArgumentException("Unsupported frame type: " + frame);
+  }
+
+  private static void releasePacket(@Nullable List<AsyncFrame> packet) {
+    if (packet == null) {
+      return;
+    }
+    for (int i = 0; i < packet.size(); i++) {
+      TransformerUtil.releaseIfNeeded(packet.get(i).frame, /* releaseFence= */ null);
+    }
   }
 }

@@ -27,19 +27,20 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem.LocalConfiguration;
 import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
-import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import com.google.errorprone.annotations.InlineMe;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import org.checkerframework.checker.nullness.qual.NonNull;
+import java.util.function.Function;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A flexible representation of the structure of media. A timeline is able to represent the
@@ -162,8 +163,6 @@ public abstract class Timeline {
      */
     public static final Object SINGLE_WINDOW_UID = new Object();
 
-    private static final Object FAKE_WINDOW_UID = new Object();
-
     private static final MediaItem PLACEHOLDER_MEDIA_ITEM =
         new MediaItem.Builder()
             .setMediaId("androidx.media3.common.Timeline")
@@ -179,7 +178,7 @@ public abstract class Timeline {
     /**
      * @deprecated Use {@link LocalConfiguration#tag} of {@link #mediaItem} instead.
      */
-    @UnstableApi @Deprecated @Nullable public Object tag;
+    @UnstableApi @Deprecated public @Nullable Object tag;
 
     /** The {@link MediaItem} associated to the window. Not necessarily unique. */
     public MediaItem mediaItem;
@@ -193,7 +192,7 @@ public abstract class Timeline {
      * androidx.media3.exoplayer.hls.HlsManifest} and {@code
      * androidx.media3.exoplayer.smoothstreaming.SSManifest}.
      */
-    @Nullable public Object manifest;
+    public @Nullable Object manifest;
 
     /**
      * The start time of the presentation to which this window belongs in milliseconds since the
@@ -233,7 +232,7 @@ public abstract class Timeline {
      * The {@link MediaItem.LiveConfiguration} that is used or null if {@link #isLive()} returns
      * false.
      */
-    @Nullable public MediaItem.LiveConfiguration liveConfiguration;
+    public MediaItem.@Nullable LiveConfiguration liveConfiguration;
 
     /**
      * Whether this window contains placeholder information because the real information has yet to
@@ -283,7 +282,7 @@ public abstract class Timeline {
         long elapsedRealtimeEpochOffsetMs,
         boolean isSeekable,
         boolean isDynamic,
-        @Nullable MediaItem.LiveConfiguration liveConfiguration,
+        MediaItem.@Nullable LiveConfiguration liveConfiguration,
         long defaultPositionUs,
         long durationUs,
         int firstPeriodIndex,
@@ -407,19 +406,17 @@ public abstract class Timeline {
       result = 31 * result + mediaItem.hashCode();
       result = 31 * result + (manifest == null ? 0 : manifest.hashCode());
       result = 31 * result + (liveConfiguration == null ? 0 : liveConfiguration.hashCode());
-      result = 31 * result + (int) (presentationStartTimeMs ^ (presentationStartTimeMs >>> 32));
-      result = 31 * result + (int) (windowStartTimeMs ^ (windowStartTimeMs >>> 32));
-      result =
-          31 * result
-              + (int) (elapsedRealtimeEpochOffsetMs ^ (elapsedRealtimeEpochOffsetMs >>> 32));
+      result = 31 * result + Long.hashCode(presentationStartTimeMs);
+      result = 31 * result + Long.hashCode(windowStartTimeMs);
+      result = 31 * result + Long.hashCode(elapsedRealtimeEpochOffsetMs);
       result = 31 * result + (isSeekable ? 1 : 0);
       result = 31 * result + (isDynamic ? 1 : 0);
       result = 31 * result + (isPlaceholder ? 1 : 0);
-      result = 31 * result + (int) (defaultPositionUs ^ (defaultPositionUs >>> 32));
-      result = 31 * result + (int) (durationUs ^ (durationUs >>> 32));
+      result = 31 * result + Long.hashCode(defaultPositionUs);
+      result = 31 * result + Long.hashCode(durationUs);
       result = 31 * result + firstPeriodIndex;
       result = 31 * result + lastPeriodIndex;
-      result = 31 * result + (int) (positionInFirstPeriodUs ^ (positionInFirstPeriodUs >>> 32));
+      result = 31 * result + Long.hashCode(positionInFirstPeriodUs);
       return result;
     }
 
@@ -437,6 +434,7 @@ public abstract class Timeline {
     private static final String FIELD_FIRST_PERIOD_INDEX = Util.intToStringMaxRadix(11);
     private static final String FIELD_LAST_PERIOD_INDEX = Util.intToStringMaxRadix(12);
     private static final String FIELD_POSITION_IN_FIRST_PERIOD_US = Util.intToStringMaxRadix(13);
+    private static final String FIELD_UID = Util.intToStringMaxRadix(14);
 
     /**
      * @deprecated Use {@link #toBundle(int)} instead.
@@ -479,7 +477,7 @@ public abstract class Timeline {
         bundle.putBoolean(FIELD_IS_DYNAMIC, isDynamic);
       }
 
-      @Nullable MediaItem.LiveConfiguration liveConfiguration = this.liveConfiguration;
+      MediaItem.@Nullable LiveConfiguration liveConfiguration = this.liveConfiguration;
       if (liveConfiguration != null) {
         bundle.putBundle(FIELD_LIVE_CONFIGURATION, liveConfiguration.toBundle());
       }
@@ -500,6 +498,9 @@ public abstract class Timeline {
       }
       if (positionInFirstPeriodUs != 0) {
         bundle.putLong(FIELD_POSITION_IN_FIRST_PERIOD_US, positionInFirstPeriodUs);
+      }
+      if (uid instanceof String) {
+        bundle.putString(FIELD_UID, (String) uid);
       }
       return bundle;
     }
@@ -523,8 +524,7 @@ public abstract class Timeline {
     @UnstableApi
     public static Window fromBundle(Bundle bundle, int interfaceVersion) {
       @Nullable Bundle mediaItemBundle = bundle.getBundle(FIELD_MEDIA_ITEM);
-      @Nullable
-      MediaItem mediaItem =
+      @Nullable MediaItem mediaItem =
           mediaItemBundle != null
               ? MediaItem.fromBundle(mediaItemBundle, interfaceVersion)
               : MediaItem.EMPTY;
@@ -537,8 +537,7 @@ public abstract class Timeline {
       boolean isSeekable = bundle.getBoolean(FIELD_IS_SEEKABLE, /* defaultValue= */ false);
       boolean isDynamic = bundle.getBoolean(FIELD_IS_DYNAMIC, /* defaultValue= */ false);
       @Nullable Bundle liveConfigurationBundle = bundle.getBundle(FIELD_LIVE_CONFIGURATION);
-      @Nullable
-      MediaItem.LiveConfiguration liveConfiguration =
+      MediaItem.@Nullable LiveConfiguration liveConfiguration =
           liveConfigurationBundle != null
               ? MediaItem.LiveConfiguration.fromBundle(liveConfigurationBundle)
               : null;
@@ -549,10 +548,14 @@ public abstract class Timeline {
       int lastPeriodIndex = bundle.getInt(FIELD_LAST_PERIOD_INDEX, /* defaultValue= */ 0);
       long positionInFirstPeriodUs =
           bundle.getLong(FIELD_POSITION_IN_FIRST_PERIOD_US, /* defaultValue= */ 0);
+      @Nullable Object uid = bundle.getString(FIELD_UID);
+      if (uid == null) {
+        uid = SINGLE_WINDOW_UID;
+      }
 
       Window window = new Window();
       window.set(
-          FAKE_WINDOW_UID,
+          uid,
           mediaItem,
           /* manifest= */ null,
           presentationStartTimeMs,
@@ -589,18 +592,29 @@ public abstract class Timeline {
      * An identifier for the period. Not necessarily unique. May be null if the ids of the period
      * are not required.
      */
-    @Nullable public Object id;
+    public @Nullable Object id;
 
     /**
      * A unique identifier for the period. May be null if the ids of the period are not required.
      */
-    @Nullable public Object uid;
+    public @Nullable Object uid;
 
     /** The index of the window to which this period belongs. */
     public int windowIndex;
 
-    /** The duration of this period in microseconds, or {@link C#TIME_UNSET} if unknown. */
+    /**
+     * The duration of this period in microseconds, or {@link C#TIME_UNSET} if unknown.
+     *
+     * <p>This is the playout duration of the period. It may be different from {@link
+     * #originalDurationUs} if the period end is modified.
+     */
     @UnstableApi public long durationUs;
+
+    /**
+     * The original duration of this period in microseconds before any modification of the period
+     * end (for example by clipping), or {@link C#TIME_UNSET} if unknown.
+     */
+    @UnstableApi public long originalDurationUs;
 
     /**
      * The position of the start of this period relative to the start of the window to which it
@@ -624,7 +638,7 @@ public abstract class Timeline {
     }
 
     /**
-     * @deprecated Use {@link #set(Object, Object, int, long, long, AdPlaybackState, boolean)}
+     * @deprecated Use {@link #set(Object, Object, int, long, long, AdPlaybackState, boolean, long)}
      *     instead.
      */
     @CanIgnoreReturnValue
@@ -643,7 +657,8 @@ public abstract class Timeline {
           durationUs,
           positionInWindowUs,
           AdPlaybackState.NONE,
-          /* isPlaceholder= */ false);
+          /* isPlaceholder= */ false,
+          /* originalDurationUs= */ C.TIME_UNSET);
     }
 
     /**
@@ -664,6 +679,52 @@ public abstract class Timeline {
      * @param isPlaceholder Whether this period contains placeholder information because the real
      *     information has yet to be loaded.
      * @return This period, for convenience.
+     * @deprecated Use {@link #set(Object, Object, int, long, long, AdPlaybackState, boolean, long)}
+     *     instead.
+     */
+    @CanIgnoreReturnValue
+    @Deprecated
+    @UnstableApi
+    public Period set(
+        @Nullable Object id,
+        @Nullable Object uid,
+        int windowIndex,
+        long durationUs,
+        long positionInWindowUs,
+        AdPlaybackState adPlaybackState,
+        boolean isPlaceholder) {
+      return set(
+          id,
+          uid,
+          windowIndex,
+          durationUs,
+          positionInWindowUs,
+          adPlaybackState,
+          isPlaceholder,
+          /* originalDurationUs= */ C.TIME_UNSET);
+    }
+
+    /**
+     * Sets the data held by this period.
+     *
+     * @param id An identifier for the period. Not necessarily unique. May be null if the ids of the
+     *     period are not required.
+     * @param uid A unique identifier for the period. May be null if the ids of the period are not
+     *     required.
+     * @param windowIndex The index of the window to which this period belongs.
+     * @param durationUs The duration of this period in microseconds, or {@link C#TIME_UNSET} if
+     *     unknown.
+     * @param positionInWindowUs The position of the start of this period relative to the start of
+     *     the window to which it belongs, in microseconds. May be negative if the start of the
+     *     period is not within the window.
+     * @param adPlaybackState The state of the period's ads, or {@link AdPlaybackState#NONE} if
+     *     there are no ads.
+     * @param isPlaceholder Whether this period contains placeholder information because the real
+     *     information has yet to be loaded.
+     * @param originalDurationUs The original duration of this period in microseconds before any
+     *     modification of the period end (for example by clipping), or {@link C#TIME_UNSET} if
+     *     unknown.
+     * @return This period, for convenience.
      */
     @CanIgnoreReturnValue
     @UnstableApi
@@ -674,7 +735,8 @@ public abstract class Timeline {
         long durationUs,
         long positionInWindowUs,
         AdPlaybackState adPlaybackState,
-        boolean isPlaceholder) {
+        boolean isPlaceholder,
+        long originalDurationUs) {
       this.id = id;
       this.uid = uid;
       this.windowIndex = windowIndex;
@@ -682,6 +744,7 @@ public abstract class Timeline {
       this.positionInWindowUs = positionInWindowUs;
       this.adPlaybackState = adPlaybackState;
       this.isPlaceholder = isPlaceholder;
+      this.originalDurationUs = originalDurationUs;
       return this;
     }
 
@@ -693,6 +756,24 @@ public abstract class Timeline {
     /** Returns the duration of this period in microseconds, or {@link C#TIME_UNSET} if unknown. */
     public long getDurationUs() {
       return durationUs;
+    }
+
+    /**
+     * Returns the original duration of the period in milliseconds before any modification of the
+     * period end, or {@link C#TIME_UNSET} if unknown.
+     */
+    @UnstableApi
+    public long getOriginalDurationMs() {
+      return Util.usToMs(originalDurationUs);
+    }
+
+    /**
+     * Returns the original duration of this period in microseconds before any modification of the
+     * period end, or {@link C#TIME_UNSET} if unknown.
+     */
+    @UnstableApi
+    public long getOriginalDurationUs() {
+      return originalDurationUs;
     }
 
     /**
@@ -714,8 +795,7 @@ public abstract class Timeline {
     }
 
     /** Returns the opaque identifier for ads played with this period, or {@code null} if unset. */
-    @Nullable
-    public Object getAdsId() {
+    public @Nullable Object getAdsId() {
       return adPlaybackState.adsId;
     }
 
@@ -907,7 +987,8 @@ public abstract class Timeline {
           && durationUs == that.durationUs
           && positionInWindowUs == that.positionInWindowUs
           && isPlaceholder == that.isPlaceholder
-          && Objects.equals(adPlaybackState, that.adPlaybackState);
+          && Objects.equals(adPlaybackState, that.adPlaybackState)
+          && originalDurationUs == that.originalDurationUs;
     }
 
     @Override
@@ -916,10 +997,11 @@ public abstract class Timeline {
       result = 31 * result + (id == null ? 0 : id.hashCode());
       result = 31 * result + (uid == null ? 0 : uid.hashCode());
       result = 31 * result + windowIndex;
-      result = 31 * result + (int) (durationUs ^ (durationUs >>> 32));
-      result = 31 * result + (int) (positionInWindowUs ^ (positionInWindowUs >>> 32));
+      result = 31 * result + Long.hashCode(durationUs);
+      result = 31 * result + Long.hashCode(positionInWindowUs);
       result = 31 * result + (isPlaceholder ? 1 : 0);
       result = 31 * result + adPlaybackState.hashCode();
+      result = 31 * result + Long.hashCode(originalDurationUs);
       return result;
     }
 
@@ -928,6 +1010,9 @@ public abstract class Timeline {
     private static final String FIELD_POSITION_IN_WINDOW_US = Util.intToStringMaxRadix(2);
     private static final String FIELD_PLACEHOLDER = Util.intToStringMaxRadix(3);
     private static final String FIELD_AD_PLAYBACK_STATE = Util.intToStringMaxRadix(4);
+    private static final String FIELD_ID = Util.intToStringMaxRadix(5);
+    private static final String FIELD_UID = Util.intToStringMaxRadix(6);
+    private static final String FIELD_ORIGINAL_DURATION_US = Util.intToStringMaxRadix(7);
 
     /**
      * @deprecated Use {@link #toBundle(int)} instead.
@@ -965,6 +1050,15 @@ public abstract class Timeline {
       if (!adPlaybackState.equals(AdPlaybackState.NONE)) {
         bundle.putBundle(FIELD_AD_PLAYBACK_STATE, adPlaybackState.toBundle(interfaceVersion));
       }
+      if (id instanceof String) {
+        bundle.putString(FIELD_ID, (String) id);
+      }
+      if (uid instanceof String) {
+        bundle.putString(FIELD_UID, (String) uid);
+      }
+      if (originalDurationUs != C.TIME_UNSET) {
+        bundle.putLong(FIELD_ORIGINAL_DURATION_US, originalDurationUs);
+      }
       return bundle;
     }
 
@@ -989,6 +1083,8 @@ public abstract class Timeline {
       int windowIndex = bundle.getInt(FIELD_WINDOW_INDEX, /* defaultValue= */ 0);
       long durationUs = bundle.getLong(FIELD_DURATION_US, /* defaultValue= */ C.TIME_UNSET);
       long positionInWindowUs = bundle.getLong(FIELD_POSITION_IN_WINDOW_US, /* defaultValue= */ 0);
+      long originalDurationUs =
+          bundle.getLong(FIELD_ORIGINAL_DURATION_US, /* defaultValue= */ C.TIME_UNSET);
       boolean isPlaceholder = bundle.getBoolean(FIELD_PLACEHOLDER, /* defaultValue= */ false);
       @Nullable Bundle adPlaybackStateBundle = bundle.getBundle(FIELD_AD_PLAYBACK_STATE);
       AdPlaybackState adPlaybackState =
@@ -996,15 +1092,19 @@ public abstract class Timeline {
               ? AdPlaybackState.fromBundle(adPlaybackStateBundle, interfaceVersion)
               : AdPlaybackState.NONE;
 
+      @Nullable Object id = bundle.getString(FIELD_ID);
+      @Nullable Object uid = bundle.getString(FIELD_UID);
+
       Period period = new Period();
       period.set(
-          /* id= */ null,
-          /* uid= */ null,
+          id,
+          uid,
           windowIndex,
           durationUs,
           positionInWindowUs,
           adPlaybackState,
-          isPlaceholder);
+          isPlaceholder,
+          originalDurationUs);
       return period;
     }
   }
@@ -1209,37 +1309,6 @@ public abstract class Timeline {
   }
 
   /**
-   * @deprecated Use {@link #getPeriodPositionUs(Window, Period, int, long)} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  @InlineMe(replacement = "this.getPeriodPositionUs(window, period, windowIndex, windowPositionUs)")
-  public final Pair<Object, Long> getPeriodPosition(
-      Window window, Period period, int windowIndex, long windowPositionUs) {
-    return getPeriodPositionUs(window, period, windowIndex, windowPositionUs);
-  }
-
-  /**
-   * @deprecated Use {@link #getPeriodPositionUs(Window, Period, int, long, long)} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  @Nullable
-  @InlineMe(
-      replacement =
-          "this.getPeriodPositionUs("
-              + "window, period, windowIndex, windowPositionUs, defaultPositionProjectionUs)")
-  public final Pair<Object, Long> getPeriodPosition(
-      Window window,
-      Period period,
-      int windowIndex,
-      long windowPositionUs,
-      long defaultPositionProjectionUs) {
-    return getPeriodPositionUs(
-        window, period, windowIndex, windowPositionUs, defaultPositionProjectionUs);
-  }
-
-  /**
    * Calls {@link #getPeriodPositionUs(Window, Period, int, long)} with a zero default position
    * projection.
    */
@@ -1266,8 +1335,7 @@ public abstract class Timeline {
    *     is {@link C#TIME_UNSET}, {@code defaultPositionProjectionUs} is non-zero, and the window's
    *     position could not be projected by {@code defaultPositionProjectionUs}.
    */
-  @Nullable
-  public final Pair<Object, Long> getPeriodPositionUs(
+  public final @Nullable Pair<Object, Long> getPeriodPositionUs(
       Window window,
       Period period,
       int windowIndex,
@@ -1462,7 +1530,7 @@ public abstract class Timeline {
     int periodCount = getPeriodCount();
     Period period = new Period();
     for (int i = 0; i < periodCount; i++) {
-      periodBundles.add(getPeriod(i, period, /* setIds= */ false).toBundle(interfaceVersion));
+      periodBundles.add(getPeriod(i, period, /* setIds= */ true).toBundle(interfaceVersion));
     }
 
     int[] shuffledWindowIndices = new int[windowCount];
@@ -1531,7 +1599,8 @@ public abstract class Timeline {
     ImmutableList<Period> periods =
         fromBundleListRetriever(
             item -> Period.fromBundle(item, interfaceVersion), bundle.getBinder(FIELD_PERIODS));
-    @Nullable int[] shuffledWindowIndices = bundle.getIntArray(FIELD_SHUFFLED_WINDOW_INDICES);
+    int @Nullable [] shuffledWindowIndices = bundle.getIntArray(FIELD_SHUFFLED_WINDOW_INDICES);
+
     return new RemotableTimeline(
         windows,
         periods,
@@ -1540,7 +1609,7 @@ public abstract class Timeline {
             : shuffledWindowIndices);
   }
 
-  private static <T extends @NonNull Object> ImmutableList<T> fromBundleListRetriever(
+  private static <T> ImmutableList<T> fromBundleListRetriever(
       Function<Bundle, T> fromBundleFunc, @Nullable IBinder binder) {
     if (binder == null) {
       return ImmutableList.of();
@@ -1567,17 +1636,66 @@ public abstract class Timeline {
     private final ImmutableList<Period> periods;
     private final int[] shuffledWindowIndices;
     private final int[] windowIndicesInShuffled;
+    private final ImmutableMap<Object, Integer> uidToIndexMap;
 
     public RemotableTimeline(
         ImmutableList<Window> windows, ImmutableList<Period> periods, int[] shuffledWindowIndices) {
       checkArgument(windows.size() == shuffledWindowIndices.length);
-      this.windows = windows;
-      this.periods = periods;
       this.shuffledWindowIndices = shuffledWindowIndices;
       windowIndicesInShuffled = new int[shuffledWindowIndices.length];
       for (int i = 0; i < shuffledWindowIndices.length; i++) {
         windowIndicesInShuffled[shuffledWindowIndices[i]] = i;
       }
+      ImmutableList.Builder<Window> sanitizedWindows = ImmutableList.builder();
+      for (int i = 0; i < windows.size(); i++) {
+        Window w = windows.get(i);
+        if (windows.size() > 1 && Objects.equals(w.uid, Window.SINGLE_WINDOW_UID)) {
+          Window newWindow = new Window();
+          newWindow.set(
+              new Object(),
+              w.mediaItem,
+              w.manifest,
+              w.presentationStartTimeMs,
+              w.windowStartTimeMs,
+              w.elapsedRealtimeEpochOffsetMs,
+              w.isSeekable,
+              w.isDynamic,
+              w.liveConfiguration,
+              w.defaultPositionUs,
+              w.durationUs,
+              w.firstPeriodIndex,
+              w.lastPeriodIndex,
+              w.positionInFirstPeriodUs);
+          newWindow.isPlaceholder = w.isPlaceholder;
+          newWindow.tag = w.tag;
+          w = newWindow;
+        }
+        sanitizedWindows.add(w);
+      }
+      this.windows = sanitizedWindows.build();
+      ImmutableList.Builder<Period> sanitizedPeriods = ImmutableList.builder();
+      Map<Object, Integer> uidToIndexMap = Maps.newHashMapWithExpectedSize(periods.size());
+      for (int i = 0; i < periods.size(); i++) {
+        Period p = periods.get(i);
+        if (p.uid == null) {
+          Period newPeriod = new Period();
+          newPeriod.set(
+              p.id,
+              new Object(),
+              p.windowIndex,
+              p.durationUs,
+              p.positionInWindowUs,
+              p.adPlaybackState,
+              p.isPlaceholder,
+              p.originalDurationUs);
+          p = newPeriod;
+        }
+        sanitizedPeriods.add(p);
+        Object uid = checkNotNull(p.uid);
+        uidToIndexMap.putIfAbsent(uid, i);
+      }
+      this.periods = sanitizedPeriods.build();
+      this.uidToIndexMap = ImmutableMap.copyOf(uidToIndexMap);
     }
 
     @Override
@@ -1672,18 +1790,19 @@ public abstract class Timeline {
           p.durationUs,
           p.positionInWindowUs,
           p.adPlaybackState,
-          p.isPlaceholder);
+          p.isPlaceholder,
+          p.originalDurationUs);
       return period;
     }
 
     @Override
     public int getIndexOfPeriod(Object uid) {
-      throw new UnsupportedOperationException();
+      return uidToIndexMap.getOrDefault(uid, C.INDEX_UNSET);
     }
 
     @Override
     public Object getUidOfPeriod(int periodIndex) {
-      throw new UnsupportedOperationException();
+      return checkNotNull(periods.get(periodIndex).uid);
     }
   }
 }

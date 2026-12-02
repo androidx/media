@@ -16,25 +16,41 @@
 
 package androidx.media3.demo.compose.layout
 
-import android.content.Context
-import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,231 +60,331 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.compose.ui.unit.min
+import androidx.media3.cast.MediaRouteButton
+import androidx.media3.cast.rememberMediaRouteButtonState
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
-import androidx.media3.demo.compose.buttons.LabeledProgressSlider
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.demo.compose.R
+import androidx.media3.demo.compose.buttons.CcButton
+import androidx.media3.demo.compose.buttons.FullscreenButton
 import androidx.media3.demo.compose.buttons.SettingsBottomSheet
 import androidx.media3.demo.compose.buttons.SettingsButton
-import androidx.media3.demo.compose.text.CurrentItemInfo
+import androidx.media3.demo.compose.text.CastingOverlay
+import androidx.media3.demo.compose.text.CurrentMediaItemCard
 import androidx.media3.demo.compose.text.FastForwardOverlay
 import androidx.media3.demo.compose.text.PlaylistInfoBottomSheet
 import androidx.media3.demo.compose.text.SeekOverlay
 import androidx.media3.demo.compose.text.SeekOverlayState
+import androidx.media3.demo.compose.text.ZoomOverlay
+import androidx.media3.demo.compose.text.rememberCastState
+import androidx.media3.demo.compose.viewmodel.PlayerLifecycleViewModel
+import androidx.media3.demo.compose.viewmodel.rememberPlayerWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.compose.Artwork
 import androidx.media3.ui.compose.material3.Player
 import androidx.media3.ui.compose.material3.PlayerDefaults
+import androidx.media3.ui.compose.material3.buttons.LiveButton
 import androidx.media3.ui.compose.material3.buttons.MuteButton
+import androidx.media3.ui.compose.material3.indicator.DurationText
+import androidx.media3.ui.compose.material3.indicator.ProgressSlider
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPlaybackSpeedState
+import androidx.media3.ui.compose.state.rememberPresentationState
 import androidx.media3.ui.compose.state.rememberSeekBackButtonState
 import androidx.media3.ui.compose.state.rememberSeekForwardButtonState
-import androidx.media3.ui.compose.text.CurrentMediaItemBox
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun LongFormPlayerScreen(
+internal fun LongFormPlayerScreen(
   playlistName: String,
   mediaItems: List<MediaItem>,
+  playerViewModel: PlayerLifecycleViewModel,
   modifier: Modifier = Modifier,
 ) {
-  val context = LocalContext.current
-  var player by remember { mutableStateOf<Player?>(null) }
-
-  // See the following resources
-  // https://developer.android.com/topic/libraries/architecture/lifecycle#onStop-and-savedState
-  // https://developer.android.com/develop/ui/views/layout/support-multi-window-mode#multi-window_mode_configuration
-  // https://developer.android.com/develop/ui/compose/layouts/adaptive/support-multi-window-mode#android_9
-
-  if (Build.VERSION.SDK_INT > 23) {
-    // Initialize/release in onStart()/onStop() only because in a multi-window environment multiple
-    // apps can be visible at the same time. The apps that are out-of-focus are paused, but video
-    // playback should continue.
-    LifecycleStartEffect(mediaItems, playlistName) {
-      player = initializePlayer(context, playlistName, mediaItems)
-      onStopOrDispose {
-        player?.apply { release() }
-        player = null
-      }
-    }
-  } else {
-    // Call to onStop() is not guaranteed, hence we release the Player in onPause() instead
-    LifecycleResumeEffect(mediaItems, playlistName) {
-      player = initializePlayer(context, playlistName, mediaItems)
-      onPauseOrDispose {
-        player?.apply { release() }
-        player = null
-      }
-    }
-  }
-
+  val player by
+    rememberPlayerWithLifecycle(playerViewModel, mediaItems, playlistName, useCast = true)
+  val localPlayer by playerViewModel.localPlayer.collectAsState()
   CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
-    LongFormPlayerScreen(player, modifier = modifier.fillMaxSize())
+    LongFormPlayerScreen(player, localPlayer, modifier = modifier.fillMaxSize())
   }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(ExperimentalApi::class)
 @Composable
-internal fun LongFormPlayerScreen(player: Player?, modifier: Modifier = Modifier) {
-  val density = LocalDensity.current
+internal fun LongFormPlayerScreen(
+  player: Player?,
+  localPlayer: ExoPlayer?,
+  modifier: Modifier = Modifier,
+) {
   val scope = rememberCoroutineScope()
-  var currentContentScaleIndex by remember { mutableIntStateOf(0) }
-  var showPlaylist by rememberSaveable { mutableStateOf(false) }
-  var showCurrentMediaItemInfo by rememberSaveable { mutableStateOf(false) }
+  var currentContentScaleIndex by rememberSaveable { mutableIntStateOf(0) }
+  var isFullscreen by rememberSaveable { mutableStateOf(false) }
   var showSettings by rememberSaveable { mutableStateOf(false) }
-  var bottomControlsHeight by remember { mutableStateOf(0.dp) }
+  val playlistSheetState =
+    rememberBottomSheetState(
+      initialValue = SheetValue.Hidden,
+      enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+  val castState = rememberCastState(player)
+  val isRemotePlayback = castState.isRemotePlayback
+  val mediaRouteButtonState = rememberMediaRouteButtonState()
 
-  var showControls by remember { mutableStateOf(true) }
+  var showControls by rememberSaveable { mutableStateOf(true) }
   var anyPointerDown by remember { mutableStateOf(false) }
   val playPauseButtonState = rememberPlayPauseButtonState(player)
 
-  val hideJob = remember { mutableStateOf<Job?>(null) }
+  val hideJobHolder = remember { JobHolder() }
   fun scheduleHideControls() {
-    hideJob.value?.cancel()
+    hideJobHolder.job?.cancel()
     if (!anyPointerDown) {
-      hideJob.value = scope.launch {
+      hideJobHolder.job = scope.launch {
         delay(CONTROLS_VISIBILITY_TIMEOUT)
         showControls = false
       }
     }
   }
 
-  LaunchedEffect(showControls, anyPointerDown, showSettings) {
-    if (showControls && !anyPointerDown && !showSettings) {
+  LaunchedEffect(
+    showControls,
+    anyPointerDown,
+    showSettings,
+    mediaRouteButtonState.isPickerVisible,
+    isRemotePlayback,
+  ) {
+    if (
+      showControls &&
+        !anyPointerDown &&
+        !showSettings &&
+        !mediaRouteButtonState.isPickerVisible &&
+        !isRemotePlayback
+    ) {
       scheduleHideControls()
     } else {
-      hideJob.value?.cancel()
+      hideJobHolder.job?.cancel()
     }
   }
+
+  FullscreenEffect(isFullscreen)
+  BackHandler(enabled = isFullscreen) { isFullscreen = false }
+  // There is no local video to watch while casting, so leave fullscreen when casting starts.
+  LaunchedEffect(isRemotePlayback) { if (isRemotePlayback) isFullscreen = false }
 
   var size by remember { mutableStateOf(IntSize.Zero) }
   val seekOverlayState = remember { SeekOverlayState(scope) }
   var showFastForward by remember { mutableStateOf(false) }
 
   val playbackSpeedState = rememberPlaybackSpeedState(player)
-  Box(
-    modifier
-      .background(MaterialTheme.colorScheme.background)
-      .statusBarsPadding()
-      .pointerHoverIcon(if (showControls) PointerIcon.Default else PointerIcon(0))
+  val presentationState = rememberPresentationState(player)
+  val zoomState =
+    rememberZoomState(presentationState, CONTENT_SCALES[currentContentScaleIndex].second, size)
+  val context = LocalContext.current
+  val bitmapLoader = remember(context) { DataSourceBitmapLoader.Builder(context).build() }
+
+  val errorPainter =
+    rememberTintedPainter(
+      painterResource(R.drawable.media3_icon_broken_image),
+      MaterialTheme.colorScheme.primary,
+    )
+  val fallbackPainter =
+    rememberTintedPainter(
+      painterResource(R.drawable.media3_icon_default_album_image),
+      MaterialTheme.colorScheme.primary,
+    )
+
+  // In fullscreen, the player is drawn behind the hidden system bars and the display cutout, so the
+  // controls and overlays are kept within the safe drawing area.
+  val controlsInsets = if (isFullscreen) WindowInsets.safeDrawing else WindowInsets(0, 0, 0, 0)
+
+  BoxWithConstraints(
+    modifier.background(MaterialTheme.colorScheme.background).statusBarsPadding()
   ) {
-    Player(
-      player = player,
-      showControls = showControls,
-      modifier =
-        Modifier.onGloballyPositioned { coordinates -> size = coordinates.size }
-          .playerGestures(
-            onPointerDownChange = { anyPointerDown = it },
-            onPointerMove = {
-              showControls = true
-              scheduleHideControls()
-            },
-            onToggleControls = { showControls = !showControls },
-            playbackSpeedState = playbackSpeedState,
-            seekBackButtonState = rememberSeekBackButtonState(player),
-            seekForwardButtonState = rememberSeekForwardButtonState(player),
-            seekBackActionArea = { offset -> offset.x < size.width / 2 },
-            seekForwardActionArea = { offset -> offset.x >= size.width / 2 },
-            onSeek = {
-              showControls = false
-              seekOverlayState.show(it)
-            },
-            fastForwardActionArea = { offset -> offset.x >= size.width / 2 },
-            onFastForward = {
-              showControls = false
-              showFastForward = it
-            },
-            onSpacebarRelease = {
-              if (!playPauseButtonState.showPlay) {
-                // Bring up the controls if we are about to pause
-                showControls = true
-              }
-              playPauseButtonState.onClick()
-            },
-          ),
-      contentScale = CONTENT_SCALES[currentContentScaleIndex].second,
-      topControls = { player, showControls ->
-        PlayerDefaults.TopControls(player, showControls, Modifier.fillMaxWidth()) {
-          SettingsButton(
-            Modifier.padding(horizontal = 15.dp).align(Alignment.CenterEnd),
-            onSettingsClick = { showSettings = true },
-          )
-        }
-      },
-      bottomControls = { player, showControls ->
-        PlayerDefaults.BottomControls(
-          player,
-          showControls,
-          modifier =
-            Modifier.fillMaxWidth().navigationBarsPadding().onSizeChanged {
-              bottomControlsHeight = with(density) { it.height.toDp() }
-            },
-          above = {
-            Box(Modifier.fillMaxWidth()) { MuteButton(player, Modifier.align(Alignment.CenterEnd)) }
-          },
-          progressSlider = { LabeledProgressSlider(it) },
+    val playerContainerModifier =
+      if (isFullscreen) {
+        Modifier.fillMaxSize()
+      } else {
+        Modifier.fillMaxWidth()
+          .height(playerHeight(maxWidth, maxHeight, presentationState.videoAspectRatio))
+      }
+    // The player stays the first child in both layouts, so that it isn't recreated when toggling
+    // fullscreen.
+    Column(Modifier.fillMaxSize()) {
+      Box(
+        playerContainerModifier.pointerHoverIcon(
+          if (showControls) PointerIcon.Default else PointerIcon(0)
         )
-      },
-    )
-    Column(Modifier.align(Alignment.TopStart)) {
-      PlaylistButton(onClick = { showPlaylist = true })
-      PlayingNowButton(
-        showCurrentMediaItemInfo,
-        onClick = { showCurrentMediaItemInfo = !showCurrentMediaItemInfo },
-      )
-    }
-    SeekOverlay(
-      state = seekOverlayState,
-      modifier =
-        Modifier.align(
-            if (seekOverlayState.seekAmountMs < 0) Alignment.CenterStart else Alignment.CenterEnd
+      ) {
+        Player(
+          player = player,
+          artwork = {
+            Artwork(
+              player = player,
+              contentDescription = null,
+              modifier = Modifier.fillMaxSize(),
+              bitmapLoader = bitmapLoader,
+              error = errorPainter,
+              fallback = fallbackPainter,
+            )
+          },
+          modifier =
+            Modifier.fillMaxSize()
+              .onGloballyPositioned { coordinates -> size = coordinates.size }
+              .playerGestures(
+                onPointerDownChange = { anyPointerDown = it },
+                onPointerMove = {
+                  showControls = true
+                  scheduleHideControls()
+                },
+                onToggleControls = { if (!isRemotePlayback) showControls = !showControls },
+                playbackSpeedState = playbackSpeedState,
+                seekBackButtonState = rememberSeekBackButtonState(player),
+                seekForwardButtonState = rememberSeekForwardButtonState(player),
+                seekBackActionArea = { offset -> offset.x < size.width / 2 },
+                seekForwardActionArea = { offset -> offset.x >= size.width / 2 },
+                onSeek = {
+                  showControls = false
+                  seekOverlayState.show(it)
+                },
+                // Only allow fast-forwarding if we are NOT showing the play button (i.e., we are
+                // playing)
+                // and the press is on the right half of the screen.
+                fastForwardActionArea = { offset ->
+                  !playPauseButtonState.showPlay && offset.x >= size.width / 2
+                },
+                onFastForward = {
+                  showControls = false
+                  showFastForward = it
+                },
+                onSpacebarRelease = {
+                  if (!playPauseButtonState.showPlay) {
+                    // Bring up the controls if we are about to pause
+                    showControls = true
+                  }
+                  playPauseButtonState.onClick()
+                },
+                zoomState = zoomState,
+                onZoomStart = { showControls = false },
+              ),
+          contentScale = zoomState.contentScale,
+          alignment = zoomState.alignment,
+          shutter = {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+            CastingOverlay(castState, Modifier.fillMaxSize())
+          },
+          showControls = isRemotePlayback || showControls,
+          topControls = {
+            PlayerDefaults.TopControls(
+              player,
+              Modifier.fillMaxWidth()
+                .windowInsetsPadding(
+                  controlsInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 15.dp),
+            ) {
+              Row(Modifier.align(Alignment.CenterEnd)) {
+                CcButton(player = player)
+                MediaRouteButton(state = mediaRouteButtonState)
+                SettingsButton(onSettingsClick = { showSettings = true })
+              }
+            }
+          },
+          centerControls = {
+            if (!isRemotePlayback) {
+              PlayerDefaults.CenterControls(player, Modifier.fillMaxWidth())
+            }
+          },
+          bottomControls = {
+            PlayerDefaults.BottomControls(
+              player,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .windowInsetsPadding(
+                    controlsInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                  ),
+              above = {
+                if (isRemotePlayback) {
+                  PlayerDefaults.CenterControls(player, Modifier.fillMaxWidth())
+                } else {
+                  LiveButton(player)
+                }
+              },
+              right = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  DurationText(player, Modifier.padding(start = TIME_TEXT_PADDING))
+                  if (!isRemotePlayback) {
+                    Spacer(Modifier.width(DURATION_TO_BUTTONS_SPACING))
+                    MuteButton(player)
+                    FullscreenButton(isFullscreen, onClick = { isFullscreen = !isFullscreen })
+                  }
+                }
+              },
+              progressSlider = {
+                // TODO(b/542712430): Can't use the default progressSlider, because
+                // ScrubbingModeUtil doesn't recognize a CastPlayer, so pass the local ExoPlayer
+                // during local playback.
+                val sliderPlayer = if (isRemotePlayback) player else localPlayer
+                ProgressSlider(sliderPlayer)
+              },
+            )
+          },
+        )
+        SeekOverlay(
+          state = seekOverlayState,
+          modifier =
+            Modifier.matchParentSize()
+              .windowInsetsPadding(controlsInsets.only(WindowInsetsSides.Horizontal)),
+        )
+        ZoomOverlay(
+          state = zoomState,
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
+        )
+        if (showFastForward) {
+          FastForwardOverlay(
+            speed = playbackSpeedState.playbackSpeed,
+            Modifier.windowInsetsPadding(controlsInsets.only(WindowInsetsSides.Bottom))
+              .align(Alignment.BottomCenter)
+              .background(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(4.dp),
+              ),
           )
-          .padding(horizontal = 20.dp),
-    )
-    if (showFastForward) {
-      FastForwardOverlay(
-        speed = playbackSpeedState.playbackSpeed,
-        Modifier.navigationBarsPadding()
-          .align(Alignment.BottomCenter)
-          .background(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(4.dp),
-          ),
-      )
-    }
-    if (showCurrentMediaItemInfo) {
-      CurrentMediaItemBox(player) {
-        Box(
-          Modifier.align(Alignment.BottomCenter)
-            .padding(bottom = bottomControlsHeight + 10.dp)
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
-        ) {
-          CurrentItemInfo(meta = mediaMetadata, Modifier.padding(8.dp))
         }
       }
-    }
-    if (showPlaylist) {
-      PlaylistInfoBottomSheet(
-        player = player,
-        onDismissRequest = { showPlaylist = false },
-        modifier = Modifier.fillMaxWidth(),
-      )
+      if (!isFullscreen) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+          Column(
+            Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            CurrentMediaItemCard(player, Modifier.fillMaxWidth())
+            PlaylistButton(onClick = { scope.launch { playlistSheetState.show() } })
+          }
+          PlaylistInfoBottomSheet(
+            player = player,
+            sheetState = playlistSheetState,
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxHeight(),
+            bitmapLoader = bitmapLoader,
+          )
+        }
+      }
     }
     if (showSettings) {
       SettingsBottomSheet(
@@ -289,20 +405,38 @@ private fun PlaylistButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
   Button(onClick, modifier) { Text("Playlist") }
 }
 
+/**
+ * Returns the height of the player: the height of the video at the full width of the screen, so
+ * that there are no bars above and below the video, but at most three quarters of the screen, to
+ * leave room for the content below. Uses 16:9 while there's no video.
+ */
+private fun playerHeight(screenWidth: Dp, screenHeight: Dp, videoAspectRatio: Float?): Dp =
+  min(screenWidth / (videoAspectRatio ?: (16f / 9)), screenHeight * 3 / 4)
+
+/** Returns a [Painter] that draws [painter] tinted with [tint]. */
 @Composable
-private fun PlayingNowButton(visible: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-  Button(onClick, modifier) { Text("Playing\nNow" + if (visible) " <<" else " >>") }
+internal fun rememberTintedPainter(painter: Painter, tint: Color): Painter {
+  return remember(painter, tint) {
+    object : Painter() {
+      override val intrinsicSize
+        get() = painter.intrinsicSize
+
+      override fun DrawScope.onDraw() {
+        with(painter) { draw(size, colorFilter = ColorFilter.tint(tint)) }
+      }
+    }
+  }
 }
 
-private fun initializePlayer(
-  context: Context,
-  playlistName: String,
-  mediaItems: List<MediaItem>,
-): Player =
-  ExoPlayer.Builder(context).build().apply {
-    setMediaItems(mediaItems)
-    setPlaylistMetadata(MediaMetadata.Builder().setTitle(playlistName).build())
-    prepare()
-  }
-
 private val CONTROLS_VISIBILITY_TIMEOUT = 3000.milliseconds
+
+// The padding that PlayerDefaults.BottomControls uses between its default time texts and the
+// progress slider.
+private val TIME_TEXT_PADDING = 8.dp
+
+// Matches the empty space on one side of a 48.dp IconButton (12.dp around the 24.dp icon plus 3.dp
+// of transparent padding inside the icon drawable), so the gap between duration and mute matches
+// the gap between mute and fullscreen.
+private val DURATION_TO_BUTTONS_SPACING = 15.dp
+
+private class JobHolder(var job: Job? = null)

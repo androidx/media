@@ -16,7 +16,6 @@
 package androidx.media3.exoplayer.hls.offline;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.UnstableApi;
@@ -36,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A downloader for HLS streams.
@@ -157,6 +157,8 @@ public final class HlsDownloader extends SegmentDownloader<HlsPlaylist> {
     }
   }
 
+  private final Parser<HlsPlaylist> manifestParser;
+
   /**
    * @deprecated Use {@link HlsDownloader.Factory#create(MediaItem)} instead.
    */
@@ -214,19 +216,26 @@ public final class HlsDownloader extends SegmentDownloader<HlsPlaylist> {
         maxMergedSegmentStartTimeDiffMs,
         startPositionUs,
         durationUs);
+    this.manifestParser = manifestParser;
   }
 
   @Override
   protected List<Segment> getSegments(DataSource dataSource, HlsPlaylist manifest, boolean removing)
       throws IOException, InterruptedException {
     ArrayList<DataSpec> mediaPlaylistDataSpecs = new ArrayList<>();
+    HlsMultivariantPlaylist multivariantPlaylist = HlsMultivariantPlaylist.EMPTY;
     if (manifest instanceof HlsMultivariantPlaylist) {
-      HlsMultivariantPlaylist multivariantPlaylist = (HlsMultivariantPlaylist) manifest;
+      multivariantPlaylist = (HlsMultivariantPlaylist) manifest;
       addMediaPlaylistDataSpecs(multivariantPlaylist.mediaPlaylistUrls, mediaPlaylistDataSpecs);
     } else {
       mediaPlaylistDataSpecs.add(
           SegmentDownloader.getCompressibleDataSpec(Uri.parse(manifest.baseUri)));
     }
+
+    Parser<HlsPlaylist> mediaPlaylistParser =
+        !multivariantPlaylist.variableDefinitions.isEmpty()
+            ? new HlsPlaylistParser(multivariantPlaylist, /* previousMediaPlaylist= */ null)
+            : manifestParser;
 
     ArrayList<Segment> segments = new ArrayList<>();
     HashSet<Uri> seenEncryptionKeyUris = new HashSet<>();
@@ -234,7 +243,9 @@ public final class HlsDownloader extends SegmentDownloader<HlsPlaylist> {
       segments.add(new Segment(/* startTimeUs= */ 0, mediaPlaylistDataSpec));
       HlsMediaPlaylist mediaPlaylist;
       try {
-        mediaPlaylist = (HlsMediaPlaylist) getManifest(dataSource, mediaPlaylistDataSpec, removing);
+        mediaPlaylist =
+            (HlsMediaPlaylist)
+                getManifest(dataSource, mediaPlaylistParser, mediaPlaylistDataSpec, removing);
       } catch (IOException e) {
         if (!removing) {
           throw e;
@@ -242,7 +253,7 @@ public final class HlsDownloader extends SegmentDownloader<HlsPlaylist> {
         // Generating an incomplete segment list is allowed. Advance to the next media playlist.
         continue;
       }
-      @Nullable HlsMediaPlaylist.Segment lastInitSegment = null;
+      HlsMediaPlaylist.@Nullable Segment lastInitSegment = null;
       List<HlsMediaPlaylist.Segment> hlsSegments = mediaPlaylist.segments;
       long startPositionUs = removing ? 0 : this.startPositionUs;
       long durationUs = removing ? C.TIME_UNSET : this.durationUs;

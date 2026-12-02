@@ -15,28 +15,32 @@
  */
 package androidx.media3.test.exoplayer.playback.gts;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.C.WIDEVINE_UUID;
+import static androidx.media3.test.exoplayer.playback.gts.GtsTestUtil.isL1WidevineAvailable;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.media.MediaDrm;
-import android.media.UnsupportedSchemeException;
+import android.content.Context;
+import android.os.Build;
+import android.view.Display;
 import android.view.Surface;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import androidx.annotation.Size;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DecoderCounters;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.dash.DashMediaSource;
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
@@ -44,7 +48,6 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback;
 import androidx.media3.exoplayer.drm.MediaDrmCallback;
 import androidx.media3.exoplayer.drm.UnsupportedDrmException;
-import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
@@ -64,6 +67,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** {@link DashHostedTest} builder. */
 /* package */ final class DashTestRunner {
@@ -73,18 +77,17 @@ import java.util.List;
 
   private static final long TEST_TIMEOUT_MS = 5 * 60 * 1000;
 
-  // Whether adaptive tests should enable video formats beyond those mandated by the Android CDD
-  // if the device advertises support for them.
-  private static final boolean ALLOW_ADDITIONAL_VIDEO_FORMATS = SDK_INT >= 24;
-
   private static final String AUDIO_TAG_SUFFIX = ":Audio";
   private static final String VIDEO_TAG_SUFFIX = ":Video";
 
   private static final int MIN_LOADABLE_RETRY_COUNT = 10;
   private static final int MAX_CONSECUTIVE_DROPPED_VIDEO_FRAMES = 10;
   private static final float MAX_DROPPED_VIDEO_FRAME_FRACTION = 0.01f;
+  // Allow for slight refresh-rate differences below the content frame rate (for example, when the
+  // actual display refresh rate is slightly lower than the requested rate or for 1000/1001 NTSC
+  // frame rates).
+  private static final float MAX_REFRESH_RATE_DEVIATION_SKIP_FRACTION = 0.005f;
 
-  private static final String WIDEVINE_SECURITY_LEVEL_1 = "L1";
   private static final String WIDEVINE_SECURITY_LEVEL_3 = "L3";
   private static final String SECURITY_LEVEL_PROPERTY = "securityLevel";
 
@@ -104,27 +107,6 @@ import java.util.List;
   private boolean useL1Widevine;
   private String widevineLicenseUrl;
   private DataSource.Factory dataSourceFactory;
-
-  @SuppressWarnings("ResourceType")
-  public static boolean isL1WidevineAvailable(String mimeType) {
-    MediaDrm mediaDrm = null;
-    try {
-      mediaDrm = new MediaDrm(WIDEVINE_UUID);
-      // Force L3 if secure decoder is not available.
-      if (MediaCodecUtil.getDecoderInfo(mimeType, /* secure= */ true, /* tunneling= */ false)
-          == null) {
-        return false;
-      }
-      String securityProperty = mediaDrm.getPropertyString(SECURITY_LEVEL_PROPERTY);
-      return WIDEVINE_SECURITY_LEVEL_1.equals(securityProperty);
-    } catch (UnsupportedSchemeException | MediaCodecUtil.DecoderQueryException e) {
-      throw new IllegalStateException(e);
-    } finally {
-      if (mediaDrm != null) {
-        mediaDrm.close();
-      }
-    }
-  }
 
   public DashTestRunner(@Size(max = 23) String tag, HostActivity activity) {
     this.tag = tag;
@@ -146,8 +128,7 @@ import java.util.List;
   @CanIgnoreReturnValue
   public DashTestRunner setCanIncludeAdditionalVideoFormats(
       boolean canIncludeAdditionalVideoFormats) {
-    this.canIncludeAdditionalVideoFormats =
-        canIncludeAdditionalVideoFormats && ALLOW_ADDITIONAL_VIDEO_FORMATS;
+    this.canIncludeAdditionalVideoFormats = canIncludeAdditionalVideoFormats;
     return this;
   }
 
@@ -225,6 +206,12 @@ import java.util.List;
   /** A {@link HostedTest} for DASH playback tests. */
   private static final class DashHostedTest extends ExoHostedTest {
 
+    static {
+      // Disable all device and codec-specific workarounds, since we are interested in testing
+      // that the underlying platform is behaving correctly.
+      MediaLibraryInfo.setEnableWorkarounds(false);
+    }
+
     private final String streamName;
     private final String manifestUrl;
     private final MetricsLogger metricsLogger;
@@ -237,6 +224,8 @@ import java.util.List;
     private final DataSource.Factory dataSourceFactory;
 
     private boolean needsCddLimitedRetry;
+    private float displayRefreshRate = Format.NO_VALUE;
+    private float contentFrameRate = Format.NO_VALUE;
 
     /**
      * @param tag A tag to use for logging.
@@ -328,10 +317,23 @@ import java.util.List;
     @Override
     protected ExoPlayer buildExoPlayer(
         HostActivity host, Surface surface, MappingTrackSelector trackSelector) {
+      displayRefreshRate = getMaxDisplayRefreshRate(host);
       ExoPlayer player =
           new ExoPlayer.Builder(host, new DebugRenderersFactory(host))
               .setTrackSelector(trackSelector)
               .build();
+      player.addAnalyticsListener(
+          new AnalyticsListener() {
+            @Override
+            public void onVideoInputFormatChanged(
+                EventTime eventTime,
+                Format format,
+                @Nullable DecoderReuseEvaluation decoderReuseEvaluation) {
+              if (format != null && format.frameRate != Format.NO_VALUE) {
+                contentFrameRate = format.frameRate;
+              }
+            }
+          });
       player.setVideoSurface(surface);
       return player;
     }
@@ -367,22 +369,30 @@ import java.util.List;
 
     @Override
     protected void assertPassed(DecoderCounters audioCounters, DecoderCounters videoCounters) {
+      int totalVideoBuffers = DecoderCountersUtil.getTotalBufferCount(videoCounters);
       if (fullPlaybackNoSeeking) {
-        // We shouldn't have skipped any output buffers.
+        // We shouldn't have skipped any audio output buffers.
         DecoderCountersUtil.assertSkippedOutputBufferCount(
             tag + AUDIO_TAG_SUFFIX, audioCounters, 0);
+        int expectedSkips = 0;
+        int tolerance =
+            (int) Math.ceil(totalVideoBuffers * MAX_REFRESH_RATE_DEVIATION_SKIP_FRACTION) + 1;
+        if (displayRefreshRate > 0
+            && contentFrameRate != Format.NO_VALUE
+            && contentFrameRate > displayRefreshRate) {
+          double expectedSkipFraction = 1.0 - (double) displayRefreshRate / contentFrameRate;
+          expectedSkips = (int) (totalVideoBuffers * expectedSkipFraction);
+          tolerance = Math.max(5, (int) (totalVideoBuffers * 0.1f));
+        }
         DecoderCountersUtil.assertSkippedOutputBufferCount(
-            tag + VIDEO_TAG_SUFFIX, videoCounters, 0);
+            tag + VIDEO_TAG_SUFFIX, videoCounters, expectedSkips, tolerance);
         DecoderCountersUtil.assertTotalBufferCount(tag + AUDIO_TAG_SUFFIX, audioCounters);
         DecoderCountersUtil.assertTotalBufferCount(tag + VIDEO_TAG_SUFFIX, videoCounters);
       }
       try {
         if (!shouldSkipDroppedOutputBufferPerformanceAssertions()) {
           int droppedFrameLimit =
-              (int)
-                  Math.ceil(
-                      MAX_DROPPED_VIDEO_FRAME_FRACTION
-                          * DecoderCountersUtil.getTotalBufferCount(videoCounters));
+              (int) Math.ceil(MAX_DROPPED_VIDEO_FRAME_FRACTION * totalVideoBuffers);
           // Assert that performance is acceptable.
           // Assert that total dropped frames were within limit.
           DecoderCountersUtil.assertDroppedBufferLimit(
@@ -400,6 +410,29 @@ import java.util.List;
           throw e;
         }
       }
+    }
+
+    private static float getMaxDisplayRefreshRate(@Nullable Context context) {
+      if (context == null) {
+        return Format.NO_VALUE;
+      }
+      WindowManager windowManager =
+          (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+      if (windowManager == null || windowManager.getDefaultDisplay() == null) {
+        return Format.NO_VALUE;
+      }
+      Display display = windowManager.getDefaultDisplay();
+      float maxRefreshRate = display.getMode().getRefreshRate();
+      if (Build.VERSION.SDK_INT >= 31) {
+        for (float alternativeRefreshRate : display.getMode().getAlternativeRefreshRates()) {
+          maxRefreshRate = Math.max(maxRefreshRate, alternativeRefreshRate);
+        }
+      } else {
+        for (Display.Mode mode : display.getSupportedModes()) {
+          maxRefreshRate = Math.max(maxRefreshRate, mode.getRefreshRate());
+        }
+      }
+      return maxRefreshRate;
     }
   }
 
@@ -435,7 +468,7 @@ import java.util.List;
 
     @Override
     protected void selectAllTracks(
-        ExoTrackSelection.@NullableType Definition[] definitions,
+        ExoTrackSelection.@Nullable Definition[] definitions,
         MappedTrackInfo mappedTrackInfo,
         int[][][] rendererFormatSupports,
         int[] rendererMixedMimeTypeAdaptationSupports,

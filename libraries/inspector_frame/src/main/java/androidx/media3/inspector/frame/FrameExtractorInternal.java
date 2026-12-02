@@ -29,18 +29,20 @@ import static androidx.media3.common.util.GlUtil.createTexture;
 import static androidx.media3.common.util.Util.usToMs;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static java.lang.Math.max;
 
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
+import android.graphics.Gainmap;
 import android.graphics.Matrix;
+import android.media.MediaFormat;
 import android.opengl.GLES20;
 import android.opengl.GLES30;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.concurrent.futures.CallbackToFutureAdapter;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
@@ -55,9 +57,11 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.VideoGraph;
 import androidx.media3.common.util.GlProgram;
+import androidx.media3.common.util.GlRect;
 import androidx.media3.common.util.GlUtil;
-import androidx.media3.common.util.NullableType;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.effect.DefaultVideoFrameProcessor;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.effect.GlShaderProgram;
@@ -86,6 +90,7 @@ import androidx.media3.exoplayer.video.VideoFrameReleaseControl;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.metadata.ThumbnailMetadata;
+import androidx.media3.extractor.text.SubtitleParser;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ExecutionSequencer;
 import com.google.common.util.concurrent.Futures;
@@ -93,10 +98,12 @@ import com.google.common.util.concurrent.ListenableFuture;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Manages the internal logic for extracting frames from a {@link MediaItem}.
@@ -107,6 +114,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * resource use.
  */
 /* package */ final class FrameExtractorInternal {
+  private static final String TAG = "FrameExtractorInternal";
 
   /** A plain data object holding all configuration for a frame extraction request. */
   /* package */ static final class FrameExtractionRequest {
@@ -115,9 +123,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private final List<Effect> effects;
     private final SeekParameters seekParameters;
     private final MediaCodecSelector mediaCodecSelector;
-    @Nullable private final GlObjectsProvider glObjectsProvider;
-    @Nullable private final MediaSource.Factory mediaSourceFactory;
+    private final @Nullable GlObjectsProvider glObjectsProvider;
+    private final MediaSource.@Nullable Factory mediaSourceFactory;
     private final boolean extractHdrFrames;
+    private final boolean enableUltraHdr;
     private final long positionMs;
 
     /* package */ FrameExtractionRequest(
@@ -127,8 +136,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         SeekParameters seekParameters,
         MediaCodecSelector mediaCodecSelector,
         @Nullable GlObjectsProvider glObjectsProvider,
-        @Nullable MediaSource.Factory mediaSourceFactory,
+        MediaSource.@Nullable Factory mediaSourceFactory,
         boolean extractHdrFrames,
+        boolean enableUltraHdr,
         long positionMs) {
       this.context = context;
       this.mediaItem = mediaItem;
@@ -138,6 +148,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       this.glObjectsProvider = glObjectsProvider;
       this.mediaSourceFactory = mediaSourceFactory;
       this.extractHdrFrames = extractHdrFrames;
+      this.enableUltraHdr = enableUltraHdr;
       this.positionMs = positionMs;
     }
 
@@ -155,11 +166,22 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           this.glObjectsProvider,
           this.mediaSourceFactory,
           this.extractHdrFrames,
+          this.enableUltraHdr,
           positionMs);
     }
   }
 
   private static final Object LOCK = new Object();
+
+  // Matches libultrahdr's default max content boost for HLG (hdr_white_nits / kSdrWhiteNits =
+  // 1000.0f / 203.0f).
+  // See: https://github.com/google/libultrahdr/blob/main/lib/include/ultrahdr/gainmapmath.h
+  // (kHlgMaxNits, kSdrWhiteNits) and
+  // https://github.com/google/libultrahdr/blob/main/lib/src/jpegr.cpp (max_content_boost
+  // calculation)
+  private static final float ULTRA_HDR_MAX_BOOST = 1000.0f / 203.0f;
+  private static final float ULTRA_HDR_MIN_BOOST = 1.0f;
+  private static final int ULTRA_HDR_GAINMAP_SCALE_FACTOR = 4;
 
   private static final MatrixTransformation MIRROR_Y_TRANSFORMATION =
       presentationTimeUs -> {
@@ -170,28 +192,29 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @SuppressWarnings("NonFinalStaticField") // Required for lazy initialization.
   @GuardedBy("LOCK")
-  @Nullable
-  private static FrameExtractorInternal instance;
+  private static @Nullable FrameExtractorInternal instance;
 
   private final AtomicInteger referenceCount;
 
   private final ExecutionSequencer executionSequencer;
   private final Handler playerHandler;
   private final AtomicBoolean extractedFrameNeedsRendering;
-  private final AtomicReference<
-          CallbackToFutureAdapter.@NullableType Completer<FrameExtractor.Frame>>
+  private final AtomicReference<CallbackToFutureAdapter.@Nullable Completer<FrameExtractor.Frame>>
       activeTaskCompleter;
 
-  @Nullable private ExoPlayer player;
+  private @Nullable ExoPlayer player;
 
-  @Nullable private FrameExtractor.Frame lastSeekDedupeFrame;
+  private volatile FrameExtractor.@Nullable Frame lastSeekDedupeFrame;
+  private volatile boolean rendererEndedWithoutFrame;
 
   private MediaCodecSelector currentMediaCodecSelector;
 
-  private boolean currentExtractHdrFrames;
+  private boolean extractHdrFrames;
+  private boolean enableUltraHdr;
 
-  @Nullable private GlObjectsProvider currentGlObjectsProvider;
-  @Nullable private MediaSource.Factory currentMediaSourceFactory;
+  private @Nullable GlObjectsProvider currentGlObjectsProvider;
+  private MediaSource.@Nullable Factory currentMediaSourceFactory;
+  private ImmutableList<Effect> currentVideoEffects;
   private long thumbnailPresentationTimeMs;
 
   private FrameExtractorInternal() {
@@ -200,7 +223,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     extractedFrameNeedsRendering = new AtomicBoolean(false);
     activeTaskCompleter = new AtomicReference<>();
     this.playerHandler = new Handler(Looper.getMainLooper());
-    this.currentMediaCodecSelector = MediaCodecSelector.DEFAULT;
+    this.currentMediaCodecSelector = MediaCodecSelector.PREFER_SOFTWARE;
+    this.extractHdrFrames = false;
+    this.enableUltraHdr = false;
+    this.currentVideoEffects = ImmutableList.of();
     thumbnailPresentationTimeMs = C.TIME_UNSET;
   }
 
@@ -224,16 +250,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         executionSequencer.submit(
             () -> {
               if (referenceCount.decrementAndGet() == 0) {
-                if (player != null) {
-                  player.release();
-                  player = null;
-                }
-                currentMediaCodecSelector = MediaCodecSelector.DEFAULT;
-                currentExtractHdrFrames = false;
-                currentGlObjectsProvider = null;
-                currentMediaSourceFactory = null;
-                lastSeekDedupeFrame = null;
-                thumbnailPresentationTimeMs = C.TIME_UNSET;
+                releasePlayer();
               }
               return null;
             },
@@ -244,35 +261,41 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   /* package */ ListenableFuture<FrameExtractor.Frame> submitTask(FrameExtractionRequest request) {
     return executionSequencer.submitAsync(
         () -> {
+          ExoPlayer activePlayer = player;
+          boolean mediaItemChanged =
+              activePlayer == null || !request.mediaItem.equals(activePlayer.getCurrentMediaItem());
           boolean needsNewPlayer =
-              player == null
-                  // TODO: b/457376636 - reuse player when switching between HDR and SDR, after the
-                  // video processing pipeline is updated.
-                  || currentExtractHdrFrames
-                  || request.extractHdrFrames
+              activePlayer == null
+                  || needsNewPlayerDueToChangingHdr(request, mediaItemChanged)
                   // TODO: b/457376636 - reuse the player on error when the video frame processor
                   // can recover from errors.
-                  || player.getPlayerError() != null
+                  || activePlayer.getPlayerError() != null
                   || request.mediaCodecSelector != currentMediaCodecSelector
                   || request.glObjectsProvider != currentGlObjectsProvider
                   || request.mediaSourceFactory != currentMediaSourceFactory;
 
+          FrameReader frameReader =
+              new FrameReader(this, request.extractHdrFrames, request.enableUltraHdr);
+          ImmutableList<Effect> videoEffects = buildVideoEffects(request.effects, frameReader);
+          // Re-prepare when videoEffects change so same-position requests re-render through the
+          // updated effects pipeline instead of returning lastSeekDedupeFrame.
           boolean needsPrepare =
-              needsNewPlayer
-                  || !request.mediaItem.equals(checkNotNull(player).getCurrentMediaItem());
+              needsNewPlayer || mediaItemChanged || !videoEffects.equals(currentVideoEffects);
 
           boolean isThumbnailRequest = request.positionMs == C.TIME_UNSET;
 
           if (needsPrepare) {
+            rendererEndedWithoutFrame = false;
             ListenableFuture<FrameExtractor.Frame> prepareFuture =
                 processTask(
                     request.copyWithPositionMs(/* positionMs= */ 0),
+                    videoEffects,
                     needsNewPlayer,
                     /* needsPrepare= */ true);
 
             return Futures.transformAsync(
                 prepareFuture,
-                (prepareResult) -> {
+                prepareResult -> {
                   long timestampToExtractMs =
                       isThumbnailRequest ? getThumbnailPresentationTimeMs() : request.positionMs;
                   if (prepareResult.presentationTimeMs == timestampToExtractMs) {
@@ -280,6 +303,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                   } else {
                     return processTask(
                         request.copyWithPositionMs(timestampToExtractMs),
+                        videoEffects,
                         /* needsNewPlayer= */ false,
                         /* needsPrepare= */ false);
                   }
@@ -292,27 +316,29 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             long timestampToExtractMs =
                 isThumbnailRequest ? getThumbnailPresentationTimeMs() : request.positionMs;
             return processTask(
-                request.copyWithPositionMs(timestampToExtractMs), needsNewPlayer, needsPrepare);
+                request.copyWithPositionMs(timestampToExtractMs),
+                videoEffects,
+                needsNewPlayer,
+                needsPrepare);
           }
         },
         playerHandler::post);
   }
 
   /** Gets the decoder counters from the player. */
-  /* package */ ListenableFuture<@NullableType DecoderCounters> getDecoderCounters() {
-    return CallbackToFutureAdapter.<@NullableType DecoderCounters>getFuture(
-        completer -> {
-          ListenableFuture<Void> unused =
-              executionSequencer.submit(
-                  () -> {
-                    DecoderCounters counters =
-                        (player != null) ? player.getVideoDecoderCounters() : null;
-                    completer.set(counters);
-                    return null;
-                  },
-                  playerHandler::post);
-          return "FrameExtractorInternal.getDecoderCounters";
-        });
+  /* package */ ListenableFuture<@Nullable DecoderCounters> getDecoderCounters() {
+    return CallbackToFutureAdapter.<@Nullable DecoderCounters>getFuture(completer -> {
+      ListenableFuture<Void> unused =
+          executionSequencer.submit(
+              () -> {
+                DecoderCounters counters =
+                    (player != null) ? player.getVideoDecoderCounters() : null;
+                completer.set(counters);
+                return null;
+              },
+              playerHandler::post);
+      return "FrameExtractorInternal.getDecoderCounters";
+    });
   }
 
   private static void assertTracksSupported(Tracks tracks) {
@@ -336,9 +362,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
     }
 
-    if (hasDrmVideoTrack && !hasSelectedClearVideoTrack) {
-      throw new UnsupportedOperationException(
-          "Frame extraction from DRM-protected media is not supported.");
+    if (!hasSelectedClearVideoTrack) {
+      if (hasDrmVideoTrack) {
+        throw new UnsupportedOperationException(
+            "Frame extraction from DRM-protected media is not supported.");
+      }
+      throw new IllegalArgumentException("Media item does not contain any supported video tracks.");
     }
   }
 
@@ -347,36 +376,82 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private ListenableFuture<FrameExtractor.Frame> processTask(
-      FrameExtractionRequest request, boolean needsNewPlayer, boolean needsPrepare) {
-    return CallbackToFutureAdapter.getFuture(
-        completer -> {
-          if (!activeTaskCompleter.compareAndSet(null, completer)) {
-            completer.setException(new IllegalStateException("Another task is already active"));
-            return "FrameExtractorInternal.processTask - conflict";
+      FrameExtractionRequest request,
+      ImmutableList<Effect> videoEffects,
+      boolean needsNewPlayer,
+      boolean needsPrepare) {
+    return CallbackToFutureAdapter.getFuture(completer -> {
+      if (!activeTaskCompleter.compareAndSet(null, completer)) {
+        completer.setException(new IllegalStateException("Another task is already active"));
+        return "FrameExtractorInternal.processTask - conflict";
+      }
+
+      ensurePlayerInitialized(request, needsNewPlayer);
+
+      ExoPlayer player = checkNotNull(this.player);
+      if (needsPrepare) {
+        currentVideoEffects = videoEffects;
+        lastSeekDedupeFrame = null;
+        extractedFrameNeedsRendering.set(true);
+        thumbnailPresentationTimeMs = C.TIME_UNSET;
+        player.setVideoEffects(videoEffects);
+        player.setMediaItem(request.mediaItem);
+        player.setSeekParameters(request.seekParameters);
+        player.prepare();
+      } else {
+        extractedFrameNeedsRendering.set(false);
+        player.setVideoEffects(videoEffects);
+        player.setSeekParameters(request.seekParameters);
+        player.seekTo(request.positionMs);
+      }
+      return "FrameExtractorInternal.processTask - scheduled";
+    });
+  }
+
+  private void failActiveTask(Throwable error) {
+    failActiveTask(error, /* releasePlayer= */ false, /* endedWithoutFrame= */ false);
+  }
+
+  private void failActiveTask(Throwable error, boolean releasePlayer, boolean endedWithoutFrame) {
+    CallbackToFutureAdapter.@Nullable Completer<FrameExtractor.Frame> completer =
+        activeTaskCompleter.getAndSet(null);
+    if (completer != null) {
+      try {
+        if (releasePlayer) {
+          releasePlayer();
+        } else {
+          lastSeekDedupeFrame = null;
+          if (endedWithoutFrame) {
+            rendererEndedWithoutFrame = true;
           }
+        }
+      } finally {
+        completer.setException(error);
+      }
+    }
+  }
 
-          ensurePlayerInitialized(request, needsNewPlayer);
+  private void failActiveTaskOnEndOfStream() {
+    failActiveTask(
+        new IllegalStateException("Reached end of stream without extracting a frame."),
+        /* releasePlayer= */ false,
+        /* endedWithoutFrame= */ true);
+  }
 
-          FrameReader frameReader = new FrameReader(this);
-          ImmutableList<Effect> videoEffects = buildVideoEffects(request.effects, frameReader);
-
-          ExoPlayer player = checkNotNull(this.player);
-          if (needsPrepare) {
-            lastSeekDedupeFrame = null;
-            extractedFrameNeedsRendering.set(true);
-            thumbnailPresentationTimeMs = C.TIME_UNSET;
-            player.setVideoEffects(videoEffects);
-            player.setMediaItem(request.mediaItem);
-            player.setSeekParameters(request.seekParameters);
-            player.prepare();
-          } else {
-            extractedFrameNeedsRendering.set(false);
-            player.setVideoEffects(videoEffects);
-            player.setSeekParameters(request.seekParameters);
-            player.seekTo(request.positionMs);
-          }
-          return "FrameExtractorInternal.processTask - scheduled";
-        });
+  private void releasePlayer() {
+    if (player != null) {
+      player.release();
+      player = null;
+    }
+    currentMediaCodecSelector = MediaCodecSelector.PREFER_SOFTWARE;
+    extractHdrFrames = false;
+    enableUltraHdr = false;
+    currentGlObjectsProvider = null;
+    currentMediaSourceFactory = null;
+    currentVideoEffects = ImmutableList.of();
+    lastSeekDedupeFrame = null;
+    rendererEndedWithoutFrame = false;
+    thumbnailPresentationTimeMs = C.TIME_UNSET;
   }
 
   private void ensurePlayerInitialized(FrameExtractionRequest request, boolean needsNewPlayer) {
@@ -386,7 +461,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
 
       currentMediaCodecSelector = request.mediaCodecSelector;
-      currentExtractHdrFrames = request.extractHdrFrames;
+      extractHdrFrames = request.extractHdrFrames;
+      enableUltraHdr = request.enableUltraHdr;
       currentGlObjectsProvider = request.glObjectsProvider;
       currentMediaSourceFactory = request.mediaSourceFactory;
 
@@ -395,7 +471,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         mediaSourceFactoryToUse = request.mediaSourceFactory;
       } else {
         mediaSourceFactoryToUse =
-            new DefaultMediaSourceFactory(request.context, new DefaultExtractorsFactory());
+            new DefaultMediaSourceFactory(
+                new DefaultDataSource.Factory(request.context),
+                new DefaultExtractorsFactory(SubtitleParser.Factory.UNSUPPORTED),
+                SubtitleParser.Factory.UNSUPPORTED);
       }
 
       LoadControl loadControl =
@@ -422,7 +501,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                             playerHandler,
                             request.mediaCodecSelector,
                             videoRendererEventListener,
-                            !request.extractHdrFrames,
+                            /* toneMapHdrToSdr= */ !request.extractHdrFrames
+                                && !request.enableUltraHdr,
                             request.glObjectsProvider,
                             extractedFrameNeedsRendering,
                             this)
@@ -430,10 +510,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                   mediaSourceFactoryToUse)
               .setLoadControl(loadControl)
               .setLooper(playerHandler.getLooper())
+              .setPriority(C.PRIORITY_PROCESSING_FOREGROUND)
               .build();
       player.addAnalyticsListener(new PlayerListener(this));
       player.setPlayWhenReady(false);
     }
+  }
+
+  private boolean needsNewPlayerDueToChangingHdr(
+      FrameExtractionRequest request, boolean mediaItemChanged) {
+    // TODO: b/457376636 - The video processing pipeline doesn't support switching between
+    // HDR and SDR input. Recreate the player if the item is changing and HDR could be used, or
+    // if the item stays the same but HDR settings are changing.
+    boolean requestUsesHdrPipeline = request.extractHdrFrames || request.enableUltraHdr;
+    boolean currentUsesHdrPipeline = extractHdrFrames || enableUltraHdr;
+    return mediaItemChanged
+        ? (requestUsesHdrPipeline || currentUsesHdrPipeline)
+        : requestUsesHdrPipeline != currentUsesHdrPipeline;
   }
 
   private static ImmutableList<Effect> buildVideoEffects(
@@ -454,11 +547,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     @Override
     public void onPlayerError(EventTime eventTime, PlaybackException error) {
-      CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-          internal.activeTaskCompleter.getAndSet(null);
-      if (frameBeingExtractedCompleter != null) {
-        frameBeingExtractedCompleter.setException(error);
-      }
+      internal.failActiveTask(error);
     }
 
     @Override
@@ -479,17 +568,24 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             } else {
               frameBeingExtractedCompleter.setException(
                   new IllegalStateException(
-                      "Expected to deduplicate frame, but no previous frame was found."));
+                      internal.rendererEndedWithoutFrame
+                          ? "Reached end of stream without extracting a frame."
+                          : "Expected to deduplicate frame, but no previous frame was found."));
+            }
+          }
+        } else {
+          @Nullable ExoPlayer player = internal.player;
+          if (player != null) {
+            Tracks tracks = player.getCurrentTracks();
+            if (!tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+              // Covers cases where the player reaches STATE_READY with no video track selected
+              // (for example, media items with empty tracks, which are skipped in onTracksChanged).
+              failIfTracksUnsupported(tracks);
             }
           }
         }
       } else if (state == Player.STATE_ENDED) {
-        CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-            internal.activeTaskCompleter.getAndSet(null);
-        if (frameBeingExtractedCompleter != null) {
-          frameBeingExtractedCompleter.setException(
-              new IllegalStateException("Reached end of stream without extracting a frame."));
-        }
+        internal.failActiveTaskOnEndOfStream();
       }
     }
 
@@ -498,29 +594,43 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       if (tracks.isEmpty()) {
         return;
       }
+      failIfTracksUnsupported(tracks);
+    }
+
+    private void failIfTracksUnsupported(Tracks tracks) {
+      if (internal.activeTaskCompleter.get() == null) {
+        return;
+      }
       try {
         assertTracksSupported(tracks);
       } catch (RuntimeException e) {
-        CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-            internal.activeTaskCompleter.getAndSet(null);
-        if (frameBeingExtractedCompleter != null) {
-          frameBeingExtractedCompleter.setException(e);
-        }
+        // Release the player if the video renderer was enabled (for example, an actively selected
+        // DRM track) so in-flight renderer work cannot race with subsequent requests.
+        internal.failActiveTask(
+            e,
+            /* releasePlayer= */ tracks.isTypeSelected(C.TRACK_TYPE_VIDEO),
+            /* endedWithoutFrame= */ false);
       }
     }
   }
 
   private static final class FrameReader implements GlEffect {
     private final FrameExtractorInternal internal;
+    private final boolean extractHdrFrames;
+    private final boolean enableUltraHdr;
 
-    private FrameReader(FrameExtractorInternal internal) {
+    private FrameReader(
+        FrameExtractorInternal internal, boolean extractHdrFrames, boolean enableUltraHdr) {
       this.internal = internal;
+      this.extractHdrFrames = extractHdrFrames;
+      this.enableUltraHdr = enableUltraHdr;
     }
 
     @Override
     public GlShaderProgram toGlShaderProgram(Context context, boolean useHdr)
         throws VideoFrameProcessingException {
-      return new FrameReadingGlShaderProgram(context, useHdr, internal);
+      return new FrameReadingGlShaderProgram(
+          context, useHdr, extractHdrFrames, enableUltraHdr, internal);
     }
 
     @Override
@@ -532,18 +642,22 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         return false;
       }
       FrameReader that = (FrameReader) obj;
-      return internal.equals(that.internal);
+      return extractHdrFrames == that.extractHdrFrames
+          && enableUltraHdr == that.enableUltraHdr
+          && internal.equals(that.internal);
     }
 
     @Override
     public int hashCode() {
-      return internal.hashCode();
+      return Objects.hash(internal, extractHdrFrames, enableUltraHdr);
     }
   }
 
   private static final class FrameReadingGlShaderProgram extends PassthroughShaderProgram {
     private final int bytesPerPixel;
     private final boolean useHdr;
+    private final boolean extractHdrFrames;
+    private final boolean enableUltraHdr;
     private final boolean hdrUses16BitFloat;
     private final FrameExtractorInternal internal;
 
@@ -558,31 +672,57 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private @MonotonicNonNull GlTextureInfo hlgTextureInfo;
     private @MonotonicNonNull GlProgram glProgram;
 
+    private @MonotonicNonNull GlTextureInfo ultraHdrTextureInfo;
+    private int gainmapTextureId;
+    private @MonotonicNonNull GlTextureInfo downscaledGainmapTextureInfo;
+    private int downscaledGainmapTextureId;
+
     private ByteBuffer byteBuffer;
+    private ByteBuffer gainmapByteBuffer;
 
     private FrameReadingGlShaderProgram(
-        Context context, boolean useHdr, FrameExtractorInternal internal)
+        Context context,
+        boolean useHdr,
+        boolean extractHdrFrames,
+        boolean enableUltraHdr,
+        FrameExtractorInternal internal)
         throws VideoFrameProcessingException {
       super();
       this.useHdr = useHdr;
+      this.extractHdrFrames = extractHdrFrames;
+      this.enableUltraHdr = enableUltraHdr;
       this.internal = internal;
+      gainmapTextureId = C.INDEX_UNSET;
+      downscaledGainmapTextureId = C.INDEX_UNSET;
       byteBuffer = ByteBuffer.allocateDirect(0);
+      gainmapByteBuffer = ByteBuffer.allocateDirect(0);
 
       if (useHdr) {
         checkState(SDK_INT >= 34);
         try {
+          int fragmentShaderResId =
+              shouldReadUltraHdrFrame()
+                  ? R.raw.fragment_shader_hdr_to_ultra_hdr_es3
+                  : R.raw.fragment_shader_oetf_es3;
           glProgram =
               new GlProgram(
                   context,
                   /* vertexShaderResId= */ R.raw.vertex_shader_transformation_es3,
-                  /* fragmentShaderResId= */ R.raw.fragment_shader_oetf_es3);
+                  fragmentShaderResId);
         } catch (IOException | GlUtil.GlException e) {
           throw new VideoFrameProcessingException(e);
         }
         glProgram.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix());
         glProgram.setFloatsUniform("uTransformationMatrix", GlUtil.create4x4IdentityMatrix());
-        glProgram.setFloatsUniform("uRgbMatrix", GlUtil.create4x4IdentityMatrix());
-        glProgram.setIntUniform("uOutputColorTransfer", COLOR_TRANSFER_HLG);
+        if (shouldReadUltraHdrFrame()) {
+          glProgram.setFloatUniform("uMaxBoost", ULTRA_HDR_MAX_BOOST);
+          // TODO: b/524121859 - Obtain SDR and HDR nits from metadata instead of hardcoding.
+          glProgram.setFloatUniform("uSdrReferenceWhiteNits", 203.0f);
+          glProgram.setFloatUniform("uHdrPeakNits", 1000.0f);
+        } else {
+          glProgram.setFloatsUniform("uRgbMatrix", GlUtil.create4x4IdentityMatrix());
+          glProgram.setIntUniform("uOutputColorTransfer", COLOR_TRANSFER_HLG);
+        }
         glProgram.setBufferAttribute(
             "aFramePosition",
             GlUtil.createVertexBuffer(visiblePolygon),
@@ -590,7 +730,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
       // RGBA_1010102 Bitmaps cannot be saved to file prior to API 36. See b/438163272.
       hdrUses16BitFloat = SDK_INT <= 35;
-      bytesPerPixel = useHdr && hdrUses16BitFloat ? 8 : 4;
+      bytesPerPixel = (useHdr && !shouldReadUltraHdrFrame() && hdrUses16BitFloat) ? 8 : 4;
     }
 
     @Override
@@ -598,17 +738,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         GlObjectsProvider glObjectsProvider, GlTextureInfo inputTexture, long presentationTimeUs) {
       ensureConfigured(glObjectsProvider, inputTexture.width, inputTexture.height);
       Bitmap bitmap;
-      if (useHdr) {
-        if (SDK_INT < 34 || hlgTextureInfo == null) {
-          onError(
-              new VideoFrameProcessingException(
-                  ExoPlaybackException.createForUnexpected(
-                      new IllegalArgumentException(), ERROR_CODE_INVALID_STATE)));
-          return;
-        }
+
+      if (shouldReadUltraHdrFrame()) {
+        GlTextureInfo ultraHdrTextureInfo = checkNotNull(this.ultraHdrTextureInfo);
+        GlTextureInfo downscaledGainmapTextureInfo =
+            checkNotNull(this.downscaledGainmapTextureInfo);
         try {
+          // 1. Render HDR input texture to the MRT FBO (SDR + Gainmap)
           GlUtil.focusFramebufferUsingCurrentContext(
-              hlgTextureInfo.fboId, hlgTextureInfo.width, hlgTextureInfo.height);
+              ultraHdrTextureInfo.fboId, ultraHdrTextureInfo.width, ultraHdrTextureInfo.height);
           GlUtil.checkGlError();
           checkNotNull(glProgram).use();
           glProgram.setSamplerTexIdUniform(
@@ -617,56 +755,142 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           GLES20.glDrawArrays(
               GLES20.GL_TRIANGLE_FAN, /* first= */ 0, /* count= */ visiblePolygon.size());
           GlUtil.checkGlError();
-          // For OpenGL format, internalFormat, type see the docs:
-          // https://registry.khronos.org/OpenGL-Refpages/es3/html/glReadPixels.xhtml
-          // https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glTexImage2D.xhtml
+
+          // Blit full-res gainmap (attachment 1) to downscaled FBO (attachment 0)
+          GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT1);
+          GlUtil.blitFrameBuffer(
+              ultraHdrTextureInfo.fboId,
+              new GlRect(ultraHdrTextureInfo.width, ultraHdrTextureInfo.height),
+              downscaledGainmapTextureInfo.fboId,
+              new GlRect(downscaledGainmapTextureInfo.width, downscaledGainmapTextureInfo.height));
+
+          // 2. Read SDR pixels from COLOR_ATTACHMENT0 of full-res FBO
+          GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, ultraHdrTextureInfo.fboId);
+          GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0);
           GLES20.glReadPixels(
               /* x= */ 0,
               /* y= */ 0,
-              hlgTextureInfo.width,
-              hlgTextureInfo.height,
+              /* width= */ ultraHdrTextureInfo.width,
+              /* height= */ ultraHdrTextureInfo.height,
               /* format= */ GLES20.GL_RGBA,
-              /* type= */ hdrUses16BitFloat
-                  ? GLES30.GL_HALF_FLOAT
-                  : GLES30.GL_UNSIGNED_INT_2_10_10_10_REV,
-              byteBuffer);
+              /* type= */ GLES20.GL_UNSIGNED_BYTE,
+              /* pixels= */ byteBuffer);
+          GlUtil.checkGlError();
+
+          // 3. Read Gainmap pixels from COLOR_ATTACHMENT0 of downscaled FBO
+          GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, downscaledGainmapTextureInfo.fboId);
+          GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0);
+          GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1);
+          GLES20.glReadPixels(
+              /* x= */ 0,
+              /* y= */ 0,
+              /* width= */ downscaledGainmapTextureInfo.width,
+              /* height= */ downscaledGainmapTextureInfo.height,
+              /* format= */ GLES30.GL_RED,
+              /* type= */ GLES20.GL_UNSIGNED_BYTE,
+              /* pixels= */ gainmapByteBuffer);
+          GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
           GlUtil.checkGlError();
         } catch (GlUtil.GlException e) {
           onError(new VideoFrameProcessingException(e));
           return;
         }
-        bitmap =
+
+        // 4. Create Bitmaps directly from buffers (No CPU unpacking loop)
+        byteBuffer.rewind();
+        Bitmap sdrBitmap =
+            Bitmap.createBitmap(ultraHdrTextureInfo.width, ultraHdrTextureInfo.height, ARGB_8888);
+        sdrBitmap.copyPixelsFromBuffer(byteBuffer);
+
+        gainmapByteBuffer.rewind();
+        Bitmap gainmapBitmap =
             Bitmap.createBitmap(
-                /* display= */ null,
+                downscaledGainmapTextureInfo.width,
+                downscaledGainmapTextureInfo.height,
+                Bitmap.Config.ALPHA_8);
+        gainmapBitmap.copyPixelsFromBuffer(gainmapByteBuffer);
+
+        Gainmap gainmap = new Gainmap(gainmapBitmap);
+        gainmap.setRatioMax(ULTRA_HDR_MAX_BOOST, ULTRA_HDR_MAX_BOOST, ULTRA_HDR_MAX_BOOST);
+        gainmap.setRatioMin(ULTRA_HDR_MIN_BOOST, ULTRA_HDR_MIN_BOOST, ULTRA_HDR_MIN_BOOST);
+        gainmap.setDisplayRatioForFullHdr(ULTRA_HDR_MAX_BOOST);
+        gainmap.setMinDisplayRatioForHdrTransition(ULTRA_HDR_MIN_BOOST);
+        sdrBitmap.setGainmap(gainmap);
+
+        bitmap = sdrBitmap;
+
+      } else {
+        // HLG or SDR Flow
+        if (useHdr) {
+          if (SDK_INT < 34 || hlgTextureInfo == null) {
+            onError(
+                new VideoFrameProcessingException(
+                    ExoPlaybackException.createForUnexpected(
+                        new IllegalArgumentException(), ERROR_CODE_INVALID_STATE)));
+            return;
+          }
+          try {
+            GlUtil.focusFramebufferUsingCurrentContext(
+                hlgTextureInfo.fboId, hlgTextureInfo.width, hlgTextureInfo.height);
+            GlUtil.checkGlError();
+            checkNotNull(glProgram).use();
+            glProgram.setSamplerTexIdUniform(
+                "uTexSampler", inputTexture.texId, /* texUnitIndex= */ 0);
+            glProgram.bindAttributesAndUniforms();
+            GLES20.glDrawArrays(
+                GLES20.GL_TRIANGLE_FAN, /* first= */ 0, /* count= */ visiblePolygon.size());
+            GlUtil.checkGlError();
+            // For OpenGL format, internalFormat, type see the docs:
+            // https://registry.khronos.org/OpenGL-Refpages/es3/html/glReadPixels.xhtml
+            // https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glTexImage2D.xhtml
+            GLES20.glReadPixels(
+                /* x= */ 0,
+                /* y= */ 0,
                 hlgTextureInfo.width,
                 hlgTextureInfo.height,
-                hdrUses16BitFloat ? RGBA_F16 : RGBA_1010102,
-                /* hasAlpha= */ false,
-                ColorSpace.get(BT2020_HLG));
-      } else {
-        try {
-          GlUtil.focusFramebufferUsingCurrentContext(
-              inputTexture.fboId, inputTexture.width, inputTexture.height);
-          GlUtil.checkGlError();
-          GLES20.glReadPixels(
-              /* x= */ 0,
-              /* y= */ 0,
-              inputTexture.width,
-              inputTexture.height,
-              GLES20.GL_RGBA,
-              GLES20.GL_UNSIGNED_BYTE,
-              byteBuffer);
-          GlUtil.checkGlError();
-        } catch (GlUtil.GlException e) {
-          onError(new VideoFrameProcessingException(e));
-          return;
+                /* format= */ GLES20.GL_RGBA,
+                /* type= */ hdrUses16BitFloat
+                    ? GLES30.GL_HALF_FLOAT
+                    : GLES30.GL_UNSIGNED_INT_2_10_10_10_REV,
+                byteBuffer);
+            GlUtil.checkGlError();
+          } catch (GlUtil.GlException e) {
+            onError(new VideoFrameProcessingException(e));
+            return;
+          }
+          bitmap =
+              Bitmap.createBitmap(
+                  /* display= */ null,
+                  hlgTextureInfo.width,
+                  hlgTextureInfo.height,
+                  hdrUses16BitFloat ? RGBA_F16 : RGBA_1010102,
+                  /* hasAlpha= */ false,
+                  ColorSpace.get(BT2020_HLG));
+        } else {
+          try {
+            GlUtil.focusFramebufferUsingCurrentContext(
+                inputTexture.fboId, inputTexture.width, inputTexture.height);
+            GlUtil.checkGlError();
+            GLES20.glReadPixels(
+                /* x= */ 0,
+                /* y= */ 0,
+                inputTexture.width,
+                inputTexture.height,
+                GLES20.GL_RGBA,
+                GLES20.GL_UNSIGNED_BYTE,
+                byteBuffer);
+            GlUtil.checkGlError();
+          } catch (GlUtil.GlException e) {
+            onError(new VideoFrameProcessingException(e));
+            return;
+          }
+          // According to https://www.khronos.org/opengl/wiki/Pixel_Transfer#Endian_issues,
+          // the colors will have the order RGBA in client memory. This is what the bitmap expects:
+          // https://developer.android.com/reference/android/graphics/Bitmap.Config.
+          bitmap = Bitmap.createBitmap(inputTexture.width, inputTexture.height, ARGB_8888);
         }
-        // According to https://www.khronos.org/opengl/wiki/Pixel_Transfer#Endian_issues,
-        // the colors will have the order RGBA in client memory. This is what the bitmap expects:
-        // https://developer.android.com/reference/android/graphics/Bitmap.Config.
-        bitmap = Bitmap.createBitmap(inputTexture.width, inputTexture.height, ARGB_8888);
+        bitmap.copyPixelsFromBuffer(byteBuffer);
       }
-      bitmap.copyPixelsFromBuffer(byteBuffer);
 
       CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
           internal.activeTaskCompleter.getAndSet(null);
@@ -688,7 +912,17 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
       byteBuffer.clear();
 
-      if (useHdr) {
+      if (shouldReadUltraHdrFrame()) {
+        int downscaledWidth = max(1, width / ULTRA_HDR_GAINMAP_SCALE_FACTOR);
+        int downscaledHeight = max(1, height / ULTRA_HDR_GAINMAP_SCALE_FACTOR);
+        int gainmapSize = downscaledWidth * downscaledHeight * 1;
+        if (gainmapByteBuffer.capacity() != gainmapSize) {
+          gainmapByteBuffer = ByteBuffer.allocateDirect(gainmapSize);
+        }
+        gainmapByteBuffer.clear();
+      }
+
+      if (useHdr && !shouldReadUltraHdrFrame()) {
         if (hlgTextureInfo == null
             || hlgTextureInfo.width != width
             || hlgTextureInfo.height != height) {
@@ -706,19 +940,152 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           }
         }
       }
+
+      if (shouldReadUltraHdrFrame()) {
+        if (ultraHdrTextureInfo == null
+            || ultraHdrTextureInfo.width != width
+            || ultraHdrTextureInfo.height != height) {
+          try {
+            if (ultraHdrTextureInfo != null) {
+              ultraHdrTextureInfo.release();
+            }
+            if (gainmapTextureId != C.INDEX_UNSET) {
+              GlUtil.deleteTexture(gainmapTextureId);
+              gainmapTextureId = C.INDEX_UNSET;
+            }
+
+            int sdrTexId =
+                createTexture(width, height, /* useHighPrecisionColorComponents= */ false);
+            ultraHdrTextureInfo =
+                glObjectsProvider.createBuffersForTexture(sdrTexId, width, height);
+
+            gainmapTextureId = createRed8Texture(width, height);
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ultraHdrTextureInfo.fboId);
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER,
+                GLES30.GL_COLOR_ATTACHMENT1,
+                GLES20.GL_TEXTURE_2D,
+                gainmapTextureId,
+                /* level= */ 0);
+            GlUtil.checkGlError();
+
+            int[] drawBuffers = {GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1};
+            GLES30.glDrawBuffers(2, drawBuffers, /* offset= */ 0);
+            GlUtil.checkGlError();
+          } catch (GlUtil.GlException e) {
+            onError(new VideoFrameProcessingException(e));
+          }
+        }
+
+        int downscaledWidth = max(1, width / ULTRA_HDR_GAINMAP_SCALE_FACTOR);
+        int downscaledHeight = max(1, height / ULTRA_HDR_GAINMAP_SCALE_FACTOR);
+        if (downscaledGainmapTextureInfo == null
+            || downscaledGainmapTextureInfo.width != downscaledWidth
+            || downscaledGainmapTextureInfo.height != downscaledHeight) {
+          try {
+            if (downscaledGainmapTextureInfo != null) {
+              downscaledGainmapTextureInfo.release();
+            }
+            if (downscaledGainmapTextureId != C.INDEX_UNSET) {
+              GlUtil.deleteTexture(downscaledGainmapTextureId);
+              downscaledGainmapTextureId = C.INDEX_UNSET;
+            }
+
+            downscaledGainmapTextureId = createRed8Texture(downscaledWidth, downscaledHeight);
+            downscaledGainmapTextureInfo =
+                glObjectsProvider.createBuffersForTexture(
+                    downscaledGainmapTextureId, downscaledWidth, downscaledHeight);
+          } catch (GlUtil.GlException e) {
+            onError(new VideoFrameProcessingException(e));
+          }
+        }
+      }
+    }
+
+    private static int createRed8Texture(int width, int height) throws GlUtil.GlException {
+      int texId = GlUtil.generateTexture();
+      GlUtil.bindTexture(GLES20.GL_TEXTURE_2D, texId, GLES20.GL_LINEAR);
+      GLES30.glTexImage2D(
+          GLES30.GL_TEXTURE_2D,
+          /* level= */ 0,
+          GLES30.GL_R8,
+          width,
+          height,
+          /* border= */ 0,
+          GLES30.GL_RED,
+          GLES30.GL_UNSIGNED_BYTE,
+          /* buffer= */ null);
+      GlUtil.checkGlError();
+      return texId;
+    }
+
+    @Override
+    public void release() throws VideoFrameProcessingException {
+      // TODO(b/517020679): use FrameProcessorUtils.runAllAndAccumulateExceptions once available.
+      super.release();
+      if (glProgram != null) {
+        try {
+          glProgram.delete();
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error deleting glProgram", e);
+        }
+      }
+      if (hlgTextureInfo != null) {
+        try {
+          hlgTextureInfo.release();
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error releasing hlgTextureInfo", e);
+        }
+      }
+      if (ultraHdrTextureInfo != null) {
+        try {
+          ultraHdrTextureInfo.release();
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error releasing ultraHdrTextureInfo", e);
+        }
+      }
+      if (gainmapTextureId != C.INDEX_UNSET) {
+        try {
+          GlUtil.deleteTexture(gainmapTextureId);
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error deleting gainmapTexture", e);
+        }
+      }
+
+      if (downscaledGainmapTextureInfo != null) {
+        try {
+          downscaledGainmapTextureInfo.release();
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error releasing downscaledGainmapTextureInfo", e);
+        }
+      }
+      if (downscaledGainmapTextureId != C.INDEX_UNSET) {
+        try {
+          GlUtil.deleteTexture(downscaledGainmapTextureId);
+        } catch (GlUtil.GlException e) {
+          Log.w(TAG, "Error deleting downscaledGainmapTexture", e);
+        }
+      }
+    }
+
+    private boolean shouldReadUltraHdrFrame() {
+      return SDK_INT >= 34 && useHdr && !extractHdrFrames && enableUltraHdr;
     }
   }
 
   /** A custom MediaCodecVideoRenderer that renders only one frame per position reset. */
   private static final class FrameExtractorRenderer extends MediaCodecVideoRenderer {
+    private final Handler playerHandler;
     private final boolean toneMapHdrToSdr;
-    @Nullable private final GlObjectsProvider glObjectsProvider;
+    private final @Nullable GlObjectsProvider glObjectsProvider;
     private final AtomicBoolean extractedFrameNeedsRendering;
     private final FrameExtractorInternal internal;
 
     private boolean frameRenderedSinceLastPositionReset;
+    private boolean notifiedEndOfStreamSinceLastPositionReset;
     private List<Effect> effectsFromPlayer;
-    @Nullable private Effect rotation;
+    private @Nullable Effect rotation;
 
     private FrameExtractorRenderer(
         Context context,
@@ -736,6 +1103,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               .setEventHandler(playerHandler)
               .setEventListener(videoRendererEventListener)
               .setMaxDroppedFramesToNotify(0));
+      this.playerHandler = playerHandler;
       this.toneMapHdrToSdr = toneMapHdrToSdr;
       this.glObjectsProvider = glObjectsProvider;
       this.extractedFrameNeedsRendering = extractedFrameNeedsRendering;
@@ -773,13 +1141,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         throws ExoPlaybackException {
       super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
       frameRenderedSinceLastPositionReset = false;
+      notifiedEndOfStreamSinceLastPositionReset = false;
+      internal.rendererEndedWithoutFrame = false;
       setRotation(null);
 
       for (Format format : formats) {
         if (MimeTypes.isVideo(format.sampleMimeType)) {
           if (format.metadata != null) {
-            @Nullable
-            ThumbnailMetadata thumbnailMetadata =
+            @Nullable ThumbnailMetadata thumbnailMetadata =
                 format.metadata.getFirstEntryOfType(ThumbnailMetadata.class);
             if (thumbnailMetadata != null && thumbnailMetadata.presentationTimeUs >= 0) {
               internal.thumbnailPresentationTimeMs =
@@ -808,8 +1177,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
 
     @Override
-    @Nullable
-    protected DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
+    protected @Nullable DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
         throws ExoPlaybackException {
       if (formatHolder.format != null) {
         Format format = formatHolder.format;
@@ -889,7 +1257,37 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         return;
       }
       frameRenderedSinceLastPositionReset = true;
+      internal.rendererEndedWithoutFrame = false;
       super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs);
+    }
+
+    @Override
+    protected void renderToEndOfStream() {
+      super.renderToEndOfStream();
+      if (!frameRenderedSinceLastPositionReset && !notifiedEndOfStreamSinceLastPositionReset) {
+        notifiedEndOfStreamSinceLastPositionReset = true;
+        playerHandler.post(internal::failActiveTaskOnEndOfStream);
+      }
+    }
+
+    @Override
+    protected MediaFormat getMediaFormat(
+        Format format,
+        String codecMimeType,
+        CodecMaxValues codecMaxValues,
+        float codecOperatingRate,
+        boolean deviceNeedsNoPostProcessWorkaround,
+        int tunnelingAudioSessionId) {
+      MediaFormat mediaFormat =
+          super.getMediaFormat(
+              format,
+              codecMimeType,
+              codecMaxValues,
+              codecOperatingRate,
+              deviceNeedsNoPostProcessWorkaround,
+              tunnelingAudioSessionId);
+      mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, C.MEDIA_CODEC_PRIORITY_NON_REALTIME);
+      return mediaFormat;
     }
 
     @Override
@@ -897,6 +1295,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
         throws ExoPlaybackException {
       frameRenderedSinceLastPositionReset = false;
+      notifiedEndOfStreamSinceLastPositionReset = false;
+      internal.rendererEndedWithoutFrame = false;
       extractedFrameNeedsRendering.set(true);
       super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
     }

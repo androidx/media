@@ -18,12 +18,10 @@ package androidx.media3.extractor.text.pgs;
 import static java.lang.Math.min;
 
 import android.graphics.Bitmap;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.text.Cue;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -31,7 +29,9 @@ import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.Consumer;
 import java.util.zip.Inflater;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link SubtitleParser} for PGS subtitles. */
 @UnstableApi
@@ -52,7 +52,7 @@ public final class PgsParser implements SubtitleParser {
   private final ParsableByteArray buffer;
   private final ParsableByteArray inflatedBuffer;
   private final CueBuilder cueBuilder;
-  @Nullable private Inflater inflater;
+  private @Nullable Inflater inflater;
 
   public PgsParser() {
     buffer = new ParsableByteArray();
@@ -63,6 +63,17 @@ public final class PgsParser implements SubtitleParser {
   @Override
   public @CueReplacementBehavior int getCueReplacementBehavior() {
     return CUE_REPLACEMENT_BEHAVIOR;
+  }
+
+  @Override
+  public void reset() {
+    buffer.reset(Util.EMPTY_BYTE_ARRAY);
+    inflatedBuffer.reset(Util.EMPTY_BYTE_ARRAY);
+    cueBuilder.reset();
+    if (inflater != null) {
+      inflater.end();
+      inflater = null;
+    }
   }
 
   @Override
@@ -88,12 +99,13 @@ public final class PgsParser implements SubtitleParser {
         cues.add(cue);
       }
     }
+    buffer.reset(Util.EMPTY_BYTE_ARRAY);
+    cueBuilder.reset();
     output.accept(
         new CuesWithTiming(cues, /* startTimeUs= */ C.TIME_UNSET, /* durationUs= */ C.TIME_UNSET));
   }
 
-  @Nullable
-  private static Cue readNextSection(ParsableByteArray buffer, CueBuilder cueBuilder) {
+  private static @Nullable Cue readNextSection(ParsableByteArray buffer, CueBuilder cueBuilder) {
     int limit = buffer.limit();
     int sectionType = buffer.readUnsignedByte();
     int sectionLength = buffer.readUnsignedShort();
@@ -214,8 +226,7 @@ public final class PgsParser implements SubtitleParser {
       bitmapY = buffer.readUnsignedShort();
     }
 
-    @Nullable
-    public Cue build() {
+    public @Nullable Cue build() {
       if (planeWidth == 0
           || planeHeight == 0
           || bitmapWidth == 0
@@ -269,7 +280,7 @@ public final class PgsParser implements SubtitleParser {
       bitmapY = 0;
       bitmapWidth = 0;
       bitmapHeight = 0;
-      bitmapData.reset(0);
+      bitmapData.reset(Util.EMPTY_BYTE_ARRAY);
       colorsSet = false;
     }
   }

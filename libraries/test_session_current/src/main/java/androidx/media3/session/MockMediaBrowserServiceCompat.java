@@ -55,7 +55,6 @@ import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media.MediaBrowserServiceCompat;
 import androidx.media3.test.session.common.IRemoteMediaBrowserServiceCompat;
 import androidx.media3.test.session.common.MediaBrowserConstants;
@@ -68,6 +67,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Mock implementation of the media browser service. */
 @SuppressWarnings("deprecation") // Test utils for deprecated MediaBrowserServiceCompat
@@ -623,9 +623,19 @@ public class MockMediaBrowserServiceCompat extends MediaBrowserServiceCompat {
 
             @Override
             public void onCustomAction(String action, Bundle extras, Result<Bundle> result) {
+              if (extras != null
+                  && extras.getBoolean("request_null_result", /* defaultValue= */ false)) {
+                if (extras.getBoolean("request_error", /* defaultValue= */ false)) {
+                  result.sendError(/* extras= */ null);
+                } else {
+                  result.sendResult(/* result= */ null);
+                }
+                return;
+              }
               Bundle resultBundle = new Bundle();
               if (action.equals(MediaConstants.CUSTOM_COMMAND_DOWNLOAD)) {
-                if (extras.getBoolean("request_error", /* defaultValue= */ false)) {
+                if (extras != null
+                    && extras.getBoolean("request_error", /* defaultValue= */ false)) {
                   resultBundle.putString("key-1", "error-from-service");
                   result.sendError(resultBundle);
                 } else {

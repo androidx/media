@@ -23,7 +23,6 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.annotation.SuppressLint;
-import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -33,6 +32,7 @@ import android.media.MediaFormat;
 import android.net.Uri;
 import android.opengl.GLES20;
 import android.os.IBinder;
+import android.os.Process;
 import android.view.Surface;
 import androidx.annotation.IntDef;
 import androidx.media3.common.util.UnstableApi;
@@ -94,8 +94,12 @@ public final class C {
   /** The number of bits per byte. */
   @UnstableApi public static final int BITS_PER_BYTE = 8;
 
-  /** The number of bytes per float. */
-  @UnstableApi public static final int BYTES_PER_FLOAT = 4;
+  /**
+   * The number of bytes per float.
+   *
+   * @deprecated Use {@link Float#BYTES} instead.
+   */
+  @Deprecated @UnstableApi public static final int BYTES_PER_FLOAT = 4;
 
   /** The name of the serif font family. */
   @UnstableApi public static final String SERIF_NAME = "serif";
@@ -108,6 +112,9 @@ public final class C {
 
   /** The {@link Uri#getScheme() URI scheme} used for content with client side ad insertion. */
   @UnstableApi public static final String CSAI_SCHEME = "csai";
+
+  /** The {@link Uri#getScheme() URI scheme} used for assets in the application's APK. */
+  @UnstableApi public static final String ASSET_SCHEME = "asset";
 
   /**
    * The suggested maximum size in bytes of data to be transferred for inter-process communication
@@ -175,6 +182,16 @@ public final class C {
    */
   @UnstableApi
   public static final int AUDIO_SESSION_ID_UNSET = AudioManager.AUDIO_SESSION_ID_GENERATE;
+
+  // LINT.IfChange(thread_priority_no_op)
+  /**
+   * Represents a no-op thread priority to inherit the spawning thread's priority without overriding
+   * it. {@link Process#setThreadPriority} supports int values between -20 and 19, so this value
+   * must be outside that range.
+   */
+  @UnstableApi public static final int THREAD_PRIORITY_NO_OP = -99;
+
+  // LINT.ThenChange()
 
   /**
    * Represents an audio encoding, or an invalid or unset value. One of {@link Format#NO_VALUE},
@@ -686,6 +703,7 @@ public final class C {
    * <ul>
    *   <li>{@link #VIDEO_CODEC_FLAG_H264}
    *   <li>{@link #VIDEO_CODEC_FLAG_H265}
+   *   <li>{@link #VIDEO_CODEC_FLAG_AV1}
    * </ul>
    */
   @UnstableApi
@@ -694,11 +712,17 @@ public final class C {
   @Target(TYPE_USE)
   @IntDef(
       flag = true,
-      value = {VIDEO_CODEC_FLAG_H264, VIDEO_CODEC_FLAG_H265})
+      value = {VIDEO_CODEC_FLAG_H264, VIDEO_CODEC_FLAG_H265, VIDEO_CODEC_FLAG_AV1})
   public @interface VideoCodecFlags {}
 
+  /** H.264 Video Coding Standard (AVC). */
   @UnstableApi public static final int VIDEO_CODEC_FLAG_H264 = 1;
+
+  /** H.265 Video Coding Standard (HEVC). */
   @UnstableApi public static final int VIDEO_CODEC_FLAG_H265 = 2;
+
+  /** AV1 Video Coding Standard. */
+  @UnstableApi public static final int VIDEO_CODEC_FLAG_AV1 = 4;
 
   /**
    * Flags which can apply to a buffer containing a media sample.
@@ -1124,7 +1148,9 @@ public final class C {
   @UnstableApi public static final int SELECTION_REASON_CUSTOM_BASE = 10000;
 
   /** A default size in bytes for an individual allocation that forms part of a larger buffer. */
-  @UnstableApi public static final int DEFAULT_BUFFER_SEGMENT_SIZE = 64 * 1024;
+  // Subtract 16 bytes so that the byte[] plus ART's 12-byte array header fits within 64 KiB and
+  // does not round up to an extra OS page in ART's large object space.
+  @UnstableApi public static final int DEFAULT_BUFFER_SEGMENT_SIZE = 64 * 1024 - 16;
 
   /** A default seek back increment, in milliseconds. */
   public static final long DEFAULT_SEEK_BACK_INCREMENT_MS = 5_000;
@@ -1244,13 +1270,20 @@ public final class C {
   // LINT.IfChange(color_space)
   /**
    * Video color spaces, also referred to as color standards. One of {@link Format#NO_VALUE}, {@link
-   * #COLOR_SPACE_BT601}, {@link #COLOR_SPACE_BT709} or {@link #COLOR_SPACE_BT2020}.
+   * #COLOR_SPACE_BT601}, {@link #COLOR_SPACE_BT709}, {@link #COLOR_SPACE_BT2020} or {@link
+   * #COLOR_SPACE_DISPLAY_P3}.
    */
   @UnstableApi
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
-  @IntDef({Format.NO_VALUE, COLOR_SPACE_BT601, COLOR_SPACE_BT709, COLOR_SPACE_BT2020})
+  @IntDef({
+    Format.NO_VALUE,
+    COLOR_SPACE_BT601,
+    COLOR_SPACE_BT709,
+    COLOR_SPACE_BT2020,
+    COLOR_SPACE_DISPLAY_P3
+  })
   public @interface ColorSpace {}
 
   /** See {@link MediaFormat#COLOR_STANDARD_BT601_PAL}. */
@@ -1262,9 +1295,16 @@ public final class C {
   /** See {@link MediaFormat#COLOR_STANDARD_BT2020}. */
   @UnstableApi public static final int COLOR_SPACE_BT2020 = MediaFormat.COLOR_STANDARD_BT2020;
 
+  /** See {@link android.hardware.DataSpace#STANDARD_DCI_P3}. The Display P3 color space. */
+  // Value sourced from ordering here:
+  // https://cs.android.com/android/platform/superproject/+/master:frameworks/native/headers/media_plugin/media/hardware/VideoAPI.h;drc=55e9bd7c487ee235631f302ab8626776547ac913;l=55.
+  @UnstableApi public static final int COLOR_SPACE_DISPLAY_P3 = 10;
+
   // LINT.ThenChange(
   //   util/MediaFormatUtil.java:color_space,
   //   ColorInfo.java:color_space,
+  //   ../../../../../../../effect/src/main/res/raw/color_conversions_es2.glsl:color_space,
+  //   ../../../../../../../effect/src/main/res/raw/color_conversions_es3.glsl:color_space,
   // )
 
   // LINT.IfChange(color_transfer)
@@ -1320,6 +1360,8 @@ public final class C {
   // ../../../../../../../effect/src/main/res/raw/fragment_shader_transformation_sdr_external_es2.glsl:color_transfer,
   // ../../../../../../../effect/src/main/res/raw/fragment_shader_transformation_external_yuv_es3.glsl:color_transfer,
   // ../../../../../../../effect/src/main/res/raw/fragment_shader_oetf_es3.glsl:color_transfer,
+  // ../../../../../../../effect/src/main/res/raw/color_conversions_es2.glsl:color_transfer,
+  // ../../../../../../../effect/src/main/res/raw/color_conversions_es3.glsl:color_transfer,
   // )
 
   // LINT.IfChange(color_range)
@@ -1855,18 +1897,6 @@ public final class C {
   @Deprecated
   public static long msToUs(long timeMs) {
     return Util.msToUs(timeMs);
-  }
-
-  /**
-   * @deprecated Use {@link Util#generateAudioSessionIdV21(Context)}.
-   */
-  @UnstableApi
-  @InlineMe(
-      replacement = "Util.generateAudioSessionIdV21(context)",
-      imports = {"androidx.media3.common.util.Util"})
-  @Deprecated
-  public static int generateAudioSessionIdV21(Context context) {
-    return Util.generateAudioSessionIdV21(context);
   }
 
   /**

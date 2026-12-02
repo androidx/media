@@ -48,7 +48,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -66,7 +65,6 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.PopupWindow;
 import android.widget.TextView;
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.core.content.res.ResourcesCompat;
 import androidx.media3.common.C;
@@ -99,9 +97,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A view for controlling {@link Player} instances.
+ *
+ * <p><b>Prefer Jetpack Compose for new integrations:</b> Most new apps and Compose-based UIs should
+ * use Media3's Jetpack Compose controls from {@code media3-ui-compose-material3} or state holders
+ * from {@code media3-ui-compose} instead of {@code PlayerControlView}. See the <a
+ * href="https://developer.android.com/media/media3/ui/compose">Media3 Compose UI guide</a>.
  *
  * <p>A {@code PlayerControlView} can be customized by setting attributes (or calling corresponding
  * methods), or overriding drawables. Note that {@code PlayerControlView} is not intended to be used
@@ -385,12 +389,12 @@ public class PlayerControlView extends FrameLayout {
   private final Resources resources;
   private final Handler handler;
   private final ComponentListener componentListener;
-  @Nullable private final Class<?> exoplayerClazz;
-  @Nullable private final Method setScrubbingModeEnabledMethod;
-  @Nullable private final Method isScrubbingModeEnabledMethod;
-  @Nullable private final Class<?> compositionPlayerClazz;
-  @Nullable private final Method compositionPlayerSetScrubbingModeEnabledMethod;
-  @Nullable private final Method compositionPlayerIsScrubbingModeEnabledMethod;
+  private final @Nullable Class<?> exoplayerClazz;
+  private final @Nullable Method setScrubbingModeEnabledMethod;
+  private final @Nullable Method isScrubbingModeEnabledMethod;
+  private final @Nullable Class<?> compositionPlayerClazz;
+  private final @Nullable Method compositionPlayerSetScrubbingModeEnabledMethod;
+  private final @Nullable Method compositionPlayerIsScrubbingModeEnabledMethod;
 
   @SuppressWarnings("deprecation") // Using the deprecated type for now.
   private final CopyOnWriteArrayList<VisibilityListener> visibilityListeners;
@@ -405,25 +409,25 @@ public class PlayerControlView extends FrameLayout {
   private final PopupWindow settingsWindow;
   private final int settingsWindowMargin;
 
-  @Nullable private final ImageView previousButton;
-  @Nullable private final ImageView nextButton;
-  @Nullable private final ImageView playPauseButton;
-  @Nullable private final View fastForwardButton;
-  @Nullable private final View rewindButton;
-  @Nullable private final TextView fastForwardButtonTextView;
-  @Nullable private final TextView rewindButtonTextView;
-  @Nullable private final ImageView repeatToggleButton;
-  @Nullable private final ImageView shuffleButton;
-  @Nullable private final ImageView vrButton;
-  @Nullable private final ImageView subtitleButton;
-  @Nullable private final ImageView fullscreenButton;
-  @Nullable private final ImageView minimalFullscreenButton;
-  @Nullable private final View settingsButton;
-  @Nullable private final View playbackSpeedButton;
-  @Nullable private final View audioTrackButton;
-  @Nullable private final TextView durationView;
-  @Nullable private final TextView positionView;
-  @Nullable private final TimeBar timeBar;
+  private final @Nullable ImageView previousButton;
+  private final @Nullable ImageView nextButton;
+  private final @Nullable ImageView playPauseButton;
+  private final @Nullable View fastForwardButton;
+  private final @Nullable View rewindButton;
+  private final @Nullable TextView fastForwardButtonTextView;
+  private final @Nullable TextView rewindButtonTextView;
+  private final @Nullable ImageView repeatToggleButton;
+  private final @Nullable ImageView shuffleButton;
+  private final @Nullable ImageView vrButton;
+  private final @Nullable ImageView subtitleButton;
+  private final @Nullable ImageView fullscreenButton;
+  private final @Nullable ImageView minimalFullscreenButton;
+  private final @Nullable View settingsButton;
+  private final @Nullable View playbackSpeedButton;
+  private final @Nullable View audioTrackButton;
+  private final @Nullable TextView durationView;
+  private final @Nullable TextView positionView;
+  private final @Nullable TimeBar timeBar;
   private final StringBuilder formatBuilder;
   private final Formatter formatter;
   private final Timeline.Period period;
@@ -453,13 +457,13 @@ public class PlayerControlView extends FrameLayout {
   private final String fullscreenExitContentDescription;
   private final String fullscreenEnterContentDescription;
 
-  @Nullable private Player player;
-  @Nullable private ProgressUpdateListener progressUpdateListener;
+  private @Nullable Player player;
+  private @Nullable ProgressUpdateListener progressUpdateListener;
 
   @SuppressWarnings("deprecation") // Supporting deprecated listener
-  @Nullable
-  private OnFullScreenModeChangedListener onFullScreenModeChangedListener;
+  private @Nullable OnFullScreenModeChangedListener onFullScreenModeChangedListener;
 
+  private @Nullable View settingsWindowAnchor;
   private boolean isFullscreen;
   private boolean isAttachedToWindow;
   private boolean showMultiWindowTimeBar;
@@ -872,8 +876,7 @@ public class PlayerControlView extends FrameLayout {
    * Returns the {@link Player} currently being controlled by this view, or null if no player is
    * set.
    */
-  @Nullable
-  public Player getPlayer() {
+  public @Nullable Player getPlayer() {
     return player;
   }
 
@@ -935,7 +938,7 @@ public class PlayerControlView extends FrameLayout {
    *     extraAdGroupTimesMs}, or {@code null} if {@code extraAdGroupTimesMs} is {@code null}.
    */
   public void setExtraAdGroupMarkers(
-      @Nullable long[] extraAdGroupTimesMs, @Nullable boolean[] extraPlayedAdGroups) {
+      long @Nullable [] extraAdGroupTimesMs, boolean @Nullable [] extraPlayedAdGroups) {
     if (extraAdGroupTimesMs == null) {
       this.extraAdGroupTimesMs = new long[0];
       this.extraPlayedAdGroups = new boolean[0];
@@ -1518,6 +1521,10 @@ public class PlayerControlView extends FrameLayout {
           int removedGroups = period.getRemovedAdGroupCount();
           int totalGroups = period.getAdGroupCount();
           for (int adGroupIndex = removedGroups; adGroupIndex < totalGroups; adGroupIndex++) {
+            if (period.isLivePostrollPlaceholder(adGroupIndex)) {
+              // Don't show ad markers for live stream placeholders.
+              continue;
+            }
             long adGroupTimeInPeriodUs = period.getAdGroupTimeUs(adGroupIndex);
             if (adGroupTimeInPeriodUs == C.TIME_END_OF_SOURCE) {
               if (period.durationUs == C.TIME_UNSET) {
@@ -1630,12 +1637,14 @@ public class PlayerControlView extends FrameLayout {
   private void updateSettingsWindowSize() {
     settingsView.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
 
-    int maxWidth = getWidth() - settingsWindowMargin * 2;
+    int maxWidth =
+        Math.max(0, getWidth() - getPaddingLeft() - getPaddingRight() - settingsWindowMargin * 2);
     int itemWidth = settingsView.getMeasuredWidth();
     int width = Math.min(itemWidth, maxWidth);
     settingsWindow.setWidth(width);
 
-    int maxHeight = getHeight() - settingsWindowMargin * 2;
+    int maxHeight =
+        Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom() - settingsWindowMargin * 2);
     int totalHeight = settingsView.getMeasuredHeight();
     int height = Math.min(maxHeight, totalHeight);
     settingsWindow.setHeight(height);
@@ -1650,7 +1659,8 @@ public class PlayerControlView extends FrameLayout {
     settingsWindow.dismiss();
     needToHideBars = true;
 
-    int xoff = getWidth() - settingsWindow.getWidth() - settingsWindowMargin;
+    settingsWindowAnchor = anchorView;
+    int xoff = anchorView.getWidth() - settingsWindow.getWidth() - settingsWindowMargin;
     int yoff = -settingsWindow.getHeight() - settingsWindowMargin;
 
     settingsWindow.showAsDropDown(anchorView, xoff, yoff);
@@ -1849,20 +1859,15 @@ public class PlayerControlView extends FrameLayout {
       int oldTop,
       int oldRight,
       int oldBottom) {
-    int width = right - left;
-    int height = bottom - top;
-    int oldWidth = oldRight - oldLeft;
-    int oldHeight = oldBottom - oldTop;
-
-    if ((width != oldWidth || height != oldHeight) && settingsWindow.isShowing()) {
+    View anchorView = settingsWindowAnchor;
+    if (settingsWindow.isShowing() && anchorView != null) {
       updateSettingsWindowSize();
-      int xOffset = getWidth() - settingsWindow.getWidth() - settingsWindowMargin;
+      int xOffset = anchorView.getWidth() - settingsWindow.getWidth() - settingsWindowMargin;
       int yOffset = -settingsWindow.getHeight() - settingsWindowMargin;
-      settingsWindow.update(v, xOffset, yOffset, -1, -1);
+      settingsWindow.update(anchorView, xOffset, yOffset, -1, -1);
     }
   }
 
-  @SuppressLint("InlinedApi")
   private static boolean isHandledMediaKey(int keyCode) {
     return keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
         || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
@@ -2275,13 +2280,12 @@ public class PlayerControlView extends FrameLayout {
         holder.itemView.setSelected(false);
         holder.checkView.setVisibility(INVISIBLE);
       }
-      holder.itemView.setOnClickListener(
-          v -> {
-            if (position != selectedIndex) {
-              setPlaybackSpeed(playbackSpeeds[position]);
-            }
-            settingsWindow.dismiss();
-          });
+      holder.itemView.setOnClickListener(v -> {
+        if (position != selectedIndex) {
+          setPlaybackSpeed(playbackSpeeds[position]);
+        }
+        settingsWindow.dismiss();
+      });
     }
 
     @Override
@@ -2340,23 +2344,20 @@ public class PlayerControlView extends FrameLayout {
         }
       }
       holder.checkView.setVisibility(isTrackSelectionOff ? VISIBLE : INVISIBLE);
-      holder.itemView.setOnClickListener(
-          v -> {
-            if (player != null
-                && player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
-              TrackSelectionParameters trackSelectionParameters =
-                  player.getTrackSelectionParameters();
-              player.setTrackSelectionParameters(
-                  trackSelectionParameters
-                      .buildUpon()
-                      .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                      .setIgnoredTextSelectionFlags(~C.SELECTION_FLAG_FORCED)
-                      .setPreferredTextLanguage(null)
-                      .setPreferredTextRoleFlags(0)
-                      .build());
-              settingsWindow.dismiss();
-            }
-          });
+      holder.itemView.setOnClickListener(v -> {
+        if (player != null && player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+          TrackSelectionParameters trackSelectionParameters = player.getTrackSelectionParameters();
+          player.setTrackSelectionParameters(
+              trackSelectionParameters
+                  .buildUpon()
+                  .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                  .setIgnoredTextSelectionFlags(~C.SELECTION_FLAG_FORCED)
+                  .setPreferredTextLanguage(null)
+                  .setPreferredTextRoleFlags(0)
+                  .build());
+          settingsWindow.dismiss();
+        }
+      });
     }
 
     @Override
@@ -2384,26 +2385,23 @@ public class PlayerControlView extends FrameLayout {
       TrackSelectionParameters parameters = checkNotNull(player).getTrackSelectionParameters();
       boolean hasSelectionOverride = hasSelectionOverride(parameters);
       holder.checkView.setVisibility(hasSelectionOverride ? INVISIBLE : VISIBLE);
-      holder.itemView.setOnClickListener(
-          v -> {
-            if (player == null
-                || !player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
-              return;
-            }
-            TrackSelectionParameters trackSelectionParameters =
-                player.getTrackSelectionParameters();
-            castNonNull(player)
-                .setTrackSelectionParameters(
-                    trackSelectionParameters
-                        .buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, /* disabled= */ false)
-                        .build());
-            settingsAdapter.setSubTextAtPosition(
-                SETTINGS_AUDIO_TRACK_SELECTION_POSITION,
-                getResources().getString(R.string.exo_track_selection_auto));
-            settingsWindow.dismiss();
-          });
+      holder.itemView.setOnClickListener(v -> {
+        if (player == null || !player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+          return;
+        }
+        TrackSelectionParameters trackSelectionParameters = player.getTrackSelectionParameters();
+        castNonNull(player)
+            .setTrackSelectionParameters(
+                trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, /* disabled= */ false)
+                    .build());
+        settingsAdapter.setSubTextAtPosition(
+            SETTINGS_AUDIO_TRACK_SELECTION_POSITION,
+            getResources().getString(R.string.exo_track_selection_auto));
+        settingsWindow.dismiss();
+      });
     }
 
     private boolean hasSelectionOverride(TrackSelectionParameters trackSelectionParameters) {
@@ -2488,24 +2486,22 @@ public class PlayerControlView extends FrameLayout {
             params.overrides.get(mediaTrackGroup) != null && track.isSelected();
         holder.textView.setText(track.trackName);
         holder.checkView.setVisibility(explicitlySelected ? VISIBLE : INVISIBLE);
-        holder.itemView.setOnClickListener(
-            v -> {
-              if (!player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
-                return;
-              }
-              TrackSelectionParameters trackSelectionParameters =
-                  player.getTrackSelectionParameters();
-              player.setTrackSelectionParameters(
-                  trackSelectionParameters
-                      .buildUpon()
-                      .setOverrideForType(
-                          new TrackSelectionOverride(
-                              mediaTrackGroup, ImmutableList.of(track.trackIndex)))
-                      .setTrackTypeDisabled(track.trackGroup.getType(), /* disabled= */ false)
-                      .build());
-              onTrackSelection(track.trackName);
-              settingsWindow.dismiss();
-            });
+        holder.itemView.setOnClickListener(v -> {
+          if (!player.isCommandAvailable(COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+            return;
+          }
+          TrackSelectionParameters trackSelectionParameters = player.getTrackSelectionParameters();
+          player.setTrackSelectionParameters(
+              trackSelectionParameters
+                  .buildUpon()
+                  .setOverrideForType(
+                      new TrackSelectionOverride(
+                          mediaTrackGroup, ImmutableList.of(track.trackIndex)))
+                  .setTrackTypeDisabled(track.trackGroup.getType(), /* disabled= */ false)
+                  .build());
+          onTrackSelection(track.trackName);
+          settingsWindow.dismiss();
+        });
       }
     }
 

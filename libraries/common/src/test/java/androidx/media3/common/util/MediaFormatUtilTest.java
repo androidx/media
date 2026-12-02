@@ -31,7 +31,6 @@ import com.google.common.collect.ImmutableSet;
 import java.nio.ByteBuffer;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 /** Unit tests for {@link MediaFormatUtil}. */
 @RunWith(AndroidJUnit4.class)
@@ -59,6 +58,36 @@ public class MediaFormatUtilTest {
   }
 
   @Test
+  public void createFormatFromMediaFormat_withZeroFrameRate_setsFrameRateToNoValue() {
+    MediaFormat mediaFormat = new MediaFormat();
+    mediaFormat.setFloat(MediaFormat.KEY_FRAME_RATE, 0.0f);
+
+    Format format = MediaFormatUtil.createFormatFromMediaFormat(mediaFormat);
+
+    assertThat(format.frameRate).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void createFormatFromMediaFormat_withNegativeFrameRate_setsFrameRateToNoValue() {
+    MediaFormat mediaFormat = new MediaFormat();
+    mediaFormat.setInteger(MediaFormat.KEY_FRAME_RATE, -10);
+
+    Format format = MediaFormatUtil.createFormatFromMediaFormat(mediaFormat);
+
+    assertThat(format.frameRate).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void createFormatFromMediaFormat_withNanFrameRate_setsFrameRateToNoValue() {
+    MediaFormat mediaFormat = new MediaFormat();
+    mediaFormat.setFloat(MediaFormat.KEY_FRAME_RATE, Float.NaN);
+
+    Format format = MediaFormatUtil.createFormatFromMediaFormat(mediaFormat);
+
+    assertThat(format.frameRate).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
   public void createFormatFromMediaFormat_withContradictoryChannelMask_dropsChannelMask() {
     MediaFormat mediaFormat = new MediaFormat();
     mediaFormat.setInteger(MediaFormat.KEY_CHANNEL_COUNT, 2);
@@ -71,8 +100,6 @@ public class MediaFormatUtilTest {
   }
 
   @Test
-  // ColorInfo support in MediaFormat was added in API 24.
-  @Config(minSdk = 24)
   public void createFormatFromMediaFormat_withPopulatedMap_generatesExpectedFormat() {
     MediaFormat mediaFormat = new MediaFormat();
     mediaFormat.setString(MediaFormat.KEY_MIME, MimeTypes.VIDEO_H264);
@@ -134,6 +161,22 @@ public class MediaFormatUtilTest {
         .isEqualTo(mediaFormat.getByteBuffer("csd-0").array());
     assertThat(format.initializationData.get(1))
         .isEqualTo(mediaFormat.getByteBuffer("csd-1").array());
+  }
+
+  @Test
+  public void createFormatFromMediaFormat_withDisplayP3ColorStandard_generatesExpectedColorInfo() {
+    MediaFormat mediaFormat = new MediaFormat();
+    mediaFormat.setString(MediaFormat.KEY_MIME, MimeTypes.VIDEO_H265);
+    mediaFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, C.COLOR_SPACE_DISPLAY_P3);
+    mediaFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER, C.COLOR_TRANSFER_SRGB);
+    mediaFormat.setInteger(MediaFormat.KEY_COLOR_RANGE, C.COLOR_RANGE_FULL);
+
+    Format format = MediaFormatUtil.createFormatFromMediaFormat(mediaFormat);
+
+    assertThat(format.colorInfo).isNotNull();
+    assertThat(format.colorInfo.colorSpace).isEqualTo(C.COLOR_SPACE_DISPLAY_P3);
+    assertThat(format.colorInfo.colorTransfer).isEqualTo(C.COLOR_TRANSFER_SRGB);
+    assertThat(format.colorInfo.colorRange).isEqualTo(C.COLOR_RANGE_FULL);
   }
 
   @Test

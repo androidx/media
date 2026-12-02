@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.video;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static android.view.Display.DEFAULT_DISPLAY;
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_MAX_INPUT_SIZE_EXCEEDED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_VIDEO_FRAME_RATE_CHANGED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_VIDEO_MAX_RESOLUTION_EXCEEDED;
@@ -51,11 +52,13 @@ import android.view.Display;
 import android.view.Display.HdrCapabilities;
 import android.view.Surface;
 import androidx.annotation.CallSuper;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
@@ -81,9 +84,10 @@ import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.PlayerMessage.Target;
-import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.ScrubbingModeParameters;
+import androidx.media3.exoplayer.mediacodec.ExtensionCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.ExtensionCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
@@ -91,16 +95,20 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException;
+import androidx.media3.exoplayer.mediacodec.VideoExtensionCodecAdapter;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.video.VideoRendererEventListener.EventDispatcher;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.PriorityQueue;
 import org.checkerframework.checker.initialization.qual.Initialized;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Decodes and renders video using {@link MediaCodec}.
@@ -110,8 +118,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
  *
  * <ul>
  *   <li>Message with type {@link #MSG_SET_VIDEO_OUTPUT} to set the output. The message payload
- *       should be the target {@link Surface}, or null to clear the output. Other non-null payloads
- *       have the effect of clearing the output.
+ *       should be the target {@link Surface} or {@link VideoDecoderOutputBufferRenderer} (supported
+ *       by extension decoders when {@link Flags#FLAG_UNIFIED_DECODER_RENDERER} is enabled and no
+ *       {@link VideoSink} or video effects are active; otherwise treated as clearing the output),
+ *       or null to clear the output. Other non-null payloads have the effect of clearing the
+ *       output.
  *   <li>Message with type {@link #MSG_SET_VIDEO_OUTPUT_RESOLUTION} to set the output resolution.
  *       The message payload should be the output resolution in {@link Size}.
  *   <li>Message with type {@link #MSG_SET_SCALING_MODE} to set the video scaling mode. The message
@@ -129,8 +140,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
  *       message payload should be a {@link java.util.List} of {@link Effect} instances.
  *   <li>Message with type {@link #MSG_SET_PRIORITY} to set the priority of the renderer. The
  *       message payload should be an {@link Integer}.
- *   <li>Message with type {@link #MSG_TRANSFER_RESOURCES} to transfer the video output surface to
- *       another {@link MediaCodecVideoRenderer} instance. The message payload should be the target
+ *   <li>Message with type {@link #MSG_TRANSFER_RESOURCES} to transfer the video output to another
+ *       {@code MediaCodecVideoRenderer} instance. The message payload should be the target
  *       renderer.
  *   <li>Message with type {@link #MSG_SET_SCRUBBING_MODE} to enable or disable scrubbing mode. The
  *       message payload should be a {@link ScrubbingModeParameters} instance, or null to disable.
@@ -208,6 +219,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   /** The maximum earliest time, in microseconds, to release a video frame on a surface. */
   public static final long DEFAULT_EARLY_SCHEDULING_THRESHOLD_US = 50_000;
 
+  /**
+   * The maximum earliest time, in microseconds, to release a video frame when using an extension
+   * codec that does not schedule frame release timestamps on a surface.
+   */
+  private static final long MAX_EXTENSION_CODEC_EARLY_THRESHOLD_US = 30_000;
+
   private static boolean evaluatedDeviceNeedsSetOutputSurfaceWorkaround;
   private static boolean deviceNeedsSetOutputSurfaceWorkaround;
 
@@ -219,50 +236,54 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   private final VideoFrameReleaseControl videoFrameReleaseControl;
   private final VideoFrameReleaseControl.FrameReleaseInfo videoFrameReleaseInfo;
   private final FixedFrameRateEstimator frameRateEstimator;
-  @Nullable private final Av1SampleDependencyParser av1SampleDependencyParser;
+  private final Av1SampleDependencyParser av1SampleDependencyParser;
+  private final long earlySchedulingThresholdUs;
 
   /**
    * The earliest time threshold, in microseconds, after which decoder input buffers may be dropped.
    */
   private final long minEarlyUsToDropDecoderInput;
 
-  @Nullable private final VideoFrameReleaseEarlyTimeForecaster videoFrameReleaseEarlyTimeForecaster;
+  private final @Nullable VideoFrameReleaseEarlyTimeForecaster videoFrameReleaseEarlyTimeForecaster;
 
   private final PriorityQueue<Long> discardedDecoderInputBufferTimestamps;
-  private final boolean enableMediaCodecBufferDecodeOnlyFlag;
-  private final boolean enableDurationToProgressUs;
+  private final PriorityQueue<Long> skippedCodecBufferTimestamps;
 
   private @MonotonicNonNull CodecMaxValues codecMaxValues;
   private boolean codecNeedsSetOutputSurfaceWorkaround;
+  private boolean codecNeedsStripNonHdr10PlusT35Workaround;
   private boolean codecHandlesHdr10PlusOutOfBandMetadata;
+  private boolean isApplyingContainerHagcMetadata;
   private @MonotonicNonNull VideoSink videoSink;
   private boolean hasSetVideoSink;
   private @VideoSink.FirstFrameReleaseInstruction int nextVideoSinkFirstFrameReleaseInstruction;
   private @MonotonicNonNull List<Effect> videoEffects;
-  @Nullable private Surface displaySurface;
-  @Nullable private PlaceholderSurface placeholderSurface;
+  private @Nullable Object currentOutput;
+  private @Nullable Surface displaySurface;
+  private @Nullable PlaceholderSurfaceInterface placeholderSurface;
   private Size outputResolution;
   private boolean haveReportedFirstFrameRenderedForCurrentSurface;
+  private boolean waitingForCodecSurface;
+  private boolean pendingJoinOnNextCodecInit;
   private @C.VideoScalingMode int scalingMode;
   private @C.VideoChangeFrameRateStrategy int changeFrameRateStrategy;
   private long droppedFrameAccumulationStartTimeMs;
   private int droppedFrames;
   private int consecutiveDroppedFrameCount;
   private int buffersInCodecCount;
-  @Nullable private ScrubbingModeParameters scrubbingModeParameters;
+  private @Nullable ScrubbingModeParameters scrubbingModeParameters;
   private long lastResetToKeyFramePositionUs;
   private boolean isFlushRequired;
   private long totalVideoFrameProcessingOffsetUs;
   private int videoFrameProcessingOffsetCount;
-  private long lastFrameReleaseTimeNs;
   private VideoSize decodedVideoSize;
-  @Nullable private VideoSize reportedVideoSize;
+  private @Nullable VideoSize reportedVideoSize;
   private int rendererPriority;
 
   private boolean tunneling;
   private int tunnelingAudioSessionId;
-  @Nullable private OnFrameRenderedListener tunnelingOnFrameRenderedListener;
-  @Nullable private VideoFrameMetadataListener frameMetadataListener;
+  private @Nullable OnFrameRenderedListener tunnelingOnFrameRenderedListener;
+  private @Nullable VideoFrameMetadataListener frameMetadataListener;
   private long startPositionUs;
   private boolean pendingVideoSinkInputStreamChange;
 
@@ -277,16 +298,14 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     private MediaCodecAdapter.Factory codecAdapterFactory;
     private long allowedJoiningTimeMs;
     private boolean enableDecoderFallback;
-    @Nullable private Handler eventHandler;
-    @Nullable private VideoRendererEventListener eventListener;
+    private @Nullable Handler eventHandler;
+    private @Nullable VideoRendererEventListener eventListener;
     private int maxDroppedFramesToNotify;
     private float assumedMinimumCodecOperatingRate;
-    @Nullable private VideoSink videoSink;
-    private boolean parseAv1SampleDependencies;
+    private @Nullable VideoSink videoSink;
     private long lateThresholdToDropDecoderInputUs;
-    private boolean enableMediaCodecBufferDecodeOnlyFlag;
-    private boolean enableDurationToProgressUs;
     private long earlySchedulingThresholdUs;
+    private boolean skipBuffersWithIdenticalReleaseTime;
 
     /**
      * Creates a new builder.
@@ -298,9 +317,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       this.mediaCodecSelector = MediaCodecSelector.DEFAULT;
       this.codecAdapterFactory = MediaCodecAdapter.Factory.getDefault(context);
       this.assumedMinimumCodecOperatingRate = 0;
-      this.parseAv1SampleDependencies = true;
       this.lateThresholdToDropDecoderInputUs = DEFAULT_LATE_THRESHOLD_TO_DROP_DECODER_INPUT_US;
       this.earlySchedulingThresholdUs = DEFAULT_EARLY_SCHEDULING_THRESHOLD_US;
+      this.skipBuffersWithIdenticalReleaseTime = true;
     }
 
     /** Sets the {@link MediaCodecSelector decoder selector}. */
@@ -399,22 +418,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
 
     /**
-     * Sets whether {@link MimeTypes#VIDEO_AV1} bitstream parsing for sample dependency information
-     * is enabled. Knowing which input frames are not depended on can speed up seeking and reduce
-     * dropped frames.
-     *
-     * <p>Defaults to {@code true}.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     */
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/470365670 - Remove method once config is enabled by default.
-    public Builder experimentalSetParseAv1SampleDependencies(boolean parseAv1SampleDependencies) {
-      this.parseAv1SampleDependencies = parseAv1SampleDependencies;
-      return this;
-    }
-
-    /**
      * Sets the late threshold for rendered output buffers, in microseconds, after which decoder
      * input buffers may be dropped.
      *
@@ -437,50 +440,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
 
     /**
-     * Sets whether the {@link MediaCodec#BUFFER_FLAG_DECODE_ONLY} flag will be included when
-     * queuing decode-only input buffers to the decoder.
-     *
-     * <p>If {@code false}, then only if the decoder is set up in tunneling mode will decode-only
-     * input buffers be queued with the {@link MediaCodec#BUFFER_FLAG_DECODE_ONLY} flag. The default
-     * value is {@code false}.
-     *
-     * <p>Requires API 34.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     */
-    @RequiresApi(34)
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/470367414 - Run experiments and enable by default.
-    public Builder experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(
-        boolean enableMediaCodecBufferDecodeOnlyFlag) {
-      this.enableMediaCodecBufferDecodeOnlyFlag = enableMediaCodecBufferDecodeOnlyFlag;
-      return this;
-    }
-
-    /**
-     * Sets whether the {@link #getDurationToProgressUs} is enabled.
-     *
-     * <p>When ExoPlayer's {@link ExoPlayer.Builder#experimentalSetDynamicSchedulingEnabled dynamic
-     * scheduling} is enabled, ExoPlayer uses {@link Renderer#getDurationToProgressUs} to better
-     * align when it wakes the CPU with when player progress can be made.
-     *
-     * <p>If {@code true}, then if the {@link MediaCodec} decoder is set up in asynchronous mode
-     * with a registered {@link MediaCodec.Callback} listener, {@link #getDurationToProgressUs} will
-     * return durations based on the next output frame's presentation time. This will increase CPU
-     * Idle time thereby reducing power consumption. The default value is {@code false}.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     *
-     * @see ExoPlayer.Builder#experimentalSetDynamicSchedulingEnabled(boolean)
-     */
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/369523131 - Remove once experiment is complete.
-    public Builder setEnableDurationToProgressUs(boolean enableDurationToProgressUs) {
-      this.enableDurationToProgressUs = enableDurationToProgressUs;
-      return this;
-    }
-
-    /**
      * Sets the threshold for how early a frame may be scheduled for release on the surface.
      *
      * <p>This value is in microseconds. The default value is {@link
@@ -494,6 +453,21 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     @ExperimentalApi // TODO: b/505688667 - Remove method once threshold is fine-tuned.
     public Builder setEarlySchedulingThresholdUs(long earlySchedulingThresholdUs) {
       this.earlySchedulingThresholdUs = earlySchedulingThresholdUs;
+      return this;
+    }
+
+    /**
+     * Sets whether to skip buffers that have an identical release time as the previous released
+     * buffer.
+     *
+     * @param skipBuffersWithIdenticalReleaseTime Whether to skip buffers with identical release
+     *     time.
+     * @return This builder.
+     */
+    @CanIgnoreReturnValue
+    public Builder setSkipBuffersWithIdenticalReleaseTime(
+        boolean skipBuffersWithIdenticalReleaseTime) {
+      this.skipBuffersWithIdenticalReleaseTime = skipBuffersWithIdenticalReleaseTime;
       return this;
     }
 
@@ -676,8 +650,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     VideoFrameReleaseControl.@Initialized FrameTimingEvaluator thisRef = this;
     videoFrameReleaseControl =
         new VideoFrameReleaseControl(
-            this.context, /* frameTimingEvaluator= */ thisRef, builder.allowedJoiningTimeMs);
-    videoFrameReleaseControl.setEarlySchedulingThresholdUs(builder.earlySchedulingThresholdUs);
+            this.context,
+            /* frameTimingEvaluator= */ thisRef,
+            builder.allowedJoiningTimeMs,
+            builder.skipBuffersWithIdenticalReleaseTime);
+    this.earlySchedulingThresholdUs = builder.earlySchedulingThresholdUs;
+    videoFrameReleaseControl.setEarlySchedulingThresholdUs(this.earlySchedulingThresholdUs);
     videoFrameReleaseInfo = new VideoFrameReleaseControl.FrameReleaseInfo();
     frameRateEstimator = new FixedFrameRateEstimator(this::onFrameRateEstimateChanged);
     deviceNeedsNoPostProcessWorkaround = deviceNeedsNoPostProcessWorkaround();
@@ -689,9 +667,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     reportedVideoSize = null;
     rendererPriority = C.PRIORITY_PLAYBACK;
     startPositionUs = C.TIME_UNSET;
-    av1SampleDependencyParser =
-        builder.parseAv1SampleDependencies ? new Av1SampleDependencyParser() : null;
+    av1SampleDependencyParser = new Av1SampleDependencyParser();
     discardedDecoderInputBufferTimestamps = new PriorityQueue<>();
+    skippedCodecBufferTimestamps = new PriorityQueue<>();
     if (builder.lateThresholdToDropDecoderInputUs != C.TIME_UNSET) {
       minEarlyUsToDropDecoderInput = -builder.lateThresholdToDropDecoderInputUs;
       videoFrameReleaseEarlyTimeForecaster =
@@ -700,8 +678,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       minEarlyUsToDropDecoderInput = C.TIME_UNSET;
       videoFrameReleaseEarlyTimeForecaster = null;
     }
-    enableMediaCodecBufferDecodeOnlyFlag = builder.enableMediaCodecBufferDecodeOnlyFlag;
-    enableDurationToProgressUs = builder.enableDurationToProgressUs;
     nextOutputBufferToProcessPresentationTimeUs = C.TIME_UNSET;
     scrubbingModeParameters = null;
   }
@@ -792,6 +768,22 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
               /* requiresTunnelingDecoder= */ false);
     }
     if (decoderInfos.isEmpty()) {
+      if (Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)
+          && (format.cryptoType != C.CRYPTO_TYPE_NONE || drmInitData != null)) {
+        // Prioritize FORMAT_UNSUPPORTED_DRM over capability checks (matching supportsFormatDrm).
+        Format unencryptedFormat =
+            format.buildUpon().setCryptoType(C.CRYPTO_TYPE_NONE).setDrmInitData(null).build();
+        List<MediaCodecInfo> unencryptedDecoderInfos =
+            getDecoderInfos(
+                context,
+                mediaCodecSelector,
+                unencryptedFormat,
+                /* requiresSecureDecoder= */ false,
+                /* requiresTunnelingDecoder= */ false);
+        if (!unencryptedDecoderInfos.isEmpty()) {
+          return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_DRM);
+        }
+      }
       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
     }
     if (!supportsFormatDrm(format)) {
@@ -836,7 +828,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
 
     @TunnelingSupport int tunnelingSupport = TUNNELING_NOT_SUPPORTED;
-    if (isFormatSupported) {
+    if (isFormatSupported && !(decoderInfo instanceof ExtensionCodecInfo)) {
       List<MediaCodecInfo> tunnelingDecoderInfos =
           getDecoderInfos(
               context,
@@ -878,10 +870,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   /**
    * Returns a list of decoders that can decode media in the specified format, in the priority order
-   * specified by the {@link MediaCodecSelector}. Note that since the {@link MediaCodecSelector}
-   * only has access to {@link Format#sampleMimeType}, the list is not ordered to account for
-   * whether each decoder supports the details of the format (e.g., taking into account the format's
-   * profile, level, resolution and so on). {@link
+   * specified by the {@link MediaCodecSelector}. Note that for formats other than Dolby Vision,
+   * since the {@link MediaCodecSelector} only has access to {@link Format#sampleMimeType}, the list
+   * is not filtered or ordered to account for whether each decoder supports the details of the
+   * format (e.g., taking into account the format's profile, level, resolution and so on). {@link
    * MediaCodecUtil#getDecoderInfosSortedByFormatSupport} can be used to further sort the list into
    * an order where decoders that fully support the format come first.
    *
@@ -904,14 +896,23 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       return ImmutableList.of();
     }
     if (SDK_INT >= 26
-        && MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)
+        && format.sampleMimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)
         && !Api26.doesDisplaySupportDolbyVision(context)) {
       List<MediaCodecInfo> alternativeDecoderInfos =
-          MediaCodecUtil.getAlternativeDecoderInfos(
-              mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
+          MediaCodecUtil.getAlternativeDecoderInfosFilteredByFormatSupport(
+              context, mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
+      if (alternativeDecoderInfos.isEmpty()) {
+        alternativeDecoderInfos =
+            MediaCodecUtil.getAlternativeDecoderInfos(
+                mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
+      }
       if (!alternativeDecoderInfos.isEmpty()) {
         return alternativeDecoderInfos;
       }
+    }
+    if (format.sampleMimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)) {
+      return MediaCodecUtil.getDecoderInfosSoftMatchFilteredByFormatSupport(
+          context, mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
     }
     return MediaCodecUtil.getDecoderInfosSoftMatch(
         mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
@@ -976,7 +977,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
           mayRenderStartOfStream
               ? RELEASE_FIRST_FRAME_IMMEDIATELY
               : RELEASE_FIRST_FRAME_WHEN_STARTED;
-      experimentalEnableProcessedStreamChangedAtStart();
     } else {
       videoFrameReleaseControl.setClock(getClock());
       int firstFrameReleaseInstruction =
@@ -984,6 +984,19 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
               ? RELEASE_FIRST_FRAME_IMMEDIATELY
               : RELEASE_FIRST_FRAME_WHEN_STARTED;
       videoFrameReleaseControl.onStreamChanged(firstFrameReleaseInstruction);
+    }
+    if (videoSink != null && !videoSink.isInitialized()) {
+      releaseCodec();
+    }
+    @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
+        VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
+    if (videoExtensionCodec != null) {
+      videoExtensionCodec.setOutput(
+          videoSink != null ? videoSink.getInputSurface() : currentOutput);
+    }
+    updateEarlySchedulingThreshold();
+    if (videoSink == null) {
+      videoFrameReleaseControl.setHasOutputBufferRenderer(hasOutputBufferRendererForCodec());
     }
   }
 
@@ -1048,6 +1061,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   }
 
   /** Creates a {@link PlaybackVideoGraphWrapper} instance. */
+  @RestrictTo(LIBRARY_GROUP)
   protected PlaybackVideoGraphWrapper createPlaybackVideoGraphWrapper(
       Context context, VideoFrameReleaseControl videoFrameReleaseControl) {
     // TODO: b/391109644 - Add a more explicit API to enable replaying.
@@ -1094,16 +1108,34 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
       throws ExoPlaybackException {
     if (videoSink != null) {
-      if (!joining) {
+      if (!joining || ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
         // Flush the video sink first to ensure it stops reading textures that will be owned by
-        // MediaCodec once the codec is flushed.
+        // MediaCodec once the codec is flushed, or invoking frame handlers referencing flushed
+        // extension output buffers.
         videoSink.flush(/* resetPosition= */ true);
       }
     }
     if (sampleStreamIsResetToKeyFrame) {
       lastResetToKeyFramePositionUs = positionUs;
     }
-    super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+    if (!joining) {
+      waitingForCodecSurface = false;
+      pendingJoinOnNextCodecInit = false;
+    }
+    try {
+      super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+    } finally {
+      // Sync after super.onPositionReset() rather than resetCodecStateForRelease() so
+      // mid-stream reinitialization doesn't clear FIRST_FRAME_RENDERED before the new codec init.
+      if (getCodec() == null) {
+        updateEarlySchedulingThreshold();
+        updateCodecOutputBufferRendererState();
+      }
+      if (!joining) {
+        waitingForCodecSurface = false;
+        pendingJoinOnNextCodecInit = false;
+      }
+    }
     if (videoSink == null) {
       videoFrameReleaseControl.reset();
     }
@@ -1136,6 +1168,11 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       return false;
     }
     if (positionUs < lastResetToKeyFramePositionUs) {
+      return false;
+    }
+    if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+        && getLastResetPositionUs() != C.TIME_UNSET
+        && positionUs < getLastResetPositionUs()) {
       return false;
     }
     long lastProcessedOutputBufferTimeUs = getLastProcessedOutputBufferTimeUs();
@@ -1190,6 +1227,8 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     if (videoFrameReleaseEarlyTimeForecaster != null) {
       videoFrameReleaseEarlyTimeForecaster.reset();
     }
+    waitingForCodecSurface = false;
+    pendingJoinOnNextCodecInit = false;
     super.onStopped();
   }
 
@@ -1199,11 +1238,21 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     maybeSetupTunnelingForFirstFrame();
     haveReportedFirstFrameRenderedForCurrentSurface = false;
     tunnelingOnFrameRenderedListener = null;
-    isFlushRequired = true;
+    isFlushRequired = shouldFlushCodec();
     nextOutputBufferToProcessPresentationTimeUs = C.TIME_UNSET;
     try {
       super.onDisabled();
     } finally {
+      @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
+          VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
+      if (videoExtensionCodec != null) {
+        videoExtensionCodec.setOutput(null);
+      }
+      if (videoSink == null) {
+        videoFrameReleaseControl.setHasOutputBufferRenderer(false);
+      }
+      waitingForCodecSurface = false;
+      pendingJoinOnNextCodecInit = false;
       eventDispatcher.disabled(decoderCounters);
       eventDispatcher.videoSizeChanged(VideoSize.UNKNOWN);
     }
@@ -1217,6 +1266,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       hasSetVideoSink = false;
       startPositionUs = C.TIME_UNSET;
       nextOutputBufferToProcessPresentationTimeUs = C.TIME_UNSET;
+      isApplyingContainerHagcMetadata = false;
       releasePlaceholderSurface();
     }
   }
@@ -1273,11 +1323,13 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         break;
       case MSG_SET_VIDEO_OUTPUT_RESOLUTION:
         Size outputResolution = (Size) checkNotNull(message);
-        if (outputResolution.getWidth() != 0 && outputResolution.getHeight() != 0) {
+        if (outputResolution.getWidth() > 0 && outputResolution.getHeight() > 0) {
           this.outputResolution = outputResolution;
-          if (videoSink != null) {
-            videoSink.setOutputSurfaceInfo(checkNotNull(displaySurface), outputResolution);
+          if (videoSink != null && displaySurface != null) {
+            videoSink.setOutputSurfaceInfo(displaySurface, outputResolution);
           }
+        } else {
+          this.outputResolution = Size.UNKNOWN;
         }
         break;
       case MSG_SET_PRIORITY:
@@ -1286,10 +1338,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         break;
       case MSG_TRANSFER_RESOURCES:
         {
-          Surface surface = this.displaySurface;
+          @Nullable Object transferredOutput = this.currentOutput;
           setOutput(null);
           ((MediaCodecVideoRenderer) checkNotNull(message))
-              .handleMessage(MSG_SET_VIDEO_OUTPUT, surface);
+              .handleMessage(MSG_SET_VIDEO_OUTPUT, transferredOutput);
         }
         break;
       case MSG_SET_SCRUBBING_MODE:
@@ -1310,39 +1362,71 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   }
 
   private void setOutput(@Nullable Object output) throws ExoPlaybackException {
-    // Handle unsupported (i.e., non-Surface) outputs by clearing the display surface.
-    @Nullable Surface displaySurface = output instanceof Surface ? (Surface) output : null;
+    @Nullable Surface displaySurface = null;
 
-    if (this.displaySurface != displaySurface) {
+    if (output instanceof Surface) {
+      displaySurface = (Surface) output;
+    } else if (!Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)
+        || !(output instanceof VideoDecoderOutputBufferRenderer)) {
+      output = null;
+    }
+
+    if (!Objects.equals(this.currentOutput, output)) {
+      @Nullable MediaCodecAdapter codec = getCodec();
+      @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
+          VideoExtensionCodecAdapter.maybeUnwrap(codec);
+      this.currentOutput = output;
+      if (!(output instanceof VideoDecoderOutputBufferRenderer)) {
+        waitingForCodecSurface = false;
+        pendingJoinOnNextCodecInit = false;
+      }
+      if ((videoSink != null || videoExtensionCodec == null)
+          && Objects.equals(this.displaySurface, displaySurface)) {
+        // Non-extension codecs and VideoSink cannot render to a VideoDecoderOutputBufferRenderer,
+        // so switching between null and an output buffer renderer (or between two output buffer
+        // renderers) leaves displaySurface unchanged (null).
+        return;
+      }
       this.displaySurface = displaySurface;
+
       if (videoSink == null) {
         videoFrameReleaseControl.setOutputSurface(displaySurface);
       }
       haveReportedFirstFrameRenderedForCurrentSurface = false;
 
       @State int state = getState();
-      @Nullable MediaCodecAdapter codec = getCodec();
-      boolean surfaceReplacedSeamlessly = false;
+      boolean outputReplacedSeamlessly = false;
       if (codec != null) {
         if (videoSink == null) {
-          MediaCodecInfo codecInfo = checkNotNull(getCodecInfo());
-          boolean canUpdateSurface = hasSurfaceForCodec(codecInfo);
-          if (canUpdateSurface && !codecNeedsSetOutputSurfaceWorkaround) {
-            setOutputSurface(codec, getSurfaceForCodec(codecInfo));
-            surfaceReplacedSeamlessly = true;
+          if (videoExtensionCodec != null) {
+            videoExtensionCodec.setOutput(state != STATE_DISABLED ? output : null);
+            outputReplacedSeamlessly = true;
           } else {
-            releaseCodec();
-            maybeInitCodecOrBypass();
+            MediaCodecInfo codecInfo = checkNotNull(getCodecInfo());
+            boolean canUpdateSurface = hasSurfaceForCodec(codecInfo);
+            if (canUpdateSurface && !codecNeedsSetOutputSurfaceWorkaround) {
+              setOutputSurface(codec, getSurfaceForCodec(codecInfo));
+              outputReplacedSeamlessly = true;
+            } else {
+              releaseCodec();
+              maybeInitCodecOrBypass();
+            }
           }
         } else {
-          surfaceReplacedSeamlessly = true;
+          outputReplacedSeamlessly = true;
         }
       }
-      if (displaySurface != null) {
+      if (videoSink == null) {
+        videoFrameReleaseControl.setHasOutputBufferRenderer(hasOutputBufferRendererForCodec());
+      }
+      if (hasOutputForRendering()) {
         // If we know the video size, report it again immediately.
         maybeRenotifyVideoSizeChanged();
+        if (videoSink != null && displaySurface != null && !outputResolution.equals(Size.UNKNOWN)) {
+          videoSink.setOutputSurfaceInfo(displaySurface, outputResolution);
+        }
       } else {
-        // The display surface has been removed.
+        // The output has been removed.
         reportedVideoSize = null;
         if (videoSink != null) {
           videoSink.clearOutputSurfaceInfo();
@@ -1350,10 +1434,8 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       }
       if (state == STATE_STARTED) {
         // We want to "join" playback to prevent an intermediate buffering state in the player
-        // before we rendered the new first frame. If the surface was replaced seamlessly,
-        // there is no reason to believe the next frame is delayed and the renderer needs to
-        // catch up, so we still request to render the next frame as soon as possible.
-        boolean renderNextFrameImmediately = surfaceReplacedSeamlessly;
+        // before we rendered the new first frame.
+        boolean renderNextFrameImmediately = outputReplacedSeamlessly;
         if (videoSink != null) {
           videoSink.join(renderNextFrameImmediately);
         } else {
@@ -1361,9 +1443,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         }
       }
       maybeSetupTunnelingForFirstFrame();
-    } else if (displaySurface != null) {
-      // The display surface is set and unchanged. If we know the video size and/or have already
-      // rendered to the display surface, report these again immediately.
+    } else if (hasOutputForRendering()) {
+      // The output is set and unchanged. If we know the video size and/or have already
+      // rendered to the output, report these again immediately.
       maybeRenotifyVideoSizeChanged();
       maybeRenotifyRenderedFirstFrame();
     }
@@ -1371,7 +1453,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @Override
   protected boolean shouldInitCodec(MediaCodecInfo codecInfo) {
-    return hasSurfaceForCodec(codecInfo);
+    boolean shouldInit = hasSurfaceForCodec(codecInfo);
+    if (!shouldInit) {
+      updateCodecOutputBufferRendererState();
+      waitingForCodecSurface = getState() == STATE_STARTED && isReadyForDecoding();
+    }
+    return shouldInit;
   }
 
   @Override
@@ -1410,6 +1497,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       Format newFormat,
       boolean isAdaptiveFormatChange) {
     DecoderReuseEvaluation evaluation = codecInfo.canReuseCodec(oldFormat, newFormat);
+    if (codecInfo instanceof ExtensionCodecInfo) {
+      return evaluation;
+    }
 
     @DecoderDiscardReasons int discardReasons = evaluation.discardReasons;
     CodecMaxValues codecMaxValues = checkNotNull(this.codecMaxValues);
@@ -1444,7 +1534,16 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
             e, e.format, PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED);
       }
     }
-    super.render(positionUs, elapsedRealtimeUs);
+    try {
+      super.render(positionUs, elapsedRealtimeUs);
+    } finally {
+      // Sync after render() rather than resetCodecStateForRelease() so mid-stream
+      // reinitialization doesn't clear FIRST_FRAME_RENDERED before the new codec initializes.
+      if (getCodec() == null) {
+        updateEarlySchedulingThreshold();
+        updateCodecOutputBufferRendererState();
+      }
+    }
   }
 
   @CallSuper
@@ -1452,13 +1551,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   protected void resetCodecStateForFlush() {
     super.resetCodecStateForFlush();
     discardedDecoderInputBufferTimestamps.clear();
+    skippedCodecBufferTimestamps.clear();
     buffersInCodecCount = 0;
     consecutiveDroppedInputBufferCount = 0;
     isFlushRequired = false;
     nextOutputBufferToProcessPresentationTimeUs = C.TIME_UNSET;
-    if (av1SampleDependencyParser != null) {
-      av1SampleDependencyParser.reset();
-    }
+    av1SampleDependencyParser.reset();
   }
 
   @Override
@@ -1499,8 +1597,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       // for H.264/AV1 only if the format contains sufficient information for us to determine
       // unambiguously that it's a H.264/AV1 based profile.
       sampleMimeType = MimeTypes.VIDEO_H265;
-      @Nullable
-      Pair<Integer, Integer> codecProfileAndLevel =
+      @Nullable Pair<Integer, Integer> codecProfileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
       if (codecProfileAndLevel != null) {
         int profile = codecProfileAndLevel.first;
@@ -1553,7 +1650,8 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   @Override
   protected long getDurationToProgressUs(
       long positionUs, long elapsedRealtimeUs, boolean isOnBufferAvailableListenerRegistered) {
-    if (!enableDurationToProgressUs || !isOnBufferAvailableListenerRegistered) {
+    if (!Flags.isEnabled(Flags.FLAG_VIDEO_RENDERER_DURATION_TO_PROGRESS)
+        || !isOnBufferAvailableListenerRegistered) {
       return super.getDurationToProgressUs(
           positionUs, elapsedRealtimeUs, isOnBufferAvailableListenerRegistered);
     }
@@ -1577,31 +1675,24 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       return max(DEFAULT_DURATION_TO_PROGRESS_US, durationUs);
     }
 
-    try {
-      @VideoFrameReleaseControl.FrameReleaseAction
-      int frameReleaseAction =
-          videoFrameReleaseControl.getFrameReleaseAction(
-              nextOutputBufferToProcessPresentationTimeUs,
-              positionUs,
-              elapsedRealtimeUs,
-              getOutputStreamStartPositionUs(),
-              /* isDecodeOnlyFrame= */ false,
-              /* isLastFrame= */ false,
-              frameRateEstimator.getFrameDurationNs(),
-              frameRateEstimator.getFrameIndex(),
-              videoFrameReleaseInfo);
-      if (frameReleaseAction != VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER) {
-        return 0;
-      }
-      long durationUs = videoFrameReleaseInfo.getEarlyUs();
-      // Rebase duration to the start of this iteration of the rendering loop.
-      durationUs += Util.msToUs(getClock().elapsedRealtime()) - elapsedRealtimeUs;
-      // Set a lower bound of waking within 1.5*VSync rate at 60 fps(25 ms).
-      return max(0, durationUs - 25_000);
-    } catch (ExoPlaybackException exoPlaybackException) {
-      Log.w(TAG, "Error while evaluating frame release action");
+    @VideoFrameReleaseControl.FrameReleaseAction
+    int frameReleaseAction =
+        videoFrameReleaseControl.probeFrameReleaseAction(
+            nextOutputBufferToProcessPresentationTimeUs,
+            positionUs,
+            elapsedRealtimeUs,
+            getOutputStreamStartPositionUs(),
+            frameRateEstimator.getFrameDurationNs(),
+            frameRateEstimator.getFrameIndex(),
+            videoFrameReleaseInfo);
+    if (frameReleaseAction != VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER) {
+      return 0;
     }
-    return DEFAULT_DURATION_TO_PROGRESS_US;
+    long durationUs = videoFrameReleaseInfo.getEarlyUs();
+    // Rebase duration to the start of this iteration of the rendering loop.
+    durationUs += Util.msToUs(getClock().elapsedRealtime()) - elapsedRealtimeUs;
+    // Set a lower bound of waking within 1.5*VSync rate at 60 fps(25 ms).
+    return max(0, durationUs - 25_000);
   }
 
   @Override
@@ -1633,9 +1724,11 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       if (codecInfo != null) {
         float maxSupportedFrameRate =
             codecInfo.getMaxSupportedFrameRate(format.width, format.height);
-        return operatingRate != CODEC_OPERATING_RATE_UNSET
-            ? max(operatingRate, maxSupportedFrameRate)
-            : maxSupportedFrameRate;
+        if (maxSupportedFrameRate != C.RATE_UNSET) {
+          return operatingRate != CODEC_OPERATING_RATE_UNSET
+              ? max(operatingRate, maxSupportedFrameRate)
+              : maxSupportedFrameRate;
+        }
       }
     }
     return operatingRate;
@@ -1686,7 +1779,19 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     codecNeedsSetOutputSurfaceWorkaround = codecNeedsSetOutputSurfaceWorkaround(name);
     codecHandlesHdr10PlusOutOfBandMetadata =
         checkNotNull(getCodecInfo()).isHdr10PlusOutOfBandMetadataSupported();
+    codecNeedsStripNonHdr10PlusT35Workaround =
+        SDK_INT < 37
+            && (checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_AV1)
+                || checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_H265));
     maybeSetupTunnelingForFirstFrame();
+    @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
+        VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
+    if (videoExtensionCodec != null) {
+      videoExtensionCodec.setOutput(
+          videoSink != null ? videoSink.getInputSurface() : currentOutput);
+    }
+    updateEarlySchedulingThreshold();
+    updateCodecOutputBufferRendererState();
   }
 
   @Override
@@ -1705,6 +1810,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     MediaCodecInfo codecInfo = getCodecInfo();
     if (videoSink != null
         && codecInfo != null
+        && MediaLibraryInfo.enableWorkarounds()
         && (codecInfo.name.equals("c2.mtk.avc.decoder")
             || codecInfo.name.equals("c2.mtk.hevc.decoder")
             || codecInfo.name.equals("c2.mtk.vp9.decoder"))) {
@@ -1718,6 +1824,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @Override
   protected final boolean shouldFlushCodec() {
+    if (!super.shouldFlushCodec()) {
+      return false;
+    }
+    if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
+      return true;
+    }
     Format inputFormat = getCodecInputFormat();
     boolean skippingFlushMayCauseOverflow = true;
     long streamEndPositionUs = getStreamEndPositionUs();
@@ -1729,20 +1841,19 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
               > Long.MAX_VALUE - maxPotentialSampleTimestamp;
     }
     return scrubbingModeParameters == null
-        ? super.shouldFlushCodec()
-        : !scrubbingModeParameters.allowSkippingMediaCodecFlush
-            || isFlushRequired
-            || tunneling
-            || (inputFormat != null && inputFormat.maxNumReorderSamples > 0)
-            || skippingFlushMayCauseOverflow
-            || getLastBufferInStreamPresentationTimeUs() != C.TIME_UNSET;
+        || !scrubbingModeParameters.allowSkippingMediaCodecFlush
+        || isFlushRequired
+        || tunneling
+        || (inputFormat != null && inputFormat.maxNumReorderSamples > 0)
+        || skippingFlushMayCauseOverflow
+        || getLastBufferInStreamPresentationTimeUs() != C.TIME_UNSET;
   }
 
   @Override
-  @Nullable
-  protected DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
+  protected @Nullable DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
       throws ExoPlaybackException {
     @Nullable DecoderReuseEvaluation evaluation = super.onInputFormatChanged(formatHolder);
+    isApplyingContainerHagcMetadata = false;
     eventDispatcher.inputFormatChanged(checkNotNull(formatHolder.format), evaluation);
     if (videoFrameReleaseEarlyTimeForecaster != null) {
       // A change in input format is likely to affect decoding speed, making predictions from
@@ -1762,17 +1873,48 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   @CallSuper
   @Override
   protected void onQueueInputBuffer(DecoderInputBuffer buffer) throws ExoPlaybackException {
-    if (checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_AV1) && buffer.data != null) {
+    String mimeType = checkNotNull(getCodecInfo()).mimeType;
+    if (buffer.data != null) {
       ByteBuffer bufferData = buffer.data;
-      Format codecInputFormat = getCodecInputFormat();
-      if (codecInputFormat != null
-          && codecInputFormat.colorInfo != null
-          && codecInputFormat.colorInfo.lumaBitdepth > 8) {
-        // For AV1 streams with bitdepth > 8, try to rewrite OBUs to skip invalid metadata on SDKs
-        // prior to 37.
-        Av1ObuUtil.maybeRewriteAv1MetadataObus(bufferData);
+      boolean isAv1 = mimeType.equals(MimeTypes.VIDEO_AV1);
+      if (!bufferData.isReadOnly() && ExtensionCodecAdapter.maybeUnwrap(getCodec()) == null) {
+        Format codecInputFormat = getCodecInputFormat();
+        boolean isHighBitdepth =
+            codecInputFormat != null
+                && codecInputFormat.colorInfo != null
+                && codecInputFormat.colorInfo.lumaBitdepth > 8;
+        boolean isHevc = mimeType.equals(MimeTypes.VIDEO_H265);
+        if (isApplyingContainerHagcMetadata) {
+          // Strip all AV1/HEVC T.35 metadata to prevent in-band metadata from overriding container
+          // HAGC.
+          if (isAv1) {
+            Av1ObuUtil.stripAllT35Metadata(bufferData);
+          } else if (isHevc) {
+            HevcSeiUtil.stripAllT35Metadata(bufferData);
+          }
+        } else if (isHighBitdepth && codecNeedsStripNonHdr10PlusT35Workaround) {
+          // For AV1/HEVC streams with bitdepth > 8, rewrite OBUs/SEIs to skip non-HDR10+ metadata
+          // on SDKs prior to 37.
+          if (isAv1) {
+            Av1ObuUtil.stripNonHdr10PlusT35Metadata(bufferData);
+          } else if (isHevc) {
+            HevcSeiUtil.stripNonHdr10PlusT35Metadata(bufferData);
+          }
+        } else if (SDK_INT >= 37 && isHighBitdepth && isAv1) {
+          // For AV1 streams with bitdepth > 8, extract the HAGC metadata (if any) from the OBUs and
+          // set it explicitly on the MediaCodec instance on SDKs >= 37. This way the platform will
+          // use the metadata irrespective of which underlying AV1 decoder is being used. All T.35
+          // metadata is also stripped so that the decoder does not prefer it over the HAGC
+          // metadata set explicitly below.
+          byte[] hagcData = Av1ObuUtil.extractHagcMetadataAndStripAllT35Metadata(bufferData);
+          if (hagcData != null) {
+            Bundle codecParameters = new Bundle();
+            codecParameters.putByteArray(MediaFormat.KEY_HDR_ST2094_50_INFO, hagcData);
+            checkNotNull(getCodec()).setParameters(codecParameters);
+          }
+        }
       }
-      if (av1SampleDependencyParser != null && buffer.isKeyFrame()) {
+      if (isAv1 && buffer.isKeyFrame()) {
         av1SampleDependencyParser.queueInputBuffer(bufferData);
       }
     }
@@ -1783,12 +1925,20 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     if ((SDK_INT < 34 || (flags & MediaCodec.BUFFER_FLAG_DECODE_ONLY) == 0) && !tunneling) {
       buffersInCodecCount++;
     }
+    // TODO: b/562381449 - Update Dav1dDecoder to preserve C.BUFFER_FLAG_LAST_SAMPLE pre-start
+    // frames.
+    if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+        && isBufferBeforeStartTime(buffer)
+        && !buffer.isLastSample()) {
+      skippedCodecBufferTimestamps.add(buffer.timeUs);
+    }
   }
 
   @Override
   protected int getCodecBufferFlags(DecoderInputBuffer buffer) {
     if (SDK_INT >= 34
-        && (enableMediaCodecBufferDecodeOnlyFlag
+        && ExtensionCodecAdapter.maybeUnwrap(getCodec()) == null
+        && (Flags.isEnabled(Flags.FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY)
             || (scrubbingModeParameters != null && scrubbingModeParameters.useDecodeOnlyFlag)
             || tunneling)
         && isBufferBeforeStartTime(buffer)
@@ -1825,8 +1975,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     if (buffer.notDependedOn()) {
       bufferDiscarded = true;
       buffer.clear();
-    } else if (av1SampleDependencyParser != null
-        && checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_AV1)
+    } else if (checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_AV1)
         && buffer.data != null) {
       boolean skipFrameHeaders =
           isBufferBeforeStartTime
@@ -1842,8 +1991,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         bufferDiscarded = true;
       } else if (sampleLimitAfterSkippingNonReferenceFrames != readOnlySample.limit()) {
         boolean hasSpaceForNextFrame =
-            sampleLimitAfterSkippingNonReferenceFrames + checkNotNull(codecMaxValues).inputSize
-                < readOnlySample.capacity();
+            ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+                || (sampleLimitAfterSkippingNonReferenceFrames
+                        + checkNotNull(codecMaxValues).inputSize
+                    < readOnlySample.capacity());
         // An encrypted buffer cannot be partially discarded.
         if (hasSpaceForNextFrame && !buffer.isEncrypted()) {
           checkNotNull(buffer.data).position(sampleLimitAfterSkippingNonReferenceFrames);
@@ -1903,25 +2054,38 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       width =
           hasCrop
               ? mediaFormat.getInteger(KEY_CROP_RIGHT) - mediaFormat.getInteger(KEY_CROP_LEFT) + 1
-              : mediaFormat.getInteger(MediaFormat.KEY_WIDTH);
+              : mediaFormat.containsKey(MediaFormat.KEY_WIDTH)
+                  ? mediaFormat.getInteger(MediaFormat.KEY_WIDTH)
+                  : format.width;
       height =
           hasCrop
               ? mediaFormat.getInteger(KEY_CROP_BOTTOM) - mediaFormat.getInteger(KEY_CROP_TOP) + 1
-              : mediaFormat.getInteger(MediaFormat.KEY_HEIGHT);
+              : mediaFormat.containsKey(MediaFormat.KEY_HEIGHT)
+                  ? mediaFormat.getInteger(MediaFormat.KEY_HEIGHT)
+                  : format.height;
     }
     pixelWidthHeightRatio = format.pixelWidthHeightRatio;
-    // The decoder applies the rotation when rendering to the surface. For 90 and 270 degree
-    // rotations, we need to flip the width, height and pixel aspect ratio to reflect the rotation
-    // that was applied.
-    if (format.rotationDegrees == 90 || format.rotationDegrees == 270) {
+    // Platform MediaCodec applies the rotation when rendering to the surface. For 90 and 270
+    // degree rotations, we need to flip the width, height and pixel aspect ratio to reflect the
+    // rotation that was applied. Software extension decoders do not apply rotation.
+    if (codec != null
+        && VideoExtensionCodecAdapter.maybeUnwrap(codec) == null
+        && (format.rotationDegrees == 90 || format.rotationDegrees == 270)) {
       int rotatedHeight = width;
       width = height;
       height = rotatedHeight;
       pixelWidthHeightRatio = 1 / pixelWidthHeightRatio;
     }
-    decodedVideoSize = new VideoSize(width, height, pixelWidthHeightRatio);
+    decodedVideoSize =
+        width > 0 && height > 0
+            ? new VideoSize(width, height, pixelWidthHeightRatio)
+            : VideoSize.UNKNOWN;
 
     if (videoSink != null && pendingVideoSinkInputStreamChange) {
+      if (width <= 0 || height <= 0) {
+        // Ignore transient invalid formats (e.g. 0x0) reported by some decoders (b/525733404).
+        return;
+      }
       changeVideoSinkInputStream(
           videoSink,
           /* inputType= */ VideoSink.INPUT_TYPE_SURFACE,
@@ -1960,18 +2124,20 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         videoEffectsToApply);
   }
 
-  // codecHandlesHdr10PlusOutOfBandMetadata is false if Util.SDK_INT < 29
+  // codecHandlesHdr10PlusOutOfBandMetadata is false if SDK_INT < 29
   @SuppressWarnings("UseRequiresApi")
   @TargetApi(29)
   @Override
   protected void handleInputBufferSupplementalData(DecoderInputBuffer buffer)
       throws ExoPlaybackException {
-    if (!codecHandlesHdr10PlusOutOfBandMetadata) {
+    @Nullable ByteBuffer data = buffer.supplementalData;
+    if (data == null || ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
       return;
     }
-    ByteBuffer data = checkNotNull(buffer.supplementalData);
+
     if (data.remaining() >= 7) {
-      // Check for HDR10+ out-of-band metadata. See User_data_registered_itu_t_t35 in ST 2094-40.
+      // Check for HDR10+ or HAGC out-of-band metadata. See User_data_registered_itu_t_t35 in ST
+      // 2094-40 / ST 2094-50.
       byte ituTT35CountryCode = data.get();
       int ituTT35TerminalProviderCode = data.getShort();
       int ituTT35TerminalProviderOrientedCode = data.getShort();
@@ -1983,12 +2149,28 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
           && ituTT35TerminalProviderOrientedCode == 0x0001
           && applicationIdentifier == 4
           && (applicationVersion == 0 || applicationVersion == 1)) {
-        // The metadata size may vary so allocate a new array every time. This is not too
-        // inefficient because the metadata is only a few tens of bytes.
-        byte[] hdr10PlusInfo = new byte[data.remaining()];
-        data.get(hdr10PlusInfo);
+        if (codecHandlesHdr10PlusOutOfBandMetadata) {
+          // The data is HDR10+ out-of-band metadata.
+          byte[] hdr10PlusInfo = new byte[data.remaining()];
+          data.get(hdr10PlusInfo);
+          data.position(0);
+          setHdr10PlusInfoV29(checkNotNull(getCodec()), hdr10PlusInfo);
+        }
+      } else if (SDK_INT >= 37 && CodecSpecificDataUtil.isHagcMetadata(data)) {
+        // HAGC (ST 2094-50) metadata from out-of-band track.
+        // Android's MediaCodec API for ST 2094-50 expects the payload without the 5-byte T.35
+        // header.
+        data.position(CodecSpecificDataUtil.HAGC_T35_HEADER_LENGTH);
+        byte[] hagcData = new byte[data.remaining()];
+        data.get(hagcData);
         data.position(0);
-        setHdr10PlusInfoV29(checkNotNull(getCodec()), hdr10PlusInfo);
+
+        isApplyingContainerHagcMetadata = hagcData.length > 0;
+        if (isApplyingContainerHagcMetadata) {
+          Bundle codecParameters = new Bundle();
+          codecParameters.putByteArray(MediaFormat.KEY_HDR_ST2094_50_INFO, hagcData);
+          checkNotNull(getCodec()).setParameters(codecParameters);
+        }
       }
     }
   }
@@ -2014,12 +2196,27 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     updateDiscardedBufferCountersWithInputBuffers(bufferPresentationTimeUs);
     frameRateEstimator.onNextFrame(bufferPresentationTimeUs * 1000);
 
+    @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
+        VideoExtensionCodecAdapter.maybeUnwrap(codec);
     if (videoSink != null) {
       // Skip decode-only buffers, e.g. after seeking, immediately.
       if (isDecodeOnlyBuffer && !isLastBuffer) {
         skipOutputBuffer(codec, bufferIndex, presentationTimeUs);
         return true;
       }
+      if (videoExtensionCodec != null && !videoExtensionCodec.canRenderOutputBuffer()) {
+        skipOutputBuffer(codec, bufferIndex, presentationTimeUs);
+        return true;
+      }
+      if (pendingVideoSinkInputStreamChange) {
+        onOutputFormatChanged(format, codec.getOutputFormat());
+        if (pendingVideoSinkInputStreamChange) {
+          return false;
+        }
+      }
+      // TODO: b/562381449 - Plumb ExtensionCodecAdapter presentation timestamps and unapplied
+      // rotationDegrees into PlaybackVideoGraphWrapper before enabling
+      // FLAG_UNIFIED_DECODER_RENDERER with video effects.
       return videoSink.handleInputFrame(
           bufferPresentationTimeUs,
           new VideoSink.VideoFrameHandler() {
@@ -2033,6 +2230,14 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
               dropOutputBuffer(codec, bufferIndex, presentationTimeUs);
             }
           });
+    }
+
+    if (hasOutputForRendering()
+        && videoExtensionCodec != null
+        && !videoExtensionCodec.canRenderOutputBuffer()) {
+      nextOutputBufferToProcessPresentationTimeUs = C.TIME_UNSET;
+      skipOutputBuffer(codec, bufferIndex, presentationTimeUs);
+      return true;
     }
 
     @VideoFrameReleaseControl.FrameReleaseAction
@@ -2060,8 +2265,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
           positionUs,
           isDecodeOnlyBuffer,
           isLastBuffer,
-          videoFrameReleaseInfo,
-          lastFrameReleaseTimeNs);
+          videoFrameReleaseInfo);
     }
     nextOutputBufferToProcessPresentationTimeUs =
         frameReleaseAction == VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER
@@ -2100,6 +2304,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @Override
   protected void renderToEndOfStream() {
+    if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
+      // Drain any trailing skipped pre-start or discarded input buffer timestamps when no output
+      // buffer follows before end-of-stream. Gated on ExtensionCodecAdapter to avoid changing
+      // existing platform-codec counter behavior.
+      updateDiscardedBufferCountersWithInputBuffers(Long.MAX_VALUE);
+    }
     if (videoSink != null) {
       videoSink.signalEndOfCurrentInputStream();
     } else if (getLastBufferInStreamPresentationTimeUs() != C.TIME_UNSET) {
@@ -2126,27 +2336,27 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   private void releaseFrame(
       MediaCodecAdapter codec, int bufferIndex, long presentationTimeUs, Format format) {
-    long releaseTimeNs = videoFrameReleaseInfo.getReleaseTimeNs();
+    long releaseTimeNs =
+        VideoExtensionCodecAdapter.maybeUnwrap(codec) != null
+            ? getClock().nanoTime()
+            : videoFrameReleaseInfo.getReleaseTimeNs();
     long earlyUs = videoFrameReleaseInfo.getEarlyUs();
-    if (shouldSkipBuffersWithIdenticalReleaseTime() && releaseTimeNs == lastFrameReleaseTimeNs) {
-      // This frame should be displayed on the same vsync with the previous released frame. We
-      // are likely rendering frames at a rate higher than the screen refresh rate. Skip
-      // this buffer so that it's returned to MediaCodec sooner otherwise MediaCodec may not
-      // be able to keep decoding with this rate [b/263454203].
-      skipOutputBuffer(codec, bufferIndex, presentationTimeUs);
-    } else {
-      notifyFrameMetadataListener(presentationTimeUs, releaseTimeNs, format);
-      renderOutputBufferV21(codec, bufferIndex, presentationTimeUs, releaseTimeNs);
-    }
+    notifyFrameMetadataListener(presentationTimeUs, releaseTimeNs, format);
+    renderOutputBufferV21(codec, bufferIndex, presentationTimeUs, releaseTimeNs);
     updateVideoFrameProcessingOffsetCounters(earlyUs);
-    lastFrameReleaseTimeNs = releaseTimeNs;
   }
 
   private void notifyFrameMetadataListener(
       long presentationTimeUs, long releaseTimeNs, Format format) {
+    @Nullable VideoFrameMetadataListener frameMetadataListener = this.frameMetadataListener;
     if (frameMetadataListener != null) {
       frameMetadataListener.onVideoFrameAboutToBeRendered(
-          presentationTimeUs, releaseTimeNs, format, getCodecOutputMediaFormat());
+          presentationTimeUs,
+          releaseTimeNs,
+          format,
+          ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+              ? null
+              : getCodecOutputMediaFormat());
     }
   }
 
@@ -2171,6 +2381,21 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     if (!tunneling) {
       buffersInCodecCount--;
     }
+  }
+
+  @CallSuper
+  @Override
+  protected void onSkippedOutputBuffers(int skippedBufferCount) {
+    super.onSkippedOutputBuffers(skippedBufferCount);
+    if (!tunneling) {
+      buffersInCodecCount -= skippedBufferCount;
+    }
+  }
+
+  @Override
+  @ExperimentalApi // TODO: b/470373575 - Remove this method.
+  protected boolean shouldProcessStreamChangeAtStart() {
+    return videoSink != null;
   }
 
   @Override
@@ -2217,14 +2442,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   protected boolean shouldDropBuffersToKeyframe(
       long earlyUs, long elapsedRealtimeUs, boolean isLastBuffer) {
     return earlyUs < MIN_EARLY_US_VERY_LATE_THRESHOLD && !isLastBuffer;
-  }
-
-  /**
-   * Returns whether to skip buffers that have an identical release time as the previous released
-   * buffer.
-   */
-  protected boolean shouldSkipBuffersWithIdenticalReleaseTime() {
-    return true;
   }
 
   /**
@@ -2303,11 +2520,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       }
     }
     discardedDecoderInputBufferTimestamps.clear();
+    skippedCodecBufferTimestamps.clear();
+    maybeHarvestSkippedOutputBuffers();
     if (treatDroppedBuffersAsSkipped) {
-      decoderCounters.skippedInputBufferCount += droppedSourceBufferCount;
+      decoderCounters.skippedInputBufferCount +=
+          droppedSourceBufferCount + droppedInQueue + skippedInQueue;
       decoderCounters.skippedOutputBufferCount += buffersInCodecCount;
-      decoderCounters.skippedInputBufferCount += droppedInQueue;
-      decoderCounters.skippedInputBufferCount += skippedInQueue;
     } else {
       decoderCounters.droppedToKeyframeCount++;
       updateDroppedBufferCounters(
@@ -2353,16 +2571,33 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   private void updateDiscardedBufferCountersWithInputBuffers(long bufferPresentationTimeUs) {
     int droppedInputBufferCount = 0;
     int skippedInputBufferCount = 0;
-    Long minDiscardedDecoderBufferTimeUs;
     boolean isJoining = videoFrameReleaseControl.isJoining();
-    while ((minDiscardedDecoderBufferTimeUs = discardedDecoderInputBufferTimestamps.peek()) != null
-        && minDiscardedDecoderBufferTimeUs < bufferPresentationTimeUs) {
-      discardedDecoderInputBufferTimestamps.poll();
-      frameRateEstimator.onNextFrame(minDiscardedDecoderBufferTimeUs * 1000);
-      if (minDiscardedDecoderBufferTimeUs >= getLastResetPositionUs() && !isJoining) {
-        droppedInputBufferCount++;
+    while (true) {
+      @Nullable Long minDiscardedDecoderBufferTimeUs = discardedDecoderInputBufferTimestamps.peek();
+      @Nullable Long minSkippedCodecBufferTimeUs = skippedCodecBufferTimestamps.peek();
+      boolean hasDiscarded =
+          minDiscardedDecoderBufferTimeUs != null
+              && minDiscardedDecoderBufferTimeUs < bufferPresentationTimeUs;
+      boolean hasSkippedCodec =
+          minSkippedCodecBufferTimeUs != null
+              && minSkippedCodecBufferTimeUs < bufferPresentationTimeUs;
+      if (!hasDiscarded && !hasSkippedCodec) {
+        break;
+      }
+      if (hasDiscarded
+          && (!hasSkippedCodec
+              || checkNotNull(minDiscardedDecoderBufferTimeUs)
+                  <= checkNotNull(minSkippedCodecBufferTimeUs))) {
+        long discardedTimeUs = checkNotNull(discardedDecoderInputBufferTimestamps.poll());
+        frameRateEstimator.onNextFrame(discardedTimeUs * 1000);
+        if (discardedTimeUs >= getLastResetPositionUs() && !isJoining) {
+          droppedInputBufferCount++;
+        } else {
+          skippedInputBufferCount++;
+        }
       } else {
-        skippedInputBufferCount++;
+        long skippedTimeUs = checkNotNull(skippedCodecBufferTimestamps.poll());
+        frameRateEstimator.onNextFrame(skippedTimeUs * 1000);
       }
     }
     updateDroppedBufferCounters(droppedInputBufferCount, /* droppedDecoderBufferCount= */ 0);
@@ -2434,34 +2669,35 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   private boolean hasSurfaceForCodec(MediaCodecInfo codecInfo) {
     return videoSink != null
+        || codecInfo instanceof ExtensionCodecInfo
         || (displaySurface != null && displaySurface.isValid())
         || shouldUseDetachedSurface(codecInfo)
         || shouldUsePlaceholderSurface(codecInfo);
   }
 
   /**
-   * Returns surface to be set on the codec, or null to use detached surface mode.
+   * Returns surface to be set on the codec, or null to use detached surface mode or when no surface
+   * is attached for an {@link ExtensionCodecInfo}.
    *
    * <p>Must only be called if {@link #hasSurfaceForCodec(MediaCodecInfo)} returns true.
    */
-  @Nullable
-  private Surface getSurfaceForCodec(MediaCodecInfo codecInfo) {
+  private @Nullable Surface getSurfaceForCodec(MediaCodecInfo codecInfo) {
     if (videoSink != null) {
       return videoSink.getInputSurface();
-    } else if (displaySurface != null) {
+    } else if (codecInfo instanceof ExtensionCodecInfo || displaySurface != null) {
       return displaySurface;
     } else if (shouldUseDetachedSurface(codecInfo)) {
       return null;
     } else {
       checkState(shouldUsePlaceholderSurface(codecInfo));
-      if (placeholderSurface != null && placeholderSurface.secure != codecInfo.secure) {
+      if (placeholderSurface != null && placeholderSurface.isSecure() != codecInfo.secure) {
         // We can't re-use the current placeholder surface instance with the new decoder.
         releasePlaceholderSurface();
       }
       if (placeholderSurface == null) {
-        placeholderSurface = PlaceholderSurface.newInstance(context, codecInfo.secure);
+        placeholderSurface = PlaceholderSurfaceInterface.newInstance(context, codecInfo.secure);
       }
-      return placeholderSurface;
+      return placeholderSurface.getSurface();
     }
   }
 
@@ -2472,7 +2708,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   protected boolean shouldUsePlaceholderSurface(MediaCodecInfo codecInfo) {
     return !tunneling
         && !codecNeedsSetOutputSurfaceWorkaround(codecInfo.name)
-        && (!codecInfo.secure || PlaceholderSurface.isSecureSupported(context));
+        && (!codecInfo.secure || PlaceholderSurfaceInterface.isSecureSupported(context));
   }
 
   private void releasePlaceholderSurface() {
@@ -2515,21 +2751,74 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
   }
 
+  private boolean hasOutputBufferRendererForCodec() {
+    return getState() != STATE_DISABLED
+        && videoSink == null
+        && currentOutput instanceof VideoDecoderOutputBufferRenderer
+        && VideoExtensionCodecAdapter.maybeUnwrap(getCodec()) != null;
+  }
+
+  private void updateEarlySchedulingThreshold() {
+    videoFrameReleaseControl.setEarlySchedulingThresholdUs(
+        videoSink == null && VideoExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+            ? min(earlySchedulingThresholdUs, MAX_EXTENSION_CODEC_EARLY_THRESHOLD_US)
+            : earlySchedulingThresholdUs);
+  }
+
+  private void updateCodecOutputBufferRendererState() {
+    boolean wasWaitingForCodecSurface = waitingForCodecSurface;
+    if (getCodec() != null) {
+      waitingForCodecSurface = false;
+    }
+    if (videoSink == null) {
+      boolean wasReady =
+          videoFrameReleaseControl.hasReadyFrame()
+              || (wasWaitingForCodecSurface && isSourceReady());
+      boolean hasOutputBufferRenderer = hasOutputBufferRendererForCodec();
+      boolean changed =
+          videoFrameReleaseControl.setHasOutputBufferRenderer(hasOutputBufferRenderer);
+      if (getCodec() == null) {
+        if (changed && !hasOutputBufferRenderer && getState() == STATE_STARTED && wasReady) {
+          // Deferred codec init (e.g., DrmSession.STATE_OPENING) lowered FIRST_FRAME_RENDERED
+          // before the replacement codec initialized; remember to join once it initializes.
+          pendingJoinOnNextCodecInit = true;
+        }
+      } else {
+        boolean shouldJoin = (changed && wasReady) || pendingJoinOnNextCodecInit;
+        pendingJoinOnNextCodecInit = false;
+        if (shouldJoin && getState() == STATE_STARTED) {
+          videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+        }
+      }
+    }
+    if (!hasOutputForRendering()) {
+      reportedVideoSize = null;
+      haveReportedFirstFrameRenderedForCurrentSurface = false;
+    }
+  }
+
+  private boolean hasOutputForRendering() {
+    return displaySurface != null || hasOutputBufferRendererForCodec();
+  }
+
   private void maybeNotifyRenderedFirstFrame() {
-    if (videoFrameReleaseControl.onFrameReleasedIsFirstFrame() && displaySurface != null) {
+    if (videoFrameReleaseControl.onFrameReleasedIsFirstFrame() && hasOutputForRendering()) {
       notifyRenderedFirstFrame();
     }
   }
 
-  @RequiresNonNull("displaySurface")
   private void notifyRenderedFirstFrame() {
-    eventDispatcher.renderedFirstFrame(displaySurface);
-    haveReportedFirstFrameRenderedForCurrentSurface = true;
+    if (currentOutput != null) {
+      eventDispatcher.renderedFirstFrame(currentOutput);
+      haveReportedFirstFrameRenderedForCurrentSurface = true;
+    }
   }
 
   private void maybeRenotifyRenderedFirstFrame() {
-    if (displaySurface != null && haveReportedFirstFrameRenderedForCurrentSurface) {
-      eventDispatcher.renderedFirstFrame(displaySurface);
+    if (hasOutputForRendering()
+        && currentOutput != null
+        && haveReportedFirstFrameRenderedForCurrentSurface) {
+      eventDispatcher.renderedFirstFrame(currentOutput);
     }
   }
 
@@ -2643,7 +2932,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     MediaFormatUtil.maybeSetInteger(
         mediaFormat, MediaFormat.KEY_MAX_INPUT_SIZE, codecMaxValues.inputSize);
     // Set codec configuration values.
-    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, 0 /* realtime priority */);
+    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, C.MEDIA_CODEC_PRIORITY_REALTIME);
     if (codecOperatingRate != CODEC_OPERATING_RATE_UNSET) {
       mediaFormat.setFloat(MediaFormat.KEY_OPERATING_RATE, codecOperatingRate);
     }
@@ -2695,9 +2984,11 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
     boolean haveUnknownDimensions = false;
     for (Format streamFormat : streamFormats) {
-      if (format.colorInfo != null && streamFormat.colorInfo == null) {
-        // streamFormat likely has incomplete color information. Copy the complete color information
-        // from format to avoid codec re-use being ruled out for only this reason.
+      if (format.colorInfo != null
+          && isPartialColorInfoCompatible(format.colorInfo, streamFormat.colorInfo)) {
+        // streamFormat likely has incomplete color information (for example, when parsed from a
+        // manifest without container-level metadata). Copy the complete color information from
+        // format to avoid codec re-use being ruled out for only this reason.
         streamFormat = streamFormat.buildUpon().setColorInfo(format.colorInfo).build();
       }
       if (codecInfo.canReuseCodec(format, streamFormat).result != REUSE_RESULT_NO) {
@@ -2725,6 +3016,25 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     return new CodecMaxValues(maxWidth, maxHeight, maxInputSize);
   }
 
+  private static boolean isPartialColorInfoCompatible(
+      ColorInfo fullColorInfo, @Nullable ColorInfo partialColorInfo) {
+    if (partialColorInfo == null) {
+      return true;
+    }
+    return (partialColorInfo.colorSpace == Format.NO_VALUE
+            || partialColorInfo.colorSpace == fullColorInfo.colorSpace)
+        && (partialColorInfo.colorRange == Format.NO_VALUE
+            || partialColorInfo.colorRange == fullColorInfo.colorRange)
+        && (partialColorInfo.colorTransfer == Format.NO_VALUE
+            || partialColorInfo.colorTransfer == fullColorInfo.colorTransfer)
+        && (partialColorInfo.hdrStaticInfo == null
+            || Arrays.equals(partialColorInfo.hdrStaticInfo, fullColorInfo.hdrStaticInfo))
+        && (partialColorInfo.lumaBitdepth == Format.NO_VALUE
+            || partialColorInfo.lumaBitdepth == fullColorInfo.lumaBitdepth)
+        && (partialColorInfo.chromaBitdepth == Format.NO_VALUE
+            || partialColorInfo.chromaBitdepth == fullColorInfo.chromaBitdepth);
+  }
+
   @Override
   protected MediaCodecDecoderException createDecoderException(
       Throwable cause, @Nullable MediaCodecInfo codecInfo) {
@@ -2741,8 +3051,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
    * @return The maximum video size to use, or {@code null} if the size of {@code format} should be
    *     used.
    */
-  @Nullable
-  private static Point getCodecMaxSize(MediaCodecInfo codecInfo, Format format) {
+  private static @Nullable Point getCodecMaxSize(MediaCodecInfo codecInfo, Format format) {
     boolean isVerticalVideo = format.height > format.width;
     int formatLongEdgePx = isVerticalVideo ? format.height : format.width;
     int formatShortEdgePx = isVerticalVideo ? format.width : format.height;
@@ -2754,12 +3063,12 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         return null;
       } else {
         Point alignedSize =
-            codecInfo.alignVideoSizeV21(
+            codecInfo.alignVideoSize(
                 isVerticalVideo ? shortEdgePx : longEdgePx,
                 isVerticalVideo ? longEdgePx : shortEdgePx);
         float frameRate = format.frameRate;
         if (alignedSize != null
-            && codecInfo.isVideoSizeAndRateSupportedV21(alignedSize.x, alignedSize.y, frameRate)) {
+            && codecInfo.isVideoSizeAndRateSupported(alignedSize.x, alignedSize.y, frameRate)) {
           return alignedSize;
         }
       }
@@ -2848,8 +3157,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   }
 
   /** Returns the output surface. */
-  @Nullable
-  protected Surface getSurface() {
+  protected @Nullable Surface getSurface() {
     // TODO(b/260702159) Consider renaming the method to getOutputSurface().
     return displaySurface;
   }
@@ -2873,8 +3181,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       long positionUs,
       boolean isDecodeOnlyBuffer,
       boolean isLastBuffer,
-      VideoFrameReleaseControl.FrameReleaseInfo videoFrameReleaseInfo,
-      long lastFrameReleaseTimeNs) {
+      VideoFrameReleaseControl.FrameReleaseInfo videoFrameReleaseInfo) {
     if (frameReleaseAction == VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER) {
       return;
     }
@@ -2907,9 +3214,6 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       case VideoFrameReleaseControl.FRAME_RELEASE_SCHEDULED:
         long releaseTimeNs = videoFrameReleaseInfo.getReleaseTimeNs();
         debugString += ", release=" + (releaseTimeNs / 1000);
-        if (lastFrameReleaseTimeNs != 0) {
-          debugString += " (+" + (releaseTimeNs - lastFrameReleaseTimeNs) / 1000 + ")";
-        }
         break;
       case VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER:
       default:

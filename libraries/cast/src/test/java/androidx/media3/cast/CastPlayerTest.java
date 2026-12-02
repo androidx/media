@@ -21,14 +21,17 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
+import static org.robolectric.Shadows.shadowOf;
 
-import androidx.media3.common.C;
+import android.os.Looper;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.test.utils.FakePlayer;
 import androidx.test.core.app.ApplicationProvider;
@@ -97,17 +100,11 @@ public final class CastPlayerTest {
     when(mockMediaStatus.getQueueRepeatMode()).thenReturn(MediaStatus.REPEAT_MODE_REPEAT_OFF);
     when(mockMediaStatus.getStreamVolume()).thenReturn(1.0);
     when(mockMediaStatus.getPlaybackRate()).thenReturn(1.0d);
-    // We cannot pass a non-null context here because it's used to create a MediaRouter2, which is
-    // not supported in Robolectric tests. See b/372731599.
+    // Pre-initialize the Cast singleton with mockCastContext so RemoteCastPlayer.Builder reuses
+    // it instead of attempting to load the real GMS CastContext.
+    Cast unused = Cast.getSingletonInstance(mockCastContext);
     remoteCastPlayer =
-        new RemoteCastPlayer(
-            /* context= */ null,
-            Cast.getSingletonInstance(mockCastContext),
-            new DefaultMediaItemConverter(),
-            /* trackSelector= */ null,
-            C.DEFAULT_SEEK_BACK_INCREMENT_MS,
-            C.DEFAULT_SEEK_FORWARD_INCREMENT_MS,
-            C.DEFAULT_MAX_SEEK_TO_PREVIOUS_POSITION_MS);
+        new RemoteCastPlayer.Builder(ApplicationProvider.getApplicationContext()).build();
     when(mockSessionManager.getCurrentCastSession()).thenReturn(mockCastSession);
     verify(mockSessionManager)
         .addSessionManagerListener(sessionManagerListenerCaptor.capture(), eq(CastSession.class));
@@ -164,6 +161,7 @@ public final class CastPlayerTest {
     castPlayer = castPlayerBuilder.build();
     castPlayer.setPlayWhenReady(true);
     castPlayer.setRepeatMode(Player.REPEAT_MODE_ONE);
+    castPlayer.setPlaybackParameters(new PlaybackParameters(/* speed= */ 2.0f));
     MediaItem mediaItem =
         new MediaItem.Builder().setUri(sampleUrl).setMimeType(MimeTypes.VIDEO_MP4).build();
     castPlayer.setMediaItems(
@@ -176,15 +174,51 @@ public final class CastPlayerTest {
     verify(mockRemoteMediaClient)
         .queueSetRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_SINGLE, /* customData= */ null);
     verify(mockRemoteMediaClient).play();
+    verify(mockRemoteMediaClient).setPlaybackRate(2.0, /* customData= */ null);
     verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
     MediaLoadRequestData mediaLoadRequestData = loadArgumentCaptor.getValue();
     MediaQueueData queueData = mediaLoadRequestData.getQueueData();
     assertThat(mediaLoadRequestData.getCurrentTime()).isEqualTo(1234L);
+    assertThat(mediaLoadRequestData.getPlaybackRate()).isEqualTo(2.0);
     assertThat(queueData.getStartIndex()).isEqualTo(0);
     assertThat(queueData.getStartTime()).isEqualTo(1234L);
+    assertThat(queueData.getRepeatMode()).isEqualTo(MediaStatus.REPEAT_MODE_REPEAT_SINGLE);
     List<MediaQueueItem> mediaQueueItems = queueData.getItems();
+    assertThat(mediaLoadRequestData.getMediaInfo()).isEqualTo(mediaQueueItems.get(0).getMedia());
     assertThat(mediaQueueItems.get(0).getMedia().getContentId()).isEqualTo(sampleUrl);
     assertThat(mediaQueueItems).hasSize(1);
+  }
+
+  @Test
+  public void defaultTransferCallback_whenNoMediaStatus_transfersStateToLoadRequestWithoutReset() {
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    String sampleUrl = "http://uri";
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setPlayWhenReady(false);
+    castPlayer.setRepeatMode(Player.REPEAT_MODE_ONE);
+    castPlayer.setPlaybackParameters(new PlaybackParameters(/* speed= */ 2.0f));
+    MediaItem mediaItem =
+        new MediaItem.Builder().setUri(sampleUrl).setMimeType(MimeTypes.VIDEO_MP4).build();
+    castPlayer.setMediaItems(
+        ImmutableList.of(mediaItem), /* startIndex= */ 0, /* startPositionMs= */ 1234);
+    ArgumentCaptor<MediaLoadRequestData> loadArgumentCaptor =
+        ArgumentCaptor.forClass(MediaLoadRequestData.class);
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
+
+    verify(mockRemoteMediaClient, never()).pause();
+    verify(mockRemoteMediaClient, never()).queueSetRepeatMode(anyInt(), any());
+    verify(mockRemoteMediaClient, never()).setPlaybackRate(anyDouble(), any());
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    MediaLoadRequestData mediaLoadRequestData = loadArgumentCaptor.getValue();
+    assertThat(mediaLoadRequestData.getAutoplay()).isFalse();
+    assertThat(mediaLoadRequestData.getPlaybackRate()).isEqualTo(2.0);
+    assertThat(mediaLoadRequestData.getQueueData().getRepeatMode())
+        .isEqualTo(MediaStatus.REPEAT_MODE_REPEAT_SINGLE);
+    assertThat(castPlayer.getPlayWhenReady()).isFalse();
+    assertThat(castPlayer.getRepeatMode()).isEqualTo(Player.REPEAT_MODE_ONE);
+    assertThat(castPlayer.getPlaybackParameters().speed).isEqualTo(2.0f);
   }
 
   @Test
@@ -252,6 +286,15 @@ public final class CastPlayerTest {
   public void playerTransfer_whenSourcePlayerIsNonIdle_callsPrepare() {
     // We need a non-empty timeline to be in a non-idle state, and check that the target player is
     // prepared as a result.
+    MediaInfo mediaInfo =
+        new MediaInfo.Builder("https://example.com/media.mp4")
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType("video/mp4")
+            .build();
+    MediaQueueItem queueItem = new MediaQueueItem.Builder(mediaInfo).setItemId(1).build();
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(queueItem));
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(1);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
     when(mockMediaQueue.getItemIds()).thenReturn(new int[] {1});
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
@@ -270,5 +313,324 @@ public final class CastPlayerTest {
     castSessionListener.onSessionEnded(mockCastSession, /* error= */ 0);
 
     assertThat(localPlayer.getPlaybackState()).isEqualTo(Player.STATE_IDLE);
+  }
+
+  @Test
+  public void playerTransfer_whenSessionStopped_pausesLocalPlayer() {
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionEnded(
+        mockCastSession, RemoteCastPlayer.SESSION_END_REASON_STOPPED);
+
+    assertThat(localPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void playerTransfer_whenReceiverApplicationStopped_pausesLocalPlayer() {
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionEnded(mockCastSession, RemoteCastPlayer.APPLICATION_STOPPED);
+
+    assertThat(localPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void
+      playerTransfer_whenReceiverApplicationStopsAndClearsMediaQueueBeforeSessionEnded_transfersPlaylistToLocalPlayer() {
+    MediaInfo mediaInfo1 =
+        new MediaInfo.Builder("https://example.com/media1.mp4")
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaInfo mediaInfo2 =
+        new MediaInfo.Builder("https://example.com/media2.mp4")
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaQueueItem queueItem1 = new MediaQueueItem.Builder(mediaInfo1).setItemId(1).build();
+    MediaQueueItem queueItem2 = new MediaQueueItem.Builder(mediaInfo2).setItemId(2).build();
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(queueItem1, queueItem2));
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(1);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo1);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[] {1, 2});
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    ArgumentCaptor<MediaQueue.Callback> mediaQueueCallbackCaptor =
+        ArgumentCaptor.forClass(MediaQueue.Callback.class);
+    verify(mockMediaQueue).registerCallback(mediaQueueCallbackCaptor.capture());
+    castPlayer = castPlayerBuilder.build();
+
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[0]);
+    mediaQueueCallbackCaptor.getValue().mediaQueueChanged();
+    castSessionListener.onSessionEnded(mockCastSession, RemoteCastPlayer.APPLICATION_STOPPED);
+
+    assertThat(localPlayer.getMediaItemCount()).isEqualTo(2);
+    assertThat(castPlayer.getMediaItemCount()).isEqualTo(2);
+    assertThat(localPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void playerTransfer_whenRouteChanged_doesNotPauseLocalPlayer() {
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionEnded(
+        mockCastSession, RemoteCastPlayer.SESSION_END_REASON_ROUTE_CHANGE);
+
+    assertThat(localPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void playerTransfer_whenSessionSuspended_pausesLocalPlayer() {
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionSuspended(mockCastSession, /* reason= */ 0);
+
+    assertThat(localPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void playerTransfer_whenSessionStarted_doesNotPauseRemotePlayer() {
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setMediaItem(MediaItem.fromUri("http://uri"));
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+
+    // Verify the remote player inherited the playing state and was NOT explicitly paused
+    assertThat(castPlayer.getPlayWhenReady()).isTrue();
+    // Verify that the command was actually forwarded to the Cast SDK
+    verify(mockRemoteMediaClient).play();
+  }
+
+  @Test
+  public void
+      playerTransfer_whenSessionStartedWithEmptyLocalPlayer_doesNotPausePlayingRemotePlayer() {
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.clearMediaItems();
+    castPlayer.setPlayWhenReady(false);
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(castPlayer.getPlayWhenReady()).isTrue();
+    verify(mockRemoteMediaClient, never()).pause();
+  }
+
+  @Test
+  public void
+      playerTransfer_whenSessionStartedWithEmptyLocalPlayer_doesNotPlayPausedRemotePlayer() {
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.clearMediaItems();
+    castPlayer.setPlayWhenReady(true);
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(castPlayer.getPlayWhenReady()).isFalse();
+    verify(mockRemoteMediaClient, never()).play();
+  }
+
+  @Test
+  public void
+      playerTransfer_whenSessionEndsWithUnconfirmedAddedItems_transfersAddedItemsToLocalPlayer() {
+    when(mockRemoteMediaClient.queueInsertItems(any(), anyInt(), any()))
+        .thenReturn(mockPendingResult);
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "session_1");
+    castPlayer = castPlayerBuilder.build();
+    MediaItem item1 =
+        new MediaItem.Builder()
+            .setMediaId("item_1")
+            .setUri("https://example.com/media1.mp4")
+            .setMimeType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaItem item2 =
+        new MediaItem.Builder()
+            .setMediaId("item_2")
+            .setUri("https://example.com/media2.mp4")
+            .setMimeType(MimeTypes.VIDEO_MP4)
+            .build();
+    castPlayer.setMediaItems(ImmutableList.of(item1));
+    castPlayer.addMediaItems(ImmutableList.of(item2));
+
+    castSessionListener.onSessionEnded(
+        mockCastSession, RemoteCastPlayer.SESSION_END_REASON_STOPPED);
+
+    assertThat(localPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(2);
+    assertThat(castPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void playerTransfer_castToLocalClearPlaylistAndBackToCast_clearsRemotePlayerSnapshots() {
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "session_1");
+    castPlayer = castPlayerBuilder.build();
+    MediaItem item1 =
+        new MediaItem.Builder()
+            .setMediaId("item_1")
+            .setUri("https://example.com/media1.mp4")
+            .setMimeType(MimeTypes.VIDEO_MP4)
+            .build();
+    castPlayer.setMediaItems(ImmutableList.of(item1));
+
+    // Cast -> Local
+    castSessionListener.onSessionEnded(
+        mockCastSession, RemoteCastPlayer.SESSION_END_REASON_STOPPED);
+    assertThat(castPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(1);
+
+    // Clear items while on Local
+    castPlayer.setMediaItems(ImmutableList.of());
+    assertThat(castPlayer.getCurrentTimeline().isEmpty()).isTrue();
+
+    // Local -> Cast (new session with no media loaded on receiver)
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "session_2");
+
+    assertThat(castPlayer.getCurrentTimeline().isEmpty()).isTrue();
+    assertThat(remoteCastPlayer.getCurrentTimeline().isEmpty()).isTrue();
+  }
+
+  @Test
+  public void
+      onCastSessionAvailable_whenSessionStartedByIntentToJoin_doesNotCallTransferCallback() {
+    when(mockCastSession.startedByIntentToJoin()).thenReturn(true);
+    CastPlayer.TransferCallback mockTransferCallback = mock(CastPlayer.TransferCallback.class);
+    castPlayer = castPlayerBuilder.setTransferCallback(mockTransferCallback).build();
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
+
+    verify(mockTransferCallback, never()).transferState(any(), any());
+  }
+
+  @Test
+  public void
+      onCastSessionAvailable_whenSessionStartedByIntentToJoin_preservesPlayingRemoteState() {
+    String remoteUrl = "https://example.com/remote.mp4";
+    MediaInfo remoteMediaInfo =
+        new MediaInfo.Builder(remoteUrl)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaQueueItem remoteQueueItem =
+        new MediaQueueItem.Builder(remoteMediaInfo).setItemId(1).build();
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(remoteQueueItem));
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(1);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(remoteMediaInfo);
+    when(mockMediaStatus.getQueueRepeatMode()).thenReturn(MediaStatus.REPEAT_MODE_REPEAT_ALL);
+    when(mockMediaStatus.getPlaybackRate()).thenReturn(1.5d);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[] {1});
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockCastSession.startedByIntentToJoin()).thenReturn(true);
+    castPlayer = castPlayerBuilder.build();
+    MediaItem localItem =
+        new MediaItem.Builder()
+            .setUri("https://example.com/local.mp4")
+            .setMimeType(MimeTypes.VIDEO_MP4)
+            .build();
+    castPlayer.setMediaItems(
+        ImmutableList.of(localItem), /* startIndex= */ 0, /* startPositionMs= */ 1234);
+    castPlayer.setPlayWhenReady(false);
+    castPlayer.setRepeatMode(Player.REPEAT_MODE_ONE);
+    castPlayer.setPlaybackParameters(new PlaybackParameters(/* speed= */ 2.0f));
+    castPlayer.prepare();
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(mockRemoteMediaClient, never()).load(any(MediaLoadRequestData.class));
+    verify(mockRemoteMediaClient, never()).pause();
+    verify(mockRemoteMediaClient, never()).play();
+    verify(mockRemoteMediaClient, never()).queueSetRepeatMode(anyInt(), any());
+    verify(mockRemoteMediaClient, never()).setPlaybackRate(anyDouble(), any());
+    assertThat(castPlayer.getDeviceInfo().playbackType).isEqualTo(DeviceInfo.PLAYBACK_TYPE_REMOTE);
+    assertThat(castPlayer.getPlayWhenReady()).isTrue();
+    assertThat(castPlayer.getRepeatMode()).isEqualTo(Player.REPEAT_MODE_ALL);
+    assertThat(castPlayer.getPlaybackParameters().speed).isEqualTo(1.5f);
+    assertThat(castPlayer.getMediaItemCount()).isEqualTo(1);
+    assertThat(castPlayer.getCurrentMediaItem().mediaId).isEqualTo(remoteUrl);
+    assertThat(localPlayer.getPlaybackState()).isEqualTo(Player.STATE_IDLE);
+  }
+
+  @Test
+  public void onCastSessionAvailable_whenSessionStartedByIntentToJoin_preservesPausedRemoteState() {
+    String remoteUrl = "https://example.com/remote.mp4";
+    MediaInfo remoteMediaInfo =
+        new MediaInfo.Builder(remoteUrl)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaQueueItem remoteQueueItem =
+        new MediaQueueItem.Builder(remoteMediaInfo).setItemId(1).build();
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(remoteQueueItem));
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(1);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(remoteMediaInfo);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[] {1});
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockCastSession.startedByIntentToJoin()).thenReturn(true);
+    castPlayer = castPlayerBuilder.build();
+    MediaItem localItem =
+        new MediaItem.Builder()
+            .setUri("https://example.com/local.mp4")
+            .setMimeType(MimeTypes.VIDEO_MP4)
+            .build();
+    castPlayer.setMediaItems(
+        ImmutableList.of(localItem), /* startIndex= */ 0, /* startPositionMs= */ 1234);
+    castPlayer.setPlayWhenReady(true);
+    castPlayer.prepare();
+
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(mockRemoteMediaClient, never()).load(any(MediaLoadRequestData.class));
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(castPlayer.getPlayWhenReady()).isFalse();
+    assertThat(castPlayer.getMediaItemCount()).isEqualTo(1);
+    assertThat(castPlayer.getCurrentMediaItem().mediaId).isEqualTo(remoteUrl);
+  }
+
+  @Test
+  public void
+      onCastSessionUnavailable_whenSessionStartedByIntentToJoin_transfersRemoteStateToLocal() {
+    String remoteUrl = "https://example.com/remote.mp4";
+    MediaInfo remoteMediaInfo =
+        new MediaInfo.Builder(remoteUrl)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(MimeTypes.VIDEO_MP4)
+            .build();
+    MediaQueueItem remoteQueueItem =
+        new MediaQueueItem.Builder(remoteMediaInfo).setItemId(1).build();
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(remoteQueueItem));
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(1);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(remoteMediaInfo);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[] {1});
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockCastSession.startedByIntentToJoin()).thenReturn(true);
+    castPlayer = castPlayerBuilder.build();
+    castPlayer.setMediaItem(MediaItem.fromUri("https://example.com/local.mp4"));
+    castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    castSessionListener.onSessionEnded(
+        mockCastSession, RemoteCastPlayer.SESSION_END_REASON_ROUTE_CHANGE);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(castPlayer.getDeviceInfo().playbackType).isEqualTo(DeviceInfo.PLAYBACK_TYPE_LOCAL);
+    assertThat(localPlayer.getMediaItemCount()).isEqualTo(1);
+    assertThat(localPlayer.getCurrentMediaItem().mediaId).isEqualTo(remoteUrl);
+    assertThat(localPlayer.getPlayWhenReady()).isTrue();
   }
 }

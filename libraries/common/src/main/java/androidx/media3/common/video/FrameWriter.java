@@ -15,10 +15,10 @@
  */
 package androidx.media3.common.video;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.ExperimentalApi;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Allocates {@link Frame} instances, allowing callers to dequeue and fill them, before processing
@@ -73,14 +73,16 @@ public interface FrameWriter extends AutoCloseable {
    * @return The dequeued frame, or null if the writer is at capacity.
    * @throws IllegalStateException if {@link #configure(Format, long)} has not been called.
    */
-  @Nullable
-  AsyncFrame dequeueInputFrame(Executor wakeupExecutor, Runnable wakeupListener);
+  @Nullable AsyncFrame dequeueInputFrame(Executor wakeupExecutor, Runnable wakeupListener);
 
   /**
    * Queues a filled frame for further processing.
    *
    * <p>The queued frame must have been previously {@link #dequeueInputFrame dequeued} from this
    * writer.
+   *
+   * <p>The {@code FrameWriter} takes ownership of the {@code writeCompleteFence} and is responsible
+   * for closing it.
    *
    * @param frame The filled frame to queue.
    * @param writeCompleteFence A {@link SyncFenceWrapper} that will signal when the caller has

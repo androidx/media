@@ -16,7 +16,6 @@
 package androidx.media3.exoplayer.dash;
 
 import android.os.SystemClock;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -25,16 +24,17 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.dash.PlayerEmsgHandler.PlayerTrackEmsgHandler;
+import androidx.media3.exoplayer.dash.manifest.BaseUrl;
 import androidx.media3.exoplayer.dash.manifest.DashManifest;
 import androidx.media3.exoplayer.source.chunk.ChunkSource;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.CmcdConfiguration;
 import androidx.media3.exoplayer.upstream.LoaderErrorThrower;
 import androidx.media3.extractor.Extractor;
-import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link ChunkSource} for DASH streams. */
 @UnstableApi
@@ -75,26 +75,6 @@ public interface DashChunkSource extends ChunkSource {
     }
 
     /**
-     * Sets the set of video codecs for which within GOP sample dependency information should be
-     * parsed as part of extraction. Defaults to H.264 and H.265.
-     *
-     * <p>Having access to additional sample dependency information can speed up seeking. See {@link
-     * Mp4Extractor#FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     *
-     * @param codecsToParseWithinGopSampleDependencies The set of codecs for which to parse within
-     *     GOP sample dependency information.
-     * @return This factory, for convenience.
-     */
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/470365670 - Remove method once config is enabled by default.
-    default Factory experimentalSetCodecsToParseWithinGopSampleDependencies(
-        @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-      return this;
-    }
-
-    /**
      * @param manifestLoaderErrorThrower Throws errors affecting loading of manifests.
      * @param manifest The initial manifest.
      * @param baseUrlExclusionList The base URL exclusion list.
@@ -114,6 +94,8 @@ public interface DashChunkSource extends ChunkSource {
      *     May be null if no listener is available.
      * @param playerId The {@link PlayerId} of the player using this chunk source.
      * @param cmcdConfiguration The {@link CmcdConfiguration} for this chunk source.
+     * @param contentSteeringTracker The {@link DashContentSteeringTracker} to use for Content
+     *     Steering, or {@code null} if Content Steering is unavailable.
      * @return The created {@link DashChunkSource}.
      */
     DashChunkSource createDashChunkSource(
@@ -130,7 +112,8 @@ public interface DashChunkSource extends ChunkSource {
         @Nullable PlayerTrackEmsgHandler playerEmsgHandler,
         @Nullable TransferListener transferListener,
         PlayerId playerId,
-        @Nullable CmcdConfiguration cmcdConfiguration);
+        @Nullable CmcdConfiguration cmcdConfiguration,
+        @Nullable DashContentSteeringTracker contentSteeringTracker);
 
     /**
      * Returns the output {@link Format} of emitted {@linkplain C#TRACK_TYPE_TEXT text samples}
@@ -167,4 +150,16 @@ public interface DashChunkSource extends ChunkSource {
    * @param trackSelection The new track selection instance. Must be equivalent to the previous one.
    */
   void updateTrackSelection(ExoTrackSelection trackSelection);
+
+  /**
+   * Returns the selected {@link BaseUrl}.
+   *
+   * <p>The default implementation returns {@code null}.
+   *
+   * @return The selected {@link BaseUrl} of this {@link DashChunkSource}. Can be {@code null} if
+   *     unknown or if no {@link BaseUrl} has been selected.
+   */
+  default @Nullable BaseUrl getSelectedBaseUrl() {
+    return null;
+  }
 }

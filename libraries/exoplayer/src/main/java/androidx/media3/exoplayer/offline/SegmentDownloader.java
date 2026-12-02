@@ -19,7 +19,6 @@ import static androidx.media3.common.util.Util.percentFloat;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PriorityTaskManager;
@@ -48,6 +47,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Base class for multi segment stream downloaders.
@@ -139,7 +139,7 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
   private final CacheDataSource.Factory cacheDataSourceFactory;
   private final Cache cache;
   private final CacheKeyFactory cacheKeyFactory;
-  @Nullable private final PriorityTaskManager priorityTaskManager;
+  private final @Nullable PriorityTaskManager priorityTaskManager;
   private final Executor executor;
   private final long maxMergedSegmentStartTimeDiffUs;
 
@@ -218,64 +218,7 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
       priorityTaskManager.add(C.PRIORITY_DOWNLOAD);
     }
     try {
-      CacheDataSource dataSource = cacheDataSourceFactory.createDataSourceForDownloading();
-      // Get the manifest and all of the segments.
-      M manifest = getManifest(dataSource, manifestDataSpec, /* removing= */ false);
-      if (!streamKeys.isEmpty()) {
-        manifest = manifest.copy(streamKeys);
-      }
-      List<Segment> segments = getSegments(dataSource, manifest, /* removing= */ false);
-
-      // Sort the segments so that we download media in the right order from the start of the
-      // content, and merge segments where possible to minimize the number of server round trips.
-      Collections.sort(segments);
-      mergeSegments(segments, cacheKeyFactory, maxMergedSegmentStartTimeDiffUs);
-
-      // Scan the segments, removing any that are fully downloaded.
-      int totalSegments = segments.size();
-      int segmentsDownloaded = 0;
-      long contentLength = 0;
-      long bytesDownloaded = 0;
-      for (int i = segments.size() - 1; i >= 0; i--) {
-        DataSpec dataSpec = segments.get(i).dataSpec;
-        String cacheKey = cacheKeyFactory.buildCacheKey(dataSpec);
-        long segmentLength = dataSpec.length;
-        if (segmentLength == C.LENGTH_UNSET) {
-          long resourceLength =
-              ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey));
-          if (resourceLength != C.LENGTH_UNSET) {
-            segmentLength = resourceLength - dataSpec.position;
-          }
-        }
-        long segmentBytesDownloaded =
-            cache.getCachedBytes(cacheKey, dataSpec.position, segmentLength);
-        bytesDownloaded += segmentBytesDownloaded;
-        if (segmentLength != C.LENGTH_UNSET) {
-          if (segmentLength == segmentBytesDownloaded) {
-            // The segment is fully downloaded.
-            segmentsDownloaded++;
-            segments.remove(i);
-          }
-          if (contentLength != C.LENGTH_UNSET) {
-            contentLength += segmentLength;
-          }
-        } else {
-          contentLength = C.LENGTH_UNSET;
-        }
-      }
-
-      // Download the segments.
-      @Nullable
-      ProgressNotifier progressNotifier =
-          progressListener != null
-              ? new ProgressNotifier(
-                  progressListener,
-                  contentLength,
-                  totalSegments,
-                  bytesDownloaded,
-                  segmentsDownloaded)
-              : null;
-      pendingSegments.addAll(segments);
+      @Nullable ProgressNotifier progressNotifier = initDownload(progressListener, pendingSegments);
       while (!isCanceled && !pendingSegments.isEmpty()) {
         // Block until there aren't any higher priority tasks.
         if (priorityTaskManager != null) {
@@ -394,6 +337,29 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
    */
   protected final M getManifest(DataSource dataSource, DataSpec dataSpec, boolean removing)
       throws InterruptedException, IOException {
+    return getManifest(dataSource, manifestParser, dataSpec, removing);
+  }
+
+  /**
+   * Loads and parses a manifest with a different parser than the base parser that parsed the
+   * initial manifest.
+   *
+   * <p>This is useful for cases where the manifest needs to be loaded and parsed as a different
+   * type than the base parser. For example, HLS manifests can be parsed as media playlists that
+   * inherit variable declarations from the multivariant playlist.
+   *
+   * @param dataSource The source to use when loading the manifest.
+   * @param manifestParser The parser to use when parsing the manifest.
+   * @param dataSpec The manifest {@link DataSpec}.
+   * @param removing Whether the manifest is being loaded as part of the download being removed.
+   * @return The loaded manifest.
+   * @throws InterruptedException If the thread on which the method is called is interrupted.
+   * @throws IOException If an error occurs during execution.
+   */
+  protected final M getManifest(
+      DataSource dataSource, Parser<M> manifestParser, DataSpec dataSpec, boolean removing)
+      throws InterruptedException, IOException {
+    checkNotNull(manifestParser);
     return execute(
         () ->
             new RunnableFutureTask<M, IOException>() {
@@ -415,7 +381,8 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
    * @throws InterruptedException If the thread on which the method is called is interrupted.
    * @throws IOException If an error occurs during execution.
    */
-  protected final <T> T execute(Supplier<RunnableFutureTask<T, ?>> runnable, boolean removing)
+  protected final <T extends @Nullable Object> T execute(
+      Supplier<RunnableFutureTask<T, ?>> runnable, boolean removing)
       throws InterruptedException, IOException {
     if (removing) {
       RunnableFutureTask<T, ?> task = runnable.get();
@@ -483,7 +450,62 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
     return new DataSpec.Builder().setUri(uri).setFlags(DataSpec.FLAG_ALLOW_GZIP).build();
   }
 
-  private <T> void addActiveRunnable(RunnableFutureTask<T, ?> runnable)
+  private @Nullable ProgressNotifier initDownload(
+      @Nullable ProgressListener progressListener, ArrayDeque<Segment> pendingSegments)
+      throws IOException, InterruptedException {
+    CacheDataSource dataSource = cacheDataSourceFactory.createDataSourceForDownloading();
+    // Get the manifest and all of the segments.
+    M manifest = getManifest(dataSource, manifestDataSpec, /* removing= */ false);
+    if (!streamKeys.isEmpty()) {
+      manifest = manifest.copy(streamKeys);
+    }
+    List<Segment> segments = getSegments(dataSource, manifest, /* removing= */ false);
+
+    // Sort the segments so that we download media in the right order from the start of the
+    // content, and merge segments where possible to minimize the number of server round trips.
+    Collections.sort(segments);
+    mergeSegments(segments, cacheKeyFactory, maxMergedSegmentStartTimeDiffUs);
+
+    // Scan the segments, removing any that are fully downloaded.
+    int totalSegments = segments.size();
+    int segmentsDownloaded = 0;
+    long contentLength = 0;
+    long bytesDownloaded = 0;
+    for (int i = segments.size() - 1; i >= 0; i--) {
+      DataSpec dataSpec = segments.get(i).dataSpec;
+      String cacheKey = cacheKeyFactory.buildCacheKey(dataSpec);
+      long segmentLength = dataSpec.length;
+      if (segmentLength == C.LENGTH_UNSET) {
+        long resourceLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey));
+        if (resourceLength != C.LENGTH_UNSET) {
+          segmentLength = resourceLength - dataSpec.position;
+        }
+      }
+      long segmentBytesDownloaded =
+          cache.getCachedBytes(cacheKey, dataSpec.position, segmentLength);
+      bytesDownloaded += segmentBytesDownloaded;
+      if (segmentLength != C.LENGTH_UNSET) {
+        if (segmentLength == segmentBytesDownloaded) {
+          // The segment is fully downloaded.
+          segmentsDownloaded++;
+          segments.remove(i);
+        }
+        if (contentLength != C.LENGTH_UNSET) {
+          contentLength += segmentLength;
+        }
+      } else {
+        contentLength = C.LENGTH_UNSET;
+      }
+    }
+
+    pendingSegments.addAll(segments);
+    return progressListener != null
+        ? new ProgressNotifier(
+            progressListener, contentLength, totalSegments, bytesDownloaded, segmentsDownloaded)
+        : null;
+  }
+
+  private <T extends @Nullable Object> void addActiveRunnable(RunnableFutureTask<T, ?> runnable)
       throws InterruptedException {
     synchronized (activeRunnables) {
       if (isCanceled) {
@@ -548,7 +570,7 @@ public abstract class SegmentDownloader<M extends FilterableManifest<M>> impleme
 
     public final Segment segment;
     public final CacheDataSource dataSource;
-    @Nullable private final ProgressNotifier progressNotifier;
+    private final @Nullable ProgressNotifier progressNotifier;
     public final byte[] temporaryBuffer;
     private final CacheWriter cacheWriter;
 

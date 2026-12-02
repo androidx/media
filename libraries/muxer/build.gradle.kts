@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android {
   namespace = "androidx.media3.muxer"
@@ -30,17 +27,13 @@ dependencies {
   api(project(":lib-common"))
   implementation(project(":lib-container"))
   implementation(libs.androidx.annotation)
-  compileOnly(libs.errorprone.annotations)
-  compileOnly(libs.checkerframework.qual)
   testImplementation(project(":lib-extractor"))
   testImplementation(project(":lib-inspector"))
   testImplementation(libs.test.parameter.injector)
-  testImplementation(project(":test-utils-robolectric"))
   testImplementation(project(":test-utils"))
   testImplementation(project(":test-data"))
   testImplementation(libs.robolectric)
   testImplementation(libs.truth)
-  testImplementation(project(":lib-exoplayer"))
 
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.test.parameter.injector)

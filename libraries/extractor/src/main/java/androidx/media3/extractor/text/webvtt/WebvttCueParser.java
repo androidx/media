@@ -38,7 +38,6 @@ import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.HorizontalTextInVerticalContextSpan;
@@ -50,6 +49,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import com.google.common.base.CharMatcher;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -64,7 +64,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Parser for WebVTT cues. (https://w3c.github.io/webvtt/#cues) */
 @UnstableApi
@@ -197,8 +197,8 @@ public final class WebvttCueParser {
    * @param styles List of styles defined by the CSS style blocks preceding the cues.
    * @return The parsed cue info, or null if no valid cue was found.
    */
-  @Nullable
-  public static WebvttCueInfo parseCue(ParsableByteArray webvttData, List<WebvttCssStyle> styles) {
+  public static @Nullable WebvttCueInfo parseCue(
+      ParsableByteArray webvttData, List<WebvttCssStyle> styles) {
     @Nullable String firstLine = webvttData.readLine();
     if (firstLine == null) {
       return null;
@@ -222,23 +222,22 @@ public final class WebvttCueParser {
   }
 
   /**
-   * Parses a string containing a list of cue settings.
+   * Parses a {@link Cue} from a cue settings list string and already-parsed cue text.
    *
    * @param cueSettingsList String containing the settings for a given cue.
-   * @return The cue settings parsed into a {@link Cue.Builder}.
+   * @param text The parsed cue text.
+   * @return The parsed {@link Cue}.
    */
-  /* package */ static Cue.Builder parseCueSettingsList(String cueSettingsList) {
+  /* package */ static Cue parseCueWithSettings(String cueSettingsList, CharSequence text) {
     WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
     parseCueSettingsList(cueSettingsList, builder);
-    return builder.toCueBuilder();
+    return builder.toCue(text);
   }
 
   /** Create a new {@link Cue} containing {@code text} and with WebVTT default values. */
   @VisibleForTesting(otherwise = PACKAGE_PRIVATE)
   public static Cue newCueForText(CharSequence text) {
-    WebvttCueInfoBuilder infoBuilder = new WebvttCueInfoBuilder();
-    infoBuilder.text = text;
-    return infoBuilder.toCueBuilder().build();
+    return new WebvttCueInfoBuilder().toCue(text);
   }
 
   /**
@@ -335,8 +334,7 @@ public final class WebvttCueParser {
 
   // Internal methods
 
-  @Nullable
-  private static WebvttCueInfo parseCue(
+  private static @Nullable WebvttCueInfo parseCue(
       @Nullable String id,
       Matcher cueHeaderMatcher,
       ParsableByteArray webvttData,
@@ -365,8 +363,7 @@ public final class WebvttCueParser {
       }
       textBuilder.append(line.trim());
     }
-    builder.text = parseCueText(id, textBuilder.toString(), styles);
-    return builder.build();
+    return builder.build(parseCueText(id, textBuilder.toString(), styles));
   }
 
   private static void parseCueSettingsList(String cueSettingsList, WebvttCueInfoBuilder builder) {
@@ -581,14 +578,17 @@ public final class WebvttCueParser {
       List<WebvttCssStyle> styles) {
     @TextAnnotation.Position int rubyTagPosition = getRubyPosition(styles, cueId, startTag);
     List<Element> sortedNestedElements = new ArrayList<>(nestedElements.size());
-    sortedNestedElements.addAll(nestedElements);
-    Collections.sort(sortedNestedElements, Element.BY_START_POSITION_ASC);
+    for (int i = 0; i < nestedElements.size(); i++) {
+      Element nestedElement = nestedElements.get(i);
+      if (TAG_RUBY_TEXT.equals(nestedElement.startTag.name)
+          && nestedElement.startTag.position >= startTag.position) {
+        sortedNestedElements.add(nestedElement);
+      }
+    }
+    sortedNestedElements.sort(Element.BY_START_POSITION_ASC);
     int deletedCharCount = 0;
     int lastRubyTextEnd = startTag.position;
     for (int i = 0; i < sortedNestedElements.size(); i++) {
-      if (!TAG_RUBY_TEXT.equals(sortedNestedElements.get(i).startTag.name)) {
-        continue;
-      }
       Element rubyTextElement = sortedNestedElements.get(i);
       // Use the <rt> element's ruby-position if set, otherwise the <ruby> element's and otherwise
       // default to OVER.
@@ -612,6 +612,7 @@ public final class WebvttCueParser {
       // The ruby text has been deleted, so new-start == old-end.
       lastRubyTextEnd = adjustedRubyTextStart;
     }
+    nestedElements.removeAll(sortedNestedElements);
   }
 
   private static @TextAnnotation.Position int getRubyPosition(
@@ -767,7 +768,7 @@ public final class WebvttCueParser {
         applicableStyles.add(new StyleMatch(score, style));
       }
     }
-    Collections.sort(applicableStyles);
+    applicableStyles.sort(null);
     return applicableStyles;
   }
 
@@ -775,7 +776,6 @@ public final class WebvttCueParser {
 
     public long startTimeUs;
     public long endTimeUs;
-    public @MonotonicNonNull CharSequence text;
     public @TextAlignment int textAlignment;
     public float line;
     // Equivalent to WebVTT's snap-to-lines flag:
@@ -804,11 +804,11 @@ public final class WebvttCueParser {
       verticalType = Cue.TYPE_UNSET;
     }
 
-    public WebvttCueInfo build() {
-      return new WebvttCueInfo(toCueBuilder().build(), startTimeUs, endTimeUs);
+    /* package */ WebvttCueInfo build(CharSequence text) {
+      return new WebvttCueInfo(toCue(text), startTimeUs, endTimeUs);
     }
 
-    public Cue.Builder toCueBuilder() {
+    /* package */ Cue toCue(CharSequence text) {
       float position =
           this.position != Cue.DIMEN_UNSET ? this.position : derivePosition(textAlignment);
       @Cue.AnchorType
@@ -816,30 +816,33 @@ public final class WebvttCueParser {
           this.positionAnchor != Cue.TYPE_UNSET
               ? this.positionAnchor
               : derivePositionAnchor(textAlignment);
-      Cue.Builder cueBuilder =
-          new Cue.Builder()
-              .setTextAlignment(convertTextAlignment(textAlignment))
-              .setLine(computeLine(line, lineType), lineType)
-              .setLineAnchor(lineAnchor)
-              .setPosition(position)
-              .setPositionAnchor(positionAnchor)
-              .setSize(min(size, deriveMaxSize(positionAnchor, position)))
-              .setVerticalType(verticalType);
-
-      if (text != null) {
-        cueBuilder.setText(text);
-      }
-
-      return cueBuilder;
+      return new Cue.Builder()
+          .setText(text)
+          .setTextAlignment(convertTextAlignment(textAlignment))
+          .setLine(computeLine(line, lineType, text), lineType)
+          .setLineAnchor(lineAnchor)
+          .setPosition(position)
+          .setPositionAnchor(positionAnchor)
+          .setSize(min(size, deriveMaxSize(positionAnchor, position)))
+          .setVerticalType(verticalType)
+          .build();
     }
 
     // https://www.w3.org/TR/webvtt1/#webvtt-cue-line
-    private static float computeLine(float line, @Cue.LineType int lineType) {
+    private static float computeLine(float line, @Cue.LineType int lineType, CharSequence text) {
       if (line != Cue.DIMEN_UNSET
           && lineType == Cue.LINE_TYPE_FRACTION
           && (line < 0.0f || line > 1.0f)) {
         return 1.0f; // Step 1
       } else if (line != Cue.DIMEN_UNSET) {
+        if (lineType == Cue.LINE_TYPE_NUMBER && line < 0) {
+          // In WebVTT, a negative snap-to-lines value positions the cue's first line relative to
+          // the end of the viewport (with bottom overflow stepped up to line -1), whereas Media3's
+          // Cue.LINE_TYPE_NUMBER aligns the cue's last line. Shift this by explicit line breaks to
+          // convert from the WebVTT standard to the Media3 standard (assuming no additional soft
+          // wrapping occurs when the text is rendered on screen).
+          return min(-1.0f, line + CharMatcher.is('\n').countIn(text));
+        }
         // Step 2: Do nothing, line is already correct.
         return line;
       } else if (lineType == Cue.LINE_TYPE_FRACTION) {
@@ -881,8 +884,8 @@ public final class WebvttCueParser {
       }
     }
 
-    @Nullable
-    private static Layout.Alignment convertTextAlignment(@TextAlignment int textAlignment) {
+    private static Layout.@Nullable Alignment convertTextAlignment(
+        @TextAlignment int textAlignment) {
       switch (textAlignment) {
         case TEXT_ALIGNMENT_START:
         case TEXT_ALIGNMENT_LEFT:
@@ -980,7 +983,7 @@ public final class WebvttCueParser {
   /** Information about a complete element (i.e. start tag and end position). */
   private static class Element {
     private static final Comparator<Element> BY_START_POSITION_ASC =
-        (e1, e2) -> Integer.compare(e1.startTag.position, e2.startTag.position);
+        Comparator.comparingInt(e -> e.startTag.position);
 
     private final StartTag startTag;
 

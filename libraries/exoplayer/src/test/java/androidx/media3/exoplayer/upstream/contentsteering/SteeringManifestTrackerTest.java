@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.upstream.contentsteering;
 
+import static androidx.media3.common.util.Util.createHandlerForCurrentLooper;
 import static androidx.media3.exoplayer.upstream.contentsteering.SteeringManifestTracker.FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.truth.Truth.assertThat;
@@ -23,8 +24,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
@@ -34,6 +33,8 @@ import android.os.Looper;
 import androidx.media3.common.C;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.test.utils.FakeClock;
 import androidx.test.core.app.ApplicationProvider;
@@ -51,6 +52,7 @@ import okhttp3.HttpUrl;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -83,6 +85,9 @@ public final class SteeringManifestTrackerTest {
   private FakeClock clock;
   private AtomicInteger loadStartedCount;
   private AtomicInteger loadCompletedOrErrorCount;
+  private List<Integer> completedDataTypes;
+  private List<Integer> errorDataTypes;
+  private List<Boolean> errorWasCanceled;
   private MediaSourceEventListener.EventDispatcher eventDispatcher;
 
   @Before
@@ -90,44 +95,59 @@ public final class SteeringManifestTrackerTest {
     mockWebServer = new MockWebServer();
     AtomicInteger requestCounter = new AtomicInteger();
     when(mockCallback.getSteeringQueryParameters())
-        .then(
-            invocation ->
-                ImmutableMap.of("_query_param", String.valueOf(requestCounter.incrementAndGet())));
+        .then(invocation ->
+            ImmutableMap.of("_query_param", String.valueOf(requestCounter.incrementAndGet())));
     enqueueCounter = 0;
     assertedRequestCounter = 0;
     clock = new FakeClock(/* isAutoAdvancing= */ true);
     loadStartedCount = new AtomicInteger();
     loadCompletedOrErrorCount = new AtomicInteger();
-    eventDispatcher =
-        spy(
-            new MediaSourceEventListener.EventDispatcher() {
+    completedDataTypes = new ArrayList<>();
+    errorDataTypes = new ArrayList<>();
+    errorWasCanceled = new ArrayList<>();
+    eventDispatcher = new MediaSourceEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(
+        createHandlerForCurrentLooper(),
+        new MediaSourceEventListener() {
+          @Override
+          public void onLoadStarted(
+              int windowIndex,
+              @Nullable MediaPeriodId mediaPeriodId,
+              LoadEventInfo loadEventInfo,
+              MediaLoadData mediaLoadData,
+              int retryCount) {
+            loadStartedCount.incrementAndGet();
+          }
 
-              @Override
-              public void loadStarted(
-                  LoadEventInfo loadEventInfo, @C.DataType int dataType, int retryCount) {
-                loadStartedCount.incrementAndGet();
-              }
+          @Override
+          public void onLoadCompleted(
+              int windowIndex,
+              @Nullable MediaPeriodId mediaPeriodId,
+              LoadEventInfo loadEventInfo,
+              MediaLoadData mediaLoadData) {
+            completedDataTypes.add(mediaLoadData.dataType);
+            loadCompletedOrErrorCount.incrementAndGet();
+            // We advance the clock for FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS (5 min) to avoid
+            // that the test times out while waiting for the next reload.
+            clock.advanceTime(FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS);
+          }
 
-              @Override
-              public void loadCompleted(LoadEventInfo loadEventInfo, @C.DataType int dataType) {
-                loadCompletedOrErrorCount.incrementAndGet();
-                // We advance the clock for FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS (5 min) to avoid
-                // that the test times out while waiting for the next reload.
-                clock.advanceTime(FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS);
-              }
-
-              @Override
-              public void loadError(
-                  LoadEventInfo loadEventInfo,
-                  @C.DataType int dataType,
-                  IOException error,
-                  boolean wasCanceled) {
-                loadCompletedOrErrorCount.incrementAndGet();
-                // We advance the clock for FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS (5 min) to avoid
-                // that the test times out while waiting for the next reload.
-                clock.advanceTime(FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS);
-              }
-            });
+          @Override
+          public void onLoadError(
+              int windowIndex,
+              @Nullable MediaPeriodId mediaPeriodId,
+              LoadEventInfo loadEventInfo,
+              MediaLoadData mediaLoadData,
+              IOException error,
+              boolean wasCanceled) {
+            errorDataTypes.add(mediaLoadData.dataType);
+            errorWasCanceled.add(wasCanceled);
+            loadCompletedOrErrorCount.incrementAndGet();
+            // We advance the clock for FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS (5 min) to avoid
+            // that the test times out while waiting for the next reload.
+            clock.advanceTime(FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS);
+          }
+        });
   }
 
   @After
@@ -177,8 +197,12 @@ public final class SteeringManifestTrackerTest {
         .inOrder();
     verify(mockCallback, never())
         .onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ anyBoolean());
-    verify(eventDispatcher, times(4))
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
+    assertThat(completedDataTypes)
+        .containsExactly(
+            C.DATA_TYPE_STEERING_MANIFEST,
+            C.DATA_TYPE_STEERING_MANIFEST,
+            C.DATA_TYPE_STEERING_MANIFEST,
+            C.DATA_TYPE_STEERING_MANIFEST);
     assertThat(timeoutExceptionRef.get()).isNull();
   }
 
@@ -214,14 +238,10 @@ public final class SteeringManifestTrackerTest {
         .containsExactly("CDN-B", "CDN-A")
         .inOrder();
     verify(mockCallback).onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ eq(true));
-    verify(eventDispatcher, times(2))
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
-    verify(eventDispatcher)
-        .loadError(
-            /* loadEventInfo= */ any(),
-            eq(C.DATA_TYPE_STEERING_MANIFEST),
-            /* error= */ any(),
-            /* wasCanceled= */ eq(true));
+    assertThat(completedDataTypes)
+        .containsExactly(C.DATA_TYPE_STEERING_MANIFEST, C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorWasCanceled).containsExactly(true);
     assertThat(timeoutExceptionRef.get()).isNotNull();
   }
 
@@ -256,14 +276,10 @@ public final class SteeringManifestTrackerTest {
         .containsExactly("CDN-B", "CDN-A")
         .inOrder();
     verify(mockCallback).onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ eq(false));
-    verify(eventDispatcher, times(2))
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
-    verify(eventDispatcher)
-        .loadError(
-            /* loadEventInfo= */ any(),
-            eq(C.DATA_TYPE_STEERING_MANIFEST),
-            /* error= */ any(),
-            /* wasCanceled= */ eq(false));
+    assertThat(completedDataTypes)
+        .containsExactly(C.DATA_TYPE_STEERING_MANIFEST, C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorWasCanceled).containsExactly(false);
     assertThat(timeoutExceptionRef.get()).isNull();
   }
 
@@ -299,14 +315,10 @@ public final class SteeringManifestTrackerTest {
         .containsExactly("CDN-B", "CDN-A")
         .inOrder();
     verify(mockCallback).onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ eq(false));
-    verify(eventDispatcher, times(2))
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
-    verify(eventDispatcher)
-        .loadError(
-            /* loadEventInfo= */ any(),
-            eq(C.DATA_TYPE_STEERING_MANIFEST),
-            /* error= */ any(),
-            /* wasCanceled= */ eq(false));
+    assertThat(completedDataTypes)
+        .containsExactly(C.DATA_TYPE_STEERING_MANIFEST, C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorWasCanceled).containsExactly(false);
     assertThat(timeoutExceptionRef.get()).isNull();
   }
 
@@ -342,14 +354,10 @@ public final class SteeringManifestTrackerTest {
         .containsExactly("CDN-B", "CDN-A")
         .inOrder();
     verify(mockCallback).onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ eq(false));
-    verify(eventDispatcher, times(2))
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
-    verify(eventDispatcher)
-        .loadError(
-            /* loadEventInfo= */ any(),
-            eq(C.DATA_TYPE_STEERING_MANIFEST),
-            /* error= */ any(),
-            /* wasCanceled= */ eq(false));
+    assertThat(completedDataTypes)
+        .containsExactly(C.DATA_TYPE_STEERING_MANIFEST, C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorWasCanceled).containsExactly(false);
     assertThat(timeoutExceptionRef.get()).isNull();
   }
 
@@ -380,15 +388,63 @@ public final class SteeringManifestTrackerTest {
         .containsExactly("CDN-A", "CDN-B")
         .inOrder();
     verify(mockCallback).onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ eq(false));
-    verify(eventDispatcher)
-        .loadCompleted(/* loadEventInfo= */ any(), eq(C.DATA_TYPE_STEERING_MANIFEST));
-    verify(eventDispatcher)
-        .loadError(
-            /* loadEventInfo= */ any(),
-            eq(C.DATA_TYPE_STEERING_MANIFEST),
-            /* error= */ any(),
-            /* wasCanceled= */ eq(false));
+    assertThat(completedDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorDataTypes).containsExactly(C.DATA_TYPE_STEERING_MANIFEST);
+    assertThat(errorWasCanceled).containsExactly(false);
     assertThat(timeoutExceptionRef.get()).isNull();
+  }
+
+  @Test
+  public void stop_afterLoadCompletedBeforePostedCallbackRuns_doesNotNotifyCallback()
+      throws Exception {
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {"/steering/initial?video=001&_query_param=1"},
+            getMockResponse(STEERING_MANIFEST_JSON_STRING_1));
+    SteeringManifestTracker steeringManifestTracker =
+        new SteeringManifestTracker(
+            new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()),
+            /* downloadExecutorSupplier= */ null,
+            clock);
+
+    steeringManifestTracker.start(
+        Uri.parse(mockWebServer.url(INITIAL_STEERING_MANIFEST_PATH).toString()),
+        mockCallback,
+        eventDispatcher);
+    runMainLooperUntil(() -> loadCompletedOrErrorCount.get() >= 1);
+    steeringManifestTracker.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertRequestUrlsCalled(httpUrls);
+    verify(mockCallback, never()).onSteeringManifestUpdated(/* steeringManifest= */ any());
+    verify(mockCallback, never())
+        .onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ anyBoolean());
+  }
+
+  @Test
+  public void stop_afterLoadErrorBeforePostedCallbackRuns_doesNotNotifyCallback() throws Exception {
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {"/steering/initial?video=001&_query_param=1"},
+            new MockResponse().setResponseCode(404));
+    SteeringManifestTracker steeringManifestTracker =
+        new SteeringManifestTracker(
+            new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()),
+            /* downloadExecutorSupplier= */ null,
+            clock);
+
+    steeringManifestTracker.start(
+        Uri.parse(mockWebServer.url(INITIAL_STEERING_MANIFEST_PATH).toString()),
+        mockCallback,
+        eventDispatcher);
+    runMainLooperUntil(() -> loadCompletedOrErrorCount.get() >= 1);
+    steeringManifestTracker.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertRequestUrlsCalled(httpUrls);
+    verify(mockCallback, never()).onSteeringManifestUpdated(/* steeringManifest= */ any());
+    verify(mockCallback, never())
+        .onSteeringManifestLoadError(/* error= */ any(), /* canceled= */ anyBoolean());
   }
 
   private List<HttpUrl> enqueueWebServerResponses(String[] paths, MockResponse... mockResponses) {

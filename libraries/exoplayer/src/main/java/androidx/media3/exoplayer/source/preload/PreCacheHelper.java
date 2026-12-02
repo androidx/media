@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.source.preload;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 
@@ -22,12 +23,10 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.TrackSelectionParameters;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
@@ -50,7 +49,8 @@ import java.io.IOException;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /** A helper for pre-caching a single media. */
 @UnstableApi
@@ -121,7 +121,7 @@ public final class PreCacheHelper {
     private final RenderersFactory renderersFactory;
     private TrackSelectionParameters trackSelectionParameters;
     private Executor downloadExecutor;
-    @Nullable private Listener listener;
+    private @Nullable Listener listener;
 
     /**
      * Creates a {@link Factory}.
@@ -282,17 +282,17 @@ public final class PreCacheHelper {
 
   private final MediaItem mediaItem;
 
-  @Nullable private final MediaSource.Factory testMediaSourceFactory;
+  private final MediaSource.@Nullable Factory testMediaSourceFactory;
   private final DownloadHelper.Factory downloadHelperFactory;
   private final DownloaderFactory downloaderFactory;
-  @Nullable private final Listener listener;
+  private final @Nullable Listener listener;
   private final Handler preCacheHandler;
   private final Handler applicationHandler;
-  @Nullable private DownloadCallback currentDownloadCallback;
+  private @Nullable DownloadCallback currentDownloadCallback;
 
   /* package */ PreCacheHelper(
       MediaItem mediaItem,
-      @Nullable MediaSource.Factory testMediaSourceFactory,
+      MediaSource.@Nullable Factory testMediaSourceFactory,
       DownloadHelper.Factory downloadHelperFactory,
       DownloaderFactory downloaderFactory,
       Looper preCacheLooper,
@@ -316,16 +316,15 @@ public final class PreCacheHelper {
    * @param durationMs The duration for which the media should be pre-cached, in milliseconds.
    */
   public void preCache(long startPositionMs, long durationMs) {
-    preCacheHandler.post(
-        () -> {
-          if (currentDownloadCallback != null
-              && currentDownloadCallback.isReusable(startPositionMs, durationMs)) {
-            return;
-          } else if (currentDownloadCallback != null) {
-            currentDownloadCallback.cancel(/* removeCachedContent= */ false);
-          }
-          currentDownloadCallback = new DownloadCallback(startPositionMs, durationMs);
-        });
+    preCacheHandler.post(() -> {
+      if (currentDownloadCallback != null
+          && currentDownloadCallback.isReusable(startPositionMs, durationMs)) {
+        return;
+      } else if (currentDownloadCallback != null) {
+        currentDownloadCallback.cancel(/* removeCachedContent= */ false);
+      }
+      currentDownloadCallback = new DownloadCallback(startPositionMs, durationMs);
+    });
   }
 
   /**
@@ -334,12 +333,11 @@ public final class PreCacheHelper {
    * <p>Can be called from any thread.
    */
   public void stop() {
-    preCacheHandler.post(
-        () -> {
-          if (currentDownloadCallback != null) {
-            currentDownloadCallback.cancel(/* removeCachedContent= */ false);
-          }
-        });
+    preCacheHandler.post(() -> {
+      if (currentDownloadCallback != null) {
+        currentDownloadCallback.cancel(/* removeCachedContent= */ false);
+      }
+    });
   }
 
   /**
@@ -351,14 +349,13 @@ public final class PreCacheHelper {
    *     {@link PreCacheHelper} will create a new thread to remove the cached content.
    */
   public void release(boolean removeCachedContent) {
-    preCacheHandler.post(
-        () -> {
-          if (currentDownloadCallback != null) {
-            currentDownloadCallback.cancel(removeCachedContent);
-            currentDownloadCallback = null;
-          }
-          preCacheHandler.removeCallbacksAndMessages(null);
-        });
+    preCacheHandler.post(() -> {
+      if (currentDownloadCallback != null) {
+        currentDownloadCallback.cancel(removeCachedContent);
+        currentDownloadCallback = null;
+      }
+      preCacheHandler.removeCallbacksAndMessages(null);
+    });
   }
 
   private static final class ReleasableSingleThreadExecutor implements ReleasableExecutor {
@@ -385,7 +382,7 @@ public final class PreCacheHelper {
 
   private static final class ReleasableExecutorSupplier implements Supplier<ReleasableExecutor> {
     private final Handler preCacheHandler;
-    private @MonotonicNonNull DownloadCallback downloadCallback;
+    private @Nullable DownloadCallback downloadCallback;
 
     @GuardedBy("this")
     private int executorCount;
@@ -411,13 +408,13 @@ public final class PreCacheHelper {
         checkState(executorCount > 0);
         executorCount--;
         if (wereExecutorsReleased()) {
-          preCacheHandler.post(
-              () -> {
-                checkState(wereExecutorsReleased());
-                if (downloadCallback != null) {
-                  downloadCallback.maybeSubmitPendingDownloadRequest();
-                }
-              });
+          preCacheHandler.post(() -> {
+            checkState(wereExecutorsReleased());
+            DownloadCallback callback = this.downloadCallback;
+            if (callback != null) {
+              callback.maybeSubmitPendingDownloadRequest();
+            }
+          });
         }
       }
     }
@@ -427,6 +424,10 @@ public final class PreCacheHelper {
         return executorCount == 0;
       }
     }
+
+    public void release() {
+      downloadCallback = null;
+    }
   }
 
   private final class DownloadCallback implements DownloadHelper.Callback {
@@ -434,13 +435,12 @@ public final class PreCacheHelper {
     private final Object lock;
     private final long startPositionMs;
     private final long durationMs;
-    @Nullable private final ReleasableExecutorSupplier releasableExecutorSupplier;
-    private final DownloadHelper downloadHelper;
+    private @Nullable ReleasableExecutorSupplier releasableExecutorSupplier;
+    private @Nullable DownloadHelper downloadHelper;
 
     private boolean isPreparationOngoing;
-    @Nullable private DownloadRequest pendingDownloadRequest;
-    @Nullable private Downloader downloader;
-    @Nullable private Task downloaderTask;
+    private @Nullable DownloadRequest downloadRequest;
+    private @Nullable Task downloaderTask;
 
     @GuardedBy("lock")
     private boolean isCanceled;
@@ -455,26 +455,30 @@ public final class PreCacheHelper {
         this.downloadHelper =
             downloadHelperFactory.create(testMediaSourceFactory.createMediaSource(mediaItem));
       } else {
-        this.releasableExecutorSupplier = new ReleasableExecutorSupplier(preCacheHandler);
-        downloadHelperFactory.setLoadExecutor(releasableExecutorSupplier);
+        ReleasableExecutorSupplier supplier = new ReleasableExecutorSupplier(preCacheHandler);
+        this.releasableExecutorSupplier = supplier;
+        downloadHelperFactory.setLoadExecutor(supplier);
         this.downloadHelper = downloadHelperFactory.create(mediaItem);
-        this.releasableExecutorSupplier.setDownloadCallback(this);
+        supplier.setDownloadCallback(this);
       }
       this.isPreparationOngoing = true;
-      this.downloadHelper.prepare(this);
+      checkNotNull(this.downloadHelper).prepare(this);
     }
 
     @Override
     public void onPrepared(DownloadHelper helper, boolean tracksInfoAvailable) {
       checkState(Looper.myLooper() == preCacheHandler.getLooper());
-      checkState(helper == this.downloadHelper);
+      if (helper != this.downloadHelper) {
+        return;
+      }
       isPreparationOngoing = false;
       DownloadRequest downloadRequest =
           helper.getDownloadRequest(/* data= */ null, startPositionMs, durationMs);
-      downloadHelper.release();
+      helper.release();
+      downloadHelper = null;
       MediaItem updatedMediaItem = downloadRequest.toMediaItem(mediaItem.buildUpon());
       notifyListeners(listener -> listener.onPrepared(mediaItem, updatedMediaItem));
-      pendingDownloadRequest = downloadRequest;
+      this.downloadRequest = downloadRequest;
       if (releasableExecutorSupplier == null
           || releasableExecutorSupplier.wereExecutorsReleased()) {
         maybeSubmitPendingDownloadRequest();
@@ -484,16 +488,37 @@ public final class PreCacheHelper {
     @Override
     public void onPrepareError(DownloadHelper helper, IOException e) {
       checkState(Looper.myLooper() == preCacheHandler.getLooper());
-      checkState(helper == this.downloadHelper);
+      if (helper != this.downloadHelper) {
+        return;
+      }
       isPreparationOngoing = false;
-      downloadHelper.release();
+      helper.release();
+      downloadHelper = null;
+      if (releasableExecutorSupplier != null) {
+        releasableExecutorSupplier.release();
+        releasableExecutorSupplier = null;
+      }
       notifyListeners(listener -> listener.onPrepareError(mediaItem, e));
     }
 
     public void maybeSubmitPendingDownloadRequest() {
       checkState(Looper.myLooper() == preCacheHandler.getLooper());
-      if (pendingDownloadRequest != null) {
-        downloader = downloaderFactory.createDownloader(pendingDownloadRequest);
+      synchronized (lock) {
+        if (isCanceled) {
+          return;
+        }
+      }
+      if (releasableExecutorSupplier != null
+          && releasableExecutorSupplier.wereExecutorsReleased()) {
+        releasableExecutorSupplier.release();
+        releasableExecutorSupplier = null;
+      }
+      boolean canceled;
+      synchronized (lock) {
+        canceled = isCanceled;
+      }
+      if (downloadRequest != null && downloaderTask == null && !canceled) {
+        Downloader downloader = downloaderFactory.createDownloader(downloadRequest);
         downloaderTask =
             new Task(
                 downloader,
@@ -501,40 +526,33 @@ public final class PreCacheHelper {
                 DEFAULT_MIN_RETRY_COUNT,
                 /* downloadCallback= */ this);
         downloaderTask.start();
-        pendingDownloadRequest = null;
       }
     }
 
     public void onDownloadStopped(Task task) {
-      preCacheHandler.post(
-          () -> {
-            if (task != downloaderTask) {
-              return;
-            }
-            downloaderTask = null;
-            @Nullable IOException finalException = task.finalException;
-            if (!task.isRemove && finalException != null) {
-              notifyListeners(listener -> listener.onDownloadError(mediaItem, finalException));
-            } else if (!task.isRemove) {
-              notifyListeners(listener -> listener.onPreCacheCompleted(mediaItem));
-            }
-          });
+      preCacheHandler.post(() -> {
+        if (task != downloaderTask) {
+          return;
+        }
+        downloaderTask = null;
+        @Nullable IOException finalException = task.finalException;
+        if (!task.isRemove && finalException != null) {
+          notifyListeners(listener -> listener.onDownloadError(mediaItem, finalException));
+        } else if (!task.isRemove) {
+          notifyListeners(listener -> listener.onPreCacheCompleted(mediaItem));
+        }
+      });
     }
 
     public void onDownloadProgress(Task task) {
-      preCacheHandler.post(
-          () -> {
-            if (task != downloaderTask) {
-              return;
-            }
-            notifyListeners(
-                listener ->
-                    listener.onPreCacheProgress(
-                        mediaItem,
-                        task.contentLength,
-                        task.bytesDownloaded,
-                        task.percentDownloaded));
-          });
+      preCacheHandler.post(() -> {
+        if (task != downloaderTask) {
+          return;
+        }
+        notifyListeners(listener ->
+            listener.onPreCacheProgress(
+                mediaItem, task.contentLength, task.bytesDownloaded, task.percentDownloaded));
+      });
     }
 
     public void cancel(boolean removeCachedContent) {
@@ -542,21 +560,30 @@ public final class PreCacheHelper {
       synchronized (lock) {
         isCanceled = true;
       }
-      pendingDownloadRequest = null;
-      downloadHelper.release();
+      DownloadHelper currentHelper = downloadHelper;
+      if (currentHelper != null) {
+        currentHelper.release();
+        downloadHelper = null;
+      }
       if (downloaderTask != null && downloaderTask.isRemove) {
         return;
       } else if (downloaderTask != null) {
         downloaderTask.cancel();
+        downloaderTask = null;
       }
-      if (removeCachedContent && downloader != null) {
+      if (removeCachedContent && downloadRequest != null) {
         downloaderTask =
             new Task(
-                downloader,
+                downloaderFactory.createDownloader(downloadRequest),
                 /* isRemove= */ true,
                 DEFAULT_MIN_RETRY_COUNT,
                 /* downloadCallback= */ this);
         downloaderTask.start();
+        downloadRequest = null;
+      }
+      if (releasableExecutorSupplier != null) {
+        releasableExecutorSupplier.release();
+        releasableExecutorSupplier = null;
       }
     }
 
@@ -571,17 +598,16 @@ public final class PreCacheHelper {
     }
 
     private void notifyListeners(Consumer<Listener> callable) {
-      applicationHandler.post(
-          () -> {
-            synchronized (lock) {
-              if (isCanceled) {
-                return;
-              }
-              if (listener != null) {
-                callable.accept(listener);
-              }
-            }
-          });
+      applicationHandler.post(() -> {
+        synchronized (lock) {
+          if (isCanceled) {
+            return;
+          }
+          if (listener != null) {
+            callable.accept(listener);
+          }
+        }
+      });
     }
   }
 
@@ -590,9 +616,9 @@ public final class PreCacheHelper {
     private final boolean isRemove;
     private final int minRetryCount;
 
-    @Nullable private DownloadCallback downloadCallback;
+    private @Nullable DownloadCallback downloadCallback;
     private volatile boolean isCanceled;
-    @Nullable private volatile IOException finalException;
+    private volatile @Nullable IOException finalException;
     private volatile long contentLength;
     private volatile long bytesDownloaded;
     private volatile float percentDownloaded;
@@ -655,8 +681,9 @@ public final class PreCacheHelper {
         finalException = e;
       }
 
-      if (downloadCallback != null) {
-        downloadCallback.onDownloadStopped(this);
+      DownloadCallback callback = this.downloadCallback;
+      if (callback != null) {
+        callback.onDownloadStopped(this);
       }
     }
 
@@ -665,8 +692,9 @@ public final class PreCacheHelper {
       this.contentLength = contentLength;
       this.bytesDownloaded = bytesDownloaded;
       this.percentDownloaded = percentDownloaded;
-      if (downloadCallback != null) {
-        downloadCallback.onDownloadProgress(this);
+      DownloadCallback callback = this.downloadCallback;
+      if (callback != null) {
+        callback.onDownloadProgress(this);
       }
     }
 

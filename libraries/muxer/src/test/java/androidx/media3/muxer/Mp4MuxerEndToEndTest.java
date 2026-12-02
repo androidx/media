@@ -15,13 +15,28 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.common.util.Util.getPcmFormat;
+import static androidx.media3.common.util.Util.getPcmFrameSize;
+import static androidx.media3.common.util.Util.isPcmEncodingBigEndian;
 import static androidx.media3.muxer.Mp4Muxer.FILE_FORMAT_MP4_WITH_AUXILIARY_TRACKS_EXTENSION;
 import static androidx.media3.muxer.Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_AUDIO_FORMAT;
+import static androidx.media3.muxer.MuxerTestUtil.FAKE_CSD_0;
+import static androidx.media3.muxer.MuxerTestUtil.FAKE_CSD_1;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_VIDEO_FORMAT;
+import static androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput.CLOSE_FAILURE_MESSAGE;
 import static androidx.media3.muxer.MuxerTestUtil.XMP_SAMPLE_DATA;
 import static androidx.media3.muxer.MuxerTestUtil.feedInputDataToMuxer;
 import static androidx.media3.muxer.MuxerTestUtil.getFakeSampleAndSampleInfo;
+import static androidx.media3.test.utils.AssetInfo.IT35_MP4_ASSET;
+import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_720P_4_SECOND_HDR10;
+import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_AV1_VIDEO;
+import static androidx.media3.test.utils.AssetInfo.VP9_MP4_ASSET;
+import static androidx.media3.test.utils.TestUtil.buildDoubleTestSamples;
+import static androidx.media3.test.utils.TestUtil.buildFloatTestSamples;
+import static androidx.media3.test.utils.TestUtil.buildTestData;
+import static androidx.media3.test.utils.TestUtil.createByteArray;
+import static androidx.media3.test.utils.TestUtil.createByteBuffer;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
@@ -30,6 +45,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.util.Pair;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Util;
@@ -40,31 +56,40 @@ import androidx.media3.container.Mp4TimestampData;
 import androidx.media3.container.XmpData;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.DumpableMp4Box;
 import androidx.media3.test.utils.FakeExtractorOutput;
+import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Random;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** End to end tests for {@link Mp4Muxer}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class Mp4MuxerEndToEndTest {
   @Rule public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
-  public static final String MP4_FILE_ASSET_DIRECTORY = "asset:///media/mp4/";
+  private static final Format FAKE_T35_FORMAT =
+      new Format.Builder()
+          .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
+          .setInitializationData(ImmutableList.of(new byte[] {0x00, 0x01, 0x02, 0x03, 0x04}))
+          .build();
 
-  private static final String H265_HDR10_MP4 = "hdr10-720p.mp4";
-  private static final String AV1_MP4 = "sample_av1.mp4";
-  private static final String VP9_MP4 = "bbb_800x640_768kbps_30fps_vp9.mp4";
   private final Context context = ApplicationProvider.getApplicationContext();
 
   @Test
@@ -106,6 +131,271 @@ public class Mp4MuxerEndToEndTest {
   }
 
   @Test
+  public void createMp4File_withDolbyVisionTrack_ftypContainsDby1CompatibleBrand()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format dolbyVisionFormat =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvav.09.02")
+            .build();
+    Pair<ByteBuffer, BufferInfo> sampleAndSampleInfo =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ true);
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int trackId = muxer.addTrack(dolbyVisionFormat);
+      muxer.writeSampleData(trackId, sampleAndSampleInfo.first, sampleAndSampleInfo.second);
+    }
+
+    byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    assertThat(MuxerTestUtil.ftypBoxContainsCompatibleBrand(outputFileBytes, "dby1")).isTrue();
+  }
+
+  @Test
+  public void addTrack_withDolbyVisionProfile20_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format dolbyVisionProfile20Format =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvh1.20.01")
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      assertThrows(MuxerException.class, () -> muxer.addTrack(dolbyVisionProfile20Format));
+    }
+  }
+
+  @Test
+  public void writeMp4File_withDisplayP3ColorInfo_extractsExpectedColorInfo() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    ColorInfo displayP3ColorInfo =
+        new ColorInfo.Builder()
+            .setColorSpace(C.COLOR_SPACE_DISPLAY_P3)
+            .setColorTransfer(C.COLOR_TRANSFER_SRGB)
+            .setColorRange(C.COLOR_RANGE_FULL)
+            .build();
+    Format displayP3Format = FAKE_VIDEO_FORMAT.buildUpon().setColorInfo(displayP3ColorInfo).build();
+    Pair<ByteBuffer, BufferInfo> sampleAndSampleInfo =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ true);
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int trackId = muxer.addTrack(displayP3Format);
+      muxer.writeSampleData(trackId, sampleAndSampleInfo.first, sampleAndSampleInfo.second);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    Format extractedFormat = fakeExtractorOutput.trackOutputs.valueAt(0).lastFormat;
+
+    assertThat(extractedFormat).isNotNull();
+    assertThat(extractedFormat.colorInfo).isNotNull();
+    assertThat(extractedFormat.colorInfo.colorSpace).isEqualTo(C.COLOR_SPACE_DISPLAY_P3);
+    assertThat(extractedFormat.colorInfo.colorTransfer).isEqualTo(C.COLOR_TRANSFER_SRGB);
+    assertThat(extractedFormat.colorInfo.colorRange).isEqualTo(C.COLOR_RANGE_FULL);
+  }
+
+  @Test
+  public void addTrack_withDolbyVisionNullCodecs_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format dolbyVisionNullCodecsFormat =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs(null)
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      assertThrows(MuxerException.class, () -> muxer.addTrack(dolbyVisionNullCodecsFormat));
+    }
+  }
+
+  @Test
+  public void addTrack_withDolbyVisionMalformedCodecs_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format dolbyVisionMalformedCodecsFormat =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.xx.01")
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      assertThrows(MuxerException.class, () -> muxer.addTrack(dolbyVisionMalformedCodecsFormat));
+    }
+  }
+
+  @Test
+  public void addTrack_withoutSampleMimeType_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format formatWithoutMimeType = new Format.Builder().build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(formatWithoutMimeType));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withUnsupportedSampleMimeType_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format vp8Format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP8).build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(vp8Format));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withUnsupportedTrackType_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format textFormat = new Format.Builder().setSampleMimeType(MimeTypes.TEXT_VTT).build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(textFormat));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withInvalidH264NalUnits_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    // Trailing zeros followed by data without a start code.
+    Format h264FormatWithInvalidNalUnits =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setInitializationData(
+                ImmutableList.of(
+                    Util.getBytesFromHexString("00000001ABCDEF0000AB0000CDEF00000000AB"),
+                    FAKE_CSD_1))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(h264FormatWithInvalidNalUnits));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withTruncatedH264Sps_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format h264FormatWithTruncatedSps =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setInitializationData(
+                ImmutableList.of(Util.getBytesFromHexString("0000000167F4"), FAKE_CSD_1))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(h264FormatWithTruncatedSps));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withH264CsdWithoutPpsNalUnit_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format h264FormatWithoutPpsNalUnit =
+        FAKE_VIDEO_FORMAT
+            .buildUpon()
+            .setInitializationData(
+                ImmutableList.of(FAKE_CSD_0, Util.getBytesFromHexString("00000001")))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(h264FormatWithoutPpsNalUnit));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withH265CsdWithoutSps_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    // csd-0 only contains a VPS NAL unit.
+    Format h265FormatWithoutSps =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setInitializationData(
+                ImmutableList.of(
+                    Util.getBytesFromHexString(
+                        "0000000140010C01FFFF016000000300B0000003000003005D")))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(h265FormatWithoutSps));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withTruncatedVp9CodecPrivate_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    // The second feature (profile) is missing its length and data bytes.
+    Format vp9FormatWithTruncatedCodecPrivate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_VP9)
+            .setInitializationData(ImmutableList.of(Util.getBytesFromHexString("02010A01")))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(
+              MuxerException.class, () -> muxer.addTrack(vp9FormatWithTruncatedCodecPrivate));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withInvalidOpusHeadVersion_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    // "OpusHead" followed by version 2 and 10 header bytes.
+    Format opusFormatWithInvalidVersion =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(
+                ImmutableList.of(
+                    Util.getBytesFromHexString("4F70757348656164" + "02" + "02380180BB0000000000")))
+            .build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> muxer.addTrack(opusFormatWithInvalidVersion));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void addTrack_withoutCodecSpecificData_succeeds() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format h264FormatWithoutCsd = FAKE_VIDEO_FORMAT.buildUpon().setInitializationData(null).build();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      assertThat(muxer.addTrack(h264FormatWithoutCsd)).isAtLeast(0);
+    }
+  }
+
+  @Test
   public void createMp4File_addTrackAndMetadataButNoSamples_createsEmptyFile() throws Exception {
     String outputFilePath = temporaryFolder.newFile().getPath();
 
@@ -135,7 +425,7 @@ public class Mp4MuxerEndToEndTest {
       feedInputDataToMuxer(
           context,
           mp4Muxer,
-          MP4_FILE_ASSET_DIRECTORY + AV1_MP4,
+          MP4_ASSET_AV1_VIDEO.uri,
           /* removeInitializationData= */ true,
           /* removeAudioSampleFlags= */ false);
     }
@@ -144,12 +434,12 @@ public class Mp4MuxerEndToEndTest {
         TestUtil.extractAllSamplesFromFilePath(
             new Mp4Extractor(new DefaultSubtitleParserFactory()), checkNotNull(outputFilePath));
     DumpFileAsserts.assertOutput(
-        context, fakeExtractorOutput, MuxerTestUtil.getExpectedMp4DumpFilePath(AV1_MP4));
+        context,
+        fakeExtractorOutput,
+        MuxerTestUtil.getExpectedMp4DumpFilePath(MP4_ASSET_AV1_VIDEO.uri));
   }
 
   @Test
-  // TODO: b/507292304 - Suppressed due to failure on SDK 23.
-  @Config(minSdk = 24)
   public void createVp9Mp4File_withoutCsd_matchesExpected() throws Exception {
     String outputFilePath = temporaryFolder.newFile().getPath();
 
@@ -161,7 +451,7 @@ public class Mp4MuxerEndToEndTest {
       feedInputDataToMuxer(
           context,
           mp4Muxer,
-          MP4_FILE_ASSET_DIRECTORY + VP9_MP4,
+          VP9_MP4_ASSET.uri,
           /* removeInitializationData= */ true,
           /* removeAudioSampleFlags= */ false);
     }
@@ -172,7 +462,31 @@ public class Mp4MuxerEndToEndTest {
     DumpFileAsserts.assertOutput(
         context,
         fakeExtractorOutput,
-        MuxerTestUtil.getExpectedMp4DumpFilePath(VP9_MP4 + "_without_csd"));
+        MuxerTestUtil.getExpectedMp4DumpFilePath(VP9_MP4_ASSET.uri + "_without_csd"));
+  }
+
+  @Test
+  public void createMp4File_withIt35_matchesExpected() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      mp4Muxer.addMetadataEntry(
+          new Mp4TimestampData(
+              /* creationTimestampSeconds= */ 100_000_000L,
+              /* modificationTimestampSeconds= */ 500_000_000L));
+      feedInputDataToMuxer(context, mp4Muxer, IT35_MP4_ASSET.uri);
+      mp4Muxer.addTrackReference(
+          /* trackId= */ 1,
+          Mp4Muxer.TRACK_REFERENCE_TYPE_CDSC,
+          /* referencedTrackIds= */ ImmutableList.of(0));
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), checkNotNull(outputFilePath));
+
+    DumpFileAsserts.assertOutput(
+        context, fakeExtractorOutput, MuxerTestUtil.getExpectedMp4DumpFilePath(IT35_MP4_ASSET.uri));
   }
 
   @Test
@@ -183,7 +497,7 @@ public class Mp4MuxerEndToEndTest {
           new Mp4TimestampData(
               /* creationTimestampSeconds= */ 100_000_000L,
               /* modificationTimestampSeconds= */ 500_000_000L));
-      feedInputDataToMuxer(context, mp4Muxer, MP4_FILE_ASSET_DIRECTORY + H265_HDR10_MP4);
+      feedInputDataToMuxer(context, mp4Muxer, MP4_ASSET_720P_4_SECOND_HDR10.uri);
 
       // Muxer not closed.
 
@@ -198,7 +512,7 @@ public class Mp4MuxerEndToEndTest {
       DumpFileAsserts.assertOutput(
           context,
           fakeExtractorOutput,
-          MuxerTestUtil.getExpectedMp4DumpFilePath("partial_" + H265_HDR10_MP4));
+          MuxerTestUtil.getExpectedMp4DumpFilePath("partial_" + MP4_ASSET_720P_4_SECOND_HDR10.uri));
     }
   }
 
@@ -277,6 +591,75 @@ public class Mp4MuxerEndToEndTest {
         context,
         fakeExtractorOutput,
         MuxerTestUtil.getExpectedMp4DumpFilePath("mp4_with_different_tracks_offset.mp4"));
+  }
+
+  @Test
+  public void createMp4File_withAudioEAc3Joc_createsDec3Box() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    byte[] expectedDec3Payload = new byte[] {0x00, 0x00, 0x00, 0x03, 0x00};
+    Format eac3JocFormat =
+        FAKE_AUDIO_FORMAT
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .setInitializationData(ImmutableList.of(expectedDec3Payload))
+            .build();
+    Pair<ByteBuffer, BufferInfo> sampleAndInfo =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ false);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int audioTrack = mp4Muxer.addTrack(eac3JocFormat);
+      mp4Muxer.writeSampleData(audioTrack, sampleAndInfo.first, sampleAndInfo.second);
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    Format extractedFormat = checkNotNull(extractorOutput.trackOutputs.valueAt(0).lastFormat);
+    assertThat(extractedFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_E_AC3);
+    assertThat(extractedFormat.initializationData).hasSize(1);
+    assertThat(extractedFormat.initializationData.get(0)).isEqualTo(expectedDec3Payload);
+  }
+
+  @Test
+  public void createMp4File_withPcmCBox_writesAndExtractsCorrectSamples(
+      @TestParameter(valuesProvider = PcmCEncodingValuesProvider.class) @C.PcmEncoding
+          int pcmEncoding)
+      throws Exception {
+    File outputFile = temporaryFolder.newFile();
+    Format pcmFormat = getPcmFormat(pcmEncoding, /* channels= */ 1, /* sampleRate= */ 48_000);
+    ByteBuffer sampleBuffer = getTestSamplesForEncoding(pcmEncoding);
+    byte[] sampleData = createByteArray(sampleBuffer.duplicate());
+    BufferInfo bufferInfo =
+        new BufferInfo(/* presentationTimeUs= */ 0L, sampleData.length, C.BUFFER_FLAG_KEY_FRAME);
+
+    try (Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFile.getPath())).build()) {
+      int audioTrack = mp4Muxer.addTrack(pcmFormat);
+      mp4Muxer.writeSampleData(audioTrack, sampleBuffer, bufferInfo);
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFile.getPath());
+    FakeTrackOutput trackOutput = extractorOutput.trackOutputs.valueAt(0);
+    Format extractedFormat = checkNotNull(trackOutput.lastFormat);
+    assertThat(extractedFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    assertThat(extractedFormat.pcmEncoding).isEqualTo(pcmEncoding);
+    assertThat(trackOutput.getSampleData(/* index= */ 0)).isEqualTo(sampleData);
+  }
+
+  @Test
+  public void addTrack_with8BitPcm_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format pcmFormat =
+        getPcmFormat(C.ENCODING_PCM_8BIT, /* channels= */ 1, /* sampleRate= */ 48_000);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      MuxerException exception =
+          assertThrows(MuxerException.class, () -> mp4Muxer.addTrack(pcmFormat));
+
+      assertThat(exception).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+    }
   }
 
   @Test
@@ -868,8 +1251,7 @@ public class Mp4MuxerEndToEndTest {
           new Mp4TimestampData(
               /* creationTimestampSeconds= */ 100_000_000L,
               /* modificationTimestampSeconds= */ 500_000_000L));
-      feedInputDataToMuxer(
-          context, mp4Muxer, checkNotNull(MP4_FILE_ASSET_DIRECTORY + H265_HDR10_MP4));
+      feedInputDataToMuxer(context, mp4Muxer, MP4_ASSET_720P_4_SECOND_HDR10.uri);
     }
 
     FakeExtractorOutput fakeExtractorOutput =
@@ -878,7 +1260,8 @@ public class Mp4MuxerEndToEndTest {
     DumpFileAsserts.assertOutput(
         context,
         fakeExtractorOutput,
-        MuxerTestUtil.getExpectedMp4DumpFilePath("sample_batching_disabled_" + H265_HDR10_MP4));
+        MuxerTestUtil.getExpectedMp4DumpFilePath(
+            "sample_batching_disabled_" + MP4_ASSET_720P_4_SECOND_HDR10.uri));
   }
 
   @Test
@@ -895,8 +1278,7 @@ public class Mp4MuxerEndToEndTest {
           new Mp4TimestampData(
               /* creationTimestampSeconds= */ 100_000_000L,
               /* modificationTimestampSeconds= */ 500_000_000L));
-      feedInputDataToMuxer(
-          context, mp4Muxer, checkNotNull(MP4_FILE_ASSET_DIRECTORY + H265_HDR10_MP4));
+      feedInputDataToMuxer(context, mp4Muxer, MP4_ASSET_720P_4_SECOND_HDR10.uri);
     }
 
     FakeExtractorOutput fakeExtractorOutput =
@@ -906,7 +1288,8 @@ public class Mp4MuxerEndToEndTest {
         context,
         fakeExtractorOutput,
         MuxerTestUtil.getExpectedMp4DumpFilePath(
-            "sample_batching_and_attempt_streamable_output_disabled_" + H265_HDR10_MP4));
+            "sample_batching_and_attempt_streamable_output_disabled_"
+                + MP4_ASSET_720P_4_SECOND_HDR10.uri));
   }
 
   @Test
@@ -1078,7 +1461,7 @@ public class Mp4MuxerEndToEndTest {
       // Add the T.35 metadata track.
       int t35TrackId = muxer.addTrack(t35Format);
       // Feed primary video/audio tracks from an existing asset.
-      feedInputDataToMuxer(context, muxer, MP4_FILE_ASSET_DIRECTORY + AV1_MP4);
+      feedInputDataToMuxer(context, muxer, MP4_ASSET_AV1_VIDEO.uri);
       // Write fake T.35 metadata samples.
       for (int i = 0; i < 5; i++) {
         muxer.writeSampleData(
@@ -1121,7 +1504,7 @@ public class Mp4MuxerEndToEndTest {
       // Add the T.35 metadata track.
       int t35TrackId = muxer.addTrack(t35Format);
       // Feed primary video/audio tracks from an existing asset.
-      feedInputDataToMuxer(context, muxer, MP4_FILE_ASSET_DIRECTORY + AV1_MP4);
+      feedInputDataToMuxer(context, muxer, MP4_ASSET_AV1_VIDEO.uri);
       // Write fake T.35 metadata samples.
       for (int i = 0; i < 5; i++) {
         muxer.writeSampleData(
@@ -1144,28 +1527,8 @@ public class Mp4MuxerEndToEndTest {
   public void writeMp4File_withT35MetadataTrackReferencingVideoTrack_matchesExpectedBoxStructure()
       throws Exception {
     String outputFilePath = temporaryFolder.newFile().getPath();
-    // ITU-T T.35 prefix: country code, provider code, etc.
-    byte[] t35Prefix = new byte[] {0x00, 0x01, 0x02, 0x03, 0x04};
-    Format t35Format =
-        new Format.Builder()
-            .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
-            .setInitializationData(ImmutableList.of(t35Prefix))
-            .build();
 
-    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
-      muxer.addMetadataEntry(
-          new Mp4TimestampData(
-              /* creationTimestampSeconds= */ 1_000_000L,
-              /* modificationTimestampSeconds= */ 5_000_000L));
-      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
-      writeFakeSamples(muxer, videoTrackId, /* sampleCount= */ 5);
-      int audioTrackId = muxer.addTrack(FAKE_AUDIO_FORMAT);
-      writeFakeSamples(muxer, audioTrackId, /* sampleCount= */ 5);
-      int t35TrackId = muxer.addTrack(t35Format);
-      writeFakeSamples(muxer, t35TrackId, /* sampleCount= */ 5);
-      muxer.addTrackReference(
-          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_CDSC, ImmutableList.of(videoTrackId));
-    }
+    writeMp4FileWithT35MetadataTrackReference(outputFilePath, Mp4Muxer.TRACK_REFERENCE_TYPE_CDSC);
 
     DumpableMp4Box dumpableBox =
         new DumpableMp4Box(ByteBuffer.wrap(TestUtil.getByteArrayFromFilePath(outputFilePath)));
@@ -1175,6 +1538,184 @@ public class Mp4MuxerEndToEndTest {
         dumpableBox,
         MuxerTestUtil.getExpectedDumpFilePath(
             "mp4_with_t35_metadata_track_referencing_video_track.box"));
+  }
+
+  @Test
+  public void
+      writeMp4File_withT35MetadataTrackRndrReferencingVideoTrack_matchesExpectedBoxStructure()
+          throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    writeMp4FileWithT35MetadataTrackReference(outputFilePath, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR);
+
+    DumpableMp4Box dumpableBox =
+        new DumpableMp4Box(ByteBuffer.wrap(TestUtil.getByteArrayFromFilePath(outputFilePath)));
+    // Last `trak` box (corresponding to T35 metadata track) contains `tref` box.
+    DumpFileAsserts.assertOutput(
+        context,
+        dumpableBox,
+        MuxerTestUtil.getExpectedDumpFilePath(
+            "mp4_with_t35_metadata_track_rndr_referencing_video_track.box"));
+  }
+
+  @Test
+  public void createMp4File_withRndrTrackEndingEarly_endsRndrTrackWithReferencedTrack()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      // The rndr track is added first, so it references a track that is added after it.
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 40_000L, 120_000L);
+      writeFakeSamplesAtTimestamps(
+          muxer, videoTrackId, 0L, 40_000L, 80_000L, 120_000L, 160_000L, 200_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    // The last video sample duplicates the previous sample duration.
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(240_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(240_000L);
+  }
+
+  @Test
+  public void createMp4File_withRndrTrackAndReferencedTrackEndOfStream_endsRndrTrackAtEndOfStream()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(muxer, videoTrackId, 0L, 40_000L, 80_000L, 120_000L);
+      muxer.writeSampleData(
+          videoTrackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 300_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 40_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(300_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(300_000L);
+  }
+
+  @Test
+  public void createMp4File_withRndrTrackGapTooLongForSampleDuration_keepsPreviousSampleDuration()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    long fourHoursUs = 4L * 60 * 60 * C.MICROS_PER_SECOND;
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(muxer, videoTrackId, 0L, fourHoursUs, 2 * fourHoursUs);
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 1_000_000L, 2_000_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    // The video ends at 12 hours, which is too far after the last T35 sample for a 32-bit sample
+    // duration at 90 kHz.
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO))
+        .isEqualTo(3 * fourHoursUs);
+    // So the last T35 sample keeps the previous 1 s duration, and the T35 track ends at 3 s.
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(3_000_000L);
+  }
+
+  @Test
+  public void createMp4File_withRndrTrackEndOfStream_endsRndrTrackAtOwnEndOfStream()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(muxer, videoTrackId, 0L, 40_000L, 80_000L, 120_000L);
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 40_000L);
+      muxer.writeSampleData(
+          t35TrackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 60_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    // The last video sample repeats the previous 40 ms duration, and the T35 track ends at its own
+    // end of stream sample.
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(160_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(60_000L);
+  }
+
+  @Test
+  public void
+      createMp4File_withRndrTrackAndLastSampleDurationSetToZero_setsLastSampleDurationToZero()
+          throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer =
+        new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath))
+            .setLastSampleDurationBehavior(Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_TO_ZERO)
+            .build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(
+          muxer, videoTrackId, 0L, 40_000L, 80_000L, 120_000L, 160_000L, 200_000L);
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 40_000L, 120_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(200_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(120_000L);
+  }
+
+  @Test
+  public void
+      createMp4File_withRndrTrackAndReferencedTrackBFrames_endsRndrTrackWithReferencedTrack()
+          throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      // Video samples in decode order. The largest presentation timestamp is not the last one.
+      writeFakeSamplesAtTimestamps(
+          muxer, videoTrackId, 0L, 120_000L, 40_000L, 80_000L, 240_000L, 160_000L, 200_000L);
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, 0L, 40_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(280_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(280_000L);
   }
 
   @Test
@@ -1193,12 +1734,211 @@ public class Mp4MuxerEndToEndTest {
     }
   }
 
+  private static void writeMp4FileWithT35MetadataTrackReference(
+      String outputFilePath, @Mp4Muxer.TrackReferenceType int referenceType)
+      throws FileNotFoundException, MuxerException {
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      muxer.addMetadataEntry(
+          new Mp4TimestampData(
+              /* creationTimestampSeconds= */ 1_000_000L,
+              /* modificationTimestampSeconds= */ 5_000_000L));
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      writeFakeSamples(muxer, videoTrackId, /* sampleCount= */ 5);
+      int audioTrackId = muxer.addTrack(FAKE_AUDIO_FORMAT);
+      writeFakeSamples(muxer, audioTrackId, /* sampleCount= */ 5);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      writeFakeSamples(muxer, t35TrackId, /* sampleCount= */ 5);
+      muxer.addTrackReference(t35TrackId, referenceType, ImmutableList.of(videoTrackId));
+    }
+  }
+
   private static void writeFakeSamples(Mp4Muxer muxer, int trackId, int sampleCount)
       throws MuxerException {
     for (int i = 0; i < sampleCount; i++) {
       Pair<ByteBuffer, BufferInfo> sampleAndSampleInfo =
           getFakeSampleAndSampleInfo(/* presentationTimeUs= */ i, /* isVideo= */ true);
       muxer.writeSampleData(trackId, sampleAndSampleInfo.first, sampleAndSampleInfo.second);
+    }
+  }
+
+  private static long getOnlyTrackDurationUs(
+      FakeExtractorOutput fakeExtractorOutput, @C.TrackType int trackType) {
+    return Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(trackType))
+        .getDurationUs();
+  }
+
+  private static void writeFakeSamplesAtTimestamps(
+      Mp4Muxer muxer, int trackId, long... presentationTimesUs) throws MuxerException {
+    for (long presentationTimeUs : presentationTimesUs) {
+      Pair<ByteBuffer, BufferInfo> sampleAndSampleInfo =
+          getFakeSampleAndSampleInfo(presentationTimeUs, /* isVideo= */ true);
+      muxer.writeSampleData(trackId, sampleAndSampleInfo.first, sampleAndSampleInfo.second);
+    }
+  }
+
+  @Test
+  public void writeMp4File_onlyEndOfStreamSample_doesNotCrash() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+      BufferInfo endOfStreamBufferInfo =
+          new BufferInfo(
+              /* presentationTimeUs= */ 2_000_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+      mp4Muxer.writeSampleData(track, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+    }
+
+    byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    assertThat(outputFileBytes).isEmpty();
+  }
+
+  @Test
+  public void writeSampleData_withIdenticallySizedAudioSamples_parsesCleanlyWithMp4Extractor()
+      throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int audioTrack = mp4Muxer.addTrack(FAKE_AUDIO_FORMAT);
+
+      // Write 20 audio samples with uniform 100-byte size.
+      for (int i = 0; i < 20; i++) {
+        ByteBuffer sampleData = ByteBuffer.allocate(100);
+        BufferInfo bufferInfo =
+            new BufferInfo(
+                /* presentationTimeUs= */ i * 20_000L,
+                /* size= */ 100,
+                /* flags= */ C.BUFFER_FLAG_KEY_FRAME);
+        mp4Muxer.writeSampleData(audioTrack, sampleData, bufferInfo);
+      }
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+
+    assertThat(fakeExtractorOutput.numberOfTracks).isEqualTo(1);
+    assertThat(fakeExtractorOutput.seekMap).isNotNull();
+  }
+
+  @Test
+  public void addTrack_afterClose_throws() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    mp4Muxer.close();
+
+    assertThrows(IllegalStateException.class, () -> mp4Muxer.addTrack(FAKE_AUDIO_FORMAT));
+  }
+
+  @Test
+  public void writeSampleData_afterClose_throws() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    int trackId = mp4Muxer.addTrack(FAKE_AUDIO_FORMAT);
+    mp4Muxer.close();
+    BufferInfo bufferInfo =
+        new BufferInfo(/* presentationTimeUs= */ 0, /* size= */ 0, /* flags= */ 0);
+    ByteBuffer sampleData = ByteBuffer.allocate(0);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> mp4Muxer.writeSampleData(trackId, sampleData, bufferInfo));
+  }
+
+  @Test
+  public void addMetadataEntry_afterClose_throws() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    mp4Muxer.close();
+    Mp4OrientationData orientationData = new Mp4OrientationData(/* orientation= */ 90);
+
+    assertThrows(IllegalStateException.class, () -> mp4Muxer.addMetadataEntry(orientationData));
+  }
+
+  @Test
+  public void addTrackReference_afterClose_throws() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                SeekableMuxerOutput.of(new FileOutputStream(temporaryFolder.newFile())))
+            .build();
+    int videoTrackId = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+    int audioTrackId = mp4Muxer.addTrack(FAKE_AUDIO_FORMAT);
+    mp4Muxer.close();
+    ImmutableList<Integer> referencedTrackIds = ImmutableList.of(videoTrackId);
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            mp4Muxer.addTrackReference(
+                audioTrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_CDSC, referencedTrackIds));
+  }
+
+  @Test
+  public void close_afterClose_doesNotChangeOutput() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath))).build();
+    Pair<ByteBuffer, BufferInfo> sampleAndSampleInfo =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ false);
+    int trackId = mp4Muxer.addTrack(FAKE_AUDIO_FORMAT);
+    mp4Muxer.writeSampleData(trackId, sampleAndSampleInfo.first, sampleAndSampleInfo.second);
+    mp4Muxer.close();
+    byte[] outputAfterFirstClose = TestUtil.getByteArrayFromFilePath(outputFilePath);
+
+    mp4Muxer.close();
+
+    assertThat(TestUtil.getByteArrayFromFilePath(outputFilePath)).isEqualTo(outputAfterFirstClose);
+  }
+
+  @Test
+  public void close_whenOutputCloseFails_treatsMuxerAsClosed() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                new FailingCloseSeekableMuxerOutput(
+                    SeekableMuxerOutput.of(temporaryFolder.newFile().getPath())))
+            .build();
+
+    MuxerException exception = assertThrows(MuxerException.class, mp4Muxer::close);
+
+    assertThat(exception).hasCauseThat().hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
+    mp4Muxer.close();
+    assertThrows(IllegalStateException.class, () -> mp4Muxer.addTrack(FAKE_AUDIO_FORMAT));
+  }
+
+  private static ByteBuffer getTestSamplesForEncoding(@C.PcmEncoding int pcmEncoding) {
+    Random random = new Random(/* seed= */ 0);
+    int sampleCount = 100;
+    ByteBuffer sampleBuffer;
+    if (pcmEncoding == C.ENCODING_PCM_DOUBLE || pcmEncoding == C.ENCODING_PCM_DOUBLE_BIG_ENDIAN) {
+      sampleBuffer = createByteBuffer(buildDoubleTestSamples(sampleCount, random));
+    } else if (pcmEncoding == C.ENCODING_PCM_FLOAT
+        || pcmEncoding == C.ENCODING_PCM_FLOAT_BIG_ENDIAN) {
+      sampleBuffer = createByteBuffer(buildFloatTestSamples(sampleCount, random));
+    } else {
+      int bytesPerSample = getPcmFrameSize(pcmEncoding, /* channelCount= */ 1);
+      byte[] rawBytes = buildTestData(sampleCount * bytesPerSample, random);
+      sampleBuffer = createByteBuffer(rawBytes);
+    }
+    return sampleBuffer.order(
+        isPcmEncodingBigEndian(pcmEncoding) ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+  }
+
+  private static final class PcmCEncodingValuesProvider extends TestParameterValuesProvider {
+    @Override
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          value(C.ENCODING_PCM_FLOAT).withName("ENCODING_PCM_FLOAT"),
+          value(C.ENCODING_PCM_FLOAT_BIG_ENDIAN).withName("ENCODING_PCM_FLOAT_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_DOUBLE).withName("ENCODING_PCM_DOUBLE"),
+          value(C.ENCODING_PCM_DOUBLE_BIG_ENDIAN).withName("ENCODING_PCM_DOUBLE_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_24BIT).withName("ENCODING_PCM_24BIT"),
+          value(C.ENCODING_PCM_24BIT_BIG_ENDIAN).withName("ENCODING_PCM_24BIT_BIG_ENDIAN"),
+          value(C.ENCODING_PCM_32BIT).withName("ENCODING_PCM_32BIT"),
+          value(C.ENCODING_PCM_32BIT_BIG_ENDIAN).withName("ENCODING_PCM_32BIT_BIG_ENDIAN"));
     }
   }
 }

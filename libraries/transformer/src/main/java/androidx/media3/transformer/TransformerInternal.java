@@ -54,17 +54,16 @@ import android.util.SparseIntArray;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.VideoFrameProcessor;
 import androidx.media3.common.util.Clock;
-import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
@@ -81,9 +80,17 @@ import java.lang.annotation.Target;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /* package */ final class TransformerInternal {
 
+  /**
+   * Listener for export events.
+   *
+   * <p>All methods are called on the internal thread, after this instance has released its
+   * resources. Implementations must not throw: any exception thrown from these methods cannot be
+   * reported through this listener anymore, because the export has already ended.
+   */
   public interface Listener {
 
     void onCompleted(
@@ -131,12 +138,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final boolean compositionHasLoopingSequence;
   private final CapturingEncoderFactory encoderFactory;
   private final Listener listener;
-  private final HandlerWrapper applicationHandler;
   private final Clock clock;
 
-  @Nullable private final FrameProcessor.Factory frameProcessorFactory;
+  private final FrameProcessor.@Nullable Factory frameProcessorFactory;
 
-  @Nullable private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
+  private final @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
 
   /**
    * The presentation timestamp offset for all the video samples. It will be set when resuming video
@@ -144,6 +150,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    */
   private final long videoSampleTimestampOffsetUs;
 
+  // Owned by the caller, which quits it once the export has ended.
   private final HandlerThread internalHandlerThread;
   private final HandlerWrapper internalHandler;
   private final List<SequenceAssetLoader> sequenceAssetLoaders;
@@ -154,7 +161,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   private final List<SampleExporter> sampleExporters;
   private final MuxerWrapper muxerWrapper;
-  private final ConditionVariable canceledConditionVariable;
   private final Object setMaxSequenceDurationUsLock;
   private final Object progressLock;
   private final ProgressHolder internalProgressHolder;
@@ -202,7 +208,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       Context context,
       Composition composition,
       TransformationRequest transformationRequest,
-      @Nullable AssetLoader.Factory assetLoaderFactory,
+      AssetLoader.@Nullable Factory assetLoaderFactory,
       AudioMixer.Factory audioMixerFactory,
       VideoFrameProcessor.Factory videoFrameProcessorFactory,
       Codec.EncoderFactory encoderFactory,
@@ -211,10 +217,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       MuxerWrapper muxerWrapper,
       Listener listener,
       FallbackListener fallbackListener,
-      HandlerWrapper applicationHandler,
+      HandlerThread internalHandlerThread,
       DebugViewProvider debugViewProvider,
       Clock clock,
-      @Nullable FrameProcessor.Factory frameProcessorFactory,
+      FrameProcessor.@Nullable Factory frameProcessorFactory,
       @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper,
       long videoSampleTimestampOffsetUs,
       @Nullable LogSessionId logSessionId,
@@ -226,7 +232,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     this.allowedEncodingRotationDegrees = allowedEncodingRotationDegrees;
     this.maxFramesInEncoder = maxFramesInEncoder;
     this.listener = listener;
-    this.applicationHandler = applicationHandler;
+    this.internalHandlerThread = internalHandlerThread;
     this.clock = clock;
     this.frameProcessorFactory = frameProcessorFactory;
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
@@ -245,9 +251,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             + MediaLibraryInfo.VERSION_SLASHY
             + "] ["
             + Util.DEVICE_DEBUG_INFO
-            + "]");
-    internalHandlerThread = new HandlerThread("Transformer:Internal");
-    internalHandlerThread.start();
+            + "] "
+            + Flags.getLogString());
     sequenceAssetLoaders = new ArrayList<>();
     Looper internalLooper = internalHandlerThread.getLooper();
     assetLoaderLock = new Object();
@@ -274,7 +279,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               sequence,
               assetLoaderFactory,
               new CompositionSettings(
-                  transformationRequest.hdrMode, composition.retainHdrFromUltraHdrImage),
+                  transformationRequest.hdrMode,
+                  composition.retainHdrFromUltraHdrImage,
+                  // Below API 28, FrameProcessor reads decoded video from a YUV_420_888
+                  // ImageReader surface.
+                  /* decodeVideoToYuv420= */ SDK_INT < 28 && frameProcessorFactory != null),
               sequenceAssetLoaderListener,
               clock,
               internalLooper));
@@ -287,7 +296,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     compositionHasLoopingSequence =
         nonLoopingSequencesWithNonFinalDuration != composition.sequences.size();
     setMaxSequenceDurationUsLock = new Object();
-    canceledConditionVariable = new ConditionVariable();
     progressLock = new Object();
     internalProgressHolder = new ProgressHolder();
     releaseLock = new Object();
@@ -324,19 +332,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
   }
 
+  /** Cancels the export. Must be called on the internal thread. */
   public void cancel() {
-    synchronized (releaseLock) {
-      if (released) {
-        return;
-      }
-      verifyInternalThreadAlive();
-      internalHandler
-          .obtainMessage(MSG_END, END_REASON_CANCELLED, /* unused */ 0, /* exportException */ null)
-          .sendToTarget();
+    checkState(Looper.myLooper() == internalHandlerThread.getLooper());
+    if (released) {
+      return;
     }
-    clock.onThreadBlocked();
-    canceledConditionVariable.blockUninterruptible();
-    canceledConditionVariable.close();
+    endInternal(END_REASON_CANCELLED, /* exportException= */ null);
     if (cancelException != null) {
       throw cancelException;
     }
@@ -370,9 +372,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   private boolean handleMessage(Message msg) {
     // Some messages cannot be ignored when resources have been released. End messages must be
-    // handled to report release timeouts and to unblock the transformer condition variable in case
-    // of cancellation. Progress update messages must be handled to unblock the transformer
-    // condition variable.
+    // handled to report release timeouts.
     if (released && msg.what != MSG_END) {
       return true;
     }
@@ -453,21 +453,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               + "] ["
               + MediaLibraryInfo.registeredModules()
               + "]");
-      // VideoSampleExporter can hold buffers from the asset loader's decoder in a surface texture,
-      // so we release the VideoSampleExporter first to avoid releasing the codec while its buffers
-      // are pending processing.
-      for (int i = 0; i < sampleExporters.size(); i++) {
-        try {
-          sampleExporters.get(i).release();
-        } catch (RuntimeException e) {
-          if (releaseExportException == null) {
-            releaseExportException = ExportException.createForUnexpected(e);
-            // cancelException is not reported through a listener. It is thrown in cancel(), as this
-            // method is blocking.
-            cancelException = e;
-          }
-        }
-      }
       for (int i = 0; i < sequenceAssetLoaders.size(); i++) {
         try {
           sequenceAssetLoaders.get(i).release();
@@ -478,11 +463,24 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           }
         }
       }
+      for (int i = 0; i < sampleExporters.size(); i++) {
+        try {
+          sampleExporters.get(i).release();
+        } catch (RuntimeException e) {
+          if (releaseExportException == null) {
+            releaseExportException = ExportException.createForUnexpected(e);
+            // cancelException is thrown in cancel(), as cancellation isn't reported through the
+            // listener.
+            cancelException = e;
+          }
+        }
+      }
       try {
         muxerWrapper.finishWritingAndMaybeRelease(getMuxerReleaseReason(endReason));
       } catch (MuxerException e) {
         if (releaseExportException == null) {
           releaseExportException = ExportException.createForMuxer(e, ERROR_CODE_MUXING_FAILED);
+          cancelException = new RuntimeException(e);
         }
       } catch (RuntimeException e) {
         if (releaseExportException == null) {
@@ -490,13 +488,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           cancelException = e;
         }
       }
-      // Quit thread lazily so that all events that got triggered when releasing the AssetLoader are
-      // still delivered.
-      internalHandler.post(internalHandlerThread::quitSafely);
     }
 
     if (forCancellation) {
-      canceledConditionVariable.open();
       return;
     }
 
@@ -514,26 +508,19 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         Log.w(TAG, "Export error after export ended", exception);
         return;
       }
-      ExportException finalException = exception;
-      checkState(
-          applicationHandler.post(
-              () ->
-                  listener.onError(
-                      processedInputsBuilder.build(),
-                      encoderFactory.getAudioEncoderName(),
-                      encoderFactory.getVideoEncoderName(),
-                      finalException)));
+      listener.onError(
+          processedInputsBuilder.build(),
+          encoderFactory.getAudioEncoderName(),
+          encoderFactory.getVideoEncoderName(),
+          exception);
     } else {
       if (releasedPreviously) {
         return;
       }
-      checkState(
-          applicationHandler.post(
-              () ->
-                  listener.onCompleted(
-                      processedInputsBuilder.build(),
-                      encoderFactory.getAudioEncoderName(),
-                      encoderFactory.getVideoEncoderName())));
+      listener.onCompleted(
+          processedInputsBuilder.build(),
+          encoderFactory.getAudioEncoderName(),
+          encoderFactory.getVideoEncoderName());
     }
   }
 
@@ -592,7 +579,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private final VideoFrameProcessor.Factory videoFrameProcessorFactory;
     private final FallbackListener fallbackListener;
     private final DebugViewProvider debugViewProvider;
-    @Nullable private final LogSessionId logSessionId;
+    private final @Nullable LogSessionId logSessionId;
     private long currentSequenceDurationUs;
 
     public SequenceAssetLoaderListener(
@@ -661,9 +648,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
     }
 
-    @Nullable
     @Override
-    public SampleConsumer onOutputFormat(Format assetLoaderOutputFormat) throws ExportException {
+    public @Nullable SampleConsumer onOutputFormat(Format assetLoaderOutputFormat)
+        throws ExportException {
       synchronized (assetLoaderLock) {
         if (!assetLoaderInputTracker.hasRegisteredAllTracks()) {
           return null;
@@ -678,8 +665,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           createEncodedSampleExporter(trackType);
         }
 
-        @Nullable
-        SampleExporter sampleExporter = assetLoaderInputTracker.getSampleExporter(trackType);
+        @Nullable SampleExporter sampleExporter =
+            assetLoaderInputTracker.getSampleExporter(trackType);
         if (sampleExporter == null) {
           return null;
         }
@@ -785,10 +772,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                   logSessionId));
         } else {
           Looper internalLooper = internalHandlerThread.getLooper();
-          if (SDK_INT < 26) {
-            throw new IllegalStateException(
-                "API 26+ required to use PacketProcessor in Transformer");
-          }
           PacketConsumerVideoSampleExporter videoSampleExporter =
               new PacketConsumerVideoSampleExporter(
                   context,
@@ -796,11 +779,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
                   firstFormat,
                   transformationRequest,
                   checkNotNull(frameProcessorFactory),
-                  hardwareBufferJniWrapper,
+                  checkNotNull(hardwareBufferJniWrapper),
                   encoderFactory,
                   muxerWrapper,
                   /* errorConsumer= */ this::onError,
                   fallbackListener,
+                  /* initialTimestampOffsetUs= */ videoSampleTimestampOffsetUs,
                   allowedEncodingRotationDegrees,
                   logSessionId,
                   internalLooper,
@@ -1121,8 +1105,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
      * a {@link C.TrackType trackType}, {@code null} if the {@code SampleExporter} is not yet
      * registered.
      */
-    @Nullable
-    public SampleExporter getSampleExporter(@C.TrackType int trackType) {
+    public @Nullable SampleExporter getSampleExporter(@C.TrackType int trackType) {
       return trackTypeToSampleExporter.get(trackType);
     }
 

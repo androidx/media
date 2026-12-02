@@ -17,7 +17,8 @@ package androidx.media3.effect;
 
 import static com.google.common.base.Preconditions.checkState;
 
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.util.GlUtil;
@@ -25,9 +26,20 @@ import com.google.common.collect.Iterables;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Iterator;
+import org.jspecify.annotations.Nullable;
 
 /** Holds {@code capacity} textures, to re-use textures. */
 /* package */ final class TexturePool {
+  public interface TextureAllocator {
+    int createTexture(int width, int height, boolean useHighPrecisionColorComponents)
+        throws GlUtil.GlException;
+  }
+
+  /* package */ interface Factory {
+    TexturePool create(ColorInfo workingColorSpace);
+  }
+
+  private final TextureAllocator textureAllocator;
   private final Deque<GlTextureInfo> freeTextures;
   private final Deque<GlTextureInfo> inUseTextures;
   private final int capacity;
@@ -41,9 +53,15 @@ import java.util.Iterator;
    * @param capacity The capacity of the texture pool.
    */
   public TexturePool(boolean useHighPrecisionColorComponents, int capacity) {
-    this.capacity = capacity;
-    this.useHighPrecisionColorComponents = useHighPrecisionColorComponents;
+    this(GlUtil::createTexture, useHighPrecisionColorComponents, capacity);
+  }
 
+  @VisibleForTesting
+  public TexturePool(
+      TextureAllocator textureAllocator, boolean useHighPrecisionColorComponents, int capacity) {
+    this.textureAllocator = textureAllocator;
+    this.useHighPrecisionColorComponents = useHighPrecisionColorComponents;
+    this.capacity = capacity;
     freeTextures = new ArrayDeque<>(capacity);
     inUseTextures = new ArrayDeque<>(capacity);
   }
@@ -96,8 +114,7 @@ import java.util.Iterator;
   }
 
   /** Returns the {@link GlTextureInfo} that is most recently {@linkplain #useTexture used}. */
-  @Nullable
-  public GlTextureInfo getMostRecentlyUsedTexture() {
+  public @Nullable GlTextureInfo getMostRecentlyUsedTexture() {
     if (inUseTextures.isEmpty()) {
       return null;
     }
@@ -152,7 +169,7 @@ import java.util.Iterator;
     checkState(freeTextures.isEmpty());
     checkState(inUseTextures.isEmpty());
     for (int i = 0; i < capacity; i++) {
-      int texId = GlUtil.createTexture(width, height, useHighPrecisionColorComponents);
+      int texId = textureAllocator.createTexture(width, height, useHighPrecisionColorComponents);
       GlTextureInfo texture = glObjectsProvider.createBuffersForTexture(texId, width, height);
       freeTextures.add(texture);
     }

@@ -26,23 +26,25 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.graphics.Bitmap;
 import android.text.SpannableString;
-import androidx.annotation.Nullable;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.VideoFrameProcessor;
-import androidx.media3.common.util.Consumer;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
+import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
+import androidx.media3.common.video.ImagePlanesFrame.Plane;
 import androidx.media3.test.utils.TextureBitmapReader;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.MoreExecutors;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /** Utilities for effects tests. */
 /* package */ class EffectsTestUtil {
@@ -105,7 +107,7 @@ import java.util.concurrent.atomic.AtomicReference;
     @Nullable DefaultVideoFrameProcessor defaultVideoFrameProcessor = null;
 
     try {
-      AtomicReference<@NullableType VideoFrameProcessingException>
+      AtomicReference<@Nullable VideoFrameProcessingException>
           videoFrameProcessingExceptionReference = new AtomicReference<>();
       BlankFrameProducer blankFrameProducer = new BlankFrameProducer(frameWidth, frameHeight);
       CountDownLatch videoFrameProcessorReadyCountDownLatch = new CountDownLatch(1);
@@ -197,12 +199,34 @@ import java.util.concurrent.atomic.AtomicReference;
     return actualPresentationTimesUs.build();
   }
 
+  /**
+   * Creates three tightly packed planar 8-bit YUV 4:2:0 {@link Plane} instances backed by direct
+   * {@link ByteBuffer}s for the given dimensions.
+   */
+  public static ImmutableList<Plane> createPlanarYuv420Planes(int width, int height) {
+    int chromaWidth = (width + 1) / 2;
+    int chromaHeight = (height + 1) / 2;
+    return ImmutableList.of(
+        new DefaultPlane(
+            ByteBuffer.allocateDirect(width * height),
+            /* rowStride= */ width,
+            /* pixelStride= */ 1),
+        new DefaultPlane(
+            ByteBuffer.allocateDirect(chromaWidth * chromaHeight),
+            /* rowStride= */ chromaWidth,
+            /* pixelStride= */ 1),
+        new DefaultPlane(
+            ByteBuffer.allocateDirect(chromaWidth * chromaHeight),
+            /* rowStride= */ chromaWidth,
+            /* pixelStride= */ 1));
+  }
+
   private static void checkNoVideoFrameProcessingExceptionIsThrown(
-      AtomicReference<@NullableType VideoFrameProcessingException>
+      AtomicReference<@Nullable VideoFrameProcessingException>
           videoFrameProcessingExceptionReference)
       throws Exception {
-    @Nullable
-    Exception videoFrameProcessingException = videoFrameProcessingExceptionReference.get();
+    @Nullable Exception videoFrameProcessingException =
+        videoFrameProcessingExceptionReference.get();
     if (videoFrameProcessingException != null) {
       throw videoFrameProcessingException;
     }

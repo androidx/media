@@ -21,7 +21,6 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.net.Uri;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.util.UnstableApi;
@@ -33,6 +32,7 @@ import java.lang.annotation.Target;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /** Defines a region of data in a resource. */
 @UnstableApi
@@ -49,16 +49,17 @@ public final class DataSpec {
    */
   public static final class Builder {
 
-    @Nullable private Uri uri;
+    private @Nullable Uri uri;
     private long uriPositionOffset;
+    private @Nullable String location;
     private @HttpMethod int httpMethod;
-    @Nullable private byte[] httpBody;
+    private byte @Nullable [] httpBody;
     private Map<String, String> httpRequestHeaders;
     private long position;
     private long length;
-    @Nullable private String key;
+    private @Nullable String key;
     private @Flags int flags;
-    @Nullable private Object customData;
+    private @Nullable Object customData;
 
     /** Creates a new instance with default values. */
     public Builder() {
@@ -74,6 +75,7 @@ public final class DataSpec {
      */
     private Builder(DataSpec dataSpec) {
       uri = dataSpec.uri;
+      location = dataSpec.location;
       uriPositionOffset = dataSpec.uriPositionOffset;
       httpMethod = dataSpec.httpMethod;
       httpBody = dataSpec.httpBody;
@@ -122,6 +124,18 @@ public final class DataSpec {
     }
 
     /**
+     * Sets the {@link DataSpec#location}. The default value is {@code null}.
+     *
+     * @param location The {@link DataSpec#location}.
+     * @return The builder.
+     */
+    @CanIgnoreReturnValue
+    public Builder setLocation(@Nullable String location) {
+      this.location = location;
+      return this;
+    }
+
+    /**
      * Sets {@link DataSpec#httpMethod}. The default value is {@link #HTTP_METHOD_GET}.
      *
      * @param httpMethod The {@link DataSpec#httpMethod}.
@@ -140,7 +154,7 @@ public final class DataSpec {
      * @return The builder.
      */
     @CanIgnoreReturnValue
-    public Builder setHttpBody(@Nullable byte[] httpBody) {
+    public Builder setHttpBody(byte @Nullable [] httpBody) {
       this.httpBody = httpBody;
       return this;
     }
@@ -232,6 +246,7 @@ public final class DataSpec {
       return new DataSpec(
           uri,
           uriPositionOffset,
+          location,
           httpMethod,
           httpBody,
           httpRequestHeaders,
@@ -347,6 +362,13 @@ public final class DataSpec {
   public final long uriPositionOffset;
 
   /**
+   * A logical identifier of the location (e.g., a service location, pathway, CDN identifier etc.)
+   * from which the resource is loaded, or {@code null} if the location is not known or not
+   * applicable.
+   */
+  public final @Nullable String location;
+
+  /**
    * The HTTP method to use when requesting the data. This value will be ignored by non-HTTP {@link
    * DataSource} implementations.
    */
@@ -356,7 +378,7 @@ public final class DataSpec {
    * The HTTP request body, null otherwise. If the body is non-null, then {@code httpBody.length}
    * will be non-zero.
    */
-  @Nullable public final byte[] httpBody;
+  public final byte @Nullable [] httpBody;
 
   /**
    * Additional HTTP headers to use when requesting the data.
@@ -399,7 +421,7 @@ public final class DataSpec {
    * A key that uniquely identifies the resource. Used for cache indexing. May be null if the data
    * spec is not intended to be used in conjunction with a cache.
    */
-  @Nullable public final String key;
+  public final @Nullable String key;
 
   /** Request {@link Flags flags}. */
   public final @Flags int flags;
@@ -410,7 +432,7 @@ public final class DataSpec {
    * <p>This field is intended for advanced use cases in which applications require the ability to
    * attach custom data to {@link DataSpec} instances. The custom data should be immutable.
    */
-  @Nullable public final Object customData;
+  public final @Nullable Object customData;
 
   /**
    * Constructs an instance.
@@ -446,6 +468,7 @@ public final class DataSpec {
     this(
         uri,
         /* uriPositionOffset= */ 0,
+        /* location= */ null,
         HTTP_METHOD_GET,
         null,
         Collections.emptyMap(),
@@ -459,8 +482,9 @@ public final class DataSpec {
   private DataSpec(
       Uri uri,
       long uriPositionOffset,
+      @Nullable String location,
       @HttpMethod int httpMethod,
-      @Nullable byte[] httpBody,
+      byte @Nullable [] httpBody,
       Map<String, String> httpRequestHeaders,
       long position,
       long length,
@@ -473,6 +497,7 @@ public final class DataSpec {
     checkArgument(position >= 0);
     checkArgument(length > 0 || length == C.LENGTH_UNSET);
     this.uri = checkNotNull(uri);
+    this.location = location;
     this.uriPositionOffset = uriPositionOffset;
     this.httpMethod = httpMethod;
     this.httpBody = httpBody != null && httpBody.length != 0 ? httpBody : null;
@@ -498,7 +523,7 @@ public final class DataSpec {
    * Returns the uppercase HTTP method name (e.g., "GET", "POST", "HEAD") corresponding to the
    * {@link #httpMethod}.
    */
-  public final String getHttpMethodString() {
+  public String getHttpMethodString() {
     return getStringForHttpMethod(httpMethod);
   }
 
@@ -532,6 +557,7 @@ public final class DataSpec {
       return new DataSpec(
           uri,
           uriPositionOffset,
+          location,
           httpMethod,
           httpBody,
           httpRequestHeaders,
@@ -553,6 +579,7 @@ public final class DataSpec {
     return new DataSpec(
         uri,
         uriPositionOffset,
+        location,
         httpMethod,
         httpBody,
         httpRequestHeaders,
@@ -574,6 +601,7 @@ public final class DataSpec {
     return new DataSpec(
         uri,
         uriPositionOffset,
+        location,
         httpMethod,
         httpBody,
         httpRequestHeaders,
@@ -598,6 +626,7 @@ public final class DataSpec {
     return new DataSpec(
         uri,
         uriPositionOffset,
+        location,
         httpMethod,
         httpBody,
         httpRequestHeaders,
@@ -622,6 +651,7 @@ public final class DataSpec {
         + key
         + ", "
         + flags
+        + (location != null ? ", location=" + location : "")
         + "]";
   }
 }

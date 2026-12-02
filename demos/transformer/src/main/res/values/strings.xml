@@ -14,7 +14,7 @@
      limitations under the License.
 -->
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-  <string name="app_name" translatable="false">Transformer Demo</string>
+  <string name="app_name" translatable="false">M3 Transformer</string>
   <string name="configuration" translatable="false">Configuration</string>
   <string name="select_preset_title" translatable="false">Choose preset input</string>
   <string name="select_local_file_title">Choose local file</string>
@@ -38,14 +38,14 @@
   <string name="trim" translatable="false">Trim</string>
   <string name="hdr_mode" translatable="false">HDR mode</string>
   <string name="enable_trim_optimization" translatable="false">Enable trim optimization</string>
-  <string name="enable_packet_processor" translatable="false">Enable Packet Processor</string>
+  <string name="enable_frame_processor" translatable="false">Enable FrameProcessor</string>
   <string name="enable_mp4_edit_list_trimming" translatable="false">Enable MP4 edit list trimming</string>
   <string name="enable_codecdb_lite" translatable="false">Enable CodecDB Lite</string>
   <string name="error_select_track_type" translatable="false">At least one track must be enabled to start export.</string>
   <string name="select_audio_effects" translatable="false">Add audio effects</string>
   <string name="select_video_effects" translatable="false">Add video effects</string>
   <string name="periodic_vignette_options" translatable="false">Periodic vignette options</string>
-  <string name="no_media_pipe_error" translatable="false">Failed to load MediaPipeShaderProgram. Check the README for instructions.</string>
+  <string name="frame_aggregation_fps" translatable="false">Frame Aggregation FPS</string>
   <string name="export" translatable="false">Export</string>
   <string name="debug_preview" translatable="false">Debug preview:</string>
   <string name="pause" translatable="false">Pause</string>
@@ -94,4 +94,12 @@
   <string name="single_sequence_items" translatable="false">Single sequence items:</string>
   <string name="edit">Edit</string>
   <string name="average_fps" translatable="false">Average FPS: %1$.2f</string>
+  <string name="error_invalid_frame_aggregation_fps_value" translatable="false">Frame aggregation FPS must be positive</string>
+  <string name="error_invalid_frame_aggregation_fps_format" translatable="false">Invalid frame aggregation FPS format</string>
+  <string name="frame_aggregation_fps_hint" translatable="false">e.g. 23.976</string>
+  <string name="enable_gms_video_enhancement" translatable="false">GMS Video Enhancement</string>
+  <string name="api_33_required_gms_video_enhancement" translatable="false">API 33+ required for using GMS Video Enhancement</string>
+  <string name="enable_gms_tonemapping" translatable="false">Tone Mapping</string>
+  <string name="enable_gms_deblur_denoise" translatable="false">Deblur and Denoise</string>
+  <string name="enable_gms_upscale" translatable="false">Upscale</string>
 </resources>

@@ -24,7 +24,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import android.annotation.SuppressLint;
 import android.media.AudioFormat;
 import android.media.MediaFormat;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -33,6 +32,7 @@ import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Helper class containing utility methods for managing {@link MediaFormat} instances. */
 @UnstableApi
@@ -73,7 +73,6 @@ public final class MediaFormatUtil {
   private static final int MAX_POWER_OF_TWO_INT = 1 << 30;
 
   /** Returns a {@link Format} representing the given {@link MediaFormat}. */
-  @SuppressLint("InlinedApi") // Inlined MediaFormat keys.
   public static Format createFormatFromMediaFormat(MediaFormat mediaFormat) {
     Format.Builder formatBuilder =
         new Format.Builder()
@@ -85,9 +84,7 @@ public final class MediaFormatUtil {
                 getInteger(
                     mediaFormat, MediaFormat.KEY_BIT_RATE, /* defaultValue= */ Format.NO_VALUE))
             .setCodecs(getCodecString(mediaFormat))
-            .setFrameRate(
-                getFloatFromIntOrFloat(
-                    mediaFormat, MediaFormat.KEY_FRAME_RATE, /* defaultValue= */ Format.NO_VALUE))
+            .setFrameRate(getFrameRate(mediaFormat))
             .setWidth(
                 getInteger(mediaFormat, MediaFormat.KEY_WIDTH, /* defaultValue= */ Format.NO_VALUE))
             .setHeight(
@@ -263,7 +260,7 @@ public final class MediaFormatUtil {
    * @param key The key to set.
    * @param value The byte array that will be wrapped to obtain the value.
    */
-  public static void maybeSetByteBuffer(MediaFormat format, String key, @Nullable byte[] value) {
+  public static void maybeSetByteBuffer(MediaFormat format, String key, byte @Nullable [] value) {
     if (value != null) {
       format.setByteBuffer(key, ByteBuffer.wrap(value));
     }
@@ -275,7 +272,6 @@ public final class MediaFormatUtil {
    * @param format The {@link MediaFormat} being configured.
    * @param colorInfo The color info to set.
    */
-  @SuppressWarnings("InlinedApi")
   public static void maybeSetColorInfo(MediaFormat format, @Nullable ColorInfo colorInfo) {
     if (colorInfo != null) {
       maybeSetInteger(format, MediaFormat.KEY_COLOR_TRANSFER, colorInfo.colorTransfer);
@@ -288,16 +284,8 @@ public final class MediaFormatUtil {
   /**
    * Creates and returns a {@code ColorInfo}, if a valid instance is described in the {@link
    * MediaFormat}.
-   *
-   * <p>Under API 24, {@code null} will always be returned, because {@link MediaFormat} color keys
-   * like {@link MediaFormat#KEY_COLOR_STANDARD} were only added in API 24.
    */
-  @Nullable
-  public static ColorInfo getColorInfo(MediaFormat mediaFormat) {
-    if (SDK_INT < 24) {
-      // MediaFormat KEY_COLOR_TRANSFER and other KEY_COLOR values available from API 24.
-      return null;
-    }
+  public static @Nullable ColorInfo getColorInfo(MediaFormat mediaFormat) {
     int colorSpace =
         getInteger(
             mediaFormat, MediaFormat.KEY_COLOR_STANDARD, /* defaultValue= */ Format.NO_VALUE);
@@ -306,10 +294,9 @@ public final class MediaFormatUtil {
     int colorTransfer =
         getInteger(
             mediaFormat, MediaFormat.KEY_COLOR_TRANSFER, /* defaultValue= */ Format.NO_VALUE);
-    @Nullable
-    ByteBuffer hdrStaticInfoByteBuffer = mediaFormat.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO);
-    @Nullable
-    byte[] hdrStaticInfo =
+    @Nullable ByteBuffer hdrStaticInfoByteBuffer =
+        mediaFormat.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO);
+    byte @Nullable [] hdrStaticInfo =
         hdrStaticInfoByteBuffer != null ? getArray(hdrStaticInfoByteBuffer) : null;
     // Some devices may produce invalid values from MediaFormat#getInteger.
     // See b/239435670 for more information.
@@ -401,9 +388,8 @@ public final class MediaFormatUtil {
    *
    * <p>For H263 and Dolby Vision formats, builds a codec string using profile and level.
    */
-  @Nullable
   @SuppressLint("InlinedApi") // Inlined MediaFormat keys.
-  private static String getCodecString(MediaFormat mediaFormat) {
+  private static @Nullable String getCodecString(MediaFormat mediaFormat) {
     // Add H263 profile and level to codec string as per RFC 6381.
     if (Objects.equals(mediaFormat.getString(MediaFormat.KEY_MIME), MimeTypes.VIDEO_H263)
         && mediaFormat.containsKey(MediaFormat.KEY_PROFILE)
@@ -433,6 +419,19 @@ public final class MediaFormatUtil {
     } else {
       return mediaFormat.getString(MediaFormat.KEY_CODECS_STRING);
     }
+  }
+
+  /** Returns the frame rate from the given {@link MediaFormat}. */
+  private static float getFrameRate(MediaFormat mediaFormat) {
+    float frameRate =
+        getFloatFromIntOrFloat(
+            mediaFormat, MediaFormat.KEY_FRAME_RATE, /* defaultValue= */ Format.NO_VALUE);
+    // Some devices may produce non-positive frame rates from MediaFormat.
+    // See b/493371202 for more information.
+    if (frameRate <= 0f || Float.isNaN(frameRate)) {
+      frameRate = Format.NO_VALUE;
+    }
+    return frameRate;
   }
 
   /** Returns the ratio between a pixel's width and height for a {@link MediaFormat}. */
@@ -465,8 +464,7 @@ public final class MediaFormatUtil {
   }
 
   /** Returns the time lapse capture FPS from the given {@link MediaFormat} if it was set. */
-  @Nullable
-  public static Integer getTimeLapseFrameRate(MediaFormat format) {
+  public static @Nullable Integer getTimeLapseFrameRate(MediaFormat format) {
     if (format.containsKey("time-lapse-enable")
         && format.getInteger("time-lapse-enable") > 0
         && format.containsKey("time-lapse-fps")) {
@@ -502,7 +500,6 @@ public final class MediaFormatUtil {
     mediaFormat.setInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT, pixelAspectRatioHeight);
   }
 
-  @SuppressLint("InlinedApi") // Inlined MediaFormat keys.
   private static @C.PcmEncoding int getPcmEncoding(MediaFormat mediaFormat) {
     @C.PcmEncoding
     int exoPcmEncoding =
@@ -514,7 +511,7 @@ public final class MediaFormatUtil {
         mediaFormat, MediaFormat.KEY_PCM_ENCODING, /* defaultValue= */ Format.NO_VALUE);
   }
 
-  @SuppressLint("InlinedApi") // Inlined KEY_PCM_ENCODING.
+  @SuppressLint("InlinedApi") // Inlined AudioFormat constants.
   private static void maybeSetPcmEncoding(
       MediaFormat mediaFormat, @C.PcmEncoding int exoPcmEncoding) {
     if (exoPcmEncoding == Format.NO_VALUE) {
@@ -561,6 +558,7 @@ public final class MediaFormatUtil {
     return colorSpace == C.COLOR_SPACE_BT601
         || colorSpace == C.COLOR_SPACE_BT709
         || colorSpace == C.COLOR_SPACE_BT2020
+        || colorSpace == C.COLOR_SPACE_DISPLAY_P3
         || colorSpace == Format.NO_VALUE;
     // LINT.ThenChange(../C.java:color_space)
   }

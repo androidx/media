@@ -23,6 +23,7 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
 import androidx.media3.common.C;
+import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.PlaybackException;
@@ -30,14 +31,18 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.ConstantBitrateSeekMap;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.Id3Peeker;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekMap;
+import androidx.media3.extractor.metadata.id3.Id3Decoder;
 import androidx.media3.extractor.ts.TsPayloadReader.TrackIdGenerator;
+import com.google.common.primitives.Ints;
 import java.io.EOFException;
 import java.io.IOException;
 import java.lang.annotation.Documented;
@@ -56,15 +61,19 @@ public final class AdtsExtractor implements Extractor {
 
   /**
    * Flags controlling the behavior of the extractor. Possible flag values are {@link
-   * #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING} and {@link
-   * #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS}.
+   * #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING}, {@link #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS}
+   * and {@link #FLAG_DISABLE_ID3_METADATA}.
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
   @IntDef(
       flag = true,
-      value = {FLAG_ENABLE_CONSTANT_BITRATE_SEEKING, FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS})
+      value = {
+        FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS,
+        FLAG_DISABLE_ID3_METADATA
+      })
   public @interface Flags {}
 
   /**
@@ -89,13 +98,27 @@ public final class AdtsExtractor implements Extractor {
    */
   public static final int FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS = 1 << 1;
 
+  /**
+   * Flag to disable outputting ID3 metadata found in the stream as an {@link
+   * MimeTypes#APPLICATION_ID3} track. Can be set to save memory if ID3 metadata is not required.
+   */
+  public static final int FLAG_DISABLE_ID3_METADATA = 1 << 2;
+
   private static final int MAX_PACKET_SIZE = 2 * 1024;
 
   /**
-   * The maximum number of bytes to search when sniffing, excluding the header, before giving up.
-   * Frame sizes are represented by 13-bit fields, so expect a valid frame in the first 8192 bytes.
+   * The maximum number of bytes to search when sniffing or synchronizing, excluding the header,
+   * before giving up. Frame sizes are represented by 13-bit fields, so expect a valid frame in the
+   * first 8192 bytes.
    */
   private static final int MAX_SNIFF_BYTES = 8 * 1024;
+
+  /**
+   * Mask applied to the first four bytes of an ADTS header to extract the fields that must be the
+   * same for all frames of a stream: syncword, ID, layer, profile, sampling_frequency_index and
+   * channel_configuration.
+   */
+  private static final int FIXED_HEADER_MASK = 0xFFFEFDC0;
 
   /**
    * The maximum number of frames to use when calculating the average frame size for constant
@@ -109,6 +132,7 @@ public final class AdtsExtractor implements Extractor {
   private final ParsableByteArray packetBuffer;
   private final ParsableByteArray scratch;
   private final ParsableBitArray scratchBits;
+  private final Id3Peeker id3Peeker;
 
   private @MonotonicNonNull ExtractorOutput extractorOutput;
 
@@ -134,13 +158,16 @@ public final class AdtsExtractor implements Extractor {
       flags |= FLAG_ENABLE_CONSTANT_BITRATE_SEEKING;
     }
     this.flags = flags;
-    reader = new AdtsReader(true, MimeTypes.AUDIO_AAC);
-    packetBuffer = new ParsableByteArray(MAX_PACKET_SIZE);
+    reader =
+        new AdtsReader(
+            /* exposeId3= */ (flags & FLAG_DISABLE_ID3_METADATA) == 0, MimeTypes.AUDIO_AAC);
+    packetBuffer = new ParsableByteArray();
     averageFrameSize = C.LENGTH_UNSET;
     firstFramePosition = C.INDEX_UNSET;
     // Allocate scratch space for an ID3 header. The same buffer is also used to read 4 byte values.
     scratch = new ParsableByteArray(ID3_HEADER_LENGTH);
     scratchBits = new ParsableBitArray(scratch.getData());
+    id3Peeker = new Id3Peeker();
   }
 
   // Extractor implementation.
@@ -149,47 +176,63 @@ public final class AdtsExtractor implements Extractor {
   public boolean sniff(ExtractorInput input) throws IOException {
     // Skip any ID3 headers.
     int startPosition = peekId3Header(input);
+    int syncOffset = findSyncOffset(input, startPosition);
+    if (syncOffset != C.INDEX_UNSET) {
+      firstFramePosition = syncOffset;
+    }
+    return syncOffset != C.INDEX_UNSET;
+  }
 
-    // Try to find four or more consecutive AAC audio frames, exceeding the MPEG TS packet size.
+  /**
+   * Returns the offset from the read position of the first frame found, or {@link C#INDEX_UNSET} if
+   * none is found within {@link #MAX_SNIFF_BYTES} of {@code startPosition}.
+   *
+   * @throws EOFException If the end of the input is reached first.
+   */
+  private int findSyncOffset(ExtractorInput input, int startPosition) throws IOException {
+    input.resetPeekPosition();
+    input.advancePeekPosition(startPosition);
+
+    // Try to find four or more consecutive AAC audio frames with consistent headers, exceeding the
+    // MPEG TS packet size.
     int headerPosition = startPosition;
     int totalValidFramesSize = 0;
     int validFramesCount = 0;
+    int fixedHeader = 0;
     while (true) {
       input.peekFully(scratch.getData(), 0, 2);
       scratch.setPosition(0);
       int syncBytes = scratch.readUnsignedShort();
-      if (!AdtsReader.isAdtsSyncWord(syncBytes)) {
-        // We didn't find an ADTS sync word. Start searching again from one byte further into the
-        // start of the stream.
+      int frameSize = 0;
+      int currentFixedHeader = 0;
+      if (AdtsReader.isAdtsSyncWord(syncBytes)) {
+        input.peekFully(scratch.getData(), 0, 4);
+        scratchBits.setPosition(14);
+        frameSize = scratchBits.readBits(13);
+        scratch.setPosition(0);
+        currentFixedHeader = ((syncBytes << 16) | scratch.readUnsignedShort()) & FIXED_HEADER_MASK;
+      }
+      if (frameSize <= 6 || (validFramesCount > 0 && currentFixedHeader != fixedHeader)) {
+        // We didn't find an ADTS sync word, the size is too small or the header doesn't match the
+        // previous frames, so we're probably not reading an ADTS frame. Start searching again from
+        // one byte further into the start of the stream.
         validFramesCount = 0;
         totalValidFramesSize = 0;
         headerPosition++;
         input.resetPeekPosition();
         input.advancePeekPosition(headerPosition);
       } else {
+        fixedHeader = currentFixedHeader;
         if (++validFramesCount >= 4 && totalValidFramesSize > TsExtractor.TS_PACKET_SIZE) {
-          return true;
+          return headerPosition;
         }
 
         // Skip the frame.
-        input.peekFully(scratch.getData(), 0, 4);
-        scratchBits.setPosition(14);
-        int frameSize = scratchBits.readBits(13);
-        if (frameSize <= 6) {
-          // The size is too small, so we're probably not reading an ADTS frame. Start searching
-          // again from one byte further into the start of the stream.
-          validFramesCount = 0;
-          totalValidFramesSize = 0;
-          headerPosition++;
-          input.resetPeekPosition();
-          input.advancePeekPosition(headerPosition);
-        } else {
-          input.advancePeekPosition(frameSize - 6);
-          totalValidFramesSize += frameSize;
-        }
+        input.advancePeekPosition(frameSize - 6);
+        totalValidFramesSize += frameSize;
       }
       if (headerPosition - startPosition >= MAX_SNIFF_BYTES) {
-        return false;
+        return C.INDEX_UNSET;
       }
     }
   }
@@ -197,6 +240,7 @@ public final class AdtsExtractor implements Extractor {
   @Override
   public void init(ExtractorOutput output) {
     this.extractorOutput = output;
+    packetBuffer.reset(MAX_PACKET_SIZE);
     reader.createTracks(output, new TrackIdGenerator(0, 1));
     output.endTracks();
   }
@@ -210,13 +254,18 @@ public final class AdtsExtractor implements Extractor {
 
   @Override
   public void release() {
-    // Do nothing
+    packetBuffer.reset(Util.EMPTY_BYTE_ARRAY);
   }
 
   @Override
   public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
     // Asserts that init has been called.
     checkNotNull(extractorOutput);
+
+    // Synchronize on the first read and after each seek.
+    if (!startedPacket) {
+      synchronize(input);
+    }
 
     long inputLength = input.getLength();
     boolean canUseConstantBitrateSeeking =
@@ -250,24 +299,41 @@ public final class AdtsExtractor implements Extractor {
   }
 
   private int peekId3Header(ExtractorInput input) throws IOException {
-    int firstFramePosition = 0;
-    while (true) {
-      input.peekFully(scratch.getData(), /* offset= */ 0, ID3_HEADER_LENGTH);
-      scratch.setPosition(0);
-      if (scratch.readUnsignedInt24() != ID3_TAG) {
-        break;
-      }
-      scratch.skipBytes(3);
-      int length = scratch.readSynchSafeInt();
-      firstFramePosition += ID3_HEADER_LENGTH + length;
-      input.advancePeekPosition(length);
-    }
-    input.resetPeekPosition();
-    input.advancePeekPosition(firstFramePosition);
+    Metadata unused =
+        id3Peeker.peekId3Data(input, Id3Decoder.NO_FRAMES_PREDICATE, /* maxTagPeekBytes= */ 0);
+    int firstFramePosition = Ints.checkedCast(input.getPeekPosition() - input.getPosition());
     if (this.firstFramePosition == C.INDEX_UNSET) {
       this.firstFramePosition = firstFramePosition;
     }
     return firstFramePosition;
+  }
+
+  /**
+   * Skips any data preceding the first frame that is followed by consistent frames, so that the
+   * reader doesn't lock on to a false sync word in the payload of a partial first frame, for
+   * example when joining a live stream part way through a frame.
+   */
+  private void synchronize(ExtractorInput input) throws IOException {
+    int syncOffset = C.INDEX_UNSET;
+    try {
+      // Leave inputs that start with ID3 headers to the reader, so that it outputs them. Note that
+      // this applies at any position, as the input may be a byte range of a larger resource.
+      input.resetPeekPosition();
+      input.peekFully(scratch.getData(), /* offset= */ 0, /* length= */ 3);
+      scratch.setPosition(0);
+      if (scratch.readUnsignedInt24() != ID3_TAG) {
+        syncOffset = findSyncOffset(input, /* startPosition= */ 0);
+      }
+    } catch (EOFException e) {
+      // The input is too short to synchronize.
+    }
+    input.resetPeekPosition();
+    if (syncOffset > 0) {
+      if (input.getPosition() == 0) {
+        firstFramePosition = syncOffset;
+      }
+      input.skipFully(syncOffset);
+    }
   }
 
   @RequiresNonNull("extractorOutput")

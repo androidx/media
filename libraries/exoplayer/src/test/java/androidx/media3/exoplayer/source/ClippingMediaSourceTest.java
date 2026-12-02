@@ -16,10 +16,12 @@
 package androidx.media3.exoplayer.source;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import android.net.Uri;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -33,6 +35,7 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.MediaSourceTestRunner;
 import androidx.media3.test.utils.TestUtil;
 import androidx.media3.test.utils.TimelineAsserts;
@@ -41,12 +44,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit tests for {@link ClippingMediaSource}. */
 @RunWith(AndroidJUnit4.class)
 public final class ClippingMediaSourceTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final long TEST_PERIOD_DURATION_US = 1_000_000;
   private static final long TEST_CLIP_AMOUNT_US = 300_000;
@@ -78,6 +84,8 @@ public final class ClippingMediaSourceTest {
     assertThat(clippedTimeline.getWindow(0, window).getDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US);
     assertThat(clippedTimeline.getPeriod(0, period).getDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US);
+    assertThat(clippedTimeline.getPeriod(0, period).getOriginalDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US);
   }
 
@@ -191,6 +199,8 @@ public final class ClippingMediaSourceTest {
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US);
     assertThat(clippedTimeline.getPeriod(0, period).getDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US);
+    assertThat(clippedTimeline.getPeriod(0, period).getOriginalDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US);
   }
 
   @Test
@@ -210,6 +220,15 @@ public final class ClippingMediaSourceTest {
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US);
     assertThat(clippedTimeline.getPeriod(0, period).getDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US);
+    assertThat(clippedTimeline.getPeriod(0, period).getOriginalDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US);
+
+    Timeline nestedClippedTimeline =
+        getClippedTimeline(clippedTimeline, 0, TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 2);
+    assertThat(nestedClippedTimeline.getPeriod(0, period).getDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 2);
+    assertThat(nestedClippedTimeline.getPeriod(0, period).getOriginalDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US);
   }
 
   @Test
@@ -227,6 +246,8 @@ public final class ClippingMediaSourceTest {
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 3);
     assertThat(clippedTimeline.getPeriod(0, period).getDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 2);
+    assertThat(clippedTimeline.getPeriod(0, period).getOriginalDurationUs())
+        .isEqualTo(C.TIME_UNSET);
   }
 
   @Test
@@ -311,6 +332,8 @@ public final class ClippingMediaSourceTest {
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 3);
     assertThat(clippedTimeline.getPeriod(0, period).getDurationUs())
         .isEqualTo(TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US * 2);
+    assertThat(clippedTimeline.getPeriod(0, period).getOriginalDurationUs())
+        .isEqualTo(TEST_PERIOD_DURATION_US);
   }
 
   @Test
@@ -624,11 +647,9 @@ public final class ClippingMediaSourceTest {
     FakeMediaSource fakeMediaSource = new FakeMediaSource();
     fakeMediaSource.setCanUpdateMediaItems(true);
     fakeMediaSource.updateMediaItem(initialMediaItem);
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     ClippingMediaSource mediaSource =
-        new ClippingMediaSource.Builder(fakeMediaSource)
-            .setEnableClippingInMediaPeriod(true)
-            .setStartPositionMs(1)
-            .build();
+        new ClippingMediaSource.Builder(fakeMediaSource).setStartPositionMs(1).build();
 
     boolean canUpdateMediaItem = mediaSource.canUpdateMediaItem(updatedMediaItem);
 
@@ -670,9 +691,9 @@ public final class ClippingMediaSourceTest {
             MediaItem.fromUri(Uri.EMPTY));
     FakeMediaSource fakeMediaSource = new FakeMediaSource(timeline);
     fakeMediaSource.setCanUpdateMediaItems(true);
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     ClippingMediaSource mediaSource =
         new ClippingMediaSource.Builder(fakeMediaSource)
-            .setEnableClippingInMediaPeriod(true)
             .setStartPositionUs(100_000)
             .setEndPositionUs(900_000)
             .build();
@@ -725,11 +746,9 @@ public final class ClippingMediaSourceTest {
     FakeMediaSource fakeMediaSource = new FakeMediaSource(timeline);
     fakeMediaSource.setCanUpdateMediaItems(true);
     // Initial: start=100ms relative to window (so 100ms in period if not relative to default)
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     ClippingMediaSource mediaSource =
-        new ClippingMediaSource.Builder(fakeMediaSource)
-            .setEnableClippingInMediaPeriod(true)
-            .setStartPositionUs(100_000)
-            .build();
+        new ClippingMediaSource.Builder(fakeMediaSource).setStartPositionUs(100_000).build();
     MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mediaSource);
 
     try {
@@ -779,9 +798,9 @@ public final class ClippingMediaSourceTest {
     FakeMediaSource fakeMediaSource = new FakeMediaSource(timeline);
     fakeMediaSource.setCanUpdateMediaItems(true);
     // Initial: relativeToLiveWindow = true
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     ClippingMediaSource mediaSource =
         new ClippingMediaSource.Builder(fakeMediaSource)
-            .setEnableClippingInMediaPeriod(true)
             .setAllowDynamicClippingUpdates(true)
             .setStartPositionUs(100_000)
             .build();
@@ -851,9 +870,9 @@ public final class ClippingMediaSourceTest {
             MediaItem.fromUri(Uri.EMPTY));
     FakeMediaSource fakeMediaSource = new FakeMediaSource(timeline);
     fakeMediaSource.setCanUpdateMediaItems(true);
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     ClippingMediaSource mediaSource =
         new ClippingMediaSource.Builder(fakeMediaSource)
-            .setEnableClippingInMediaPeriod(true)
             .setStartPositionUs(100_000)
             .setEndPositionUs(900_000)
             .build();
@@ -884,6 +903,170 @@ public final class ClippingMediaSourceTest {
       assertThat(updatedTimeline.getWindow(0, window).getDurationUs())
           .isEqualTo(TEST_PERIOD_DURATION_US - 100_000);
       assertThat(mediaPeriod.endUs).isEqualTo(C.TIME_END_OF_SOURCE);
+    } finally {
+      testRunner.release();
+    }
+  }
+
+  // SilenceMediaSource does not refresh its timeline on updateMediaItem. See b/591095485.
+  @Test
+  public void updateMediaItem_withoutChildRefresh_updatesWindowMediaItem() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    SilenceMediaSource silenceMediaSource = new SilenceMediaSource(TEST_PERIOD_DURATION_US);
+    ClippingMediaSource mediaSource =
+        new ClippingMediaSource.Builder(silenceMediaSource)
+            .setStartPositionUs(100_000)
+            .setEndPositionUs(900_000)
+            .build();
+    MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mediaSource);
+    try {
+      testRunner.prepareSource();
+      MediaItem firstUpdatedMediaItem =
+          new MediaItem.Builder()
+              .setMediaId("updated1")
+              .setClippingConfiguration(
+                  new MediaItem.ClippingConfiguration.Builder()
+                      .setStartPositionUs(200_000)
+                      .setEndPositionUs(800_000)
+                      .build())
+              .build();
+      MediaItem secondUpdatedMediaItem =
+          new MediaItem.Builder()
+              .setMediaId("updated2")
+              .setClippingConfiguration(MediaItem.ClippingConfiguration.UNSET)
+              .build();
+
+      testRunner.runOnPlaybackThread(() -> mediaSource.updateMediaItem(firstUpdatedMediaItem));
+      Timeline firstUpdatedTimeline = testRunner.assertTimelineChangeBlocking();
+      testRunner.runOnPlaybackThread(() -> mediaSource.updateMediaItem(secondUpdatedMediaItem));
+      Timeline secondUpdatedTimeline = testRunner.assertTimelineChangeBlocking();
+
+      Window firstUpdatedWindow =
+          firstUpdatedTimeline.getWindow(/* windowIndex= */ 0, new Window());
+      assertThat(firstUpdatedWindow.mediaItem).isEqualTo(firstUpdatedMediaItem);
+      assertThat(firstUpdatedWindow.getDurationUs()).isEqualTo(600_000);
+      Window secondUpdatedWindow =
+          secondUpdatedTimeline.getWindow(/* windowIndex= */ 0, new Window());
+      assertThat(secondUpdatedWindow.mediaItem).isEqualTo(secondUpdatedMediaItem);
+      assertThat(secondUpdatedWindow.getDurationUs()).isEqualTo(TEST_PERIOD_DURATION_US);
+    } finally {
+      testRunner.release();
+    }
+  }
+
+  // SilenceMediaSource does not refresh its timeline on updateMediaItem. See b/591095485.
+  @Test
+  public void updateMediaItem_periodClippingDisabled_preservesItemOnRelease() throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    SilenceMediaSource silenceMediaSource = new SilenceMediaSource(TEST_PERIOD_DURATION_US);
+    ClippingMediaSource mediaSource =
+        new ClippingMediaSource.Builder(silenceMediaSource)
+            .setStartPositionUs(100_000)
+            .setEndPositionUs(900_000)
+            .build();
+    MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mediaSource);
+    try {
+      Timeline initialTimeline = testRunner.prepareSource();
+      MediaPeriod mediaPeriod =
+          testRunner.createPeriod(
+              new MediaPeriodId(initialTimeline.getUidOfPeriod(0), /* windowSequenceNumber= */ 0));
+      MediaItem updatedMediaItem = new MediaItem.Builder().setMediaId("updated").build();
+      assertThat(mediaSource.canUpdateMediaItem(updatedMediaItem)).isTrue();
+
+      testRunner.runOnPlaybackThread(() -> mediaSource.updateMediaItem(updatedMediaItem));
+      testRunner.assertNoTimelineChange();
+      testRunner.releasePeriod(mediaPeriod);
+      Timeline timelineAfterRelease = testRunner.assertTimelineChangeBlocking();
+
+      Window updatedWindow = timelineAfterRelease.getWindow(/* windowIndex= */ 0, new Window());
+      assertThat(updatedWindow.mediaItem).isEqualTo(updatedMediaItem);
+      assertThat(updatedWindow.getDurationUs()).isEqualTo(800_000);
+    } finally {
+      testRunner.release();
+    }
+  }
+
+  // SilenceMediaSource does not refresh its timeline on updateMediaItem. See b/591095485.
+  @Test
+  public void updateMediaItem_unchangedClippingConfig_preservesItemOnRelease() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    SilenceMediaSource silenceMediaSource = new SilenceMediaSource(TEST_PERIOD_DURATION_US);
+    ClippingMediaSource mediaSource =
+        new ClippingMediaSource.Builder(silenceMediaSource)
+            .setStartPositionUs(100_000)
+            .setEndPositionUs(900_000)
+            .build();
+    MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mediaSource);
+    try {
+      Timeline initialTimeline = testRunner.prepareSource();
+      MediaPeriod mediaPeriod =
+          testRunner.createPeriod(
+              new MediaPeriodId(initialTimeline.getUidOfPeriod(0), /* windowSequenceNumber= */ 0));
+      MediaItem updatedMediaItem =
+          new MediaItem.Builder()
+              .setMediaId("updated")
+              .setClippingConfiguration(
+                  new MediaItem.ClippingConfiguration.Builder()
+                      .setStartPositionUs(100_000)
+                      .setEndPositionUs(900_000)
+                      .build())
+              .build();
+      assertThat(mediaSource.canUpdateMediaItem(updatedMediaItem)).isTrue();
+
+      testRunner.runOnPlaybackThread(() -> mediaSource.updateMediaItem(updatedMediaItem));
+      testRunner.assertNoTimelineChange();
+      testRunner.releasePeriod(mediaPeriod);
+      Timeline timelineAfterRelease = testRunner.assertTimelineChangeBlocking();
+
+      Window updatedWindow = timelineAfterRelease.getWindow(/* windowIndex= */ 0, new Window());
+      assertThat(updatedWindow.mediaItem).isEqualTo(updatedMediaItem);
+      assertThat(updatedWindow.getDurationUs()).isEqualTo(800_000);
+    } finally {
+      testRunner.release();
+    }
+  }
+
+  @Test
+  public void updateMediaItem_afterClippingError_doesNotRefreshTimeline() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    Timeline initialTimeline =
+        new SinglePeriodTimeline(
+            TEST_PERIOD_DURATION_US,
+            /* isSeekable= */ true,
+            /* isDynamic= */ false,
+            /* useLiveConfiguration= */ false,
+            /* manifest= */ null,
+            MediaItem.fromUri(Uri.EMPTY));
+    FakeMediaSource fakeMediaSource = new FakeMediaSource(initialTimeline);
+    fakeMediaSource.setCanUpdateMediaItems(true);
+    ClippingMediaSource mediaSource =
+        new ClippingMediaSource.Builder(fakeMediaSource)
+            .setStartPositionUs(100_000)
+            .setEndPositionUs(900_000)
+            .build();
+    MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mediaSource);
+    try {
+      testRunner.prepareSource();
+      Timeline twoPeriodTimeline =
+          new FakeTimeline(new TimelineWindowDefinition.Builder().setPeriodCount(2).build());
+      fakeMediaSource.setNewSourceInfo(twoPeriodTimeline);
+      MediaItem updatedMediaItem =
+          new MediaItem.Builder()
+              .setMediaId("updated")
+              .setClippingConfiguration(
+                  new MediaItem.ClippingConfiguration.Builder()
+                      .setStartPositionUs(200_000)
+                      .setEndPositionUs(800_000)
+                      .build())
+              .build();
+
+      testRunner.runOnPlaybackThread(() -> mediaSource.updateMediaItem(updatedMediaItem));
+
+      testRunner.assertNoTimelineChange();
+      IllegalClippingException error =
+          assertThrows(
+              IllegalClippingException.class, mediaSource::maybeThrowSourceInfoRefreshError);
+      assertThat(error.reason).isEqualTo(IllegalClippingException.REASON_INVALID_PERIOD_COUNT);
     } finally {
       testRunner.release();
     }

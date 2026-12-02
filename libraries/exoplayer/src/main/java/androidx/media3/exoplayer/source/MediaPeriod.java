@@ -20,7 +20,6 @@ import androidx.media3.common.StreamKey;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.ExperimentalApi;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -30,6 +29,7 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Loads media corresponding to a {@link Timeline.Period}, and allows that media to be read. All
@@ -140,9 +140,9 @@ public interface MediaPeriod extends SequenceableLoader {
    * @return The actual position at which the tracks were enabled, in microseconds.
    */
   long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs);
 
@@ -180,11 +180,24 @@ public interface MediaPeriod extends SequenceableLoader {
    * streams contain initial discontinuities at the start of the period rather than using {@link
    * #readDiscontinuity()}.
    *
-   * <p>If invoked then {@link #readDiscontinuity()} should only report discontinuities that occur
-   * during playback, not any initial discontinuities at the start of the period.
+   * <p>This method is only called after the period has been prepared and if {@link
+   * #supportsStreamPrerollFlags()} returns {@code true}. If invoked then {@link
+   * #readDiscontinuity()} should only report discontinuities that occur during playback, not any
+   * initial discontinuities at the start of the period.
    */
-  @ExperimentalApi // TODO: b/510217604 - Remove this method.
+  @ExperimentalApi // TODO(b/510217604): Remove this method.
   default void setUsesStreamPrerollFlags() {}
+
+  /**
+   * Returns whether this media period supports reporting initial discontinuities via {@link
+   * SampleStream#getFlags()}.
+   *
+   * <p>This method is only called after the period has been prepared.
+   */
+  @ExperimentalApi // TODO(b/510217604): Remove this method.
+  default boolean supportsStreamPrerollFlags() {
+    return false;
+  }
 
   /**
    * Attempts to seek to the specified position in microseconds.

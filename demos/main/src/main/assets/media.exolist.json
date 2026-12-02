@@ -120,6 +120,13 @@
         "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=GTS_SW_SECURE_CRYPTO&provider=widevine_test"
       },
       {
+        "name": "SW secure crypto (forced L3)",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
+        "drm_scheme": "widevine",
+        "drm_force_software_crypto": true,
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=GTS_SW_SECURE_CRYPTO&provider=widevine_test"
+      },
+      {
         "name": "SW secure decode",
         "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
         "drm_scheme": "widevine",
@@ -141,6 +148,13 @@
         "name": "HW secure all (L1)",
         "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
         "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=GTS_HW_SECURE_ALL&provider=widevine_test"
+      },
+      {
+        "name": "HW secure all (forced L3, fails at ~10s)",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
+        "drm_scheme": "widevine",
+        "drm_force_software_crypto": true,
         "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=GTS_HW_SECURE_ALL&provider=widevine_test"
       },
       {
@@ -571,6 +585,30 @@
         ]
       },
       {
+        "name": "CBCS - CENC - CBCS",
+        "playlist": [
+          {
+            "uri": "https://storage.googleapis.com/wvmedia/cbcs/h264/tears/tears_aes_cbcs.mpd",
+            "clip_end_position_ms": 10000,
+            "drm_scheme": "widevine",
+            "drm_license_uri": "https://proxy.uat.widevine.com/proxy?provider=widevine_test"
+          },
+          {
+            "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
+            "clip_start_position_ms": 10000,
+            "clip_end_position_ms": 15000,
+            "drm_scheme": "widevine",
+            "drm_license_uri": "https://proxy.uat.widevine.com/proxy?provider=widevine_test"
+          },
+          {
+            "uri": "https://storage.googleapis.com/wvmedia/cbcs/h264/tears/tears_aes_cbcs.mpd",
+            "clip_start_position_ms": 15000,
+            "drm_scheme": "widevine",
+            "drm_license_uri": "https://proxy.uat.widevine.com/proxy?provider=widevine_test"
+          }
+        ]
+      },
+      {
         "name": "Manual ad insertion",
         "playlist": [
           {
@@ -836,6 +874,31 @@
       {
         "name": "7.1.4 PCM",
         "uri": "https://storage.googleapis.com/exoplayer-test-media-1/iamf/7_1_4_PCM16_48000.mp4"
+      }
+    ]
+  },
+  {
+    "name": "HAGC (ST 2094-50)",
+    "samples": [
+      {
+        "name": "AV1 Beach (Sparse T35)",
+        "uri": "https://storage.googleapis.com/exoplayer-test-media-1/hagc/beach_av1_t35track_v0.mp4"
+      },
+      {
+        "name": "HEVC Beach (Sparse T35)",
+        "uri": "https://storage.googleapis.com/exoplayer-test-media-1/hagc/beach_hevc_t35track_v0_20260603.mp4"
+      },
+      {
+        "name": "AV1 Rooftop (Everyframe T35)",
+        "uri": "https://storage.googleapis.com/exoplayer-test-media-1/hagc/rooftop_av1_t35track_everyframe_v0.mp4"
+      },
+      {
+        "name": "HEVC Rooftop (Everyframe T35)",
+        "uri": "https://storage.googleapis.com/exoplayer-test-media-1/hagc/rooftop_hevc_t35track_everyframe_v0.mp4"
+      },
+      {
+        "name": "HEVC Lights (SDR Base, Sparse T35)",
+        "uri": "https://storage.googleapis.com/exoplayer-test-media-1/hagc/lights_hevc_sdrbase_t35track_v0.mp4"
       }
     ]
   }

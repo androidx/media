@@ -15,14 +15,16 @@
  */
 package androidx.media3.test.utils;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.content.Context;
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.UnstableApi;
@@ -39,6 +41,7 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A builder of {@link ExoPlayer} instances for testing. */
 @UnstableApi
@@ -49,20 +52,19 @@ public class TestExoPlayerBuilder {
   private DefaultTrackSelector trackSelector;
   private LoadControl loadControl;
   private BandwidthMeter bandwidthMeter;
-  @Nullable private Renderer[] renderers;
-  @Nullable private RenderersFactory renderersFactory;
-  @Nullable private MediaSource.Factory mediaSourceFactory;
+  private Renderer @Nullable [] renderers;
+  private @Nullable RenderersFactory renderersFactory;
+  private MediaSource.@Nullable Factory mediaSourceFactory;
   private boolean useLazyPreparation;
   private @MonotonicNonNull Looper looper;
-  @Nullable private SuitableOutputChecker suitableOutputChecker;
+  private @Nullable Looper playbackLooper;
+  private @Nullable SuitableOutputChecker suitableOutputChecker;
   private long seekBackIncrementMs;
   private long seekForwardIncrementMs;
   private long maxSeekToPreviousPositionMs;
   private boolean deviceVolumeControlEnabled;
   private boolean suppressPlaybackWhenUnsuitableOutput;
-  @Nullable private ExoPlayer.PreloadConfiguration preloadConfiguration;
-  private boolean dynamicSchedulingEnabled;
-  private boolean perStreamMediaProgressionEnabled;
+  private ExoPlayer.@Nullable PreloadConfiguration preloadConfiguration;
   private int stuckPlayingDetectionTimeoutMs;
   private int stuckSuppressedDetectionTimeoutMs;
   private boolean enforceAdPlaybackOnTimelineRefresh;
@@ -193,8 +195,7 @@ public class TestExoPlayerBuilder {
    * the ones used by the built player, for example if a {@link #setRenderersFactory Renderer
    * factory} has been set.
    */
-  @Nullable
-  public Renderer[] getRenderers() {
+  public Renderer @Nullable [] getRenderers() {
     return renderers;
   }
 
@@ -217,8 +218,7 @@ public class TestExoPlayerBuilder {
    * Returns the {@link RenderersFactory} that has been set with {@link #setRenderersFactory} or
    * null if no factory has been explicitly set.
    */
-  @Nullable
-  public RenderersFactory getRenderersFactory() {
+  public @Nullable RenderersFactory getRenderersFactory() {
     return renderersFactory;
   }
 
@@ -255,6 +255,18 @@ public class TestExoPlayerBuilder {
   }
 
   /**
+   * Sets the {@link Looper} to be used for playback.
+   *
+   * @param playbackLooper The {@link Looper} to be used for playback.
+   * @return This builder.
+   */
+  @CanIgnoreReturnValue
+  public TestExoPlayerBuilder setPlaybackLooper(Looper playbackLooper) {
+    this.playbackLooper = playbackLooper;
+    return this;
+  }
+
+  /**
    * Sets the {@link SuitableOutputChecker} to check the suitability of the selected outputs for
    * playback.
    *
@@ -265,6 +277,7 @@ public class TestExoPlayerBuilder {
    */
   @CanIgnoreReturnValue
   @RequiresApi(35)
+  @RestrictTo(LIBRARY_GROUP)
   public TestExoPlayerBuilder setSuitableOutputChecker(
       SuitableOutputChecker suitableOutputChecker) {
     this.suitableOutputChecker = suitableOutputChecker;
@@ -275,17 +288,23 @@ public class TestExoPlayerBuilder {
    * Returns the {@link Looper} that will be used by the player, or null if no {@link Looper} has
    * been set yet and no default is available.
    */
-  @Nullable
-  public Looper getLooper() {
+  public @Nullable Looper getLooper() {
     return looper;
+  }
+
+  /**
+   * Returns the {@link Looper} that will be used for playback, or null if no {@link Looper} has
+   * been set yet and no default is available.
+   */
+  public @Nullable Looper getPlaybackLooper() {
+    return playbackLooper;
   }
 
   /**
    * Returns the {@link MediaSource.Factory} that will be used by the player, or null if no {@link
    * MediaSource.Factory} has been set yet and no default is available.
    */
-  @Nullable
-  public MediaSource.Factory getMediaSourceFactory() {
+  public MediaSource.@Nullable Factory getMediaSourceFactory() {
     return mediaSourceFactory;
   }
 
@@ -379,19 +398,6 @@ public class TestExoPlayerBuilder {
   }
 
   /**
-   * See {@link ExoPlayer.Builder#experimentalSetDynamicSchedulingEnabled(boolean)} for details.
-   *
-   * @param dynamicSchedulingEnabled Whether the player should enable dynamically schedule its
-   *     playback loop for when {@link Renderer} progress can be made.
-   * @return This builder.
-   */
-  @CanIgnoreReturnValue
-  public TestExoPlayerBuilder setDynamicSchedulingEnabled(boolean dynamicSchedulingEnabled) {
-    this.dynamicSchedulingEnabled = dynamicSchedulingEnabled;
-    return this;
-  }
-
-  /**
    * See {@link ExoPlayer.Builder#setStuckPlayingDetectionTimeoutMs} for details.
    *
    * @param stuckPlayingDetectionTimeoutMs The timeout after which the player is assumed stuck
@@ -432,19 +438,6 @@ public class TestExoPlayerBuilder {
     return this;
   }
 
-  /**
-   * See {@link ExoPlayer.Builder#enablePerStreamMediaProgression} for details.
-   *
-   * @param perStreamMediaProgressionEnabled Whether to enable per stream media period progression.
-   * @return This builder.
-   */
-  @CanIgnoreReturnValue // TODO: b/510217604 - Remove this method.
-  public TestExoPlayerBuilder setPerStreamMediaProgressionEnabled(
-      boolean perStreamMediaProgressionEnabled) {
-    this.perStreamMediaProgressionEnabled = perStreamMediaProgressionEnabled;
-    return this;
-  }
-
   /** Builds an {@link ExoPlayer} using the provided values or their defaults. */
   public ExoPlayer build() {
     checkNotNull(
@@ -469,7 +462,7 @@ public class TestExoPlayerBuilder {
                 };
           };
     }
-    ExoPlayer.Builder.experimentalEnableStuckPlayingDetection = true;
+    Flags.enableFlag(Flags.FLAG_ENABLE_STUCK_PLAYING_DETECTION);
     ExoPlayer.Builder builder =
         new ExoPlayer.Builder(context, playerRenderersFactory)
             .setTrackSelector(trackSelector)
@@ -484,16 +477,17 @@ public class TestExoPlayerBuilder {
             .setMaxSeekToPreviousPositionMs(maxSeekToPreviousPositionMs)
             .setDeviceVolumeControlEnabled(deviceVolumeControlEnabled)
             .setSuppressPlaybackOnUnsuitableOutput(suppressPlaybackWhenUnsuitableOutput)
-            .experimentalSetDynamicSchedulingEnabled(dynamicSchedulingEnabled)
             .setStuckPlayingDetectionTimeoutMs(stuckPlayingDetectionTimeoutMs)
             .setStuckSuppressedDetectionTimeoutMs(stuckSuppressedDetectionTimeoutMs)
-            .setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled);
+            .setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh);
     if (suitableOutputChecker != null) {
       builder.setSuitableOutputChecker(suitableOutputChecker);
     }
     if (mediaSourceFactory != null) {
       builder.setMediaSourceFactory(mediaSourceFactory);
+    }
+    if (playbackLooper != null) {
+      builder.setPlaybackLooper(playbackLooper);
     }
     ExoPlayer exoPlayer = builder.build();
     if (preloadConfiguration != null) {

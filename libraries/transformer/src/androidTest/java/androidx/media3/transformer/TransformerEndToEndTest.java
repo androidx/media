@@ -27,6 +27,7 @@ import static androidx.media3.test.utils.AssetInfo.MOV_WITH_PCM_AUDIO;
 import static androidx.media3.test.utils.AssetInfo.MP3_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP3_ASSET_CBR_TRAILING_GARBAGE;
 import static androidx.media3.test.utils.AssetInfo.MP3_ASSET_CBR_TRAILING_ID3V1;
+import static androidx.media3.test.utils.AssetInfo.MP4_15FPS;
 import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_DOLBY_VISION_HDR;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_PHOTOS_TRIM_OPTIMIZATION_VIDEO;
@@ -37,9 +38,11 @@ import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_WITH_INCREASING_TIM
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_WITH_SHORTER_AUDIO;
 import static androidx.media3.test.utils.AssetInfo.MP4_PORTRAIT_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_POSITIVE_SHIFT_EDIT_LIST;
+import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_TRIM_OPTIMIZATION;
 import static androidx.media3.test.utils.AssetInfo.MP4_TRIM_OPTIMIZATION_180;
 import static androidx.media3.test.utils.AssetInfo.MP4_TRIM_OPTIMIZATION_270;
+import static androidx.media3.test.utils.AssetInfo.MP4_VIDEO_ONLY_ASSET;
 import static androidx.media3.test.utils.AssetInfo.PNG_ASSET;
 import static androidx.media3.test.utils.AssetInfo.RAW_AAC_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_192KHZ_ASSET;
@@ -48,11 +51,14 @@ import static androidx.media3.test.utils.AssetInfo.WAV_32LE_PCM_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_96KHZ_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WEBP_LARGE;
+import static androidx.media3.test.utils.FormatSupportAssumptions.assumeAllFormatsSupported;
 import static androidx.media3.test.utils.FormatSupportAssumptions.assumeFormatsSupported;
 import static androidx.media3.test.utils.TestSummaryLogger.recordTestSkipped;
 import static androidx.media3.test.utils.TestUtil.createByteCountingAudioProcessor;
 import static androidx.media3.test.utils.TestUtil.extractAllSamplesFromFilePath;
 import static androidx.media3.test.utils.TestUtil.retrieveTrackFormat;
+import static androidx.media3.transformer.AndroidTestUtil.assertExportResultHasOriginalVideoTimestamps;
+import static androidx.media3.transformer.AndroidTestUtil.assertExportedVideoFrameRateIsConstant;
 import static androidx.media3.transformer.AndroidTestUtil.assumeCanEncodeWithProfile;
 import static androidx.media3.transformer.AndroidTestUtil.createFrameCountingEffect;
 import static androidx.media3.transformer.AndroidTestUtil.createOpenGlObjects;
@@ -87,10 +93,13 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
 import android.util.Pair;
-import androidx.annotation.Nullable;
+import android.util.Rational;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
+import androidx.media3.common.GlObjectsProvider;
+import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.OnInputFrameProcessedListener;
@@ -105,30 +114,32 @@ import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.GlUtil;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.effect.Contrast;
 import androidx.media3.effect.DefaultGlObjectsProvider;
-import androidx.media3.effect.DefaultHardwareBufferEffectsPipeline;
 import androidx.media3.effect.DefaultVideoFrameProcessor;
 import androidx.media3.effect.FrameCache;
 import androidx.media3.effect.FrameDropEffect;
 import androidx.media3.effect.GlEffect;
+import androidx.media3.effect.GlShaderProgram;
+import androidx.media3.effect.PassthroughShaderProgram;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.RgbFilter;
 import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.effect.SpeedChangeEffect;
 import androidx.media3.effect.TimestampWrapper;
-import androidx.media3.effect.ndk.HardwareBufferJni;
-import androidx.media3.effect.ndk.NdkTransformerBuilder;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.inspector.MediaExtractorCompat;
 import androidx.media3.inspector.MetadataRetriever;
+import androidx.media3.muxer.Muxer;
+import androidx.media3.muxer.MuxerException;
+import androidx.media3.test.utils.AssetInfo;
 import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.FakeTrackOutput;
-import androidx.media3.test.utils.RecordingHardwareBufferEffectsPipeline;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestSpeedProvider;
 import androidx.media3.transformer.AssetLoader.CompositionSettings;
 import androidx.test.core.app.ApplicationProvider;
@@ -138,6 +149,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
@@ -146,6 +158,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.json.JSONException;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -160,16 +174,24 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class TransformerEndToEndTest {
 
+  private static final Rational FPS_60 = new Rational(60, 1);
+  private static final Rational FPS_15 = new Rational(15, 1);
+  private static final Rational FPS_HALF = new Rational(1, 2);
+
   private static final GlEffect NO_OP_EFFECT = new Contrast(0f);
   private static final int MIN_BLANK_FRAME_OUTPUT_WIDTH = 320;
   private static final int MIN_BLANK_FRAME_OUTPUT_HEIGHT = 240;
   private static final int TEST_TIMEOUT_MS = 10_000;
   private final Context context = ApplicationProvider.getApplicationContext();
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
   @Rule public final TestName testName = new TestName();
 
   private String testId;
 
-  private volatile @MonotonicNonNull TextureAssetLoader textureAssetLoader;
+  @Rule
+  public final GlFrameProcessorTestRule glFrameProcessorTestRule = new GlFrameProcessorTestRule();
+
+  private volatile @MonotonicNonNull RawAssetLoader textureAssetLoader;
 
   @Before
   public void setUp() {
@@ -242,6 +264,64 @@ public class TransformerEndToEndTest {
     // audioSequence duration: ~2s (2 inputs).
     // loopingAudioSequence: Matches max other sequence (~3.5s) -> 4 inputs of ~1s audio item.
     assertThat(result.exportResult.processedInputs).hasSize(9);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+  }
+
+  @Test
+  public void export_audioVideoPrimaryAndAudioVideoSecondaryWithImage_completes() throws Exception {
+    Transformer transformer = new Transformer.Builder(context).build();
+    assumeFormatsSupported(
+        context,
+        testId,
+        /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
+        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+    EditedMediaItem audioVideoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri)).build();
+    EditedMediaItem imageItem =
+        new EditedMediaItem.Builder(
+                new MediaItem.Builder().setUri(JPG_ASSET.uri).setImageDurationMs(500).build())
+            .setFrameRate(30)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                withAudioAndVideoFrom(ImmutableList.of(audioVideoItem)),
+                withAudioAndVideoFrom(ImmutableList.of(imageItem)))
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    assertThat(result.exportResult.processedInputs).hasSize(2);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+  }
+
+  @Test
+  public void export_videoPrimaryAndAudioVideoSecondaryWithAudioOnlyItem_completes()
+      throws Exception {
+    Transformer transformer = new Transformer.Builder(context).build();
+    assumeFormatsSupported(
+        context,
+        testId,
+        /* inputFormat= */ MP4_VIDEO_ONLY_ASSET.videoFormat,
+        /* outputFormat= */ MP4_VIDEO_ONLY_ASSET.videoFormat);
+    EditedMediaItem videoOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_VIDEO_ONLY_ASSET.uri)).build();
+    EditedMediaItem audioOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri)).build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(ImmutableList.of(videoOnlyItem)),
+                withAudioAndVideoFrom(ImmutableList.of(audioOnlyItem)))
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    assertThat(result.exportResult.processedInputs).hasSize(2);
     assertThat(new File(result.filePath).length()).isGreaterThan(0);
   }
 
@@ -455,8 +535,9 @@ public class TransformerEndToEndTest {
           public void handleMessage(Message msg) {
             if (textureAssetLoader != null
                 && textureAssetLoader.queueInputTexture(texId1, /* presentationTimeUs= */ 0)) {
-              textureAssetLoader.queueInputTexture(
-                  texId2, /* presentationTimeUs= */ C.MICROS_PER_SECOND / 2);
+              checkState(
+                  textureAssetLoader.queueInputTexture(
+                      texId2, /* presentationTimeUs= */ C.MICROS_PER_SECOND / 2));
               textureAssetLoader.signalEndOfVideoInput();
               return;
             }
@@ -511,8 +592,9 @@ public class TransformerEndToEndTest {
           public void handleMessage(Message msg) {
             if (textureAssetLoader != null
                 && textureAssetLoader.queueInputTexture(texId1, /* presentationTimeUs= */ 0)) {
-              textureAssetLoader.queueInputTexture(
-                  texId2, /* presentationTimeUs= */ C.MICROS_PER_SECOND / 2);
+              checkState(
+                  textureAssetLoader.queueInputTexture(
+                      texId2, /* presentationTimeUs= */ C.MICROS_PER_SECOND / 2));
               textureAssetLoader.signalEndOfVideoInput();
               return;
             }
@@ -826,6 +908,158 @@ public class TransformerEndToEndTest {
     new TransformerAndroidTestRunner.Builder(context, transformer).build().run(testId, composition);
 
     assertThat(timestampRecordingShaderProgram.getInputTimestampsUs()).isNotEmpty();
+  }
+
+  @Test
+  public void videoEditing_withAggregationFps60AndNoFrameProcessor_ignoresAggregationParameters()
+      throws Exception {
+    Composition composition =
+        assumeFormatsAndSetupComposition(context, testId, FPS_60, MP4_SIMPLE_ASSET);
+
+    // The Transformer has no frame processor, so the aggregator is not active.
+    // The frame aggregation parameters should be ignored.
+    Transformer transformer =
+        new Transformer.Builder(context)
+            .setEncoderFactory(
+                new DefaultEncoderFactory.Builder(context).setEnableFallback(false).build())
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // The output should have the original frame count of 30, not upsampled to 60.
+    assertExportResultHasOriginalVideoTimestamps(result, MP4_SIMPLE_ASSET);
+  }
+
+  @Test
+  public void videoEditing_withAggregationFps60AndFrameProcessor_upsamplesTo60Fps()
+      throws Exception {
+    Composition composition =
+        assumeFormatsAndSetupComposition(context, testId, FPS_60, MP4_ADVANCED_ASSET);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // As defined in AssetInfo, the last frame timestamp of the input is 967,633us.
+    // At 60 fps, the 59th frame is targeted at 966,666us. The 60th frame (targeted at
+    // 983,333us) exceeds the last available timestamp and is dropped, yielding exactly 59 frames.
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(59);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+    assertExportedVideoFrameRateIsConstant(result.filePath, FPS_60);
+  }
+
+  @Test
+  public void videoEditing_multiSequenceWithAggregationFps60AndFrameProcessor_upsamplesTo60Fps()
+      throws Exception {
+    Composition composition =
+        assumeFormatsAndSetupComposition(
+            context, testId, FPS_60, MP4_ADVANCED_ASSET, MP4_PORTRAIT_ASSET);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // As defined in AssetInfo, the last frame timestamp of the input is 967,633us.
+    // At 60 fps, the 59th frame is targeted at 966,666us. The 60th frame (targeted at
+    // 983,333us) exceeds the last available timestamp and is dropped, yielding exactly 59 frames.
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(59);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+    assertExportedVideoFrameRateIsConstant(result.filePath, FPS_60);
+  }
+
+  @Test
+  public void videoEditing_multiSequenceWithNoAggregationFpsAndFrameProcessor_keepsIntrinsicFps()
+      throws Exception {
+    Composition composition =
+        assumeFormatsAndSetupComposition(
+            context, testId, /* targetVideoFrameRate= */ null, MP4_15FPS, MP4_PORTRAIT_ASSET);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // The Composition has no target frame rate, so the Transformer passes the
+    // frames through with their exact original timestamps, yielding exactly 15 frames.
+    assertExportResultHasOriginalVideoTimestamps(result, MP4_15FPS);
+  }
+
+  @Test
+  public void videoEditing_singleSequenceWithNoAggregationFpsAndFrameProcessor_keepsIntrinsicFps()
+      throws Exception {
+    Composition composition =
+        assumeFormatsAndSetupComposition(
+            context, testId, /* targetVideoFrameRate= */ null, MP4_15FPS);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // The Composition has no target frame rate, so the Transformer passes the
+    // frames through with their exact original timestamps, yielding exactly 15 frames.
+    assertExportResultHasOriginalVideoTimestamps(result, MP4_15FPS);
+  }
+
+  @Test
+  public void videoEditing_withAggregationFps15AndFrameProcessor_downsamplesTo15Fps()
+      throws Exception {
+    // As defined in AssetInfo, MP4_ADVANCED_ASSET has a duration of 1024ms and
+    // contains 30 frames (~29.3 fps). The Composition downsamples it to exactly 15 fps.
+    Composition composition =
+        assumeFormatsAndSetupComposition(context, testId, FPS_15, MP4_ADVANCED_ASSET);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // As defined in AssetInfo, the last frame timestamp of the input is 967,633us.
+    // At 15 fps, the 15th frame is targeted at 933,333us. The 16th frame (targeted at
+    // 1,000,000us) exceeds the last available timestamp and is dropped, yielding exactly 15 frames.
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(15);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+    assertExportedVideoFrameRateIsConstant(result.filePath, FPS_15);
+  }
+
+  @Test
+  public void videoEditing_withAggregationFpsHalfAndFrameProcessor_downsamplesToFpsHalf()
+      throws Exception {
+    // As defined in AssetInfo, MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S has a duration
+    // of 5019ms and contains 300 frames (~59.8 fps). The Composition downsamples it to exactly 0.5
+    // fps.
+    Composition composition =
+        assumeFormatsAndSetupComposition(
+            context, testId, FPS_HALF, MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S);
+
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, composition);
+
+    // As defined in AssetInfo, the last frame timestamp of the input is around 4,983,333us.
+    // At 0.5 fps, the 3rd frame is targeted at 4,000,000us. The 4th frame (targeted at
+    // 6,000,000us) exceeds the last available timestamp and is dropped, yielding exactly 3 frames.
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(3);
+    assertThat(new File(result.filePath).length()).isGreaterThan(0);
+    assertExportedVideoFrameRateIsConstant(result.filePath, FPS_HALF);
   }
 
   @Test
@@ -1758,55 +1992,6 @@ public class TransformerEndToEndTest {
   }
 
   @Test
-  public void loopingTranscodedAudio_producesExpectedResult() throws Exception {
-    Transformer transformer = new Transformer.Builder(context).build();
-    assumeFormatsSupported(
-        context,
-        testId,
-        /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
-    EditedMediaItem audioEditedMediaItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(MP3_ASSET.uri)).build();
-    EditedMediaItemSequence loopingAudioSequence =
-        new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
-            .addItems(audioEditedMediaItem, audioEditedMediaItem)
-            .setIsLooping(true)
-            .build();
-    EditedMediaItem videoEditedMediaItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_ASSET_WITH_INCREASING_TIMESTAMPS.uri))
-            .setRemoveAudio(true)
-            .build();
-    EditedMediaItemSequence videoSequence =
-        EditedMediaItemSequence.withVideoFrom(
-            ImmutableList.of(videoEditedMediaItem, videoEditedMediaItem, videoEditedMediaItem));
-    Composition composition =
-        new Composition.Builder(loopingAudioSequence, videoSequence).setTransmuxVideo(true).build();
-
-    ExportTestResult result =
-        new TransformerAndroidTestRunner.Builder(context, transformer)
-            .build()
-            .run(testId, composition);
-
-    assertThat(result.exportResult.processedInputs).hasSize(6);
-    FakeExtractorOutput fakeExtractorOutput =
-        extractAllSamplesFromFilePath(
-            new Mp4Extractor(new DefaultSubtitleParserFactory()), checkNotNull(result.filePath));
-    // Audio encoders on different API levels output different audio durations for the same input.
-    // On emulator, API 26 always outputs one access unit (23ms) of audio more than API 33.
-    // If the video track is a lot longer than the audio track, then this API difference wouldn't be
-    // seen in this check as the duration is determined by the last video frame.
-    // However, if the audio track is roughly as long as the video track, this API difference
-    // will be seen in result.exportResult.durationMs.
-    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(3_020_000);
-    FakeTrackOutput audioTrackOutput =
-        getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_AUDIO));
-    assertThat(audioTrackOutput.lastFormat.channelCount).isEqualTo(1);
-    FakeTrackOutput videoTrackOutput =
-        getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_VIDEO));
-    assertThat(videoTrackOutput.getSampleCount()).isEqualTo(90);
-  }
-
-  @Test
   public void loopingTranscodedVideo_producesExpectedResult() throws Exception {
     Transformer transformer = new Transformer.Builder(context).build();
     assumeFormatsSupported(
@@ -1835,7 +2020,7 @@ public class TransformerEndToEndTest {
             .build()
             .run(testId, composition);
 
-    assertThat(result.exportResult.processedInputs).hasSize(7);
+    assertThat(result.exportResult.processedInputs).hasSize(6);
     FakeExtractorOutput fakeExtractorOutput =
         extractAllSamplesFromFilePath(
             new Mp4Extractor(new DefaultSubtitleParserFactory()), checkNotNull(result.filePath));
@@ -1844,14 +2029,14 @@ public class TransformerEndToEndTest {
     // If the video track is a lot longer than the audio track, then this API difference wouldn't be
     // seen in this check as the duration is determined by the last video frame.
     // However, if the audio track is roughly as long as the video track, this API difference
-    // will be seen in result.exportResult.durationMs.
-    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(3_150_000);
+    // will be seen in result.exportResult.approximateDurationMs.
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(3_000_000);
     FakeTrackOutput audioTrackOutput =
         getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_AUDIO));
     assertThat(audioTrackOutput.lastFormat.channelCount).isEqualTo(1);
     FakeTrackOutput videoTrackOutput =
         getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_VIDEO));
-    assertThat(videoTrackOutput.getSampleCount()).isEqualTo(92);
+    assertThat(videoTrackOutput.getSampleCount()).isEqualTo(89);
   }
 
   @Test
@@ -1864,7 +2049,7 @@ public class TransformerEndToEndTest {
             ImmutableList.of(audioEditedMediaItem, audioEditedMediaItem, audioEditedMediaItem));
     EditedMediaItem imageEditedMediaItem =
         new EditedMediaItem.Builder(
-                new MediaItem.Builder().setUri(PNG_ASSET.uri).setImageDurationMs(1000).build())
+                new MediaItem.Builder().setUri(PNG_ASSET.uri).setImageDurationMs(950).build())
             .setFrameRate(30)
             .build();
     EditedMediaItemSequence loopingImageSequence =
@@ -1888,14 +2073,14 @@ public class TransformerEndToEndTest {
     // If the video track is a lot longer than the audio track, then this API difference wouldn't be
     // seen in this check as the duration is determined by the last video frame.
     // However, if the audio track is roughly as long as the video track, this API difference
-    // will be seen in result.exportResult.durationMs.
-    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(3_140_000);
+    // will be seen in result.exportResult.approximateDurationMs.
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(3_000_000);
     FakeTrackOutput audioTrackOutput =
         getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_AUDIO));
     assertThat(audioTrackOutput.lastFormat.channelCount).isEqualTo(1);
     FakeTrackOutput videoTrackOutput =
         getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_VIDEO));
-    assertThat(videoTrackOutput.getSampleCount()).isEqualTo(95);
+    assertThat(videoTrackOutput.getSampleCount()).isEqualTo(92);
   }
 
   @Test
@@ -1907,7 +2092,7 @@ public class TransformerEndToEndTest {
         EditedMediaItemSequence.withAudioFrom(ImmutableList.of(audioEditedMediaItem));
     EditedMediaItem imageEditedMediaItem =
         new EditedMediaItem.Builder(
-                new MediaItem.Builder().setUri(PNG_ASSET.uri).setImageDurationMs(1050).build())
+                new MediaItem.Builder().setUri(PNG_ASSET.uri).setImageDurationMs(950).build())
             .setFrameRate(20)
             .build();
     EditedMediaItemSequence loopingImageSequence =
@@ -1931,8 +2116,8 @@ public class TransformerEndToEndTest {
     // If the video track is a lot longer than the audio track, then this API difference wouldn't be
     // seen in this check as the duration is determined by the last video frame.
     // However, if the audio track is roughly as long as the video track, this API difference
-    // will be seen in result.exportResult.durationMs.
-    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(1_050_000);
+    // will be seen in result.exportResult.approximateDurationMs.
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isWithin(50_000).of(1_000_000);
     FakeTrackOutput audioTrackOutput =
         getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_AUDIO));
     assertThat(audioTrackOutput.lastFormat.channelCount).isEqualTo(1);
@@ -2283,6 +2468,41 @@ public class TransformerEndToEndTest {
   }
 
   @Test
+  public void analyze_videoWithImageReaderPlaceholderSurface_rendersAndDrainsFrames()
+      throws Exception {
+    assumeFormatsSupported(
+        context,
+        testId,
+        /* inputFormat= */ MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_15S.videoFormat,
+        /* outputFormat= */ null);
+    Flags.enableFlag(Flags.FLAG_IMAGE_READER_PLACEHOLDER_SURFACE);
+    Transformer transformer = ExperimentalAnalyzerModeFactory.buildAnalyzer(context);
+    AtomicInteger videoFramesSeen = new AtomicInteger(/* initialValue= */ 0);
+    // Analysis must be added to item effects because composition effects are not applied to single
+    // input video.
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(
+                MediaItem.fromUri(
+                    Uri.parse(MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_15S.uri)))
+            .setRemoveAudio(true)
+            .setEffects(
+                new Effects(
+                    /* audioProcessors= */ ImmutableList.of(),
+                    ImmutableList.of(createFrameCountingEffect(videoFramesSeen))))
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, editedMediaItem);
+
+    assertThat(videoFramesSeen.get()).isEqualTo(932);
+    // Confirm no data was written to file.
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(0);
+    assertThat(result.exportResult.fileSizeBytes).isEqualTo(C.LENGTH_UNSET);
+  }
+
+  @Test
   public void analyzeAudioAndVideo_completesSuccessfully() throws Exception {
     assumeFormatsSupported(
         context,
@@ -2400,11 +2620,10 @@ public class TransformerEndToEndTest {
     new TransformerAndroidTestRunner.Builder(context, analyzer)
         .build()
         .run(testId, audioEditedMediaItem);
-    assertThat(audioBytesSeen.get()).isEqualTo(101_760);
+    assertThat(audioBytesSeen.get()).isWithin(1_000).of(97_000);
   }
 
   @Test
-  @SdkSuppress(minSdkVersion = 28)
   public void cancelExport_withPacketConsumerAndImageComposition_doesNotCrash() throws Exception {
     assumeFormatsSupported(
         context,
@@ -2412,23 +2631,33 @@ public class TransformerEndToEndTest {
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
         /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
     CountDownLatch firstFrameLatch = new CountDownLatch(1);
-    AtomicReference<@NullableType ExportException> exceptionReference = new AtomicReference<>();
+    AtomicReference<@Nullable ExportException> exceptionReference = new AtomicReference<>();
     AtomicBoolean completedReference = new AtomicBoolean(false);
+    GlEffect countingEffect =
+        new GlEffect() {
+          @Override
+          public GlShaderProgram toGlShaderProgram(Context context, boolean useHdr) {
+            return new PassthroughShaderProgram() {
+              @Override
+              public void queueInputFrame(
+                  GlObjectsProvider glObjectsProvider,
+                  GlTextureInfo inputTexture,
+                  long presentationTimeUs) {
+                super.queueInputFrame(glObjectsProvider, inputTexture, presentationTimeUs);
+                firstFrameLatch.countDown();
+              }
+            };
+          }
+        };
     EditedMediaItem imageItem =
         new EditedMediaItem.Builder(
                 new MediaItem.Builder().setUri(JPG_ASSET.uri).setImageDurationMs(50000).build())
             .setFrameRate(30)
+            .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(countingEffect)))
             .build();
     Transformer transformer =
-        NdkTransformerBuilder.create(context)
-            .setHardwareBufferEffectsPipeline(
-                RecordingHardwareBufferEffectsPipeline.create(
-                    context,
-                    HardwareBufferJni.INSTANCE,
-                    (frames) -> {
-                      firstFrameLatch.countDown();
-                      return frames;
-                    }))
+        glFrameProcessorTestRule
+            .createTransformerBuilder(context)
             .addListener(
                 new Transformer.Listener() {
                   @Override
@@ -2452,14 +2681,82 @@ public class TransformerEndToEndTest {
     assertThat(firstFrameLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              try {
-                transformer.cancel();
-              } catch (RuntimeException e) {
-                exceptionReference.set(ExportException.createForUnexpected(e));
-              }
-            });
+        .runOnMainSync(() -> {
+          try {
+            transformer.cancel();
+          } catch (RuntimeException e) {
+            exceptionReference.set(ExportException.createForUnexpected(e));
+          }
+        });
+
+    assertThat(exceptionReference.get()).isNull();
+    assertThat(completedReference.get()).isFalse();
+  }
+
+  @Test
+  public void cancelExport_withFrameworkMuxer_doesNotThrow() throws Exception {
+    assumeFormatsSupported(
+        context,
+        testId,
+        /* inputFormat= */ MP4_ASSET_WITH_INCREASING_TIMESTAMPS.videoFormat,
+        /* outputFormat= */ MP4_ASSET_WITH_INCREASING_TIMESTAMPS.videoFormat);
+    AtomicReference<@Nullable ExportException> exceptionReference = new AtomicReference<>();
+    AtomicBoolean completedReference = new AtomicBoolean(false);
+    EditedMediaItem item =
+        new EditedMediaItem.Builder(
+                MediaItem.fromUri(Uri.parse(MP4_ASSET_WITH_INCREASING_TIMESTAMPS.uri)))
+            .build();
+
+    CountDownLatch muxerCreatedLatch = new CountDownLatch(1);
+    FrameworkMuxer.Factory frameworkMuxerFactory = new FrameworkMuxer.Factory();
+    Muxer.Factory latchMuxerFactory =
+        new Muxer.Factory() {
+          @Override
+          public Muxer create(String path) throws MuxerException {
+            Muxer muxer = frameworkMuxerFactory.create(path);
+            muxerCreatedLatch.countDown();
+            return muxer;
+          }
+
+          @Override
+          public ImmutableList<String> getSupportedSampleMimeTypes(@C.TrackType int trackType) {
+            return frameworkMuxerFactory.getSupportedSampleMimeTypes(trackType);
+          }
+        };
+
+    Transformer transformer =
+        new Transformer.Builder(context)
+            .setMuxerFactory(latchMuxerFactory)
+            .addListener(
+                new Transformer.Listener() {
+                  @Override
+                  public void onCompleted(Composition composition, ExportResult exportResult) {
+                    completedReference.set(true);
+                  }
+
+                  @Override
+                  public void onError(
+                      Composition composition,
+                      ExportResult exportResult,
+                      ExportException exportException) {
+                    exceptionReference.set(exportException);
+                  }
+                })
+            .build();
+
+    TransformerAndroidTestRunner runner =
+        new TransformerAndroidTestRunner.Builder(context, transformer).build();
+    ListenableFuture<ExportTestResult> unused = runner.runAsync(testId, item);
+    assertThat(muxerCreatedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          try {
+            transformer.cancel();
+          } catch (RuntimeException e) {
+            exceptionReference.set(ExportException.createForUnexpected(e));
+          }
+        });
 
     assertThat(exceptionReference.get()).isNull();
     assertThat(completedReference.get()).isFalse();
@@ -2482,9 +2779,8 @@ public class TransformerEndToEndTest {
     MediaItem mediaItem = MediaItem.fromUri(Uri.parse(MP4_ADVANCED_ASSET.uri));
     EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
     Transformer transformer =
-        NdkTransformerBuilder.create(context)
-            .setHardwareBufferEffectsPipeline(
-                DefaultHardwareBufferEffectsPipeline.create(context, HardwareBufferJni.INSTANCE))
+        glFrameProcessorTestRule
+            .createTransformerBuilder(context)
             .setVideoMimeType(MimeTypes.VIDEO_AV1)
             .build();
 
@@ -2504,12 +2800,8 @@ public class TransformerEndToEndTest {
 
   @Test
   @SdkSuppress(minSdkVersion = 33)
-  public void export_withHardwareBufferEffectsPipeline_forcesVideoTranscoding() throws Exception {
-    Transformer transformer =
-        NdkTransformerBuilder.create(context)
-            .setHardwareBufferEffectsPipeline(
-                DefaultHardwareBufferEffectsPipeline.create(context, HardwareBufferJni.INSTANCE))
-            .build();
+  public void export_withDefaultGlFrameProcessor_forcesVideoTranscoding() throws Exception {
+    Transformer transformer = buildTransformerWithFrameProcessorFactory(context);
     MediaItem mediaItem = MediaItem.fromUri(MP4_ADVANCED_ASSET.uri);
 
     ExportTestResult result =
@@ -2745,7 +3037,7 @@ public class TransformerEndToEndTest {
     // If the video track is a lot longer than the audio track, then this API difference wouldn't be
     // seen in this check as the duration is determined by the last video frame.
     // However, if the audio track is roughly as long as the video track, this API difference
-    // will be seen in result.exportResult.durationMs.
+    // will be seen in result.exportResult.approximateDurationMs.
     MetadataRetriever metadataRetriever =
         new MetadataRetriever.Builder(context, MediaItem.fromUri(result.filePath)).build();
     long actualDurationUs = metadataRetriever.retrieveDurationUs().get();
@@ -2802,44 +3094,6 @@ public class TransformerEndToEndTest {
     assertThat(readBytes.get() / 2).isWithin(3).of(38588);
   }
 
-  @Test
-  public void setSpeed_withNoOtherEffects_transcodesAndAppliesEffect() throws Exception {
-    Transformer transformer = new Transformer.Builder(context).build();
-    SpeedProvider speedProvider =
-        TestSpeedProvider.createWithStartTimes(
-            new long[] {0L, 300_000, 600_000}, new float[] {4f, 0.5f, 2f});
-    // Use a WAV file without any effects so that the EditedMediaItem is a candidate for
-    // transmuxing.
-    EditedMediaItem input =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setSpeed(speedProvider)
-            .build();
-
-    TransformerAndroidTestRunner testRunner =
-        new TransformerAndroidTestRunner.Builder(context, transformer).build();
-    ExportTestResult result = testRunner.run(testId, input);
-
-    // TODO: b/479474095 - Enable this assertion once ExportResult reports the right operation for
-    // single asset exports that bypass the decoder.
-    // assertThat(result.exportResult.audioConversionProcess).isEqualTo(CONVERSION_PROCESS_TRANSCODED);
-    // Assert that decoder is bypassed for WAV file.
-    assertThat(result.exportResult.processedInputs.get(0).audioDecoderName).isNull();
-
-    // When Transformer transmuxes a file, it skips the entire effects pipeline. We should make sure
-    // that the file is processed and the speed adjustment is applied.
-    AtomicInteger bytesRead = new AtomicInteger();
-    EditedMediaItem speedAdjustedOutput =
-        new EditedMediaItem.Builder(MediaItem.fromUri(result.filePath))
-            .setEffects(fromProcessors(createByteCountingAudioProcessor(bytesRead)))
-            .build();
-
-    testRunner.run(testId, speedAdjustedOutput);
-
-    // Allow 0.05ms of tolerance because of encoder dropping frames (b/475182836).
-    // 300ms / 4 + 300ms / 0.5 + 400ms / 2 = 875ms -> 38588 frames.
-    assertThat(bytesRead.get() / 2).isWithin(2300).of(38588);
-  }
-
   // HE-AAC profile support is available from API 29.
   @SdkSuppress(minSdkVersion = 29)
   @Test
@@ -2872,12 +3126,39 @@ public class TransformerEndToEndTest {
     assertThat(profileAndLevel.first).isEqualTo(AACObjectHE);
   }
 
-  // On API 23, the encoder output format does not seem to contain bitrate, hence the test fails.
-  @SdkSuppress(minSdkVersion = 24)
+  @Test
+  public void export_withRawAudioAndSetBitrate_encodes() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    Transformer transformer =
+        new Transformer.Builder(context)
+            .setEncoderFactory(
+                new DefaultEncoderFactory.Builder(context)
+                    .setRequestedAudioEncoderSettings(
+                        new AudioEncoderSettings.Builder().setBitrate(1024).build())
+                    .build())
+            .build();
+    MediaItem mediaItem = MediaItem.fromUri(WAV_ASSET.uri);
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, mediaItem);
+
+    assertThat(result.exportResult.audioMimeType).isEqualTo(MimeTypes.AUDIO_AAC);
+
+    try (MetadataRetriever r =
+        new MetadataRetriever.Builder(context, MediaItem.fromUri(result.filePath)).build()) {
+      assertThat(r.retrieveTrackGroups().get().get(0).getFormat(0).sampleMimeType)
+          .isEqualTo(MimeTypes.AUDIO_AAC);
+      long duration = r.retrieveDurationUs().get();
+      // Allow at most 2048 samples of divergence (2048@44.1KHz -> 46_440us).
+      assertThat(duration).isWithin(46_440).of(1_000_000);
+    }
+  }
+
   @Test
   public void export_setAudioEncodingBitrate_configuresEncoderWithRequestedBitrate()
       throws Exception {
-    // On API 23, the encoder output format does not seem to contain bitrate, hence the test fails.
     Context context = ApplicationProvider.getApplicationContext();
     int requestedBitrate = 60_000;
     // The MediaMuxer is not writing the bitrate hence use the InAppMuxer.
@@ -3484,6 +3765,50 @@ public class TransformerEndToEndTest {
         .inOrder();
   }
 
+  private static Composition assumeFormatsAndSetupComposition(
+      Context context,
+      String testId,
+      @Nullable Rational targetVideoFrameRate,
+      AssetInfo... assetInfos)
+      throws IOException, JSONException, MediaCodecUtil.DecoderQueryException {
+    ImmutableList.Builder<Format> inputFormats = new ImmutableList.Builder<>();
+    for (AssetInfo assetInfo : assetInfos) {
+      inputFormats.add(assetInfo.videoFormat);
+    }
+    assumeAllFormatsSupported(
+        context, testId, inputFormats.build(), /* outputFormat= */ assetInfos[0].videoFormat);
+
+    ImmutableList.Builder<EditedMediaItemSequence> sequences = new ImmutableList.Builder<>();
+    for (int i = 0; i < assetInfos.length; i++) {
+      AssetInfo assetInfo = assetInfos[i];
+      MediaItem mediaItem = MediaItem.fromUri(Uri.parse(assetInfo.uri));
+      EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
+      if (i == 0) {
+        sequences.add(
+            EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)));
+      } else {
+        sequences.add(
+            new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_VIDEO))
+                .addItem(editedMediaItem)
+                .build());
+      }
+    }
+    Composition.Builder builder = new Composition.Builder(sequences.build());
+    if (targetVideoFrameRate != null) {
+      builder.setVideoFrameAggregationParameters(
+          new VideoFrameAggregationParameters.Builder().setFrameRate(targetVideoFrameRate).build());
+    }
+    return builder.build();
+  }
+
+  private Transformer buildTransformerWithFrameProcessorFactory(Context context) {
+    return glFrameProcessorTestRule
+        .createTransformerBuilder(context)
+        .setEncoderFactory(
+            new DefaultEncoderFactory.Builder(context).setEnableFallback(false).build())
+        .build();
+  }
+
   private static AudioProcessor createSonic(float pitch) {
     SonicAudioProcessor sonic = new SonicAudioProcessor();
     sonic.setPitch(pitch);
@@ -3505,7 +3830,7 @@ public class TransformerEndToEndTest {
     }
 
     @Override
-    public TextureAssetLoader createAssetLoader(
+    public RawAssetLoader createAssetLoader(
         EditedMediaItem editedMediaItem,
         Looper looper,
         AssetLoader.Listener listener,
@@ -3521,7 +3846,8 @@ public class TransformerEndToEndTest {
             }
           };
       textureAssetLoader =
-          new TextureAssetLoader(editedMediaItem, listener, format, frameProcessedListener);
+          new RawAssetLoader(
+              editedMediaItem, listener, /* audioFormat= */ null, format, frameProcessedListener);
       return textureAssetLoader;
     }
   }

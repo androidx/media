@@ -88,6 +88,7 @@ public class PreCacheHelperTest {
   @Rule public final InMemoryDatabaseRule cacheRule = InMemoryDatabaseRule.create();
 
   private static final long TIMEOUT_MS = 10_000;
+  private static final long NEGATIVE_TIMEOUT_MS = 500;
   private HandlerThread preCacheThread;
   private Looper preCacheLooper;
   @Mock private PreCacheHelper.Listener mockPreCacheHelperListener;
@@ -103,6 +104,7 @@ public class PreCacheHelperTest {
 
   @After
   public void tearDown() {
+    shadowOf(Looper.getMainLooper()).idle();
     preCacheThread.quit();
   }
 
@@ -116,7 +118,7 @@ public class PreCacheHelperTest {
               return null;
             })
         .when(mockPreCacheHelperListener)
-        .onPreCacheProgress(any(), anyLong(), anyLong(), eq(100f));
+        .onPreCacheCompleted(any());
     PreCacheHelper preCacheHelper =
         new PreCacheHelper.Factory(
                 ApplicationProvider.getApplicationContext(),
@@ -134,7 +136,7 @@ public class PreCacheHelperTest {
     verify(mockPreCacheHelperListener, never()).onPrepareError(eq(mediaItem), any());
     verify(mockPreCacheHelperListener, never()).onDownloadError(eq(mediaItem), any());
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -151,19 +153,20 @@ public class PreCacheHelperTest {
     DownloadHelper.Factory downloadHelperFactory =
         new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
+    AtomicReference<FakeMediaSource> createdMediaSource = new AtomicReference<>();
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource =
-                  new FakeMediaSource() {
-                    @Override
-                    public void maybeThrowSourceInfoRefreshError() throws IOException {
-                      throw fakeException;
-                    }
-                  };
-              fakeMediaSource.setAllowPreparation(false);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource =
+              new FakeMediaSource() {
+                @Override
+                public void maybeThrowSourceInfoRefreshError() throws IOException {
+                  throw fakeException;
+                }
+              };
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSource.set(fakeMediaSource);
+          return fakeMediaSource;
+        });
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
     doAnswer(
             invocation -> {
@@ -190,8 +193,16 @@ public class PreCacheHelperTest {
         .onPreCacheProgress(eq(testMediaItem), anyLong(), anyLong(), anyFloat());
     verify(mockPreCacheHelperListener).onPrepareError(eq(testMediaItem), eq(fakeException));
     verify(mockPreCacheHelperListener, never()).onDownloadError(eq(testMediaItem), any());
+    runMainLooperUntil(() -> {
+      try {
+        checkNotNull(createdMediaSource.get()).assertReleased();
+        return true;
+      } catch (AssertionError e) {
+        return false;
+      }
+    });
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -243,7 +254,7 @@ public class PreCacheHelperTest {
     verify(mockPreCacheHelperListener, never()).onPrepareError(eq(testMediaItem), any());
     verify(mockPreCacheHelperListener).onDownloadError(eq(testMediaItem), any());
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -254,13 +265,12 @@ public class PreCacheHelperTest {
     ArrayList<FakeMediaSource> createdMediaSources = new ArrayList<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              fakeMediaSource.setAllowPreparation(false);
-              createdMediaSources.add(fakeMediaSource);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSources.add(fakeMediaSource);
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -288,7 +298,7 @@ public class PreCacheHelperTest {
     // request was reused.
     assertThat(createdMediaSources).hasSize(1);
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -298,12 +308,11 @@ public class PreCacheHelperTest {
     ArrayList<FakeMediaSource> createdMediaSources = new ArrayList<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              createdMediaSources.add(fakeMediaSource);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          createdMediaSources.add(fakeMediaSource);
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -336,7 +345,7 @@ public class PreCacheHelperTest {
     // request was reused.
     assertThat(createdMediaSources).hasSize(1);
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -346,21 +355,20 @@ public class PreCacheHelperTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     CountDownLatch createMediaSourceLatch = new CountDownLatch(2);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource =
-                  new FakeMediaSource() {
-                    @Override
-                    public void maybeThrowSourceInfoRefreshError() throws IOException {
-                      // After the first source created for preparation, we throw an IOException
-                      // for it.
-                      throw new IOException();
-                    }
-                  };
-              fakeMediaSource.setAllowPreparation(false);
-              createMediaSourceLatch.countDown();
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource =
+              new FakeMediaSource() {
+                @Override
+                public void maybeThrowSourceInfoRefreshError() throws IOException {
+                  // After the first source created for preparation, we throw an IOException
+                  // for it.
+                  throw new IOException();
+                }
+              };
+          fakeMediaSource.setAllowPreparation(false);
+          createMediaSourceLatch.countDown();
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -395,7 +403,7 @@ public class PreCacheHelperTest {
 
     assertThat(createMediaSourceLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -405,12 +413,19 @@ public class PreCacheHelperTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     CountDownLatch createMediaSourceLatch = new CountDownLatch(2);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          createMediaSourceLatch.countDown();
+          return fakeMediaSource;
+        });
+    AtomicBoolean preCacheTerminated = new AtomicBoolean();
+    doAnswer(
             invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              createMediaSourceLatch.countDown();
-              return fakeMediaSource;
-            });
+              preCacheTerminated.set(true);
+              return null;
+            })
+        .when(mockPreCacheHelperListener)
+        .onPreCacheCompleted(any());
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -435,13 +450,15 @@ public class PreCacheHelperTest {
     downloader.incrementBytesDownloaded();
     downloader.finish();
     shadowOf(preCacheLooper).idle();
+    runMainLooperUntil(() -> preCacheTerminated.get());
+    shadowOf(Looper.getMainLooper()).idle();
 
     preCacheHelper.preCache(/* startPositionMs= */ 0, /* durationMs= */ 1000L);
     shadowOf(preCacheLooper).idle();
 
     assertThat(createMediaSourceLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -451,12 +468,11 @@ public class PreCacheHelperTest {
     CountDownLatch createMediaSourceLatch = new CountDownLatch(2);
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              createMediaSourceLatch.countDown();
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          createMediaSourceLatch.countDown();
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -492,13 +508,14 @@ public class PreCacheHelperTest {
     }
     shadowOf(preCacheLooper).idle();
     runMainLooperUntil(() -> preCacheTerminated.get());
+    shadowOf(Looper.getMainLooper()).idle();
 
     preCacheHelper.preCache(/* startPositionMs= */ 0, /* durationMs= */ 1000L);
     shadowOf(preCacheLooper).idle();
 
     assertThat(createMediaSourceLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -508,12 +525,11 @@ public class PreCacheHelperTest {
     CountDownLatch createMediaSourceLatch = new CountDownLatch(2);
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              createMediaSourceLatch.countDown();
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          createMediaSourceLatch.countDown();
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -540,7 +556,7 @@ public class PreCacheHelperTest {
 
     assertThat(createMediaSourceLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -598,46 +614,42 @@ public class PreCacheHelperTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     ArrayList<FakeMediaSource> createdMediaSources = new ArrayList<>();
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource =
-                  new FakeMediaSource() {
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource =
+              new FakeMediaSource() {
+                @Override
+                public MediaPeriod createPeriod(
+                    MediaPeriodId id, Allocator allocator, long startPositionUs) {
+                  return new FakeMediaPeriod(
+                      trackGroupArray,
+                      allocator,
+                      getTimeline().getWindow(0, new Timeline.Window()).positionInFirstPeriodUs,
+                      new MediaSourceEventListener.EventDispatcher()
+                          .withParameters(/* windowIndex= */ 0, id)) {
                     @Override
-                    public MediaPeriod createPeriod(
-                        MediaPeriodId id, Allocator allocator, long startPositionUs) {
-                      return new FakeMediaPeriod(
-                          trackGroupArray,
-                          allocator,
-                          getTimeline().getWindow(0, new Timeline.Window()).positionInFirstPeriodUs,
-                          new MediaSourceEventListener.EventDispatcher()
-                              .withParameters(/* windowIndex= */ 0, id)) {
-                        @Override
-                        public List<StreamKey> getStreamKeys(
-                            List<ExoTrackSelection> trackSelections) {
-                          List<StreamKey> result = new ArrayList<>();
-                          for (ExoTrackSelection trackSelection : trackSelections) {
-                            int groupIndex =
-                                trackGroupArray.indexOf(trackSelection.getTrackGroup());
-                            for (int i = 0; i < trackSelection.length(); i++) {
-                              result.add(
-                                  new StreamKey(
-                                      0, groupIndex, trackSelection.getIndexInTrackGroup(i)));
-                            }
-                          }
-                          return result;
+                    public List<StreamKey> getStreamKeys(List<ExoTrackSelection> trackSelections) {
+                      List<StreamKey> result = new ArrayList<>();
+                      for (ExoTrackSelection trackSelection : trackSelections) {
+                        int groupIndex = trackGroupArray.indexOf(trackSelection.getTrackGroup());
+                        for (int i = 0; i < trackSelection.length(); i++) {
+                          result.add(
+                              new StreamKey(0, groupIndex, trackSelection.getIndexInTrackGroup(i)));
                         }
-                      };
-                    }
-
-                    @Override
-                    public void releasePeriod(MediaPeriod mediaPeriod) {
-                      // Do nothing.
+                      }
+                      return result;
                     }
                   };
-              fakeMediaSource.setAllowPreparation(false);
-              createdMediaSources.add(fakeMediaSource);
-              return fakeMediaSource;
-            });
+                }
+
+                @Override
+                public void releasePeriod(MediaPeriod mediaPeriod) {
+                  // Do nothing.
+                }
+              };
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSources.add(fakeMediaSource);
+          return fakeMediaSource;
+        });
     ArrayList<MediaItem> updatedMediaItemsAfterPreparation = new ArrayList<>();
     CountDownLatch onPreparedCalledLatch = new CountDownLatch(2);
     doAnswer(
@@ -673,7 +685,7 @@ public class PreCacheHelperTest {
     // The onPreparedCalledLatch doesn't count down twice within the timeout, which means that we
     // got onPrepared called for 0 time or once after waiting long enough. In the later assertions
     // we will verify that we got onPrepared called exactly once.
-    assertThat(onPreparedCalledLatch.await(TIMEOUT_MS, MILLISECONDS)).isFalse();
+    assertThat(onPreparedCalledLatch.await(NEGATIVE_TIMEOUT_MS, MILLISECONDS)).isFalse();
     // The updated MediaItem that the PreCacheHelper.Listener received should just be the one
     // resulting from the second `preCache` call, and we can verify that it only contains the
     // StreamKey for the video track.
@@ -684,8 +696,9 @@ public class PreCacheHelperTest {
         .containsExactly(new StreamKey(/* groupIndex= */ 0, /* streamIndex= */ 0));
     FakeDownloader downloader = checkNotNull(fakeDownloaderFactory.createdDownloaders.get(0));
     downloader.assertStreamKeys(new StreamKey(/* groupIndex= */ 0, /* streamIndex= */ 0));
+    downloader.finish();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -740,7 +753,7 @@ public class PreCacheHelperTest {
     assertThat(onPreparedCalledLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     verify(mockPreCacheHelperListener, never()).onPrepareError(eq(testMediaItem), any());
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -749,13 +762,12 @@ public class PreCacheHelperTest {
     AtomicReference<FakeMediaSource> createdMediaSource = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              fakeMediaSource.setAllowPreparation(false);
-              createdMediaSource.set(fakeMediaSource);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSource.set(fakeMediaSource);
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -778,13 +790,12 @@ public class PreCacheHelperTest {
     shadowOf(Looper.getMainLooper());
 
     preCacheHelper.stop();
-    FakeMediaSource fakeMediaSource = checkNotNull(createdMediaSource.get());
-    fakeMediaSource.setAllowPreparation(true);
     shadowOf(preCacheLooper).idle();
 
     verifyNoInteractions(mockPreCacheHelperListener);
+    assertThat(fakeDownloaderFactory.createdDownloaders).isEmpty();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -821,7 +832,7 @@ public class PreCacheHelperTest {
 
     downloader.assertCanceled(true);
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -831,13 +842,12 @@ public class PreCacheHelperTest {
     AtomicReference<FakeMediaSource> createdMediaSource = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              fakeMediaSource.setAllowPreparation(false);
-              createdMediaSource.set(fakeMediaSource);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSource.set(fakeMediaSource);
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -860,13 +870,12 @@ public class PreCacheHelperTest {
     shadowOf(Looper.getMainLooper());
 
     preCacheHelper.release(/* removeCachedContent= */ false);
-    FakeMediaSource fakeMediaSource = checkNotNull(createdMediaSource.get());
-    fakeMediaSource.setAllowPreparation(true);
     shadowOf(preCacheLooper).idle();
 
     verifyNoInteractions(mockPreCacheHelperListener);
+    assertThat(fakeDownloaderFactory.createdDownloaders).isEmpty();
 
-    preCacheHelper.release(/* removeCachedContent= */ true);
+    preCacheHelper.release(/* removeCachedContent= */ false);
     shadowOf(preCacheLooper).idle();
   }
 
@@ -916,13 +925,12 @@ public class PreCacheHelperTest {
     AtomicReference<FakeMediaSource> createdMediaSource = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     when(mockMediaSourceFactory.createMediaSource(any()))
-        .thenAnswer(
-            invocation -> {
-              FakeMediaSource fakeMediaSource = new FakeMediaSource();
-              fakeMediaSource.setAllowPreparation(false);
-              createdMediaSource.set(fakeMediaSource);
-              return fakeMediaSource;
-            });
+        .thenAnswer(invocation -> {
+          FakeMediaSource fakeMediaSource = new FakeMediaSource();
+          fakeMediaSource.setAllowPreparation(false);
+          createdMediaSource.set(fakeMediaSource);
+          return fakeMediaSource;
+        });
     CacheDataSource.Factory cacheDataSourceFactory =
         new CacheDataSource.Factory()
             .setUpstreamDataSourceFactory(
@@ -945,11 +953,10 @@ public class PreCacheHelperTest {
     shadowOf(Looper.getMainLooper()).idle();
 
     preCacheHelper.release(/* removeCachedContent= */ true);
-    FakeMediaSource fakeMediaSource = checkNotNull(createdMediaSource.get());
-    fakeMediaSource.setAllowPreparation(true);
     shadowOf(preCacheLooper).idle();
 
     verifyNoInteractions(mockPreCacheHelperListener);
+    assertThat(fakeDownloaderFactory.createdDownloaders).isEmpty();
   }
 
   @Test
@@ -983,7 +990,9 @@ public class PreCacheHelperTest {
     shadowOf(preCacheLooper).idle();
 
     downloader.assertCanceled(true);
-    downloader.assertRemoveStarted(true);
+    FakeDownloader removeDownloader = checkNotNull(fakeDownloaderFactory.createdDownloaders.get(1));
+    removeDownloader.assertRemoveStarted(true);
+    removeDownloader.finish();
   }
 
   @Test
@@ -1017,15 +1026,51 @@ public class PreCacheHelperTest {
     preCacheHelper.release(/* removeCachedContent= */ true);
     shadowOf(preCacheLooper).idle();
     downloader.assertCanceled(true);
-    downloader.assertRemoveStarted(true);
+    FakeDownloader removeDownloader = checkNotNull(fakeDownloaderFactory.createdDownloaders.get(1));
+    removeDownloader.assertRemoveStarted(true);
 
     // Call release() with `removeCachedContent == true` again, then the downloader for removing
     // should not be canceled
     preCacheHelper.release(/* removeCachedContent= */ true);
     shadowOf(preCacheLooper).idle();
 
-    downloader.assertCanceled(false);
-    downloader.assertRemoveStarted(false);
+    removeDownloader.assertCanceled(false);
+    removeDownloader.assertRemoveStarted(false);
+    removeDownloader.finish();
+  }
+
+  @Test
+  public void releaseWithRemovingCachedContent_afterStop_removesCachedContent() throws Exception {
+    MediaItem mediaItem = MediaItem.fromUri("asset:///media/mp4/long_1080p_lowbitrate.mp4");
+    CacheDataSource.Factory cacheDataSourceFactory =
+        new CacheDataSource.Factory()
+            .setUpstreamDataSourceFactory(
+                new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()))
+            .setCache(cacheRule.createSimpleCache());
+    DownloadHelper.Factory downloadHelperFactory =
+        new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
+    FakeDownloaderFactory fakeDownloaderFactory = new FakeDownloaderFactory();
+    PreCacheHelper preCacheHelper =
+        new PreCacheHelper(
+            mediaItem,
+            /* testMediaSourceFactory= */ null,
+            downloadHelperFactory,
+            fakeDownloaderFactory,
+            preCacheLooper,
+            mockPreCacheHelperListener);
+    preCacheHelper.preCache(/* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+    shadowOf(preCacheLooper).idle();
+    runMainLooperUntil(() -> !fakeDownloaderFactory.createdDownloaders.isEmpty());
+    // Stop without removing content
+    preCacheHelper.stop();
+    shadowOf(preCacheLooper).idle();
+    // Now release and remove content
+    preCacheHelper.release(/* removeCachedContent= */ true);
+    shadowOf(preCacheLooper).idle();
+
+    FakeDownloader removeDownloader = checkNotNull(fakeDownloaderFactory.createdDownloaders.get(1));
+    removeDownloader.assertRemoveStarted(true);
+    removeDownloader.finish();
   }
 
   private static class FakeDownloaderFactory implements DownloaderFactory {

@@ -306,6 +306,14 @@ public final class FragmentedMp4ExtractorParameterizedTest {
             .build());
   }
 
+  @Test
+  public void sampleWithMebxHagcTrack() throws Exception {
+    assertExtractorBehavior(
+        /* closedCaptionFormats= */ ImmutableList.of(),
+        "media/mp4/sample_with_mebx_hagc_track_fragmented.mp4",
+        /* peekLimit= */ 1200);
+  }
+
   private void assertExtractorBehavior(
       List<Format> closedCaptionFormats, String file, int peekLimit) throws IOException {
     assertExtractorBehavior(
@@ -321,7 +329,6 @@ public final class FragmentedMp4ExtractorParameterizedTest {
       int peekLimit,
       ExtractorAsserts.AssertionConfig assertionConfig)
       throws IOException {
-    ;
     ExtractorAsserts.assertBehavior(
         getExtractorFactory(closedCaptionFormats, subtitlesParsedDuringExtraction),
         file,
@@ -333,11 +340,7 @@ public final class FragmentedMp4ExtractorParameterizedTest {
   private static ExtractorFactory getExtractorFactory(
       List<Format> closedCaptionFormats, boolean subtitlesParsedDuringExtraction) {
     SubtitleParser.Factory subtitleParserFactory;
-    @FragmentedMp4Extractor.Flags
-    int flags =
-        FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP
-            | FragmentedMp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES
-            | FragmentedMp4Extractor.FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES_H265;
+    @FragmentedMp4Extractor.Flags int flags = FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP;
     if (subtitlesParsedDuringExtraction) {
       subtitleParserFactory = new DefaultSubtitleParserFactory();
     } else {

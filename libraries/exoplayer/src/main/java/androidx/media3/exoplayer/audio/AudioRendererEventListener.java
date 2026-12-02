@@ -23,7 +23,6 @@ import android.media.MediaCodec;
 import android.media.MediaCodec.CodecException;
 import android.os.Handler;
 import android.os.SystemClock;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Player;
@@ -33,6 +32,7 @@ import androidx.media3.exoplayer.CodecParameters;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.Renderer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Listener of audio {@link Renderer} events. All methods have no-op default implementations to
@@ -178,8 +178,8 @@ public interface AudioRendererEventListener {
   /** Dispatches events to an {@link AudioRendererEventListener}. */
   final class EventDispatcher {
 
-    @Nullable private final Handler handler;
-    @Nullable private final AudioRendererEventListener listener;
+    private final @Nullable Handler handler;
+    private final @Nullable AudioRendererEventListener listener;
 
     /**
      * @param handler A handler for dispatching events, or null if events should not be dispatched.
@@ -203,11 +203,10 @@ public interface AudioRendererEventListener {
     public void decoderInitialized(
         String decoderName, long initializedTimestampMs, long initializationDurationMs) {
       if (handler != null) {
-        handler.post(
-            () ->
-                castNonNull(listener)
-                    .onAudioDecoderInitialized(
-                        decoderName, initializedTimestampMs, initializationDurationMs));
+        handler.post(() ->
+            castNonNull(listener)
+                .onAudioDecoderInitialized(
+                    decoderName, initializedTimestampMs, initializationDurationMs));
       }
     }
 
@@ -234,10 +233,9 @@ public interface AudioRendererEventListener {
     /** Invokes {@link AudioRendererEventListener#onAudioUnderrun(int, long, long)}. */
     public void underrun(int bufferSize, long bufferSizeMs, long elapsedSinceLastFeedMs) {
       if (handler != null) {
-        handler.post(
-            () ->
-                castNonNull(listener)
-                    .onAudioUnderrun(bufferSize, bufferSizeMs, elapsedSinceLastFeedMs));
+        handler.post(() ->
+            castNonNull(listener)
+                .onAudioUnderrun(bufferSize, bufferSizeMs, elapsedSinceLastFeedMs));
       }
     }
 
@@ -252,11 +250,10 @@ public interface AudioRendererEventListener {
     public void disabled(DecoderCounters counters) {
       counters.ensureUpdated();
       if (handler != null) {
-        handler.post(
-            () -> {
-              counters.ensureUpdated();
-              castNonNull(listener).onAudioDisabled(counters);
-            });
+        handler.post(() -> {
+          counters.ensureUpdated();
+          castNonNull(listener).onAudioDisabled(counters);
+        });
       }
     }
 

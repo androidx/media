@@ -16,7 +16,6 @@
 package androidx.media3.exoplayer.source;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.util.UnstableApi;
@@ -27,6 +26,7 @@ import androidx.media3.extractor.PositionHolder;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts the contents of a container file from a progressive media stream. */
 @UnstableApi
@@ -78,6 +78,9 @@ public interface ProgressiveMediaExtractor {
   /**
    * Returns the current read position in the input stream, or {@link C#INDEX_UNSET} if no input is
    * available.
+   *
+   * <p>The returned position may still refer to the input passed to the most recent {@link #init}
+   * call, even if the caller has since stopped reading from that input.
    */
   long getCurrentInputPosition();
 
@@ -105,8 +108,7 @@ public interface ProgressiveMediaExtractor {
    * @return The name, or {@code null} if the underlying infrastructure has not been determined yet
    *     or if providing a name is not supported.
    */
-  @Nullable
-  default String getUnderlyingImplementationName() {
+  default @Nullable String getUnderlyingImplementationName() {
     return null;
   }
 }

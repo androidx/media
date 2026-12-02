@@ -17,7 +17,6 @@ package androidx.media3.extractor.ts;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -27,6 +26,7 @@ import androidx.media3.extractor.CeaUtil;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.TrackOutput;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Consumes user data, outputting contained CEA-608/708 messages to a {@link TrackOutput}. */
 /* package */ final class UserDataReader {
@@ -43,9 +43,8 @@ import java.util.List;
     this.containerMimeType = containerMimeType;
     outputs = new TrackOutput[closedCaptionFormats.size()];
     reorderingBufferQueue =
-        new ReorderingBufferQueue(
-            (presentationTimeUs, seiBuffer) ->
-                CeaUtil.consumeCcData(presentationTimeUs, seiBuffer, outputs));
+        new ReorderingBufferQueue((presentationTimeUs, seiBuffer) ->
+            CeaUtil.consumeCcData(presentationTimeUs, seiBuffer, outputs));
     // H.262 doesn't provide a convenient 'max reordering queue size' value, so we hard-code 3
     // as it seems unlikely to see more consecutive B-frames than this.
     reorderingBufferQueue.setMaxSize(3);

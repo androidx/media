@@ -16,7 +16,13 @@
 
 package androidx.media3.ui.compose.material3.buttons
 
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
@@ -73,6 +79,28 @@ class SeekBackButtonTest {
   }
 
   @Test
+  fun defaultContentDescription_formatsSeekBackIncrement() = runComposeUiTest {
+    val player = FakePlayer()
+    player.setSeekBackIncrementMs(5_000)
+
+    setContent { SeekBackButton(player, Modifier.testTag("seekBackButton")) }
+
+    onNodeWithTag("seekBackButton").assertContentDescriptionEquals("Skip back 5 seconds")
+
+    runOnIdle { player.setSeekBackIncrementMs(10_000) }
+    onNodeWithTag("seekBackButton").assertContentDescriptionEquals("Skip back 10 seconds")
+
+    runOnIdle { player.setSeekBackIncrementMs(15_000) }
+    onNodeWithTag("seekBackButton").assertContentDescriptionEquals("Skip back 15 seconds")
+
+    runOnIdle { player.setSeekBackIncrementMs(30_000) }
+    onNodeWithTag("seekBackButton").assertContentDescriptionEquals("Skip back 30 seconds")
+
+    runOnIdle { player.setSeekBackIncrementMs(1_000) }
+    onNodeWithTag("seekBackButton").assertContentDescriptionEquals("Rewind")
+  }
+
+  @Test
   fun customizeContentDescription() = runComposeUiTest {
     val player = FakePlayer()
 
@@ -110,5 +138,36 @@ class SeekBackButtonTest {
     onNodeWithTag("seekBackButton").performClick()
 
     assertThat(onClickCalled).isTrue()
+  }
+
+  @Test
+  fun customizeShapeAndInteractionSource_emitsInteractions() = runComposeUiTest {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            MediaItemData.Builder("SingleItem")
+              .setDurationUs(10_000_000)
+              .setIsSeekable(true)
+              .build()
+          )
+      )
+    val interactions = mutableListOf<Interaction>()
+    setContent {
+      val interactionSource = remember { MutableInteractionSource() }
+      LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interactions.add(it) }
+      }
+      SeekBackButton(
+        player,
+        Modifier.testTag("seekBackButton"),
+        shape = RectangleShape,
+        interactionSource = interactionSource,
+      )
+    }
+
+    onNodeWithTag("seekBackButton").performClick()
+
+    assertThat(interactions.filterIsInstance<PressInteraction.Release>()).isNotEmpty()
   }
 }

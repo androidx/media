@@ -32,7 +32,6 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
@@ -45,7 +44,14 @@ import androidx.media3.common.Timeline;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.SpeedChangingAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
+import androidx.media3.common.util.CodecSpecificDataUtil;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.ReferenceCounter;
+import androidx.media3.common.video.SyncFenceWrapper;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.effect.SpeedChangeEffect;
@@ -53,14 +59,45 @@ import androidx.media3.effect.TimestampAdjustment;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.extractor.metadata.mp4.SlowMotionData;
+import androidx.media3.muxer.Muxer;
+import androidx.media3.muxer.MuxerException;
 import androidx.media3.transformer.Composition.HdrMode;
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for Transformer. */
 @UnstableApi
 public final class TransformerUtil {
+
+  /** An empty {@link AsyncFrame} representing the end of a stream. */
+  /* package */ static final AsyncFrame END_OF_STREAM_ASYNC_FRAME =
+      new AsyncFrame(
+          new Frame() {
+            private final Format format = new Format.Builder().build();
+
+            @Override
+            public Format getFormat() {
+              return format;
+            }
+
+            @Override
+            public ImmutableMap<String, Object> getMetadata() {
+              return ImmutableMap.of();
+            }
+
+            @Override
+            public long getContentTimeUs() {
+              return C.TIME_END_OF_SOURCE;
+            }
+          },
+          /* acquireFence= */ null);
+
+  private static final String TAG = "TransformerUtil";
 
   private TransformerUtil() {}
 
@@ -97,6 +134,23 @@ public final class TransformerUtil {
       TransformationRequest transformationRequest,
       Codec.EncoderFactory encoderFactory,
       MuxerWrapper muxerWrapper) {
+    return shouldTranscodeAudio(
+        inputFormat,
+        composition,
+        sequenceIndex,
+        transformationRequest,
+        encoderFactory,
+        muxerWrapper.getMuxerFactory());
+  }
+
+  /** Returns whether the audio track should be transcoded. */
+  /* package */ static boolean shouldTranscodeAudio(
+      Format inputFormat,
+      Composition composition,
+      int sequenceIndex,
+      TransformationRequest transformationRequest,
+      Codec.EncoderFactory encoderFactory,
+      Muxer.Factory muxerFactory) {
     if (composition.sequences.size() > 1
         || composition.sequences.get(sequenceIndex).editedMediaItems.size() > 1) {
       return !composition.transmuxAudio;
@@ -112,7 +166,7 @@ public final class TransformerUtil {
       return true;
     }
     if (transformationRequest.audioMimeType == null
-        && !muxerWrapper.supportsSampleMimeType(inputFormat.sampleMimeType)) {
+        && !supportsSampleMimeType(muxerFactory, inputFormat.sampleMimeType)) {
       return true;
     }
     EditedMediaItem firstEditedMediaItem =
@@ -149,6 +203,25 @@ public final class TransformerUtil {
       Codec.EncoderFactory encoderFactory,
       MuxerWrapper muxerWrapper,
       boolean hasFrameProcessorFactory) {
+    return shouldTranscodeVideo(
+        inputFormat,
+        composition,
+        sequenceIndex,
+        transformationRequest,
+        encoderFactory,
+        muxerWrapper.getMuxerFactory(),
+        hasFrameProcessorFactory);
+  }
+
+  /** Returns whether the video track should be transcoded. */
+  /* package */ static boolean shouldTranscodeVideo(
+      Format inputFormat,
+      Composition composition,
+      int sequenceIndex,
+      TransformationRequest transformationRequest,
+      Codec.EncoderFactory encoderFactory,
+      Muxer.Factory muxerFactory,
+      boolean hasFrameProcessorFactory) {
     if (composition.sequences.size() > 1
         || composition.sequences.get(sequenceIndex).editedMediaItems.size() > 1) {
       return !composition.transmuxVideo;
@@ -168,9 +241,13 @@ public final class TransformerUtil {
         return true;
       }
     }
+    if (Objects.equals(inputFormat.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)
+        && CodecSpecificDataUtil.getCodecProfileAndLevel(inputFormat) == null) {
+      return true;
+    }
     if (requestedMimeType == null
-        && !muxerWrapper.supportsSampleMimeType(inputFormat.sampleMimeType)
-        && !muxerWrapper.supportsSampleMimeType(getAlternativeCodecMimeType(inputFormat))) {
+        && !(supportsSampleMimeType(muxerFactory, inputFormat.sampleMimeType)
+            || supportsSampleMimeType(muxerFactory, getAlternativeCodecMimeType(inputFormat)))) {
       return true;
     }
     if (inputFormat.pixelWidthHeightRatio != 1f) {
@@ -192,6 +269,12 @@ public final class TransformerUtil {
     }
     return !combinedEffects.isEmpty()
         && maybeCalculateTotalRotationDegreesAppliedInEffects(combinedEffects, inputFormat) == -1;
+  }
+
+  private static boolean supportsSampleMimeType(
+      Muxer.Factory muxerFactory, @Nullable String mimeType) {
+    @C.TrackType int trackType = MimeTypes.getTrackType(mimeType);
+    return muxerFactory.getSupportedSampleMimeTypes(trackType).contains(mimeType);
   }
 
   /**
@@ -252,6 +335,18 @@ public final class TransformerUtil {
       // The MuxerWrapper rotation is clockwise while the ScaleAndRotateTransformation rotation
       // is counterclockwise.
       muxerWrapper.setAdditionalRotationDegrees(360 - round(rotationDegrees));
+    }
+  }
+
+  /**
+   * Releases the {@link MuxerWrapper} with {@link MuxerWrapper#MUXER_RELEASE_REASON_CANCELLED},
+   * logging any failure.
+   */
+  /* package */ static void releaseMuxerWrapperQuietly(MuxerWrapper muxerWrapper) {
+    try {
+      muxerWrapper.finishWritingAndMaybeRelease(MuxerWrapper.MUXER_RELEASE_REASON_CANCELLED);
+    } catch (MuxerException | RuntimeException e) {
+      Log.w(TAG, "Error releasing the muxer.", e);
     }
   }
 
@@ -319,8 +414,7 @@ public final class TransformerUtil {
    * @param mediaItem The {@link MediaItem} to inspect.
    * @return The MIME type.
    */
-  @Nullable
-  public static String getImageMimeType(Context context, MediaItem mediaItem) {
+  public static @Nullable String getImageMimeType(Context context, MediaItem mediaItem) {
     if (mediaItem.localConfiguration == null) {
       return null;
     }
@@ -355,6 +449,7 @@ public final class TransformerUtil {
    *
    * <p>If no speed changing effects are present, this method returns {@code true}.
    */
+  @SuppressWarnings("deprecation") // Uses deprecated TimestampAdjustment.
   public static boolean validateSpeedChangingEffects(Effects effects, SpeedProvider speedProvider) {
     if (!effects.audioProcessors.isEmpty()) {
       AudioProcessor firstProcessor = effects.audioProcessors.get(0);
@@ -385,6 +480,7 @@ public final class TransformerUtil {
    * SpeedChangingAudioProcessor} are ignored as first elements of the video and audio pipelines,
    * respectively.
    */
+  @SuppressWarnings("deprecation") // Uses deprecated SpeedChangeEffect and TimestampAdjustment.
   public static boolean containsSpeedChangingEffects(Effects effects, boolean ignoreFirstEffect) {
     for (int i = ignoreFirstEffect ? 1 : 0; i < effects.audioProcessors.size(); i++) {
       if (effects.audioProcessors.get(i) instanceof SpeedChangingAudioProcessor) {
@@ -458,13 +554,54 @@ public final class TransformerUtil {
    * @param mediaPeriodId The {@link MediaPeriodId} associated to the {@link EditedMediaItem}.
    */
   public static EditedMediaItem getEditedMediaItem(Timeline timeline, MediaPeriodId mediaPeriodId) {
-    int index = timeline.getIndexOfPeriod(mediaPeriodId.periodUid);
     EditedMediaItemSequence sequence = getEditedMediaItemSequence(timeline, mediaPeriodId);
-    return EditedMediaItemSequence.getEditedMediaItem(sequence, index);
+    return sequence.editedMediaItems.get(getEditedMediaItemIndex(timeline, mediaPeriodId));
   }
 
-  @Nullable
-  private static String getCommonImageMimeTypeFromExtension(String extension) {
+  /**
+   * Returns the index of the {@link EditedMediaItem} corresponding to {@code mediaPeriodId} within
+   * {@code timeline}.
+   *
+   * @param timeline The {@link Timeline} associated to the {@link EditedMediaItem}.
+   * @param mediaPeriodId The {@link MediaPeriodId} associated to the {@link EditedMediaItem}.
+   */
+  public static int getEditedMediaItemIndex(Timeline timeline, MediaPeriodId mediaPeriodId) {
+    int index = timeline.getIndexOfPeriod(mediaPeriodId.periodUid);
+    EditedMediaItemSequence sequence = getEditedMediaItemSequence(timeline, mediaPeriodId);
+    return EditedMediaItemSequence.getEditedMediaItemIndex(sequence, index);
+  }
+
+  /**
+   * Releases {@code object} if it implements {@link ReferenceCounter}.
+   *
+   * <p>If {@code object} is not a {@link ReferenceCounter} and {@code releaseFence} is non-null,
+   * the fence is closed silently to prevent leaks.
+   *
+   * @param object The object to release, or {@code null}.
+   * @param releaseFence An optional {@link SyncFenceWrapper} signaling when hardware resources are
+   *     safe for reuse.
+   */
+  /* package */ static void releaseIfNeeded(
+      @Nullable Object object, @Nullable SyncFenceWrapper releaseFence) {
+    if (object instanceof ReferenceCounter) {
+      ((ReferenceCounter) object).release(releaseFence);
+    } else if (releaseFence != null) {
+      releaseFence.close();
+    }
+  }
+
+  /**
+   * Releases each object in {@code objects} if it implements {@link ReferenceCounter}.
+   *
+   * @param objects The collection of objects to release.
+   */
+  /* package */ static void releaseIfNeeded(List<?> objects) {
+    for (int i = 0; i < objects.size(); i++) {
+      releaseIfNeeded(objects.get(i), /* releaseFence= */ null);
+    }
+  }
+
+  private static @Nullable String getCommonImageMimeTypeFromExtension(String extension) {
     switch (extension) {
       case "bmp":
       case "dib":
@@ -504,6 +641,33 @@ public final class TransformerUtil {
       default:
         return null;
     }
+  }
+
+  /**
+   * Extracts the HAGC (ST 2094-50) ITU-T T.35 metadata payload from the buffer's supplemental data,
+   * if present.
+   *
+   * <p>The returned array does not contain the 5-byte T.35 header.
+   *
+   * @return The payload, or {@code null} if the buffer has no supplemental data, the data is not
+   *     HAGC metadata, or the payload is empty.
+   */
+  /* package */ static byte @Nullable [] getHagcPayload(DecoderInputBuffer buffer) {
+    @Nullable ByteBuffer supplementalData = buffer.supplementalData;
+    if (!buffer.hasSupplementalData()
+        || supplementalData == null
+        || !CodecSpecificDataUtil.isHagcMetadata(supplementalData)) {
+      return null;
+    }
+    int payloadLength = supplementalData.remaining() - CodecSpecificDataUtil.HAGC_T35_HEADER_LENGTH;
+    if (payloadLength <= 0) {
+      return null;
+    }
+    ByteBuffer duplicate = supplementalData.duplicate();
+    duplicate.position(duplicate.position() + CodecSpecificDataUtil.HAGC_T35_HEADER_LENGTH);
+    byte[] info = new byte[payloadLength];
+    duplicate.get(info);
+    return info;
   }
 
   /** Utility for setting LogSessionId on MediaFormat (API 35+). */

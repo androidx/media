@@ -23,7 +23,6 @@ import static androidx.media3.transformer.EncoderUtil.getSupportedEncodersForHdr
 import static androidx.media3.transformer.TransformerUtil.getProcessedTrackType;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -31,9 +30,12 @@ import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.muxer.MuxerException;
+import androidx.media3.transformer.Codec.EncoderFactory;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import java.util.List;
+import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Exporter that processes media data.
@@ -44,7 +46,7 @@ import java.util.List;
 
   private final MuxerWrapper muxerWrapper;
   private final @C.TrackType int outputTrackType;
-  @Nullable private final Metadata metadata;
+  private final @Nullable Metadata metadata;
 
   private boolean muxerWrapperTrackAdded;
 
@@ -86,11 +88,9 @@ import java.util.List;
     return false;
   }
 
-  @Nullable
-  protected abstract Format getMuxerInputFormat() throws ExportException;
+  protected abstract @Nullable Format getMuxerInputFormat() throws ExportException;
 
-  @Nullable
-  protected abstract DecoderInputBuffer getMuxerInputBuffer() throws ExportException;
+  protected abstract @Nullable DecoderInputBuffer getMuxerInputBuffer() throws ExportException;
 
   protected abstract void releaseMuxerInputBuffer() throws ExportException;
 
@@ -137,11 +137,7 @@ import java.util.List;
     }
 
     try {
-      if (!muxerWrapper.writeSample(
-          outputTrackType,
-          checkNotNull(muxerInputBuffer.data),
-          muxerInputBuffer.isKeyFrame(),
-          muxerInputBuffer.timeUs)) {
+      if (!muxerWrapper.writeSample(outputTrackType, muxerInputBuffer)) {
         return false;
       }
     } catch (MuxerException e) {
@@ -150,6 +146,18 @@ import java.util.List;
 
     releaseMuxerInputBuffer();
     return true;
+  }
+
+  /**
+   * Finds a {@linkplain MimeTypes MIME type} that is supported by the encoder and the muxer.
+   *
+   * <p>This is identical to calling {@code
+   * #findSupportedMimeTypeForEncoderAndMuxer(requestedFormat, muxerSupportedMimeTypes, null)}.
+   */
+  protected static @Nullable String findSupportedMimeTypeForEncoderAndMuxer(
+      Format requestedFormat, List<String> muxerSupportedMimeTypes) {
+    return findSupportedMimeTypeForEncoderAndMuxer(
+        requestedFormat, muxerSupportedMimeTypes, /* encoderFactory= */ null);
   }
 
   /**
@@ -169,11 +177,13 @@ import java.util.List;
    * @param requestedFormat The {@link Format} requested.
    * @param muxerSupportedMimeTypes The list of sample {@linkplain MimeTypes MIME types} that the
    *     muxer supports.
+   * @param encoderFactory The provided {@link EncoderFactory}.
    * @return A supported {@linkplain MimeTypes MIME type}, or {@code null} if none are supported.
    */
-  @Nullable
-  protected static String findSupportedMimeTypeForEncoderAndMuxer(
-      Format requestedFormat, List<String> muxerSupportedMimeTypes) {
+  protected static @Nullable String findSupportedMimeTypeForEncoderAndMuxer(
+      Format requestedFormat,
+      List<String> muxerSupportedMimeTypes,
+      @Nullable EncoderFactory encoderFactory) {
     boolean isVideo = MimeTypes.isVideo(checkNotNull(requestedFormat.sampleMimeType));
 
     ImmutableSet.Builder<String> mimeTypesToCheckSetBuilder =
@@ -195,7 +205,10 @@ import java.util.List;
         if (!getSupportedEncodersForHdrEditing(mimeType, requestedFormat.colorInfo).isEmpty()) {
           return mimeType;
         }
-      } else if (!getSupportedEncoders(mimeType).isEmpty()) {
+      } else if ((Objects.equals(requestedFormat.sampleMimeType, MimeTypes.AUDIO_RAW)
+              && encoderFactory != null
+              && !encoderFactory.audioNeedsEncoding())
+          || !getSupportedEncoders(mimeType).isEmpty()) {
         return mimeType;
       }
     }

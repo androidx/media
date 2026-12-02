@@ -18,6 +18,7 @@ package androidx.media3.session;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.test.session.common.TestUtils.TIMEOUT_MS;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assume.assumeTrue;
 
 import android.app.UiAutomation;
 import android.content.ComponentName;
@@ -25,6 +26,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import androidx.media3.common.MediaItem;
@@ -58,6 +60,10 @@ import org.junit.runner.RunWith;
 @MediumTest
 public class MediaLibraryServiceTest {
 
+  // Build.VERSION_CODES_FULL.CINNAMON_BUN_2 (SDK 37.2). Defined locally as a constant because
+  // the symbol is not present in all android-37 compile SDK stubs used by Gradle.
+  private static final int VERSION_CODES_FULL_CINNAMON_BUN_2 = 3700002;
+
   @Rule public final RemoteControllerTestRule controllerTestRule = new RemoteControllerTestRule();
 
   private Context context;
@@ -83,37 +89,34 @@ public class MediaLibraryServiceTest {
     List<MediaSession.ControllerInfo> onGetSessionControllerInfos = new ArrayList<>();
     List<MediaSession.ControllerInfo> browserCommandControllerInfos = new ArrayList<>();
     AtomicReference<MediaSession> session = new AtomicReference<>();
-    testServiceRegistry.setOnGetSessionHandler(
-        controllerInfo -> {
-          MockMediaLibraryService service =
-              (MockMediaLibraryService) testServiceRegistry.getServiceInstance();
-          // The controllerInfo passed to the onGetSession of the service.
-          onGetSessionControllerInfos.add(controllerInfo);
-          Player player = new ExoPlayer.Builder(context).build();
-          MediaLibrarySession.Callback callback =
-              new MediaLibrarySession.Callback() {
-                @Override
-                public ListenableFuture<LibraryResult<MediaItem>> onGetItem(
-                    MediaLibrarySession session,
-                    MediaSession.ControllerInfo browser,
-                    String mediaId) {
-                  browserCommandControllerInfos.add(browser);
-                  return Futures.immediateFuture(
-                      LibraryResult.ofItem(
-                          new MediaItem.Builder()
-                              .setMediaId("media-id-321")
-                              .setMediaMetadata(
-                                  new MediaMetadata.Builder()
-                                      .setIsPlayable(false)
-                                      .setIsBrowsable(true)
-                                      .build())
-                              .build(),
-                          /* params= */ null));
-                }
-              };
-          session.set(new MediaLibrarySession.Builder(service, player, callback).build());
-          return session.get();
-        });
+    testServiceRegistry.setOnGetSessionHandler(controllerInfo -> {
+      MockMediaLibraryService service =
+          (MockMediaLibraryService) testServiceRegistry.getServiceInstance();
+      // The controllerInfo passed to the onGetSession of the service.
+      onGetSessionControllerInfos.add(controllerInfo);
+      Player player = new ExoPlayer.Builder(context).build();
+      MediaLibrarySession.Callback callback =
+          new MediaLibrarySession.Callback() {
+            @Override
+            public ListenableFuture<LibraryResult<MediaItem>> onGetItem(
+                MediaLibrarySession session, MediaSession.ControllerInfo browser, String mediaId) {
+              browserCommandControllerInfos.add(browser);
+              return Futures.immediateFuture(
+                  LibraryResult.ofItem(
+                      new MediaItem.Builder()
+                          .setMediaId("media-id-321")
+                          .setMediaMetadata(
+                              new MediaMetadata.Builder()
+                                  .setIsPlayable(false)
+                                  .setIsBrowsable(true)
+                                  .build())
+                          .build(),
+                      /* params= */ null));
+            }
+          };
+      session.set(new MediaLibrarySession.Builder(service, player, callback).build());
+      return session.get();
+    });
     // Create the remote browser to start the service.
     RemoteMediaBrowser browser =
         controllerTestRule.createRemoteBrowser(token, /* connectionHints= */ Bundle.EMPTY);
@@ -132,9 +135,16 @@ public class MediaLibraryServiceTest {
   }
 
   @Ignore("Failing: b/517062718")
-  @SdkSuppress(minSdkVersion = 30) // Emulators up to API 29 don't have bluetooth service.
+  @SdkSuppress(
+      minSdkVersion = 30,
+      maxSdkVersion = 37) // Emulators up to API 29 don't have bluetooth service.
   @Test
   public void mediaLibraryService_isRecognizedAsAvrcpBrowsable() throws Exception {
+    // Bluetooth AVRCP lazy initialization (b/544875015) in Android 37.2+ trunk_staging defers
+    // MediaPlayerList initialization until an AVRCP device connects, so dumpsys
+    // bluetooth_manager no longer lists browsable packages without a connected device.
+    assumeTrue(getSdkIntFull() < VERSION_CODES_FULL_CINNAMON_BUN_2);
+
     UiAutomation uiAutomation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
     String packageName = context.getPackageName();
 
@@ -215,5 +225,12 @@ public class MediaLibraryServiceTest {
       }
     }
     return output.toString();
+  }
+
+  private static int getSdkIntFull() {
+    if (SDK_INT < 36) {
+      return SDK_INT * 100_000;
+    }
+    return Build.VERSION.SDK_INT_FULL;
   }
 }

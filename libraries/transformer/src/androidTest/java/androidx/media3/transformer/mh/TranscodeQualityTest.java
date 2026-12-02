@@ -41,15 +41,11 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
-import androidx.media3.effect.DefaultHardwareBufferEffectsPipeline;
-import androidx.media3.effect.ndk.HardwareBufferJni;
-import androidx.media3.effect.ndk.NdkTransformerBuilder;
 import androidx.media3.inspector.frame.FrameExtractor;
 import androidx.media3.transformer.AndroidTestUtil.ForceEncodeEncoderFactory;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.ExportTestResult;
-import androidx.media3.transformer.FrameWriterToHardwareBufferFrameQueueAdapter;
-import androidx.media3.transformer.PacketConsumerToFrameProcessorAdapter;
+import androidx.media3.transformer.GlFrameProcessorTestRule;
 import androidx.media3.transformer.Transformer;
 import androidx.media3.transformer.TransformerAndroidTestRunner;
 import androidx.test.core.app.ApplicationProvider;
@@ -70,9 +66,9 @@ import org.junit.runners.Parameterized.Parameter;
 import org.junit.runners.Parameterized.Parameters;
 
 /** Checks transcoding quality. */
-@SdkSuppress(minSdkVersion = 26)
 @Ignore("Only intended to run on internal infra: b/396671260")
 @RunWith(Parameterized.class)
+@SdkSuppress(minSdkVersion = 26)
 public final class TranscodeQualityTest {
   private static final String TAG = "TranscodeQualityTest";
 
@@ -80,27 +76,25 @@ public final class TranscodeQualityTest {
       "test-generated-goldens/FrameExtractorTest/hlg10-color-test_0.000.png";
   private static final String EXPECTED_ROTATED_VIDEO_EXTRACTED_PNG_PATH =
       "test-generated-goldens/FrameExtractorTest/internal_emulator_transformer_output_270_rotated_0.000.png";
-
   private static final String LEGACY = "legacy";
-  private static final String PACKET_CONSUMER_NDK = "packet_consumer_ndk";
-  private static final String FRAME_PROCESSOR_NDK = "frame_processor_ndk";
+  private static final String DEFAULT_GL_FRAME_PROCESSOR_NDK = "default_gl_frame_processor_ndk";
 
   @Rule public final TestName testName = new TestName();
 
   @Parameters(name = "{0}")
   public static ImmutableList<String> params() {
-    if (SDK_INT >= 28) {
-      return ImmutableList.of(LEGACY, PACKET_CONSUMER_NDK, FRAME_PROCESSOR_NDK);
-    }
-    return ImmutableList.of(LEGACY);
+    return ImmutableList.of(LEGACY, DEFAULT_GL_FRAME_PROCESSOR_NDK);
   }
 
   @Parameter public String mode;
 
+  @Rule
+  public final GlFrameProcessorTestRule glFrameProcessorTestRule = new GlFrameProcessorTestRule();
+
   private String testId;
 
   @Before
-  public void setUpTestId() {
+  public void setUp() throws Exception {
     testId = testName.getMethodName();
   }
 
@@ -168,8 +162,8 @@ public final class TranscodeQualityTest {
   @SdkSuppress(minSdkVersion = 34) // HDR Bitmap extraction requires API 34+.
   public void transcode_hlg10_outputsHlg() throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
-    // TODO: b/286211012 - Enable once DefaultHardwareBufferEffectsPipeline supports HDR.
-    assumeFalse(mode.equals(PACKET_CONSUMER_NDK) || mode.equals(FRAME_PROCESSOR_NDK));
+    // TODO: b/286211012 - Enable once DefaultGlFrameProcessor supports HDR.
+    assumeFalse(mode.equals(DEFAULT_GL_FRAME_PROCESSOR_NDK));
     assumeDeviceSupportsHdrEditing(testId, MP4_ASSET_COLOR_TEST_1080P_HLG10.videoFormat);
     assumeFormatsSupported(
         context,
@@ -237,21 +231,9 @@ public final class TranscodeQualityTest {
     }
   }
 
-  private static Transformer.Builder createBuilder(Context context, String mode) {
-    if (mode.equals(PACKET_CONSUMER_NDK)) {
-      return NdkTransformerBuilder.create(context)
-          .setHardwareBufferEffectsPipeline(
-              DefaultHardwareBufferEffectsPipeline.create(context, HardwareBufferJni.INSTANCE));
-    } else if (mode.equals(FRAME_PROCESSOR_NDK)) {
-      DefaultHardwareBufferEffectsPipeline pipeline =
-          DefaultHardwareBufferEffectsPipeline.create(context, HardwareBufferJni.INSTANCE);
-      return NdkTransformerBuilder.create(context)
-          .setFrameProcessorFactory(
-              (output, listenerExecutor, listener) -> {
-                pipeline.setRenderOutput(new FrameWriterToHardwareBufferFrameQueueAdapter(output));
-                return new PacketConsumerToFrameProcessorAdapter(
-                    pipeline, listenerExecutor, listener);
-              });
+  private Transformer.Builder createBuilder(Context context, String mode) {
+    if (mode.equals(DEFAULT_GL_FRAME_PROCESSOR_NDK)) {
+      return glFrameProcessorTestRule.createTransformerBuilder(context);
     }
     return new Transformer.Builder(context);
   }

@@ -1,8 +1,6 @@
 format audio:
-  averageBitrate = 131072
   sampleMimeType = audio/raw
   channelCount = 2
-  channelMask = 0x0000000C
   sampleRate = 48000
   pcmEncoding = pcm-16
   metadata = entries=[Mp4AlternateGroup: 1, Mp4Timestamp: creation time=0, modification time=0, timescale=1000]
@@ -526,52 +524,52 @@ sample:
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = 541492220
+  dataHashCode = 223793407
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = 708982547
+  dataHashCode = 1474947683
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = 1498291628
+  dataHashCode = -14464806
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = -1853011751
+  dataHashCode = 1607747298
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = -300329004
+  dataHashCode = -1115852397
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = 382688396
+  dataHashCode = -675882133
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = -1300113182
+  dataHashCode = 1411281944
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = -139341751
+  dataHashCode = -344164189
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = -1736396739
+  dataHashCode = 412283719
   size = 4096
   isKeyFrame = true
 sample:
   trackType = audio
-  dataHashCode = 1057555195
+  dataHashCode = 1788926975
   size = 4096
   isKeyFrame = true
 sample:

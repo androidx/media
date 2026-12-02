@@ -24,7 +24,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
  * Sonic audio stream processor for time/pitch stretching.
@@ -553,7 +552,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   /** Interface that exposes sample format-specific operations to {@link Sonic}. */
-  private interface SonicImpl<T extends @NonNull Object> {
+  private interface SonicImpl<T> {
 
     /** Returns the number of bytes in a sample. */
     int bytesPerSample();
@@ -1112,14 +1111,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
           short pVal = samples[positionFrames + period + i];
           diff += Math.abs(sVal - pVal);
         }
-        // Note that the highest number of samples we add into diff will be less than 256, since we
-        // skip samples. Thus, diff is a 24 bit number, and we can safely multiply by numSamples
-        // without overflow.
-        if (diff * bestPeriod < minDiff * period) {
+        // Cast to long to avoid 32-bit overflow when multiplying diff by period on the full-rate
+        // pass, where period can reach maxPeriod (e.g. 678 samples at 44.1 kHz).
+        if ((long) diff * bestPeriod < (long) minDiff * period) {
           minDiff = diff;
           bestPeriod = period;
         }
-        if (diff * worstPeriod > maxDiff * period) {
+        if ((long) diff * worstPeriod > (long) maxDiff * period) {
           maxDiff = diff;
           worstPeriod = period;
         }

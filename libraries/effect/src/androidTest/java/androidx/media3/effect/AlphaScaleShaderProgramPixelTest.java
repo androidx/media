@@ -16,25 +16,26 @@
 package androidx.media3.effect;
 
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE;
-import static androidx.media3.test.utils.BitmapPixelTestUtil.createGlTextureFromBitmap;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE_FP16;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createFp16BitmapFromFocusedGlFramebuffer;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createUnpremultipliedArgb8888BitmapFromFocusedGlFramebuffer;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceFp16;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmapUnpremultipliedAlpha;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.opengl.EGLContext;
-import android.opengl.EGLDisplay;
-import android.opengl.EGLSurface;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Size;
 import androidx.media3.test.utils.BitmapPixelTestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.SdkSuppress;
 import java.io.IOException;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.junit.After;
@@ -55,6 +56,8 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class AlphaScaleShaderProgramPixelTest {
   @Rule public final TestName testName = new TestName();
+  @Rule public final GlTestRule glTestRule = new GlTestRule();
+
   // TODO: b/262694346 - Use media3test_srgb instead of media3test, throughout our tests. This is
   //  this test image is intended to be interpreted as sRGB, but media3test is stored in a niche
   //  color transfer, which can make alpha tests more difficult to debug.
@@ -65,40 +68,26 @@ public final class AlphaScaleShaderProgramPixelTest {
       "test-generated-goldens/sample_mp4_first_frame/electrical_colors/increase_alpha.png";
   private static final String ZERO_ALPHA_PNG_ASSET_PATH =
       "test-generated-goldens/sample_mp4_first_frame/electrical_colors/zero_alpha.png";
+  private static final String ORIGINAL_HLG10_PNG_ASSET_PATH =
+      "test-generated-goldens/sample_mp4_first_frame/electrical_colors/original_hlg10.png";
 
   private final Context context = getApplicationContext();
 
   private String testId;
-  private @MonotonicNonNull EGLDisplay eglDisplay;
-  private @MonotonicNonNull EGLContext eglContext;
   private @MonotonicNonNull AlphaScaleShaderProgram alphaScaleShaderProgram;
-  private @MonotonicNonNull EGLSurface placeholderEglSurface;
   private int inputTexId;
   private int inputWidth;
   private int inputHeight;
 
   @Before
   public void createGlObjects() throws IOException, GlUtil.GlException {
-    eglDisplay = GlUtil.getDefaultEglDisplay();
-    eglContext = GlUtil.createEglContext(eglDisplay);
-    placeholderEglSurface = GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
-
     Bitmap inputBitmap = readBitmapUnpremultipliedAlpha(ORIGINAL_PNG_ASSET_PATH);
     inputWidth = inputBitmap.getWidth();
     inputHeight = inputBitmap.getHeight();
-    inputTexId = createGlTextureFromBitmap(inputBitmap);
+    inputTexId = glTestRule.createGlTextureFromBitmap(inputBitmap);
 
-    int outputTexId =
-        GlUtil.createTexture(inputWidth, inputHeight, /* useHighPrecisionColorComponents= */ false);
-    int frameBuffer = GlUtil.createFboForTexture(outputTexId);
-    GlUtil.focusFramebuffer(
-        checkNotNull(eglDisplay),
-        checkNotNull(eglContext),
-        checkNotNull(placeholderEglSurface),
-        frameBuffer,
-        inputWidth,
-        inputHeight);
-    GlUtil.clearFocusedBuffers();
+    glTestRule.createAndFocusTexture(
+        inputWidth, inputHeight, /* useHighPrecisionColorComponents= */ false);
   }
 
   @Before
@@ -107,11 +96,10 @@ public final class AlphaScaleShaderProgramPixelTest {
   }
 
   @After
-  public void release() throws GlUtil.GlException, VideoFrameProcessingException {
+  public void release() throws VideoFrameProcessingException {
     if (alphaScaleShaderProgram != null) {
       alphaScaleShaderProgram.release();
     }
-    GlUtil.destroyEglContext(eglDisplay, eglContext);
   }
 
   @Test
@@ -193,5 +181,39 @@ public final class AlphaScaleShaderProgramPixelTest {
     float averagePixelAbsoluteDifference =
         getBitmapAveragePixelAbsoluteDifferenceArgb8888(expectedBitmap, actualBitmap, testId);
     assertThat(averagePixelAbsoluteDifference).isAtMost(MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void noOpAlpha_withHdrHlgInput_matchesGoldenFile() throws Exception {
+    assumeTrue("Device does not support OpenGL ES 3.0", GlUtil.getContextMajorVersion() >= 3);
+    assumeTrue(
+        "Device does not support rendering to high precision textures",
+        glTestRule.isHighPrecisionRenderingSupported());
+
+    Bitmap hlgBitmap = readBitmapUnpremultipliedAlpha(ORIGINAL_HLG10_PNG_ASSET_PATH);
+    int hlgWidth = hlgBitmap.getWidth();
+    int hlgHeight = hlgBitmap.getHeight();
+    int hlgTexId = glTestRule.createGlTextureFromBitmap(hlgBitmap);
+
+    glTestRule.createAndFocusTexture(
+        hlgWidth, hlgHeight, /* useHighPrecisionColorComponents= */ true);
+
+    alphaScaleShaderProgram =
+        (AlphaScaleShaderProgram)
+            new AlphaScale(/* alphaScale= */ 1.0f).toGlShaderProgram(context, /* useHdr= */ true);
+    Size outputSize = alphaScaleShaderProgram.configure(hlgWidth, hlgHeight);
+
+    alphaScaleShaderProgram.drawFrame(hlgTexId, /* presentationTimeUs= */ 0);
+
+    Bitmap actualBitmap =
+        createFp16BitmapFromFocusedGlFramebuffer(outputSize.getWidth(), outputSize.getHeight());
+    actualBitmap.setColorSpace(checkNotNull(hlgBitmap.getColorSpace()));
+
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+    float averagePixelAbsoluteDifference =
+        getBitmapAveragePixelAbsoluteDifferenceFp16(hlgBitmap, actualBitmap);
+    assertThat(averagePixelAbsoluteDifference)
+        .isAtMost(MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE_FP16);
   }
 }

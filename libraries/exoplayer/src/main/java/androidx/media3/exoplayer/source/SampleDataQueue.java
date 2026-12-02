@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.util.ParsableByteArray;
@@ -36,6 +35,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import org.jspecify.annotations.Nullable;
 
 /** A queue of media sample data. */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -126,11 +126,15 @@ import java.util.Arrays;
    *
    * @param buffer The buffer to populate.
    * @param extrasHolder The extras holder whose offset should be read and subsequently adjusted.
+   * @param includeSampleData Whether to include copying the sample data and supplemental data into
+   *     the buffer.
    * @throws InsufficientCapacityException If the {@code buffer} has insufficient capacity to hold
    *     the data being read.
    */
-  public void readToBuffer(DecoderInputBuffer buffer, SampleExtrasHolder extrasHolder) {
-    readAllocationNode = readSampleData(readAllocationNode, buffer, extrasHolder, scratch);
+  public void readToBuffer(
+      DecoderInputBuffer buffer, SampleExtrasHolder extrasHolder, boolean includeSampleData) {
+    readAllocationNode =
+        readSampleData(readAllocationNode, buffer, extrasHolder, scratch, includeSampleData);
   }
 
   /**
@@ -139,11 +143,16 @@ import java.util.Arrays;
    *
    * @param buffer The buffer to populate.
    * @param extrasHolder The extras holder whose offset should be read and subsequently adjusted.
+   * @param includeSampleData Whether to include copying the sample data and supplemental data into
+   *     the buffer.
    * @throws InsufficientCapacityException If the {@code buffer} has insufficient capacity to hold
    *     the data being peeked.
    */
-  public void peekToBuffer(DecoderInputBuffer buffer, SampleExtrasHolder extrasHolder) {
-    readSampleData(readAllocationNode, buffer, extrasHolder, scratch);
+  public void peekToBuffer(
+      DecoderInputBuffer buffer, SampleExtrasHolder extrasHolder, boolean includeSampleData) {
+    @SuppressWarnings("nullness:assignment")
+    AllocationNode unused =
+        readSampleData(readAllocationNode, buffer, extrasHolder, scratch, includeSampleData);
   }
 
   /**
@@ -258,6 +267,8 @@ import java.util.Arrays;
    * @param buffer The buffer to populate.
    * @param extrasHolder The extras holder whose offset should be read and subsequently adjusted.
    * @param scratch A scratch {@link ParsableByteArray}.
+   * @param includeSampleData Whether to include copying the sample data and supplemental data into
+   *     the buffer.
    * @return The first {@link AllocationNode} that contains unread bytes after the last byte that
    *     the invocation read.
    * @throws InsufficientCapacityException If the {@code buffer} has insufficient capacity to hold
@@ -267,7 +278,8 @@ import java.util.Arrays;
       AllocationNode allocationNode,
       DecoderInputBuffer buffer,
       SampleExtrasHolder extrasHolder,
-      ParsableByteArray scratch) {
+      ParsableByteArray scratch,
+      boolean includeSampleData) {
     if (buffer.isEncrypted()) {
       allocationNode = readEncryptionData(allocationNode, buffer, extrasHolder, scratch);
     }
@@ -280,21 +292,39 @@ import java.util.Arrays;
       extrasHolder.offset += 4;
       extrasHolder.size -= 4;
 
-      // Write the sample data.
-      buffer.ensureSpaceForWrite(sampleSize);
-      allocationNode = readData(allocationNode, extrasHolder.offset, buffer.data, sampleSize);
+      if (includeSampleData) {
+        // Write the sample data.
+        buffer.ensureSpaceForWrite(sampleSize);
+        allocationNode = readData(allocationNode, extrasHolder.offset, buffer.data, sampleSize);
+      } else {
+        allocationNode =
+            getNodeContainingPosition(allocationNode, extrasHolder.offset + sampleSize);
+      }
       extrasHolder.offset += sampleSize;
       extrasHolder.size -= sampleSize;
+      extrasHolder.payloadSize = sampleSize;
 
-      // Write the remaining data as supplemental data.
-      buffer.resetSupplementalData(extrasHolder.size);
-      allocationNode =
-          readData(allocationNode, extrasHolder.offset, buffer.supplementalData, extrasHolder.size);
+      if (includeSampleData) {
+        // Write the remaining data as supplemental data.
+        buffer.resetSupplementalData(extrasHolder.size);
+        allocationNode =
+            readData(
+                allocationNode, extrasHolder.offset, buffer.supplementalData, extrasHolder.size);
+      } else {
+        allocationNode =
+            getNodeContainingPosition(allocationNode, extrasHolder.offset + extrasHolder.size);
+      }
     } else {
-      // Write the sample data.
-      buffer.ensureSpaceForWrite(extrasHolder.size);
-      allocationNode =
-          readData(allocationNode, extrasHolder.offset, buffer.data, extrasHolder.size);
+      extrasHolder.payloadSize = extrasHolder.size;
+      if (includeSampleData) {
+        // Write the sample data.
+        buffer.ensureSpaceForWrite(extrasHolder.size);
+        allocationNode =
+            readData(allocationNode, extrasHolder.offset, buffer.data, extrasHolder.size);
+      } else {
+        allocationNode =
+            getNodeContainingPosition(allocationNode, extrasHolder.offset + extrasHolder.size);
+      }
     }
     return allocationNode;
   }
@@ -350,11 +380,11 @@ import java.util.Arrays;
     }
 
     // Write the clear and encrypted subsample sizes.
-    @Nullable int[] clearDataSizes = cryptoInfo.numBytesOfClearData;
+    int @Nullable [] clearDataSizes = cryptoInfo.numBytesOfClearData;
     if (clearDataSizes == null || clearDataSizes.length < subsampleCount) {
       clearDataSizes = new int[subsampleCount];
     }
-    @Nullable int[] encryptedDataSizes = cryptoInfo.numBytesOfEncryptedData;
+    int @Nullable [] encryptedDataSizes = cryptoInfo.numBytesOfEncryptedData;
     if (encryptedDataSizes == null || encryptedDataSizes.length < subsampleCount) {
       encryptedDataSizes = new int[subsampleCount];
     }
@@ -370,7 +400,15 @@ import java.util.Arrays;
       }
     } else {
       clearDataSizes[0] = 0;
-      encryptedDataSizes[0] = extrasHolder.size - (int) (offset - extrasHolder.offset);
+      if (buffer.hasSupplementalData()) {
+        // Peek the 4-byte payload size prefix without advancing offset, as readSampleData will
+        // read and consume it when extracting the sample and supplemental data.
+        scratch.reset(4);
+        AllocationNode unused = readData(allocationNode, offset, scratch.getData(), 4);
+        encryptedDataSizes[0] = scratch.readUnsignedIntToInt();
+      } else {
+        encryptedDataSizes[0] = extrasHolder.size - (int) (offset - extrasHolder.offset);
+      }
     }
 
     // Populate the cryptoInfo.
@@ -473,13 +511,13 @@ import java.util.Arrays;
     /**
      * The {@link Allocation}, or {@code null} if the node is not {@link #initialize initialized}.
      */
-    @Nullable public Allocation allocation;
+    public @Nullable Allocation allocation;
 
     /**
      * The next {@link AllocationNode} in the list, or {@code null} if the node is not {@link
      * #initialize initialized}.
      */
-    @Nullable public AllocationNode next;
+    public @Nullable AllocationNode next;
 
     /**
      * @param startPosition See {@link #startPosition}.
@@ -544,8 +582,7 @@ import java.util.Arrays;
     }
 
     @Override
-    @Nullable
-    public Allocator.AllocationNode next() {
+    public Allocator.@Nullable AllocationNode next() {
       if (next == null || next.allocation == null) {
         return null;
       } else {

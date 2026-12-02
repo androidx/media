@@ -26,10 +26,8 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Timeline;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.analytics.PlayerId;
@@ -56,6 +54,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingDeque;
 import org.checkerframework.dataflow.qual.SideEffectFree;
+import org.jspecify.annotations.Nullable;
 
 /** A runner for {@link MediaSource} tests. */
 @UnstableApi
@@ -70,9 +69,9 @@ public class MediaSourceTestRunner {
   private final Allocator allocator;
 
   private final LinkedBlockingDeque<Timeline> timelines;
-  private final CopyOnWriteArrayList<Pair<Integer, @NullableType MediaPeriodId>> completedLoads;
+  private final CopyOnWriteArrayList<Pair<Integer, @Nullable MediaPeriodId>> completedLoads;
 
-  @Nullable private Timeline timeline;
+  private @Nullable Timeline timeline;
 
   /**
    * Creates an instance.
@@ -99,11 +98,10 @@ public class MediaSourceTestRunner {
    */
   public void runOnPlaybackThread(final Runnable runnable) {
     ListenableFuture<Void> result =
-        asyncRunOnPlaybackThread(
-            () -> {
-              runnable.run();
-              return null;
-            });
+        asyncRunOnPlaybackThread(() -> {
+          runnable.run();
+          return null;
+        });
     try {
       result.get();
     } catch (InterruptedException | ExecutionException e) {
@@ -116,16 +114,16 @@ public class MediaSourceTestRunner {
    *
    * @param callable The {@link Callable} to run.
    */
-  public <T> ListenableFuture<T> asyncRunOnPlaybackThread(Callable<T> callable) {
+  public <T extends @Nullable Object> ListenableFuture<T> asyncRunOnPlaybackThread(
+      Callable<T> callable) {
     SettableFuture<T> result = SettableFuture.create();
-    playbackHandler.post(
-        () -> {
-          try {
-            result.set(callable.call());
-          } catch (Throwable e) {
-            result.setException(e);
-          }
-        });
+    playbackHandler.post(() -> {
+      try {
+        result.set(callable.call());
+      } catch (Throwable e) {
+        result.setException(e);
+      }
+    });
     return result;
   }
 
@@ -136,18 +134,17 @@ public class MediaSourceTestRunner {
    */
   public Timeline prepareSource() throws IOException {
     final IOException[] prepareError = new IOException[1];
-    runOnPlaybackThread(
-        () -> {
-          mediaSource.prepareSource(mediaSourceListener, PlayerId.UNSET, BandwidthMeter.NO_OP);
-          try {
-            // TODO: This only catches errors that are set synchronously in prepareSource. To
-            // capture async errors we'll need to poll maybeThrowSourceInfoRefreshError until the
-            // first call to onSourceInfoRefreshed.
-            mediaSource.maybeThrowSourceInfoRefreshError();
-          } catch (IOException e) {
-            prepareError[0] = e;
-          }
-        });
+    runOnPlaybackThread(() -> {
+      mediaSource.prepareSource(mediaSourceListener, PlayerId.UNSET, BandwidthMeter.NO_OP);
+      try {
+        // TODO: This only catches errors that are set synchronously in prepareSource. To
+        // capture async errors we'll need to poll maybeThrowSourceInfoRefreshError until the
+        // first call to onSourceInfoRefreshed.
+        mediaSource.maybeThrowSourceInfoRefreshError();
+      } catch (IOException e) {
+        prepareError[0] = e;
+      }
+    });
     if (prepareError[0] != null) {
       throw prepareError[0];
     }
@@ -193,23 +190,22 @@ public class MediaSourceTestRunner {
   public CountDownLatch preparePeriod(final MediaPeriod mediaPeriod, final long positionUs) {
     final ConditionVariable prepareCalled = new ConditionVariable();
     final CountDownLatch preparedLatch = new CountDownLatch(1);
-    runOnPlaybackThread(
-        () -> {
-          mediaPeriod.prepare(
-              new MediaPeriod.Callback() {
-                @Override
-                public void onPrepared(MediaPeriod mediaPeriod1) {
-                  preparedLatch.countDown();
-                }
+    runOnPlaybackThread(() -> {
+      mediaPeriod.prepare(
+          new MediaPeriod.Callback() {
+            @Override
+            public void onPrepared(MediaPeriod mediaPeriod1) {
+              preparedLatch.countDown();
+            }
 
-                @Override
-                public void onContinueLoadingRequested(MediaPeriod source) {
-                  // Do nothing.
-                }
-              },
-              positionUs);
-          prepareCalled.open();
-        });
+            @Override
+            public void onContinueLoadingRequested(MediaPeriod source) {
+              // Do nothing.
+            }
+          },
+          positionUs);
+      prepareCalled.open();
+    });
     prepareCalled.block();
     return preparedLatch;
   }
@@ -318,7 +314,7 @@ public class MediaSourceTestRunner {
    */
   public void assertCompletedManifestLoads(Integer... windowIndices) {
     List<Integer> expectedWindowIndices = new ArrayList<>(Arrays.asList(windowIndices));
-    for (Pair<Integer, @NullableType MediaPeriodId> windowIndexAndMediaPeriodId : completedLoads) {
+    for (Pair<Integer, @Nullable MediaPeriodId> windowIndexAndMediaPeriodId : completedLoads) {
       if (windowIndexAndMediaPeriodId.second == null) {
         assertWithMessage("Missing expected load")
             .that(expectedWindowIndices)
@@ -342,7 +338,7 @@ public class MediaSourceTestRunner {
     Timeline.Period period = new Timeline.Period();
     Timeline timeline = checkNotNull(this.timeline);
     HashSet<MediaPeriodId> expectedLoads = new HashSet<>(Arrays.asList(mediaPeriodIds));
-    for (Pair<Integer, @NullableType MediaPeriodId> windowIndexAndMediaPeriodId : completedLoads) {
+    for (Pair<Integer, @Nullable MediaPeriodId> windowIndexAndMediaPeriodId : completedLoads) {
       int windowIndex = windowIndexAndMediaPeriodId.first;
       MediaPeriodId mediaPeriodId = windowIndexAndMediaPeriodId.second;
       if (mediaPeriodId != null && expectedLoads.remove(mediaPeriodId)) {

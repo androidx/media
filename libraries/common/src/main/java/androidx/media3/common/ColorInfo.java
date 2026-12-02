@@ -16,13 +16,13 @@
 package androidx.media3.common;
 
 import android.os.Bundle;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Arrays;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.checkerframework.dataflow.qual.Pure;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Stores color info.
@@ -43,7 +43,7 @@ public final class ColorInfo {
     private @C.ColorSpace int colorSpace;
     private @C.ColorRange int colorRange;
     private @C.ColorTransfer int colorTransfer;
-    @Nullable private byte[] hdrStaticInfo;
+    private byte @Nullable [] hdrStaticInfo;
     private int lumaBitdepth;
     private int chromaBitdepth;
 
@@ -70,7 +70,8 @@ public final class ColorInfo {
      * Sets the color space.
      *
      * <p>Valid values are {@link C#COLOR_SPACE_BT601}, {@link C#COLOR_SPACE_BT709}, {@link
-     * C#COLOR_SPACE_BT2020} or {@link Format#NO_VALUE} if unknown.
+     * C#COLOR_SPACE_BT2020}, {@link C#COLOR_SPACE_DISPLAY_P3} or {@link Format#NO_VALUE} if
+     * unknown.
      *
      * @param colorSpace The color space. The default value is {@link Format#NO_VALUE}.
      * @return This {@code Builder}.
@@ -118,7 +119,7 @@ public final class ColorInfo {
      * @return This {@code Builder}.
      */
     @CanIgnoreReturnValue
-    public Builder setHdrStaticInfo(@Nullable byte[] hdrStaticInfo) {
+    public Builder setHdrStaticInfo(byte @Nullable [] hdrStaticInfo) {
       this.hdrStaticInfo = hdrStaticInfo;
       return this;
     }
@@ -218,6 +219,8 @@ public final class ColorInfo {
         return C.COLOR_SPACE_BT601;
       case 9:
         return C.COLOR_SPACE_BT2020;
+      case 12: // SMPTE EG 432-1 (Display P3).
+        return C.COLOR_SPACE_DISPLAY_P3;
       default:
         // Remaining color primaries are either reserved or unspecified.
         return Format.NO_VALUE;
@@ -239,6 +242,9 @@ public final class ColorInfo {
         return 5;
       case C.COLOR_SPACE_BT2020:
         return 9;
+      // Android's Stagefright ColorUtils maps kColorStandardDisplay_P3 (10) to kPrimariesP3 (12).
+      case C.COLOR_SPACE_DISPLAY_P3:
+        return 12;
     }
     return 1;
   }
@@ -255,6 +261,8 @@ public final class ColorInfo {
       case C.COLOR_SPACE_BT709:
         return 1;
       case C.COLOR_SPACE_BT601:
+      // Android's Stagefright ColorUtils maps kColorStandardDisplay_P3 (10) to kMatrixBT601_6 (6).
+      case C.COLOR_SPACE_DISPLAY_P3:
         return 6;
       case C.COLOR_SPACE_BT2020:
         return 9;
@@ -325,6 +333,11 @@ public final class ColorInfo {
             || colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084);
   }
 
+  /** Returns whether the {@code colorInfo} is in a wide color gamut (BT.2020). */
+  public static boolean isWideColorGamut(@Nullable ColorInfo colorInfo) {
+    return colorInfo != null && colorInfo.colorSpace == C.COLOR_SPACE_BT2020;
+  }
+
   /** The {@link C.ColorSpace}, or {@link Format#NO_VALUE} if not set. */
   public final @C.ColorSpace int colorSpace;
 
@@ -335,7 +348,7 @@ public final class ColorInfo {
   public final @C.ColorTransfer int colorTransfer;
 
   /** HdrStaticInfo as defined in CTA-861.3, or null if none specified. */
-  @Nullable public final byte[] hdrStaticInfo;
+  public final byte @Nullable [] hdrStaticInfo;
 
   /** The bit depth of the luma samples of the video, or {@link Format#NO_VALUE} if not set. */
   public final int lumaBitdepth;
@@ -353,7 +366,7 @@ public final class ColorInfo {
       @C.ColorSpace int colorSpace,
       @C.ColorRange int colorRange,
       @C.ColorTransfer int colorTransfer,
-      @Nullable byte[] hdrStaticInfo,
+      byte @Nullable [] hdrStaticInfo,
       int lumaBitdepth,
       int chromaBitdepth) {
     this.colorSpace = colorSpace;
@@ -484,6 +497,8 @@ public final class ColorInfo {
         return "BT709";
       case C.COLOR_SPACE_BT2020:
         return "BT2020";
+      case C.COLOR_SPACE_DISPLAY_P3:
+        return "Display P3";
       default:
         return "Undefined color space " + colorSpace;
     }

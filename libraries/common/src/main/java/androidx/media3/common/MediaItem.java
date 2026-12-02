@@ -25,7 +25,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.net.Uri;
 import android.os.Bundle;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
@@ -41,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** Representation of a media item. */
 public final class MediaItem {
@@ -68,9 +68,9 @@ public final class MediaItem {
   /** A builder for {@link MediaItem} instances. */
   public static final class Builder {
 
-    @Nullable private String mediaId;
-    @Nullable private Uri uri;
-    @Nullable private String mimeType;
+    private @Nullable String mediaId;
+    private @Nullable Uri uri;
+    private @Nullable String mimeType;
     // TODO: Change this to ClippingProperties once all the deprecated individual setters are
     // removed.
     private ClippingConfiguration.Builder clippingConfiguration;
@@ -78,12 +78,12 @@ public final class MediaItem {
     // are removed.
     private DrmConfiguration.Builder drmConfiguration;
     private List<StreamKey> streamKeys;
-    @Nullable private String customCacheKey;
+    private @Nullable String customCacheKey;
     private ImmutableList<SubtitleConfiguration> subtitleConfigurations;
-    @Nullable private AdsConfiguration adsConfiguration;
-    @Nullable private Object tag;
+    private @Nullable AdsConfiguration adsConfiguration;
+    private @Nullable Object tag;
     private long imageDurationMs;
-    @Nullable private MediaMetadata mediaMetadata;
+    private @Nullable MediaMetadata mediaMetadata;
     // TODO: Change this to LiveConfiguration once all the deprecated individual setters
     // are removed.
     private LiveConfiguration.Builder liveConfiguration;
@@ -379,7 +379,7 @@ public final class MediaItem {
     @CanIgnoreReturnValue
     @UnstableApi
     @Deprecated
-    public Builder setDrmKeySetId(@Nullable byte[] keySetId) {
+    public Builder setDrmKeySetId(byte @Nullable [] keySetId) {
       drmConfiguration.setKeySetId(keySetId);
       return this;
     }
@@ -640,14 +640,15 @@ public final class MediaItem {
     public static final class Builder {
 
       // TODO remove @Nullable annotation when the deprecated zero-arg constructor is removed.
-      @Nullable private UUID scheme;
-      @Nullable private Uri licenseUri;
+      private @Nullable UUID scheme;
+      private @Nullable Uri licenseUri;
       private ImmutableMap<String, String> licenseRequestHeaders;
       private boolean multiSession;
+      private boolean forceSoftwareCrypto;
       private boolean playClearContentWithoutKey;
       private boolean forceDefaultLicenseUri;
       private ImmutableList<@C.TrackType Integer> forcedSessionTrackTypes;
-      @Nullable private byte[] keySetId;
+      private byte @Nullable [] keySetId;
 
       /**
        * Constructs an instance.
@@ -676,6 +677,7 @@ public final class MediaItem {
         this.licenseUri = drmConfiguration.licenseUri;
         this.licenseRequestHeaders = drmConfiguration.licenseRequestHeaders;
         this.multiSession = drmConfiguration.multiSession;
+        this.forceSoftwareCrypto = drmConfiguration.forceSoftwareCrypto;
         this.playClearContentWithoutKey = drmConfiguration.playClearContentWithoutKey;
         this.forceDefaultLicenseUri = drmConfiguration.forceDefaultLicenseUri;
         this.forcedSessionTrackTypes = drmConfiguration.forcedSessionTrackTypes;
@@ -729,6 +731,23 @@ public final class MediaItem {
       @CanIgnoreReturnValue
       public Builder setMultiSession(boolean multiSession) {
         this.multiSession = multiSession;
+        return this;
+      }
+
+      /**
+       * Sets whether the DRM implementation should be forced to use software crypto, if supported
+       * by the DRM scheme.
+       *
+       * <p>The default is {@code false} (use default DRM crypto level).
+       *
+       * @param forceSoftwareCrypto Whether the DRM implementation should be forced to use software
+       *     crypto, if supported by the DRM scheme.
+       * @return This builder.
+       */
+      @CanIgnoreReturnValue
+      @UnstableApi
+      public Builder setForceSoftwareCrypto(boolean forceSoftwareCrypto) {
+        this.forceSoftwareCrypto = forceSoftwareCrypto;
         return this;
       }
 
@@ -816,7 +835,7 @@ public final class MediaItem {
        * mode,byte[] offlineLicenseKeySetId)}).
        */
       @CanIgnoreReturnValue
-      public Builder setKeySetId(@Nullable byte[] keySetId) {
+      public Builder setKeySetId(byte @Nullable [] keySetId) {
         this.keySetId = keySetId != null ? Arrays.copyOf(keySetId, keySetId.length) : null;
         return this;
       }
@@ -838,7 +857,7 @@ public final class MediaItem {
      * Optional default DRM license server {@link Uri}. If {@code null} then the DRM license server
      * must be specified by the media.
      */
-    @Nullable public final Uri licenseUri;
+    public final @Nullable Uri licenseUri;
 
     /**
      * @deprecated Use {@link #licenseRequestHeaders} instead.
@@ -850,6 +869,12 @@ public final class MediaItem {
 
     /** Whether the DRM configuration is multi session enabled. */
     public final boolean multiSession;
+
+    /**
+     * Whether the DRM implementation should be forced to use software crypto, if supported by the
+     * DRM scheme.
+     */
+    @UnstableApi public final boolean forceSoftwareCrypto;
 
     /**
      * Whether clear samples within protected content should be played when keys for the encrypted
@@ -873,7 +898,7 @@ public final class MediaItem {
      */
     public final ImmutableList<@C.TrackType Integer> forcedSessionTrackTypes;
 
-    @Nullable private final byte[] keySetId;
+    private final byte @Nullable [] keySetId;
 
     @SuppressWarnings("deprecation") // Setting deprecated field
     private DrmConfiguration(Builder builder) {
@@ -884,6 +909,7 @@ public final class MediaItem {
       this.requestHeaders = builder.licenseRequestHeaders;
       this.licenseRequestHeaders = builder.licenseRequestHeaders;
       this.multiSession = builder.multiSession;
+      this.forceSoftwareCrypto = builder.forceSoftwareCrypto;
       this.forceDefaultLicenseUri = builder.forceDefaultLicenseUri;
       this.playClearContentWithoutKey = builder.playClearContentWithoutKey;
       this.sessionForClearTypes = builder.forcedSessionTrackTypes;
@@ -895,8 +921,7 @@ public final class MediaItem {
     }
 
     /** Returns the key set ID of the offline license. */
-    @Nullable
-    public byte[] getKeySetId() {
+    public byte @Nullable [] getKeySetId() {
       return keySetId != null ? Arrays.copyOf(keySetId, keySetId.length) : null;
     }
 
@@ -919,6 +944,7 @@ public final class MediaItem {
           && Objects.equals(licenseUri, other.licenseUri)
           && Objects.equals(licenseRequestHeaders, other.licenseRequestHeaders)
           && multiSession == other.multiSession
+          && forceSoftwareCrypto == other.forceSoftwareCrypto
           && forceDefaultLicenseUri == other.forceDefaultLicenseUri
           && playClearContentWithoutKey == other.playClearContentWithoutKey
           && forcedSessionTrackTypes.equals(other.forcedSessionTrackTypes)
@@ -931,6 +957,7 @@ public final class MediaItem {
       result = 31 * result + (licenseUri != null ? licenseUri.hashCode() : 0);
       result = 31 * result + licenseRequestHeaders.hashCode();
       result = 31 * result + (multiSession ? 1 : 0);
+      result = 31 * result + (forceSoftwareCrypto ? 1 : 0);
       result = 31 * result + (forceDefaultLicenseUri ? 1 : 0);
       result = 31 * result + (playClearContentWithoutKey ? 1 : 0);
       result = 31 * result + forcedSessionTrackTypes.hashCode();
@@ -949,6 +976,7 @@ public final class MediaItem {
     private static final String FIELD_FORCE_DEFAULT_LICENSE_URI = Util.intToStringMaxRadix(5);
     private static final String FIELD_FORCED_SESSION_TRACK_TYPES = Util.intToStringMaxRadix(6);
     private static final String FIELD_KEY_SET_ID = Util.intToStringMaxRadix(7);
+    private static final String FIELD_FORCE_SOFTWARE_CRYPTO = Util.intToStringMaxRadix(8);
 
     /** Restores a {@code DrmConfiguration} from a {@link Bundle}. */
     @UnstableApi
@@ -961,6 +989,7 @@ public final class MediaItem {
       ImmutableMap<String, String> licenseRequestHeaders =
           BundleCollectionUtil.bundleToStringImmutableMap(licenseMapAsBundle);
       boolean multiSession = bundle.getBoolean(FIELD_MULTI_SESSION, false);
+      boolean forceSoftwareCrypto = bundle.getBoolean(FIELD_FORCE_SOFTWARE_CRYPTO, false);
       boolean playClearContentWithoutKey =
           bundle.getBoolean(FIELD_PLAY_CLEAR_CONTENT_WITHOUT_KEY, false);
       boolean forceDefaultLicenseUri = bundle.getBoolean(FIELD_FORCE_DEFAULT_LICENSE_URI, false);
@@ -969,13 +998,14 @@ public final class MediaItem {
               bundle, FIELD_FORCED_SESSION_TRACK_TYPES, new ArrayList<>());
       ImmutableList<@C.TrackType Integer> forcedSessionTrackTypes =
           ImmutableList.copyOf(forcedSessionTrackTypesArray);
-      @Nullable byte[] keySetId = bundle.getByteArray(FIELD_KEY_SET_ID);
+      byte @Nullable [] keySetId = bundle.getByteArray(FIELD_KEY_SET_ID);
 
       Builder builder = new Builder(scheme);
       return builder
           .setLicenseUri(licenseUri)
           .setLicenseRequestHeaders(licenseRequestHeaders)
           .setMultiSession(multiSession)
+          .setForceSoftwareCrypto(forceSoftwareCrypto)
           .setForceDefaultLicenseUri(forceDefaultLicenseUri)
           .setPlayClearContentWithoutKey(playClearContentWithoutKey)
           .setForcedSessionTrackTypes(forcedSessionTrackTypes)
@@ -997,6 +1027,9 @@ public final class MediaItem {
       }
       if (multiSession) {
         bundle.putBoolean(FIELD_MULTI_SESSION, multiSession);
+      }
+      if (forceSoftwareCrypto) {
+        bundle.putBoolean(FIELD_FORCE_SOFTWARE_CRYPTO, forceSoftwareCrypto);
       }
       if (playClearContentWithoutKey) {
         bundle.putBoolean(FIELD_PLAY_CLEAR_CONTENT_WITHOUT_KEY, playClearContentWithoutKey);
@@ -1022,7 +1055,7 @@ public final class MediaItem {
     public static final class Builder {
 
       private Uri adTagUri;
-      @Nullable private Object adsId;
+      private @Nullable Object adsId;
 
       /**
        * Constructs a new instance.
@@ -1069,7 +1102,7 @@ public final class MediaItem {
      * same ad playback state. To resume ad playback when recreating the playlist on returning from
      * the background, pass the same ads identifiers to the player.
      */
-    @Nullable public final Object adsId;
+    public final @Nullable Object adsId;
 
     private AdsConfiguration(Builder builder) {
       this.adTagUri = builder.adTagUri;
@@ -1137,19 +1170,19 @@ public final class MediaItem {
      * <p>The MIME type can be used to disambiguate media items that have a URI which does not allow
      * to infer the actual media type.
      */
-    @Nullable public final String mimeType;
+    public final @Nullable String mimeType;
 
     /** Optional {@link DrmConfiguration} for the media. */
-    @Nullable public final DrmConfiguration drmConfiguration;
+    public final @Nullable DrmConfiguration drmConfiguration;
 
     /** Optional ads configuration. */
-    @Nullable public final AdsConfiguration adsConfiguration;
+    public final @Nullable AdsConfiguration adsConfiguration;
 
     /** Optional stream keys by which the manifest is filtered. */
     @UnstableApi public final List<StreamKey> streamKeys;
 
     /** Optional custom cache key (only used for progressive streams). */
-    @UnstableApi @Nullable public final String customCacheKey;
+    @UnstableApi public final @Nullable String customCacheKey;
 
     /** Optional subtitles to be sideloaded. */
     public final ImmutableList<SubtitleConfiguration> subtitleConfigurations;
@@ -1167,7 +1200,7 @@ public final class MediaItem {
      * the {@code androidx.media3.common.Timeline} of the source as {@code
      * androidx.media3.common.Timeline.Window#tag}.
      */
-    @Nullable public final Object tag;
+    public final @Nullable Object tag;
 
     /** Duration for image assets in milliseconds. */
     @UnstableApi public final long imageDurationMs;
@@ -1296,8 +1329,8 @@ public final class MediaItem {
           streamKeysBundles == null
               ? ImmutableList.of()
               : BundleCollectionUtil.fromBundleList(StreamKey::fromBundle, streamKeysBundles);
-      @Nullable
-      List<Bundle> subtitleBundles = bundle.getParcelableArrayList(FIELD_SUBTITLE_CONFIGURATION);
+      @Nullable List<Bundle> subtitleBundles =
+          bundle.getParcelableArrayList(FIELD_SUBTITLE_CONFIGURATION);
       ImmutableList<SubtitleConfiguration> subtitleConfiguration =
           subtitleBundles == null
               ? ImmutableList.of()
@@ -1501,11 +1534,11 @@ public final class MediaItem {
 
     @Override
     public int hashCode() {
-      int result = (int) (targetOffsetMs ^ (targetOffsetMs >>> 32));
-      result = 31 * result + (int) (minOffsetMs ^ (minOffsetMs >>> 32));
-      result = 31 * result + (int) (maxOffsetMs ^ (maxOffsetMs >>> 32));
-      result = 31 * result + (minPlaybackSpeed != 0 ? Float.floatToIntBits(minPlaybackSpeed) : 0);
-      result = 31 * result + (maxPlaybackSpeed != 0 ? Float.floatToIntBits(maxPlaybackSpeed) : 0);
+      int result = Long.hashCode(targetOffsetMs);
+      result = 31 * result + Long.hashCode(minOffsetMs);
+      result = 31 * result + Long.hashCode(maxOffsetMs);
+      result = 31 * result + (minPlaybackSpeed != 0 ? Float.hashCode(minPlaybackSpeed) : 0);
+      result = 31 * result + (maxPlaybackSpeed != 0 ? Float.hashCode(maxPlaybackSpeed) : 0);
       return result;
     }
 
@@ -1561,12 +1594,13 @@ public final class MediaItem {
     /** Builder for {@link SubtitleConfiguration} instances. */
     public static final class Builder {
       private Uri uri;
-      @Nullable private String mimeType;
-      @Nullable private String language;
+      private @Nullable String mimeType;
+      private @Nullable String language;
       private @C.SelectionFlags int selectionFlags;
       private @C.RoleFlags int roleFlags;
-      @Nullable private String label;
-      @Nullable private String id;
+      private @Nullable String label;
+      private @Nullable String id;
+      private long timeOffsetUs;
 
       /**
        * Constructs an instance.
@@ -1585,6 +1619,7 @@ public final class MediaItem {
         this.roleFlags = subtitleConfiguration.roleFlags;
         this.label = subtitleConfiguration.label;
         this.id = subtitleConfiguration.id;
+        this.timeOffsetUs = subtitleConfiguration.timeOffsetUs;
       }
 
       /** Sets the {@link Uri} to the subtitle file. */
@@ -1636,6 +1671,37 @@ public final class MediaItem {
         return this;
       }
 
+      /**
+       * Sets the offset that is added to the timestamps of the cues in this subtitle track, in
+       * microseconds.
+       *
+       * <p>A positive value shifts the cues to be displayed later relative to the media, a negative
+       * value shifts them to be displayed earlier.
+       *
+       * <p>ExoPlayer specific notes:
+       *
+       * <ul>
+       *   <li>The offset can be changed during playback by passing an updated {@link MediaItem} to
+       *       {@code Player.replaceMediaItem(int, MediaItem)}. If only the time offsets of the
+       *       {@link SubtitleConfiguration} instances are changed, playback continues uninterrupted
+       *       and the new offsets apply to cues that have not been read by the renderer yet. To
+       *       also apply the new offset to the cues currently on screen, disable and re-enable the
+       *       text track, for example with {@code
+       *       TrackSelectionParameters.Builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, boolean)}.
+       *   <li>The offset only takes effect if the subtitles are parsed during extraction (the
+       *       default behavior of {@code DefaultMediaSourceFactory}), and is ignored by the
+       *       deprecated legacy subtitle decoding path.
+       * </ul>
+       *
+       * <p>The default value is {@code 0}.
+       */
+      @CanIgnoreReturnValue
+      @UnstableApi
+      public Builder setTimeOffsetUs(long timeOffsetUs) {
+        this.timeOffsetUs = timeOffsetUs;
+        return this;
+      }
+
       /** Creates a {@link SubtitleConfiguration} from the values of this builder. */
       public SubtitleConfiguration build() {
         return new SubtitleConfiguration(this);
@@ -1651,10 +1717,10 @@ public final class MediaItem {
     public final Uri uri;
 
     /** The optional MIME type of the subtitle file, or {@code null} if unspecified. */
-    @Nullable public final String mimeType;
+    public final @Nullable String mimeType;
 
     /** The language. */
-    @Nullable public final String language;
+    public final @Nullable String language;
 
     /** The selection flags. */
     public final @C.SelectionFlags int selectionFlags;
@@ -1663,13 +1729,19 @@ public final class MediaItem {
     public final @C.RoleFlags int roleFlags;
 
     /** The label. */
-    @Nullable public final String label;
+    public final @Nullable String label;
 
     /**
      * The ID of the subtitles. This will be propagated to the {@link Format#id} of the subtitle
      * track created from this configuration.
      */
-    @Nullable public final String id;
+    public final @Nullable String id;
+
+    /**
+     * The offset that is added to the timestamps of the cues in this subtitle track, in
+     * microseconds. See {@link Builder#setTimeOffsetUs(long)} for details.
+     */
+    @UnstableApi public final long timeOffsetUs;
 
     private SubtitleConfiguration(
         Uri uri,
@@ -1686,6 +1758,7 @@ public final class MediaItem {
       this.roleFlags = roleFlags;
       this.label = label;
       this.id = id;
+      this.timeOffsetUs = 0;
     }
 
     private SubtitleConfiguration(Builder builder) {
@@ -1696,6 +1769,7 @@ public final class MediaItem {
       this.roleFlags = builder.roleFlags;
       this.label = builder.label;
       this.id = builder.id;
+      this.timeOffsetUs = builder.timeOffsetUs;
     }
 
     /** Returns a {@link Builder} initialized with the values of this instance. */
@@ -1720,7 +1794,8 @@ public final class MediaItem {
           && selectionFlags == other.selectionFlags
           && roleFlags == other.roleFlags
           && Objects.equals(label, other.label)
-          && Objects.equals(id, other.id);
+          && Objects.equals(id, other.id)
+          && timeOffsetUs == other.timeOffsetUs;
     }
 
     @Override
@@ -1732,6 +1807,7 @@ public final class MediaItem {
       result = 31 * result + roleFlags;
       result = 31 * result + (label == null ? 0 : label.hashCode());
       result = 31 * result + (id == null ? 0 : id.hashCode());
+      result = 31 * result + Long.hashCode(timeOffsetUs);
       return result;
     }
 
@@ -1742,6 +1818,7 @@ public final class MediaItem {
     private static final String FIELD_ROLE_FLAGS = Util.intToStringMaxRadix(4);
     private static final String FIELD_LABEL = Util.intToStringMaxRadix(5);
     private static final String FIELD_ID = Util.intToStringMaxRadix(6);
+    private static final String FIELD_TIME_OFFSET_US = Util.intToStringMaxRadix(7);
 
     /** Restores a {@code SubtitleConfiguration} from a {@link Bundle}. */
     @UnstableApi
@@ -1753,6 +1830,7 @@ public final class MediaItem {
       @C.RoleFlags int roleFlags = bundle.getInt(FIELD_ROLE_FLAGS, 0);
       @Nullable String label = bundle.getString(FIELD_LABEL);
       @Nullable String id = bundle.getString(FIELD_ID);
+      long timeOffsetUs = bundle.getLong(FIELD_TIME_OFFSET_US, 0);
 
       SubtitleConfiguration.Builder builder = new SubtitleConfiguration.Builder(uri);
       return builder
@@ -1762,6 +1840,7 @@ public final class MediaItem {
           .setRoleFlags(roleFlags)
           .setLabel(label)
           .setId(id)
+          .setTimeOffsetUs(timeOffsetUs)
           .build();
     }
 
@@ -1786,6 +1865,9 @@ public final class MediaItem {
       }
       if (id != null) {
         bundle.putString(FIELD_ID, id);
+      }
+      if (timeOffsetUs != 0) {
+        bundle.putLong(FIELD_TIME_OFFSET_US, timeOffsetUs);
       }
       return bundle;
     }
@@ -2054,8 +2136,8 @@ public final class MediaItem {
 
     @Override
     public int hashCode() {
-      int result = (int) (startPositionUs ^ (startPositionUs >>> 32));
-      result = 31 * result + (int) (endPositionUs ^ (endPositionUs >>> 32));
+      int result = Long.hashCode(startPositionUs);
+      result = 31 * result + Long.hashCode(endPositionUs);
       result = 31 * result + (relativeToLiveWindow ? 1 : 0);
       result = 31 * result + (relativeToDefaultPosition ? 1 : 0);
       result = 31 * result + (startsAtKeyFrame ? 1 : 0);
@@ -2173,9 +2255,9 @@ public final class MediaItem {
     /** Builder for {@link RequestMetadata} instances. */
     public static final class Builder {
 
-      @Nullable private Uri mediaUri;
-      @Nullable private String searchQuery;
-      @Nullable private Bundle extras;
+      private @Nullable Uri mediaUri;
+      private @Nullable String searchQuery;
+      private @Nullable Bundle extras;
 
       /** Constructs an instance. */
       public Builder() {}
@@ -2214,10 +2296,10 @@ public final class MediaItem {
     }
 
     /** The URI of the requested media, or null if not known or applicable. */
-    @Nullable public final Uri mediaUri;
+    public final @Nullable Uri mediaUri;
 
     /** The search query for the requested media, or null if not applicable. */
-    @Nullable public final String searchQuery;
+    public final @Nullable String searchQuery;
 
     /**
      * Optional extras {@link Bundle}.
@@ -2226,7 +2308,7 @@ public final class MediaItem {
      * contents of these extras are not considered in the {@link #equals(Object)} or {@link
      * #hashCode()} implementation.
      */
-    @Nullable public final Bundle extras;
+    public final @Nullable Bundle extras;
 
     private RequestMetadata(Builder builder) {
       this.mediaUri = builder.mediaUri;
@@ -2307,12 +2389,12 @@ public final class MediaItem {
    * Optional configuration for local playback. May be {@code null} if shared over process
    * boundaries.
    */
-  @Nullable public final LocalConfiguration localConfiguration;
+  public final @Nullable LocalConfiguration localConfiguration;
 
   /**
    * @deprecated Use {@link #localConfiguration} instead.
    */
-  @UnstableApi @Deprecated @Nullable public final LocalConfiguration playbackProperties;
+  @UnstableApi @Deprecated public final @Nullable LocalConfiguration playbackProperties;
 
   /** The live playback configuration. */
   public final LiveConfiguration liveConfiguration;

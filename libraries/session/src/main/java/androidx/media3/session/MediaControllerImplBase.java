@@ -57,7 +57,6 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
-import androidx.annotation.Nullable;
 import androidx.collection.ArraySet;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AudioAttributes;
@@ -106,7 +105,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import org.checkerframework.checker.initialization.qual.UnderInitialization;
-import org.checkerframework.checker.nullness.qual.NonNull;
+import org.jspecify.annotations.Nullable;
 
 // TODO: b/138091975 - Don't ignore future return values if feasible.
 // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -133,11 +132,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   private final Handler fallbackPlaybackInfoUpdateHandler;
   private final boolean allowDeviceVolumeCommandsForLocalPlayback;
 
-  @Nullable private SessionToken connectedToken;
-  @Nullable private SessionServiceConnection serviceConnection;
+  private @Nullable SessionToken connectedToken;
+  private @Nullable SessionServiceConnection serviceConnection;
   private boolean released;
   private PlayerInfo playerInfo;
-  @Nullable private PendingIntent sessionActivity;
+  private @Nullable PendingIntent sessionActivity;
   private ImmutableList<CommandButton> customLayoutOriginal;
   private ImmutableList<CommandButton> mediaButtonPreferencesOriginal;
   private ImmutableList<CommandButton> resolvedMediaButtonPreferences;
@@ -147,15 +146,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   private Commands playerCommandsFromSession;
   private Commands playerCommandsFromPlayer;
   private Commands intersectedPlayerCommands;
-  @Nullable private Surface videoSurface;
-  @Nullable private SurfaceHolder videoSurfaceHolder;
-  @Nullable private TextureView videoTextureView;
+  private @Nullable Surface videoSurface;
+  private @Nullable SurfaceHolder videoSurfaceHolder;
+  private @Nullable TextureView videoTextureView;
   private Size surfaceSize;
-  @Nullable private IMediaSession iSession;
-  @Nullable private android.media.session.MediaController platformController;
+  private @Nullable IMediaSession iSession;
+  private android.media.session.@Nullable MediaController platformController;
   private long currentPositionMs;
   private long lastSetPlayWhenReadyCalledTimeMs;
-  @Nullable private PlayerInfo pendingPlayerInfo;
+  private @Nullable PlayerInfo pendingPlayerInfo;
   private Bundle sessionExtras;
 
   public MediaControllerImplBase(
@@ -324,8 +323,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   @Override
-  @Nullable
-  public SessionToken getConnectedToken() {
+  public @Nullable SessionToken getConnectedToken() {
     return connectedToken;
   }
 
@@ -499,9 +497,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(mediaItemIndex >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.seekToDefaultPositionWithMediaItemIndex(controllerStub, seq, mediaItemIndex));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.seekToDefaultPositionWithMediaItemIndex(controllerStub, seq, mediaItemIndex));
 
     seekToInternal(mediaItemIndex, /* positionMs= */ C.TIME_UNSET);
   }
@@ -525,9 +522,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(mediaItemIndex >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.seekToWithMediaItemIndex(controllerStub, seq, mediaItemIndex, positionMs));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.seekToWithMediaItemIndex(controllerStub, seq, mediaItemIndex, positionMs));
 
     seekToInternal(mediaItemIndex, positionMs);
   }
@@ -597,8 +593,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   @Override
-  @Nullable
-  public PlaybackException getPlayerError() {
+  public @Nullable PlaybackException getPlayerError() {
     return playerInfo.playerError;
   }
 
@@ -693,9 +688,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setPlaybackParameters(controllerStub, seq, playbackParameters.toBundle()));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setPlaybackParameters(controllerStub, seq, playbackParameters.toBundle()));
 
     if (!playerInfo.playbackParameters.equals(playbackParameters)) {
       playerInfo = playerInfo.copyWithPlaybackParameters(playbackParameters);
@@ -838,12 +832,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItem(
-                controllerStub,
-                seq,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItem(
+            controllerStub,
+            seq,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
 
     setMediaItemsInternal(
         Collections.singletonList(mediaItem),
@@ -858,13 +851,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItemWithStartPosition(
-                controllerStub,
-                seq,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()),
-                startPositionMs));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItemWithStartPosition(
+            controllerStub,
+            seq,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()),
+            startPositionMs));
 
     setMediaItemsInternal(
         Collections.singletonList(mediaItem),
@@ -879,13 +871,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItemWithResetPosition(
-                controllerStub,
-                seq,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()),
-                resetPosition));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItemWithResetPosition(
+            controllerStub,
+            seq,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()),
+            resetPosition));
 
     setMediaItemsInternal(
         Collections.singletonList(mediaItem),
@@ -900,17 +891,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItems(
-                controllerStub,
-                seq,
-                new BundleListRetriever(
-                    BundleCollectionUtil.toBundleList(
-                        mediaItems,
-                        item ->
-                            item.toBundleIncludeLocalConfiguration(
-                                getSessionInterfaceVersion())))));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItems(
+            controllerStub,
+            seq,
+            new BundleListRetriever(
+                BundleCollectionUtil.toBundleList(
+                    mediaItems,
+                    item ->
+                        item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())))));
 
     setMediaItemsInternal(
         mediaItems,
@@ -925,17 +914,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItemsWithResetPosition(
-                controllerStub,
-                seq,
-                new BundleListRetriever(
-                    BundleCollectionUtil.toBundleList(
-                        mediaItems,
-                        item ->
-                            item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()))),
-                resetPosition));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItemsWithResetPosition(
+            controllerStub,
+            seq,
+            new BundleListRetriever(
+                BundleCollectionUtil.toBundleList(
+                    mediaItems,
+                    item -> item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()))),
+            resetPosition));
 
     setMediaItemsInternal(
         mediaItems,
@@ -950,18 +937,16 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setMediaItemsWithStartIndex(
-                controllerStub,
-                seq,
-                new BundleListRetriever(
-                    BundleCollectionUtil.toBundleList(
-                        mediaItems,
-                        item ->
-                            item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()))),
-                startIndex,
-                startPositionMs));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setMediaItemsWithStartIndex(
+            controllerStub,
+            seq,
+            new BundleListRetriever(
+                BundleCollectionUtil.toBundleList(
+                    mediaItems,
+                    item -> item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()))),
+            startIndex,
+            startPositionMs));
 
     setMediaItemsInternal(
         mediaItems, startIndex, startPositionMs, /* resetToDefaultPosition= */ false);
@@ -973,10 +958,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setPlaylistMetadata(
-                controllerStub, seq, playlistMetadata.toBundle(getSessionInterfaceVersion())));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setPlaylistMetadata(
+            controllerStub, seq, playlistMetadata.toBundle(getSessionInterfaceVersion())));
 
     if (!playerInfo.playlistMetadata.equals(playlistMetadata)) {
       playerInfo = playerInfo.copyWithPlaylistMetadata(playlistMetadata);
@@ -998,12 +982,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.addMediaItem(
-                controllerStub,
-                seq,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.addMediaItem(
+            controllerStub,
+            seq,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
 
     addMediaItemsInternal(
         getCurrentTimeline().getWindowCount(), Collections.singletonList(mediaItem));
@@ -1016,13 +999,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(index >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.addMediaItemWithIndex(
-                controllerStub,
-                seq,
-                index,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.addMediaItemWithIndex(
+            controllerStub,
+            seq,
+            index,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
 
     addMediaItemsInternal(index, Collections.singletonList(mediaItem));
   }
@@ -1033,17 +1015,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.addMediaItems(
-                controllerStub,
-                seq,
-                new BundleListRetriever(
-                    BundleCollectionUtil.toBundleList(
-                        mediaItems,
-                        item ->
-                            item.toBundleIncludeLocalConfiguration(
-                                getSessionInterfaceVersion())))));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.addMediaItems(
+            controllerStub,
+            seq,
+            new BundleListRetriever(
+                BundleCollectionUtil.toBundleList(
+                    mediaItems,
+                    item ->
+                        item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())))));
 
     addMediaItemsInternal(getCurrentTimeline().getWindowCount(), mediaItems);
   }
@@ -1055,18 +1035,16 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(index >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.addMediaItemsWithIndex(
-                controllerStub,
-                seq,
-                index,
-                new BundleListRetriever(
-                    BundleCollectionUtil.toBundleList(
-                        mediaItems,
-                        item ->
-                            item.toBundleIncludeLocalConfiguration(
-                                getSessionInterfaceVersion())))));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.addMediaItemsWithIndex(
+            controllerStub,
+            seq,
+            index,
+            new BundleListRetriever(
+                BundleCollectionUtil.toBundleList(
+                    mediaItems,
+                    item ->
+                        item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())))));
 
     addMediaItemsInternal(index, mediaItems);
   }
@@ -1090,9 +1068,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     PlayerInfo newPlayerInfo =
         maskPlayerInfoForAddedItems(
             playerInfo, index, mediaItems, getCurrentPosition(), getContentPosition());
-    @Nullable
     @Player.MediaItemTransitionReason
-    Integer mediaItemTransitionReason =
+    @Nullable Integer mediaItemTransitionReason =
         playerInfo.timeline.isEmpty() ? Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED : null;
     updatePlayerInfo(
         newPlayerInfo,
@@ -1398,9 +1375,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(fromIndex >= 0 && fromIndex <= toIndex && newIndex >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.moveMediaItems(controllerStub, seq, fromIndex, toIndex, newIndex));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.moveMediaItems(controllerStub, seq, fromIndex, toIndex, newIndex));
 
     moveMediaItemsInternal(fromIndex, toIndex, newIndex);
   }
@@ -1412,23 +1388,22 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(index >= 0);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) -> {
-          if (getSessionInterfaceVersion() >= 2) {
-            iSession.replaceMediaItem(
-                controllerStub,
-                seq,
-                index,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()));
-          } else {
-            iSession.addMediaItemWithIndex(
-                controllerStub,
-                seq,
-                index + 1,
-                mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()));
-            iSession.removeMediaItem(controllerStub, seq, index);
-          }
-        });
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) -> {
+      if (getSessionInterfaceVersion() >= 2) {
+        iSession.replaceMediaItem(
+            controllerStub,
+            seq,
+            index,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()));
+      } else {
+        iSession.addMediaItemWithIndex(
+            controllerStub,
+            seq,
+            index + 1,
+            mediaItem.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion()));
+        iSession.removeMediaItem(controllerStub, seq, index);
+      }
+    });
     replaceMediaItemsInternal(
         /* fromIndex= */ index, /* toIndex= */ index + 1, ImmutableList.of(mediaItem));
   }
@@ -1440,22 +1415,19 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     checkArgument(fromIndex >= 0 && fromIndex <= toIndex);
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) -> {
-          IBinder mediaItemsBundleBinder =
-              new BundleListRetriever(
-                  BundleCollectionUtil.toBundleList(
-                      mediaItems,
-                      item ->
-                          item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
-          if (getSessionInterfaceVersion() >= 2) {
-            iSession.replaceMediaItems(
-                controllerStub, seq, fromIndex, toIndex, mediaItemsBundleBinder);
-          } else {
-            iSession.addMediaItemsWithIndex(controllerStub, seq, toIndex, mediaItemsBundleBinder);
-            iSession.removeMediaItems(controllerStub, seq, fromIndex, toIndex);
-          }
-        });
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) -> {
+      IBinder mediaItemsBundleBinder =
+          new BundleListRetriever(
+              BundleCollectionUtil.toBundleList(
+                  mediaItems,
+                  item -> item.toBundleIncludeLocalConfiguration(getSessionInterfaceVersion())));
+      if (getSessionInterfaceVersion() >= 2) {
+        iSession.replaceMediaItems(controllerStub, seq, fromIndex, toIndex, mediaItemsBundleBinder);
+      } else {
+        iSession.addMediaItemsWithIndex(controllerStub, seq, toIndex, mediaItemsBundleBinder);
+        iSession.removeMediaItems(controllerStub, seq, fromIndex, toIndex);
+      }
+    });
     replaceMediaItemsInternal(fromIndex, toIndex, mediaItems);
   }
 
@@ -1708,14 +1680,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
 
     float newVolume = 0f;
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) -> {
-          if (getSessionInterfaceVersion() >= 6) {
-            iSession.mute(controllerStub, seq);
-          } else {
-            iSession.setVolume(controllerStub, seq, newVolume);
-          }
-        });
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) -> {
+      if (getSessionInterfaceVersion() >= 6) {
+        iSession.mute(controllerStub, seq);
+      } else {
+        iSession.setVolume(controllerStub, seq, newVolume);
+      }
+    });
 
     if (playerInfo.volume != newVolume) {
       playerInfo = playerInfo.copyWithVolume(newVolume);
@@ -1733,14 +1704,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
 
     float unmuteVolume = playerInfo.unmuteVolume;
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) -> {
-          if (getSessionInterfaceVersion() >= 6) {
-            iSession.unmute(controllerStub, seq);
-          } else {
-            iSession.setVolume(controllerStub, seq, unmuteVolume);
-          }
-        });
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) -> {
+      if (getSessionInterfaceVersion() >= 6) {
+        iSession.unmute(controllerStub, seq);
+      } else {
+        iSession.setVolume(controllerStub, seq, unmuteVolume);
+      }
+    });
 
     if (playerInfo.volume != playerInfo.unmuteVolume && playerInfo.volume == 0) {
       playerInfo = playerInfo.copyWithVolume(unmuteVolume);
@@ -1950,10 +1920,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setAudioAttributes(
-                controllerStub, seq, audioAttributes.toBundle(), handleAudioFocus));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setAudioAttributes(
+            controllerStub, seq, audioAttributes.toBundle(), handleAudioFocus));
 
     if (!playerInfo.audioAttributes.equals(audioAttributes)) {
       playerInfo = playerInfo.copyWithAudioAttributes(audioAttributes);
@@ -2120,9 +2089,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
     if (getSessionInterfaceVersion() >= 8) {
-      dispatchRemoteSessionTaskWithPlayerCommandAndWaitForFuture(
-          (iSession, seq) ->
-              iSession.setVideoSurfaceWithSize(controllerStub, seq, surface, width, height));
+      dispatchRemoteSessionTaskWithPlayerCommandAndWaitForFuture((iSession, seq) ->
+          iSession.setVideoSurfaceWithSize(controllerStub, seq, surface, width, height));
     } else {
       dispatchRemoteSessionTaskWithPlayerCommandAndWaitForFuture(
           (iSession, seq) -> iSession.setVideoSurface(controllerStub, seq, surface));
@@ -2155,9 +2123,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
 
-    dispatchRemoteSessionTaskWithPlayerCommand(
-        (iSession, seq) ->
-            iSession.setTrackSelectionParameters(controllerStub, seq, parameters.toBundle()));
+    dispatchRemoteSessionTaskWithPlayerCommand((iSession, seq) ->
+        iSession.setTrackSelectionParameters(controllerStub, seq, parameters.toBundle()));
 
     if (parameters != playerInfo.trackSelectionParameters) {
       playerInfo = playerInfo.copyWithTrackSelectionParameters(parameters);
@@ -2180,8 +2147,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   @Override
-  @Nullable
-  public MediaBrowserCompat getBrowserCompat() {
+  public @Nullable MediaBrowserCompat getBrowserCompat() {
     return null;
   }
 
@@ -2489,10 +2455,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
   private void updatePlayerInfo(
       PlayerInfo newPlayerInfo,
-      @Nullable @Player.TimelineChangeReason Integer timelineChangeReason,
-      @Nullable @Player.PlayWhenReadyChangeReason Integer playWhenReadyChangeReason,
-      @Nullable @Player.DiscontinuityReason Integer positionDiscontinuityReason,
-      @Nullable @Player.MediaItemTransitionReason Integer mediaItemTransitionReason) {
+      @Player.TimelineChangeReason @Nullable Integer timelineChangeReason,
+      @Player.PlayWhenReadyChangeReason @Nullable Integer playWhenReadyChangeReason,
+      @Player.DiscontinuityReason @Nullable Integer positionDiscontinuityReason,
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
     // Assign player info immediately such that all getters return the right values, but keep
     // snapshot of previous and new states so that listener invocations are triggered correctly.
     PlayerInfo oldPlayerInfo = this.playerInfo;
@@ -2511,10 +2477,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   private void notifyPlayerInfoListenersWithReasons(
       PlayerInfo oldPlayerInfo,
       PlayerInfo newPlayerInfo,
-      @Nullable @Player.TimelineChangeReason Integer timelineChangeReason,
-      @Nullable @Player.PlayWhenReadyChangeReason Integer playWhenReadyChangeReason,
-      @Nullable @Player.DiscontinuityReason Integer positionDiscontinuityReason,
-      @Nullable @Player.MediaItemTransitionReason Integer mediaItemTransitionReason) {
+      @Player.TimelineChangeReason @Nullable Integer timelineChangeReason,
+      @Player.PlayWhenReadyChangeReason @Nullable Integer playWhenReadyChangeReason,
+      @Player.DiscontinuityReason @Nullable Integer positionDiscontinuityReason,
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
 
     if (timelineChangeReason != null) {
       listeners.queueEvent(
@@ -2745,8 +2711,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   /** Returns session interface if the controller can send the predefined command. */
-  @Nullable
-  IMediaSession getSessionInterfaceWithSessionCommandIfAble(
+  @Nullable IMediaSession getSessionInterfaceWithSessionCommandIfAble(
       @SessionCommand.CommandCode int commandCode) {
     checkArgument(commandCode != SessionCommand.COMMAND_CODE_CUSTOM);
     if (!sessionCommands.contains(commandCode)) {
@@ -2757,8 +2722,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
   }
 
   /** Returns session interface if the controller can send the custom command. */
-  @Nullable
-  IMediaSession getSessionInterfaceWithSessionCommandIfAble(SessionCommand command) {
+  @Nullable IMediaSession getSessionInterfaceWithSessionCommandIfAble(SessionCommand command) {
     checkArgument(command.commandCode == SessionCommand.COMMAND_CODE_CUSTOM);
     if (!sessionCommands.contains(command)
         && !CommandButton.isPredefinedCustomCommandButtonCode(command.customAction)) {
@@ -2779,31 +2743,30 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     updateSessionPositionInfoIfNeeded(sessionPositionInfo);
   }
 
-  <T extends @NonNull Object> void setFutureResult(int seq, T futureResult) {
+  <T> void setFutureResult(int seq, T futureResult) {
     // Don't set the future result on the application looper so that the result can be obtained by a
     // blocking future.get() on the application looper. But post a message to remove the pending
     // masking operation on the application looper to ensure it's executed in order with other
     // updates sent to the application looper.
     sequencedFutureManager.setFutureResult(seq, futureResult);
     getInstance()
-        .runOnApplicationLooper(
-            () -> {
-              pendingMaskingSequencedFutureNumbers.remove(seq);
-              pendingCustomActionProgressListeners.delete(seq);
-              if (connectedToken != null
-                  && connectedToken.getInterfaceVersion() < 5
-                  && pendingMaskingSequencedFutureNumbers.isEmpty()) {
-                // Older session versions didn't reliably send a final PlayerInfo update. As a
-                // fallback, assume no actual final update is coming after 500ms.
-                fallbackPlaybackInfoUpdateHandler.postDelayed(
-                    () -> {
-                      if (pendingPlayerInfo != null) {
-                        onPlayerInfoChanged(pendingPlayerInfo, BundlingExclusions.NONE);
-                      }
-                    },
-                    500);
-              }
-            });
+        .runOnApplicationLooper(() -> {
+          pendingMaskingSequencedFutureNumbers.remove(seq);
+          pendingCustomActionProgressListeners.delete(seq);
+          if (connectedToken != null
+              && connectedToken.getInterfaceVersion() < 5
+              && pendingMaskingSequencedFutureNumbers.isEmpty()) {
+            // Older session versions didn't reliably send a final PlayerInfo update. As a
+            // fallback, assume no actual final update is coming after 500ms.
+            fallbackPlaybackInfoUpdateHandler.postDelayed(
+                () -> {
+                  if (pendingPlayerInfo != null) {
+                    onPlayerInfoChanged(pendingPlayerInfo, BundlingExclusions.NONE);
+                  }
+                },
+                500);
+          }
+        });
   }
 
   void onConnected(ConnectionState result) {
@@ -2914,14 +2877,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       return;
     }
     getInstance()
-        .notifyControllerListener(
-            listener -> {
-              ListenableFuture<SessionResult> future =
-                  checkNotNull(
-                      listener.onCustomCommand(getInstance(), command, args),
-                      "ControllerCallback#onCustomCommand() must not return null");
-              sendControllerResultWhenReady(seq, future);
-            });
+        .notifyControllerListener(listener -> {
+          ListenableFuture<SessionResult> future =
+              checkNotNull(
+                  listener.onCustomCommand(getInstance(), command, args),
+                  "ControllerCallback#onCustomCommand() must not return null");
+          sendControllerResultWhenReady(seq, future);
+        });
   }
 
   void onCustomCommandProgressUpdate(
@@ -2929,8 +2891,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     if (!isConnected()) {
       return;
     }
-    @Nullable
-    ProgressListener progressListener =
+    @Nullable ProgressListener progressListener =
         pendingCustomActionProgressListeners.get(customActionFutureSequence);
     if (progressListener != null) {
       progressListener.onProgress(getInstance(), command, args, progressData);
@@ -2974,19 +2935,23 @@ import org.checkerframework.checker.nullness.qual.NonNull;
             checkNotNull(connectedToken));
     PlayerInfo finalPlayerInfo = playerInfo;
 
-    @Nullable
+    // Discontinuity events are only emitted if both timelines are not empty, or if it's a seek
+    // discontinuity which is emitted even when the player is empty.
+    boolean seekOrNonEmptyTimeline =
+        finalPlayerInfo.discontinuityReason == DISCONTINUITY_REASON_SEEK
+            || (!oldPlayerInfo.timeline.isEmpty() && !finalPlayerInfo.timeline.isEmpty());
     @Player.DiscontinuityReason
-    Integer positionDiscontinuityReason =
-        (!oldPlayerInfo.oldPositionInfo.equals(newPlayerInfo.oldPositionInfo)
-                || !oldPlayerInfo.newPositionInfo.equals(newPlayerInfo.newPositionInfo))
+    @Nullable Integer positionDiscontinuityReason =
+        (seekOrNonEmptyTimeline
+                && (!oldPlayerInfo.oldPositionInfo.equals(finalPlayerInfo.oldPositionInfo)
+                    || !oldPlayerInfo.newPositionInfo.equals(finalPlayerInfo.newPositionInfo)))
             ? finalPlayerInfo.discontinuityReason
             : null;
 
     boolean areMediaItemsEqual =
         Objects.equals(oldPlayerInfo.getCurrentMediaItem(), finalPlayerInfo.getCurrentMediaItem());
-    @Nullable
     @Player.MediaItemTransitionReason
-    Integer mediaItemTransitionReason =
+    @Nullable Integer mediaItemTransitionReason =
         !areMediaItemsEqual ? finalPlayerInfo.mediaItemTransitionReason : null;
     if (areMediaItemsEqual
         && positionDiscontinuityReason != null
@@ -3006,16 +2971,14 @@ import org.checkerframework.checker.nullness.qual.NonNull;
       }
     }
 
-    @Nullable
     @Player.TimelineChangeReason
-    Integer timelineChangeReason =
+    @Nullable Integer timelineChangeReason =
         !oldPlayerInfo.timeline.equals(finalPlayerInfo.timeline)
             ? finalPlayerInfo.timelineChangeReason
             : null;
 
-    @Nullable
     @Player.PlayWhenReadyChangeReason
-    Integer playWhenReadyChangeReason =
+    @Nullable Integer playWhenReadyChangeReason =
         oldPlayerInfo.playWhenReadyChangeReason != finalPlayerInfo.playWhenReadyChangeReason
                 || oldPlayerInfo.playWhenReady != finalPlayerInfo.playWhenReady
             ? finalPlayerInfo.playWhenReadyChangeReason
@@ -3030,6 +2993,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
         mediaItemTransitionReason);
   }
 
+  @SuppressWarnings("deprecation") // Calling deprecated listener method.
   void onAvailableCommandsChangedFromSession(
       SessionCommands sessionCommands, Commands playerCommands) {
     if (!isConnected()) {
@@ -3081,9 +3045,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     if (sessionCommandsChanged) {
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  listener.onAvailableSessionCommandsChanged(getInstance(), sessionCommands));
+          .notifyControllerListener(listener ->
+              listener.onAvailableSessionCommandsChanged(getInstance(), sessionCommands));
     }
     if (customLayoutChanged) {
       getInstance()
@@ -3092,13 +3055,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     if (mediaButtonPreferencesChanged) {
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  listener.onMediaButtonPreferencesChanged(
-                      getInstance(), resolvedMediaButtonPreferences));
+          .notifyControllerListener(listener ->
+              listener.onMediaButtonPreferencesChanged(
+                  getInstance(), resolvedMediaButtonPreferences));
     }
   }
 
+  @SuppressWarnings("deprecation") // Calling deprecated listener method.
   void onAvailableCommandsChangedFromPlayer(Commands commandsFromPlayer) {
     if (!isConnected()) {
       return;
@@ -3146,13 +3109,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     }
     if (mediaButtonPreferencesChanged) {
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  listener.onMediaButtonPreferencesChanged(
-                      getInstance(), resolvedMediaButtonPreferences));
+          .notifyControllerListener(listener ->
+              listener.onMediaButtonPreferencesChanged(
+                  getInstance(), resolvedMediaButtonPreferences));
     }
   }
 
+  @SuppressWarnings("deprecation") // Calling deprecated listener methods.
   void onSetCustomLayout(int seq, List<CommandButton> layout) {
     if (!isConnected()) {
       return;
@@ -3178,23 +3141,22 @@ import org.checkerframework.checker.nullness.qual.NonNull;
         !resolvedMediaButtonPreferences.equals(oldMediaButtonPreferences);
     boolean customLayoutChanged = !resolvedCustomLayout.equals(oldCustomLayout);
     getInstance()
-        .notifyControllerListener(
-            listener -> {
-              ListenableFuture<SessionResult> future =
-                  checkNotNull(
-                      listener.onSetCustomLayout(getInstance(), resolvedCustomLayout),
-                      "MediaController.Listener#onSetCustomLayout() must not return null");
-              if (customLayoutChanged) {
-                listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
-              }
-              if (mediaButtonPreferencesChanged) {
-                listener.onMediaButtonPreferencesChanged(
-                    getInstance(), resolvedMediaButtonPreferences);
-              }
-              sendControllerResultWhenReady(seq, future);
-            });
+        .notifyControllerListener(listener -> {
+          ListenableFuture<SessionResult> future =
+              checkNotNull(
+                  listener.onSetCustomLayout(getInstance(), resolvedCustomLayout),
+                  "MediaController.Listener#onSetCustomLayout() must not return null");
+          if (customLayoutChanged) {
+            listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
+          }
+          if (mediaButtonPreferencesChanged) {
+            listener.onMediaButtonPreferencesChanged(getInstance(), resolvedMediaButtonPreferences);
+          }
+          sendControllerResultWhenReady(seq, future);
+        });
   }
 
+  @SuppressWarnings("deprecation") // Calling deprecated listener methods.
   void onSetMediaButtonPreferences(int seq, List<CommandButton> mediaButtonPreferences) {
     if (!isConnected()) {
       return;
@@ -3220,23 +3182,22 @@ import org.checkerframework.checker.nullness.qual.NonNull;
         !resolvedMediaButtonPreferences.equals(oldMediaButtonPreferences);
     boolean customLayoutChanged = !resolvedCustomLayout.equals(oldCustomLayout);
     getInstance()
-        .notifyControllerListener(
-            listener -> {
-              ListenableFuture<SessionResult> future =
-                  checkNotNull(
-                      listener.onSetCustomLayout(getInstance(), resolvedCustomLayout),
-                      "MediaController.Listener#onSetCustomLayout() must not return null");
-              if (customLayoutChanged) {
-                listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
-              }
-              if (mediaButtonPreferencesChanged) {
-                listener.onMediaButtonPreferencesChanged(
-                    getInstance(), resolvedMediaButtonPreferences);
-              }
-              sendControllerResultWhenReady(seq, future);
-            });
+        .notifyControllerListener(listener -> {
+          ListenableFuture<SessionResult> future =
+              checkNotNull(
+                  listener.onSetCustomLayout(getInstance(), resolvedCustomLayout),
+                  "MediaController.Listener#onSetCustomLayout() must not return null");
+          if (customLayoutChanged) {
+            listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
+          }
+          if (mediaButtonPreferencesChanged) {
+            listener.onMediaButtonPreferencesChanged(getInstance(), resolvedMediaButtonPreferences);
+          }
+          sendControllerResultWhenReady(seq, future);
+        });
   }
 
+  @SuppressWarnings("deprecation") // Calling deprecated listener method.
   public void onExtrasChanged(Bundle extras) {
     if (!isConnected()) {
       return;
@@ -3262,17 +3223,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
         !resolvedMediaButtonPreferences.equals(oldMediaButtonPreferences);
     boolean customLayoutChanged = !resolvedCustomLayout.equals(oldCustomLayout);
     getInstance()
-        .notifyControllerListener(
-            listener -> {
-              listener.onExtrasChanged(getInstance(), extras);
-              if (customLayoutChanged) {
-                listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
-              }
-              if (mediaButtonPreferencesChanged) {
-                listener.onMediaButtonPreferencesChanged(
-                    getInstance(), resolvedMediaButtonPreferences);
-              }
-            });
+        .notifyControllerListener(listener -> {
+          listener.onExtrasChanged(getInstance(), extras);
+          if (customLayoutChanged) {
+            listener.onCustomLayoutChanged(getInstance(), resolvedCustomLayout);
+          }
+          if (mediaButtonPreferencesChanged) {
+            listener.onMediaButtonPreferencesChanged(getInstance(), resolvedMediaButtonPreferences);
+          }
+        });
   }
 
   public void onSetSessionActivity(int seq, @Nullable PendingIntent sessionActivity) {
@@ -3438,8 +3397,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     return playerInfo;
   }
 
-  @Nullable
-  private PeriodInfo getPeriodInfo(Timeline timeline, int windowIndex, long windowPositionMs) {
+  private @Nullable PeriodInfo getPeriodInfo(
+      Timeline timeline, int windowIndex, long windowPositionMs) {
     if (timeline.isEmpty()) {
       return null;
     }
@@ -3454,8 +3413,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
     return getPeriodInfo(timeline, window, period, windowIndex, Util.msToUs(windowPositionMs));
   }
 
-  @Nullable
-  private static PeriodInfo getPeriodInfo(
+  private static @Nullable PeriodInfo getPeriodInfo(
       Timeline timeline, Window window, Period period, int windowIndex, long windowPositionUs) {
     checkElementIndex(windowIndex, timeline.getWindowCount());
     timeline.getWindow(windowIndex, window);
@@ -3665,6 +3623,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
         getSessionInterfaceVersion());
   }
 
+  @SuppressWarnings("deprecation") // Reading deprecated slot reservation extras.
   private static ImmutableList<CommandButton> resolveCustomLayout(
       List<CommandButton> mediaButtonPreferences,
       List<CommandButton> customLayoutOriginal,

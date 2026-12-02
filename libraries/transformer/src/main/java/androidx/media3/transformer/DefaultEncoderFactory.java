@@ -20,6 +20,7 @@ import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.ColorInfo.isTransferHdr;
 import static androidx.media3.common.util.MediaFormatUtil.createMediaFormatFromFormat;
 import static androidx.media3.transformer.EncoderUtil.getCodecProfilesForHdrFormat;
+import static androidx.media3.transformer.EncoderUtil.toTemporalLayeringSchema;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -35,7 +36,6 @@ import android.media.metrics.LogSessionId;
 import android.os.Build;
 import android.util.Size;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -47,8 +47,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A default implementation of {@link Codec.EncoderFactory}. */
 // TODO: b/224949986 - Split audio and video encoder factory.
@@ -57,9 +57,6 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
   private static final String TAG = "DefaultEncoderFactory";
   private static final int DEFAULT_AUDIO_BITRATE = 128 * 1024;
   private static final int DEFAULT_FRAME_RATE = 30;
-
-  /** Best effort, or as-fast-as-possible priority setting for {@link MediaFormat#KEY_PRIORITY}. */
-  private static final int PRIORITY_BEST_EFFORT = 1;
 
   /** A builder for {@link DefaultEncoderFactory} instances. */
   public static final class Builder {
@@ -142,8 +139,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
      * <p>With format fallback enabled, when the requested {@link Format} is not supported, {@code
      * DefaultEncoderFactory} finds a format that is supported by the device and configures the
      * {@link Codec} with it. The fallback process may change the requested {@link
-     * Format#sampleMimeType MIME type}, resolution, {@link Format#bitrate bitrate}, {@link
-     * Format#codecs profile/level} etc.
+     * Format#sampleMimeType MIME type}, resolution, {@link Format#bitrate bitrate}.
      *
      * <p>The default value is {@code true}.
      */
@@ -291,8 +287,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
       }
     }
     if (!encoderSelectedForRequestedProfile && enableFallback) {
-      @Nullable
-      EncoderQueryResult encoderQueryResult =
+      @Nullable EncoderQueryResult encoderQueryResult =
           findAudioEncoderWithClosestSupportedFormat(format, mediaCodecInfos);
       if (encoderQueryResult != null) {
         selectedEncoder = encoderQueryResult.encoder;
@@ -338,8 +333,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
 
     checkNotNull(videoEncoderSelector);
 
-    @Nullable
-    VideoEncoderConfiguration encoderConfiguration =
+    @Nullable VideoEncoderConfiguration encoderConfiguration =
         resolveVideoEncoderConfiguration(
             format,
             requestedVideoEncoderSettings,
@@ -367,15 +361,12 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
     mediaFormat.setInteger(MediaFormat.KEY_FRAME_RATE, round(encoderSupportedFormat.frameRate));
 
     if (supportedVideoEncoderSettings.profile != VideoEncoderSettings.NO_VALUE
-        && supportedVideoEncoderSettings.level != VideoEncoderSettings.NO_VALUE
-        && SDK_INT >= 24) {
-      // For API levels below 24, setting profile and level can lead to failures in MediaCodec
-      // configuration. The encoder selects the profile/level when we don't set them.
+        && supportedVideoEncoderSettings.level != VideoEncoderSettings.NO_VALUE) {
       // Set profile and level at the same time to maximize compatibility, or the encoder will pick
       // the values.
       mediaFormat.setInteger(MediaFormat.KEY_PROFILE, supportedVideoEncoderSettings.profile);
       mediaFormat.setInteger(MediaFormat.KEY_LEVEL, supportedVideoEncoderSettings.level);
-    } else if (SDK_INT >= 24 && ColorInfo.isTransferHdr(format.colorInfo)) {
+    } else if (ColorInfo.isTransferHdr(format.colorInfo)) {
       ImmutableList<Integer> codecProfilesForHdrFormat =
           getCodecProfilesForHdrFormat(mimeType, checkNotNull(format.colorInfo).colorTransfer);
       mediaFormat.setInteger(MediaFormat.KEY_PROFILE, codecProfilesForHdrFormat.get(0));
@@ -454,21 +445,14 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
     int numBidirectionalTemporalLayers =
         supportedVideoEncoderSettings.numBidirectionalTemporalLayers;
     if (SDK_INT >= 29 && numNonBidirectionalTemporalLayers >= 0) {
-      String temporalSchema;
-      if (numNonBidirectionalTemporalLayers == 0) {
-        temporalSchema = "none";
-      } else if (numBidirectionalTemporalLayers > 0) {
-        temporalSchema =
-            String.format(
-                Locale.ROOT,
-                "android.generic.%d+%d",
-                numNonBidirectionalTemporalLayers,
-                numBidirectionalTemporalLayers);
-      } else {
-        temporalSchema =
-            String.format(Locale.ROOT, "android.generic.%d", numNonBidirectionalTemporalLayers);
-      }
-      mediaFormat.setString(MediaFormat.KEY_TEMPORAL_LAYERING, temporalSchema);
+      mediaFormat.setString(
+          MediaFormat.KEY_TEMPORAL_LAYERING,
+          toTemporalLayeringSchema(
+              numNonBidirectionalTemporalLayers, numBidirectionalTemporalLayers));
+    }
+
+    if (supportedVideoEncoderSettings.complexity != VideoEncoderSettings.NO_VALUE) {
+      mediaFormat.setInteger(MediaFormat.KEY_COMPLEXITY, supportedVideoEncoderSettings.complexity);
     }
 
     return new DefaultCodec(
@@ -492,8 +476,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
 
     checkNotNull(videoEncoderSelector);
 
-    @Nullable
-    VideoEncoderConfiguration encoderConfiguration =
+    @Nullable VideoEncoderConfiguration encoderConfiguration =
         resolveVideoEncoderConfiguration(
             requestedFormat,
             requestedVideoEncoderSettings,
@@ -523,8 +506,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
    * <p>Returns a {@link VideoEncoderConfiguration}, or {@code null} if no encoder is found.
    */
   @RequiresNonNull("#1.sampleMimeType")
-  @Nullable
-  private static VideoEncoderConfiguration resolveVideoEncoderConfiguration(
+  private static @Nullable VideoEncoderConfiguration resolveVideoEncoderConfiguration(
       Format requestedFormat,
       VideoEncoderSettings requestedVideoEncoderSettings,
       EncoderSelector encoderSelector,
@@ -608,7 +590,9 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
     } else if (requestedFormat.averageBitrate != Format.NO_VALUE) {
       Log.d(TAG, "Using bitrate from requested Format");
       requestedBitrate = requestedFormat.averageBitrate;
-    } else if (enableCodecDbLiteBitrate && recommendedVideoEncoderSettings != null) {
+    } else if (enableCodecDbLiteBitrate
+        && recommendedVideoEncoderSettings != null
+        && recommendedVideoEncoderSettings.bitrate != VideoEncoderSettings.NO_VALUE) {
       Log.d(TAG, "Using bitrate from CodecDB Lite");
       requestedBitrate = recommendedVideoEncoderSettings.bitrate;
     } else {
@@ -668,9 +652,8 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
     // TODO: b/267740292 - Investigate the fallback logic that might prefer software encoders.
     return filterEncoders(
         encoders,
-        /* cost= */ (encoderInfo) -> {
-          @Nullable
-          Size closestSupportedResolution =
+        /* cost= */ encoderInfo -> {
+          @Nullable Size closestSupportedResolution =
               EncoderUtil.getSupportedResolution(
                   encoderInfo, mimeType, requestedWidth, requestedHeight);
           if (closestSupportedResolution == null) {
@@ -698,7 +681,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
       List<MediaCodecInfo> encoders, String mimeType, int requestedBitrate) {
     return filterEncoders(
         encoders,
-        /* cost= */ (encoderInfo) -> {
+        /* cost= */ encoderInfo -> {
           int achievableBitrate =
               EncoderUtil.getSupportedBitrateRange(encoderInfo, mimeType).clamp(requestedBitrate);
           return abs(achievableBitrate - requestedBitrate);
@@ -710,7 +693,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
       List<MediaCodecInfo> encoders, String mimeType, int requestedBitrateMode) {
     return filterEncoders(
         encoders,
-        /* cost= */ (encoderInfo) ->
+        /* cost= */ encoderInfo ->
             EncoderUtil.isBitrateModeSupported(encoderInfo, mimeType, requestedBitrateMode)
                 ? 0
                 : Integer.MAX_VALUE); // Drops encoder.
@@ -727,7 +710,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
     }
     return filterEncoders(
         encoders,
-        /* cost= */ (encoderInfo) ->
+        /* cost= */ encoderInfo ->
             EncoderUtil.isHdrEditingSupported(encoderInfo, mimeType, checkNotNull(colorInfo))
                 ? 0
                 : Integer.MAX_VALUE); // Drops encoder.
@@ -740,8 +723,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
    * <p>Returns a {@link EncoderQueryResult}, or {@code null} if no encoder is found.
    */
   @RequiresNonNull("#1.sampleMimeType")
-  @Nullable
-  private static EncoderQueryResult findAudioEncoderWithClosestSupportedFormat(
+  private static @Nullable EncoderQueryResult findAudioEncoderWithClosestSupportedFormat(
       Format requestedFormat, ImmutableList<MediaCodecInfo> filteredEncoderInfos) {
     String mimeType = checkNotNull(requestedFormat.sampleMimeType);
     if (filteredEncoderInfos.isEmpty()) {
@@ -765,7 +747,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
       List<MediaCodecInfo> encoders, String mimeType, int requestedSampleRate) {
     return filterEncoders(
         encoders,
-        /* cost= */ (encoderInfo) -> {
+        /* cost= */ encoderInfo -> {
           int closestSupportedSampleRate =
               EncoderUtil.getClosestSupportedSampleRate(encoderInfo, mimeType, requestedSampleRate);
           return Math.abs(closestSupportedSampleRate - requestedSampleRate);
@@ -801,12 +783,12 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
    * <p>The adjustment is applied in-place to {@code mediaFormat}.
    */
   private static void adjustMediaFormatForEncoderPerformanceSettings(MediaFormat mediaFormat) {
-    if (SDK_INT < 25) {
+    if (SDK_INT == 24) {
       // Not setting priority and operating rate achieves better encoding performance.
       return;
     }
 
-    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, PRIORITY_BEST_EFFORT);
+    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, C.MEDIA_CODEC_PRIORITY_NON_REALTIME);
 
     if (SDK_INT == 26) {
       mediaFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, DEFAULT_FRAME_RATE);
@@ -845,7 +827,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
       @Nullable ColorInfo colorInfo, MediaCodecInfo encoderInfo, MediaFormat mediaFormat) {
     // TODO: b/445454172 - Remove overriding profile/level (before API 29).
     String mimeType = MimeTypes.VIDEO_H264;
-    if (SDK_INT >= 29) {
+    if (SDK_INT >= 29 && !deviceNeedsNoH264HighProfileWorkaround()) {
       int expectedEncodingProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
       if (colorInfo != null) {
         int colorTransfer = colorInfo.colorTransfer;
@@ -883,7 +865,7 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
         // TODO: b/445616792 - Set KEY_LATENCY to 2 to enable B-frame production.
         mediaFormat.setInteger(MediaFormat.KEY_LATENCY, 1);
       }
-    } else if (SDK_INT >= 24) {
+    } else {
       int expectedEncodingProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline;
       int supportedLevel =
           EncoderUtil.findHighestSupportedEncodingLevel(
@@ -896,8 +878,6 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
         mediaFormat.setInteger(MediaFormat.KEY_LEVEL, supportedLevel);
       }
     }
-    // For API levels below 24, setting profile and level can lead to failures in MediaCodec
-    // configuration. The encoder selects the profile/level when we don't set them.
   }
 
   private interface EncoderFallbackCost {
@@ -999,8 +979,12 @@ public final class DefaultEncoderFactory implements Codec.EncoderFactory {
 
   private static boolean deviceNeedsNoH264HighProfileWorkaround() {
     // The H.264/AVC encoder produces B-frames when high profile is chosen despite configuration to
-    // turn them off, so force not using high profile on these devices (see b/306617392).
+    // turn them off (see b/306617392), or fails during configure (see b/558023801), so force not
+    // using high profile on these devices.
     // TODO: b/229420356 - Remove once the in-app muxer is the default and B-frames are supported.
-    return SDK_INT == 27 && (Build.DEVICE.equals("ASUS_X00T_3") || Build.DEVICE.equals("TC77"));
+    return (SDK_INT == 27 && (Build.DEVICE.equals("ASUS_X00T_3") || Build.DEVICE.equals("TC77")))
+
+        // Redmi 7a
+        || Build.DEVICE.equals("pine");
   }
 }

@@ -23,7 +23,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -56,6 +55,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -81,9 +81,8 @@ public final class ExternallyLoadedImagePlaybackTest {
     ArrayList<Uri> externalLoaderUris = new ArrayList<>();
     MediaSource.Factory mediaSourceFactory =
         new DefaultMediaSourceFactory(applicationContext)
-            .setExternalImageLoader(
-                request ->
-                    listeningExecutorService.submit(() -> externalLoaderUris.add(request.uri)));
+            .setExternalImageLoader(request ->
+                listeningExecutorService.submit(() -> externalLoaderUris.add(request.uri)));
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(clock)
@@ -131,12 +130,10 @@ public final class ExternallyLoadedImagePlaybackTest {
     RuntimeException exception = new RuntimeException("My Exception");
     MediaSource.Factory mediaSourceFactory =
         new DefaultMediaSourceFactory(applicationContext)
-            .setExternalImageLoader(
-                unused ->
-                    listeningExecutorService.submit(
-                        () -> {
-                          throw exception;
-                        }));
+            .setExternalImageLoader(unused ->
+                listeningExecutorService.submit(() -> {
+                  throw exception;
+                }));
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(clock)
@@ -170,9 +167,8 @@ public final class ExternallyLoadedImagePlaybackTest {
     ConditionVariable loadingComplete = new ConditionVariable();
     MediaSource.Factory mediaSourceFactory =
         new DefaultMediaSourceFactory(applicationContext)
-            .setExternalImageLoader(
-                unused ->
-                    listeningExecutorService.submit(() -> loadingComplete.blockUninterruptible()));
+            .setExternalImageLoader(unused ->
+                listeningExecutorService.submit(() -> loadingComplete.blockUninterruptible()));
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(clock)
@@ -212,9 +208,8 @@ public final class ExternallyLoadedImagePlaybackTest {
     ArrayList<Uri> externalLoaderUris = new ArrayList<>();
     MediaSource.Factory mediaSourceFactory =
         new DefaultMediaSourceFactory(applicationContext)
-            .setExternalImageLoader(
-                request ->
-                    listeningExecutorService.submit(() -> externalLoaderUris.add(request.uri)));
+            .setExternalImageLoader(request ->
+                listeningExecutorService.submit(() -> externalLoaderUris.add(request.uri)));
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(clock)

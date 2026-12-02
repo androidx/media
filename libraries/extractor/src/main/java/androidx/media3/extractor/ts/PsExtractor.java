@@ -18,7 +18,6 @@ package androidx.media3.extractor.ts;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.util.SparseArray;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
@@ -26,6 +25,7 @@ import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.TimestampAdjuster;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorOutput;
@@ -36,6 +36,7 @@ import androidx.media3.extractor.ts.TsPayloadReader.TrackIdGenerator;
 import java.io.IOException;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts data from the MPEG-2 PS container format. */
 @UnstableApi
@@ -55,6 +56,7 @@ public final class PsExtractor implements Extractor {
   // Max search length for additional audio and video tracks in input data after at least one audio
   // and video track has been found.
   private static final long MAX_SEARCH_LENGTH_AFTER_AUDIO_AND_VIDEO_FOUND = 8 * 1024;
+  private static final int PACKET_BUFFER_SIZE = 4096;
 
   public static final int PRIVATE_STREAM_1 = 0xBD;
   public static final int AUDIO_STREAM = 0xC0;
@@ -73,7 +75,7 @@ public final class PsExtractor implements Extractor {
   private long lastTrackPosition;
 
   // Accessed only by the loading thread.
-  @Nullable private PsBinarySearchSeeker psBinarySearchSeeker;
+  private @Nullable PsBinarySearchSeeker psBinarySearchSeeker;
   private @MonotonicNonNull ExtractorOutput output;
   private boolean hasOutputSeekMap;
 
@@ -83,7 +85,7 @@ public final class PsExtractor implements Extractor {
 
   public PsExtractor(TimestampAdjuster timestampAdjuster) {
     this.timestampAdjuster = timestampAdjuster;
-    psPacketBuffer = new ParsableByteArray(4096);
+    psPacketBuffer = new ParsableByteArray();
     psPayloadReaders = new SparseArray<>();
     durationReader = new PsDurationReader();
   }
@@ -135,6 +137,7 @@ public final class PsExtractor implements Extractor {
   @Override
   public void init(ExtractorOutput output) {
     this.output = output;
+    psPacketBuffer.reset(PACKET_BUFFER_SIZE);
   }
 
   @Override
@@ -169,7 +172,7 @@ public final class PsExtractor implements Extractor {
 
   @Override
   public void release() {
-    // Do nothing
+    psPacketBuffer.reset(Util.EMPTY_BYTE_ARRAY);
   }
 
   @Override
@@ -260,7 +263,11 @@ public final class PsExtractor implements Extractor {
         if (elementaryStreamReader != null) {
           TrackIdGenerator idGenerator = new TrackIdGenerator(streamId, MAX_STREAM_ID_PLUS_ONE);
           elementaryStreamReader.createTracks(output, idGenerator);
-          payloadReader = new PesReader(elementaryStreamReader, timestampAdjuster);
+          payloadReader =
+              new PesReader(
+                  elementaryStreamReader,
+                  timestampAdjuster,
+                  /* isPrivateStream1= */ streamId == PRIVATE_STREAM_1);
           psPayloadReaders.put(streamId, payloadReader);
         }
       }
@@ -328,6 +335,10 @@ public final class PsExtractor implements Extractor {
     private final ElementaryStreamReader pesPayloadReader;
     private final TimestampAdjuster timestampAdjuster;
     private final ParsableBitArray pesScratch;
+    // Whether this reader consumes the MPEG-PS private_stream_1 (0xBD), which in DVD-style content
+    // carries a sub-stream header (sub_stream_id, number_of_frame_headers and
+    // first_access_unit_pointer) before the audio elementary stream.
+    private final boolean isPrivateStream1;
 
     private boolean ptsFlag;
     private boolean dtsFlag;
@@ -335,9 +346,13 @@ public final class PsExtractor implements Extractor {
     private int extendedHeaderLength;
     private long timeUs;
 
-    public PesReader(ElementaryStreamReader pesPayloadReader, TimestampAdjuster timestampAdjuster) {
+    private PesReader(
+        ElementaryStreamReader pesPayloadReader,
+        TimestampAdjuster timestampAdjuster,
+        boolean isPrivateStream1) {
       this.pesPayloadReader = pesPayloadReader;
       this.timestampAdjuster = timestampAdjuster;
+      this.isPrivateStream1 = isPrivateStream1;
       pesScratch = new ParsableBitArray(new byte[PES_SCRATCH_SIZE]);
     }
 
@@ -366,10 +381,37 @@ public final class PsExtractor implements Extractor {
       data.readBytes(pesScratch.data, 0, extendedHeaderLength);
       pesScratch.setPosition(0);
       parseHeaderExtension();
+      // For DVD-style private_stream_1 (AC-3/DTS/LPCM), a sub-stream header follows the PES header
+      // and precedes the audio elementary stream. It must be stripped so it isn't fed into the
+      // audio reader as elementary data, which would corrupt the audio frame spanning this PES
+      // boundary (see ISO/IEC 13818-1 / DVD-Video PS spec).
+      maybeSkipPrivateStream1SubStreamHeader(data);
       pesPayloadReader.packetStarted(timeUs, TsPayloadReader.FLAG_DATA_ALIGNMENT_INDICATOR);
       pesPayloadReader.consume(data);
       // We always have complete PES packets with program stream.
       pesPayloadReader.packetFinished();
+    }
+
+    /**
+     * Skips the DVD-style private_stream_1 sub-stream header, if present, so that {@code data} is
+     * positioned at the start of the audio elementary stream.
+     *
+     * <p>In DVD-Video and similar MPEG-PS content, each private_stream_1 (0xBD) PES packet begins
+     * with a 4-byte header: {@code sub_stream_id} (1 byte, 0x80-0x87 for AC-3, 0x88-0x8F for DTS,
+     * 0xA0-0xA7 for LPCM), {@code number_of_frame_headers} (1 byte) and {@code
+     * first_access_unit_pointer} (2 bytes). These bytes are not part of the audio elementary stream
+     * and must not be forwarded to the audio reader.
+     */
+    private void maybeSkipPrivateStream1SubStreamHeader(ParsableByteArray data) {
+      if (!isPrivateStream1 || data.bytesLeft() < 4) {
+        return;
+      }
+      int subStreamId = data.peekUnsignedByte();
+      // AC-3 (0x80-0x87), DTS (0x88-0x8F) and LPCM (0xA0-0xA7) sub-streams carry the 4-byte header.
+      if ((subStreamId >= 0x80 && subStreamId <= 0x8F)
+          || (subStreamId >= 0xA0 && subStreamId <= 0xA7)) {
+        data.skipBytes(4);
+      }
     }
 
     private void consumeEndOfInput() {

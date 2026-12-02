@@ -18,7 +18,6 @@ package androidx.media3.demo.main;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Pair;
@@ -29,9 +28,11 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ErrorMessageProvider;
@@ -63,6 +64,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** An activity that plays media using {@link ExoPlayer}. */
 public class PlayerActivity extends AppCompatActivity
@@ -94,9 +96,9 @@ public class PlayerActivity extends AppCompatActivity
 
   // For ad playback only.
 
-  @Nullable private AdsLoader clientSideAdsLoader;
+  private @Nullable AdsLoader clientSideAdsLoader;
 
-  @Nullable private ImaServerSideAdInsertionMediaSource.AdsLoader serverSideAdsLoader;
+  private ImaServerSideAdInsertionMediaSource.@Nullable AdsLoader serverSideAdsLoader;
 
   private ImaServerSideAdInsertionMediaSource.AdsLoader.@MonotonicNonNull State
       serverSideAdsLoaderState;
@@ -119,6 +121,23 @@ public class PlayerActivity extends AppCompatActivity
     playerView.setErrorMessageProvider(new PlayerErrorMessageProvider());
     playerView.requestFocus();
 
+    View debugOverlay = findViewById(R.id.debug_root);
+    View controller = playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.root),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          if (debugOverlay != null) {
+            debugOverlay.setPadding(insets.left, insets.top, insets.right, /* bottom= */ 0);
+          }
+          if (controller != null) {
+            controller.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          }
+          return WindowInsetsCompat.CONSUMED;
+        });
+
     if (savedInstanceState != null) {
       trackSelectionParameters =
           TrackSelectionParameters.fromBundle(
@@ -136,54 +155,32 @@ public class PlayerActivity extends AppCompatActivity
   @Override
   public void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
+    boolean hadPlayer = player != null;
     releasePlayer();
     releaseClientSideAdsLoader();
     clearStartPosition();
     setIntent(intent);
+    if (hadPlayer) {
+      initializePlayer();
+    }
   }
 
   @Override
   public void onStart() {
     super.onStart();
-    if (Build.VERSION.SDK_INT > 23) {
-      initializePlayer();
-      if (playerView != null) {
-        playerView.onResume();
-      }
-    }
-  }
-
-  @Override
-  public void onResume() {
-    super.onResume();
-    if (Build.VERSION.SDK_INT == 23 || player == null) {
-      initializePlayer();
-      if (playerView != null) {
-        playerView.onResume();
-      }
-    }
-  }
-
-  @Override
-  public void onPause() {
-    super.onPause();
-    if (Build.VERSION.SDK_INT == 23) {
-      if (playerView != null) {
-        playerView.onPause();
-      }
-      releasePlayer();
+    initializePlayer();
+    if (playerView != null) {
+      playerView.onResume();
     }
   }
 
   @Override
   public void onStop() {
     super.onStop();
-    if (Build.VERSION.SDK_INT > 23) {
-      if (playerView != null) {
-        playerView.onPause();
-      }
-      releasePlayer();
+    if (playerView != null) {
+      playerView.onPause();
     }
+    releasePlayer();
   }
 
   @Override
@@ -520,7 +517,7 @@ public class PlayerActivity extends AppCompatActivity
       playerView.setTimeBarScrubbingEnabled(
           TextUtils.isEmpty(uriScheme)
               || uriScheme.equals(ContentResolver.SCHEME_FILE)
-              || uriScheme.equals("asset")
+              || uriScheme.equals(C.ASSET_SCHEME)
               || uriScheme.equals(DataSchemeDataSource.SCHEME_DATA)
               || uriScheme.equals(ContentResolver.SCHEME_ANDROID_RESOURCE));
     }
@@ -582,8 +579,8 @@ public class PlayerActivity extends AppCompatActivity
         .setCustomCacheKey(downloadRequest.customCacheKey)
         .setMimeType(downloadRequest.mimeType)
         .setStreamKeys(downloadRequest.streamKeys);
-    @Nullable
-    MediaItem.DrmConfiguration drmConfiguration = item.localConfiguration.drmConfiguration;
+    MediaItem.@Nullable DrmConfiguration drmConfiguration =
+        item.localConfiguration.drmConfiguration;
     if (drmConfiguration != null) {
       builder.setDrmConfiguration(
           drmConfiguration.buildUpon().setKeySetId(downloadRequest.keySetId).build());

@@ -37,7 +37,6 @@ import android.opengl.EGLSurface;
 import android.util.SparseArray;
 import android.view.Surface;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
@@ -51,6 +50,7 @@ import androidx.media3.common.VideoCompositorSettings;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.VideoFrameProcessor;
 import androidx.media3.common.VideoGraph;
+import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.GlUtil.GlException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
@@ -65,6 +65,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link VideoGraph} that handles multiple input streams. */
 @UnstableApi
@@ -134,8 +135,8 @@ public final class MultipleInputVideoGraph implements VideoGraph {
 
   private List<Effect> compositionEffects;
   private VideoCompositorSettings videoCompositorSettings;
-  @Nullable private VideoFrameProcessor compositionVideoFrameProcessor;
-  @Nullable private VideoCompositor videoCompositor;
+  private @Nullable VideoFrameProcessor compositionVideoFrameProcessor;
+  private @Nullable VideoCompositor videoCompositor;
   private Size compositorOutputSize;
 
   private boolean compositorEnded;
@@ -226,10 +227,9 @@ public final class MultipleInputVideoGraph implements VideoGraph {
                 }
                 lastRenderedPresentationTimeUs = presentationTimeUs;
 
-                listenerExecutor.execute(
-                    () ->
-                        listener.onOutputFrameAvailableForRendering(
-                            presentationTimeUs, isRedrawnFrame));
+                listenerExecutor.execute(() ->
+                    listener.onOutputFrameAvailableForRendering(
+                        presentationTimeUs, isRedrawnFrame));
               }
 
               @Override
@@ -422,14 +422,13 @@ public final class MultipleInputVideoGraph implements VideoGraph {
     }
 
     Future<?> unused =
-        sharedExecutorService.submit(
-            () -> {
-              try {
-                glObjectsProvider.release(getDefaultEglDisplay());
-              } catch (Exception e) {
-                Log.e(TAG, "Error releasing GlObjectsProvider", e);
-              }
-            });
+        sharedExecutorService.submit(() -> {
+          try {
+            glObjectsProvider.release(getDefaultEglDisplay());
+          } catch (Exception e) {
+            Log.e(TAG, "Error releasing GlObjectsProvider", e);
+          }
+        });
 
     sharedExecutorService.shutdown();
     try {
@@ -482,11 +481,18 @@ public final class MultipleInputVideoGraph implements VideoGraph {
   }
 
   // This method is called on the sharedExecutorService.
-  private void onCompositionVideoFrameProcessorInputFrameProcessed(int textureId, long syncObject) {
+  private void onCompositionVideoFrameProcessorInputFrameProcessed(int textureId, long syncObject)
+      throws VideoFrameProcessingException {
     // CompositionVideoFrameProcessor's input is VideoCompositor's output.
     checkState(contains(compositorOutputTextureReleases, textureId));
     compositorOutputTextureReleases.get(textureId).release();
     compositorOutputTextureReleases.remove(textureId);
+    // OnInputFrameProcessedListener requires the sync object to be deleted after use.
+    try {
+      GlUtil.deleteSyncObject(syncObject);
+    } catch (GlException e) {
+      throw VideoFrameProcessingException.from(e);
+    }
     queueCompositionOutputInternal();
   }
 
@@ -542,12 +548,11 @@ public final class MultipleInputVideoGraph implements VideoGraph {
 
   // This method is called on the sharedExecutorService.
   private void handleVideoFrameProcessingException(Exception e) {
-    listenerExecutor.execute(
-        () ->
-            listener.onError(
-                e instanceof VideoFrameProcessingException
-                    ? (VideoFrameProcessingException) e
-                    : VideoFrameProcessingException.from(e)));
+    listenerExecutor.execute(() ->
+        listener.onError(
+            e instanceof VideoFrameProcessingException
+                ? (VideoFrameProcessingException) e
+                : VideoFrameProcessingException.from(e)));
   }
 
   private static final class CompositorOutputTextureRelease {

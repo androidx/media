@@ -33,7 +33,6 @@ import android.content.Context;
 import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -64,6 +63,7 @@ import androidx.media3.extractor.ts.AdtsExtractor;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
+import org.jspecify.annotations.Nullable;
 
 /** An {@link AssetLoader} implementation that uses an {@link ExoPlayer} to load samples. */
 @UnstableApi
@@ -75,9 +75,9 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
     private final Context context;
     private final Codec.DecoderFactory decoderFactory;
     private final Clock clock;
-    @Nullable private final MediaSource.Factory mediaSourceFactory;
+    private final MediaSource.@Nullable Factory mediaSourceFactory;
     private final TrackSelector.Factory trackSelectorFactory;
-    @Nullable private final LogSessionId logSessionId;
+    private final @Nullable LogSessionId logSessionId;
     private final Supplier<LoadControl> loadControlSupplier;
 
     /**
@@ -174,8 +174,8 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
         Context context,
         Codec.DecoderFactory decoderFactory,
         Clock clock,
-        @Nullable MediaSource.Factory mediaSourceFactory,
-        @Nullable TrackSelector.Factory trackSelectorFactory,
+        MediaSource.@Nullable Factory mediaSourceFactory,
+        TrackSelector.@Nullable Factory trackSelectorFactory,
         @Nullable LogSessionId logSessionId,
         @Nullable LoadControl loadControl) {
       // TODO: b/381519379 - Deprecate this constructor and replace with a builder.
@@ -223,7 +223,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
               ? mediaSourceFactory
               : createMediaSourceFactory(context, editedMediaItem.flattenForSlowMotion),
           decoderFactory,
-          compositionSettings.hdrMode,
+          compositionSettings,
           looper,
           listener,
           clock,
@@ -271,7 +271,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
       EditedMediaItem editedMediaItem,
       MediaSource.Factory mediaSourceFactory,
       Codec.DecoderFactory decoderFactory,
-      @Composition.HdrMode int hdrMode,
+      CompositionSettings compositionSettings,
       Looper looper,
       Listener listener,
       Clock clock,
@@ -288,7 +288,11 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
         new ExoPlayer.Builder(
                 context,
                 new RenderersFactoryImpl(
-                    editedMediaItem, this.decoderFactory, hdrMode, listener, logSessionId))
+                    editedMediaItem,
+                    this.decoderFactory,
+                    compositionSettings,
+                    listener,
+                    logSessionId))
             .setMediaSourceFactory(mediaSourceFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
@@ -297,10 +301,6 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
             .setStuckPlayingDetectionTimeoutMs(Integer.MAX_VALUE)
             .setStuckPlayingNotEndingTimeoutMs(Integer.MAX_VALUE)
             .setUsePlatformDiagnostics(false);
-    if (decoderFactory instanceof DefaultDecoderFactory) {
-      playerBuilder.experimentalSetDynamicSchedulingEnabled(
-          ((DefaultDecoderFactory) decoderFactory).isDynamicSchedulingEnabled());
-    }
     if (clock != Clock.DEFAULT) {
       // Transformer.Builder#setClock is also @VisibleForTesting, so if we're using a non-default
       // clock we must be in a test context.
@@ -377,19 +377,19 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
     private final TransformerMediaClock mediaClock;
     private final EditedMediaItem editedMediaItem;
     private final Codec.DecoderFactory decoderFactory;
-    private final @Composition.HdrMode int hdrMode;
+    private final CompositionSettings compositionSettings;
     private final Listener assetLoaderListener;
-    @Nullable private final LogSessionId logSessionId;
+    private final @Nullable LogSessionId logSessionId;
 
     public RenderersFactoryImpl(
         EditedMediaItem editedMediaItem,
         Codec.DecoderFactory decoderFactory,
-        @Composition.HdrMode int hdrMode,
+        CompositionSettings compositionSettings,
         Listener assetLoaderListener,
         @Nullable LogSessionId logSessionId) {
       this.editedMediaItem = editedMediaItem;
       this.decoderFactory = decoderFactory;
-      this.hdrMode = hdrMode;
+      this.compositionSettings = compositionSettings;
       this.assetLoaderListener = assetLoaderListener;
       this.logSessionId = logSessionId;
       mediaClock = new TransformerMediaClock();
@@ -413,7 +413,8 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
             new ExoAssetLoaderVideoRenderer(
                 editedMediaItem.flattenForSlowMotion,
                 decoderFactory,
-                hdrMode,
+                compositionSettings.hdrMode,
+                compositionSettings.decodeVideoToYuv420,
                 mediaClock,
                 assetLoaderListener,
                 logSessionId,

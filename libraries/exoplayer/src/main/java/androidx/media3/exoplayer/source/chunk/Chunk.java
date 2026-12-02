@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.source.chunk;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.C.DataType;
 import androidx.media3.common.Format;
@@ -30,6 +29,7 @@ import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.upstream.Loader.Loadable;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An abstract base class for {@link Loadable} implementations that load chunks of data required for
@@ -61,7 +61,7 @@ public abstract class Chunk implements Loadable {
    * Optional data associated with the selection of the track to which this chunk belongs. Null if
    * the chunk does not belong to a track, or if there is no associated track selection data.
    */
-  @Nullable public final Object trackSelectionData;
+  public final @Nullable Object trackSelectionData;
 
   /**
    * The start time of the media contained by the chunk, or {@link C#TIME_UNSET} if the data being
@@ -75,6 +75,12 @@ public abstract class Chunk implements Loadable {
    */
   public final long endTimeUs;
 
+  /**
+   * The ID of the steered pathway from which data is being loaded, or {@code null} if not
+   * applicable.
+   */
+  public final @Nullable String steeredPathwayId;
+
   protected final StatsDataSource dataSource;
 
   /**
@@ -86,6 +92,7 @@ public abstract class Chunk implements Loadable {
    * @param trackSelectionData See {@link #trackSelectionData}.
    * @param startTimeUs See {@link #startTimeUs}.
    * @param endTimeUs See {@link #endTimeUs}.
+   * @param steeredPathwayId See {@link #steeredPathwayId}.
    */
   public Chunk(
       DataSource dataSource,
@@ -95,7 +102,8 @@ public abstract class Chunk implements Loadable {
       @C.SelectionReason int trackSelectionReason,
       @Nullable Object trackSelectionData,
       long startTimeUs,
-      long endTimeUs) {
+      long endTimeUs,
+      @Nullable String steeredPathwayId) {
     this.dataSource = new StatsDataSource(dataSource);
     this.dataSpec = checkNotNull(dataSpec);
     this.type = type;
@@ -104,6 +112,7 @@ public abstract class Chunk implements Loadable {
     this.trackSelectionData = trackSelectionData;
     this.startTimeUs = startTimeUs;
     this.endTimeUs = endTimeUs;
+    this.steeredPathwayId = steeredPathwayId;
     loadTaskId = LoadEventInfo.getNewId();
   }
 

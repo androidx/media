@@ -17,13 +17,35 @@
 
 package androidx.media3.docsamples.cast
 
+import android.app.Application
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.cast.Cast
+import androidx.media3.cast.CastParams
+import androidx.media3.common.util.UnstableApi
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
 
 /** Snippets for customize-castoptions.md. */
+@OptIn(UnstableApi::class)
 object CustomizeCastOptionsKt {
+
+  // [START custom_cast_params]
+  class MainApplication : Application() {
+    override fun onCreate() {
+      super.onCreate()
+      val castParams = CastParams.Builder().setReceiverApplicationId(APP_ID).build()
+      Cast.getSingletonInstance(this).initialize(castParams)
+    }
+
+    companion object {
+      // Add your receiver app ID in <APP_ID>.
+      private const val APP_ID = "<APP_ID>"
+    }
+  }
+
+  // [END custom_cast_params]
 
   // [START custom_options]
   class MyCustomCastOptionsProvider : OptionsProvider {

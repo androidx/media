@@ -29,14 +29,15 @@ import android.text.TextUtils;
 import android.util.Pair;
 import androidx.annotation.CheckResult;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.CodecSpecificDataUtil.MediaCodecProfileAndLevel;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -44,12 +45,15 @@ import androidx.media3.container.NalUnitUtil;
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.InlineMe;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
+import java.util.Objects;
+import java.util.Set;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A utility class for querying the available codecs. */
 @SuppressLint("InlinedApi")
@@ -73,6 +77,9 @@ public final class MediaCodecUtil {
 
   @GuardedBy("MediaCodecUtil.class")
   private static final HashMap<CodecKey, List<MediaCodecInfo>> decoderInfosCache = new HashMap<>();
+
+  private static final ExtensionDecoderLoader DAV1D_EXTENSION_LOADER =
+      new ExtensionDecoderLoader(MimeTypes.VIDEO_AV1);
 
   // Lazily initialized.
   private static int maxH264DecodableFrameSize = -1;
@@ -112,8 +119,7 @@ public final class MediaCodecUtil {
    * @return A {@link MediaCodecInfo} describing the decoder, or null if no suitable decoder exists.
    * @throws DecoderQueryException If there was an error querying the available decoders.
    */
-  @Nullable
-  public static MediaCodecInfo getDecryptOnlyDecoderInfo() throws DecoderQueryException {
+  public static @Nullable MediaCodecInfo getDecryptOnlyDecoderInfo() throws DecoderQueryException {
     return getDecoderInfo(MimeTypes.AUDIO_RAW, /* secure= */ false, /* tunneling= */ false);
   }
 
@@ -128,9 +134,8 @@ public final class MediaCodecUtil {
    * @return A {@link MediaCodecInfo} describing the decoder, or null if no suitable decoder exists.
    * @throws DecoderQueryException If there was an error querying the available decoders.
    */
-  @Nullable
-  public static MediaCodecInfo getDecoderInfo(String mimeType, boolean secure, boolean tunneling)
-      throws DecoderQueryException {
+  public static @Nullable MediaCodecInfo getDecoderInfo(
+      String mimeType, boolean secure, boolean tunneling) throws DecoderQueryException {
     List<MediaCodecInfo> decoderInfos = getDecoderInfos(mimeType, secure, tunneling);
     return decoderInfos.isEmpty() ? null : decoderInfos.get(0);
   }
@@ -156,30 +161,43 @@ public final class MediaCodecUtil {
       return cachedDecoderInfos;
     }
 
-    // MV-HEVC is handled by a special codec in the media_codecs.xml file.  We need to get
-    // ALL_CODECS list to include the special codec.
-    boolean specialCodec = mimeType.equals(MimeTypes.VIDEO_MV_HEVC);
-    MediaCodecListCompat mediaCodecList =
-        new MediaCodecListCompatV21(secure, tunneling, specialCodec);
-    ArrayList<MediaCodecInfo> decoderInfos = getDecoderInfosInternal(key, mediaCodecList);
-    if (secure && decoderInfos.isEmpty() && SDK_INT == 23) {
-      // Some devices don't list secure decoders on API level 21 [Internal: b/18678462]. Try the
-      // legacy path. We also try this path on API levels 22 and 23 as a defensive measure.
-      mediaCodecList = new MediaCodecListCompatV16();
-      decoderInfos = getDecoderInfosInternal(key, mediaCodecList);
-      if (!decoderInfos.isEmpty()) {
-        Log.w(
-            TAG,
-            "MediaCodecList API didn't list secure decoder for: "
-                + mimeType
-                + ". Assuming: "
-                + decoderInfos.get(0).name);
-      }
-    }
+    List<MediaCodecInfo> decoderInfos = getDecoderInfosInternal(key);
     applyWorkarounds(mimeType, decoderInfos);
     ImmutableList<MediaCodecInfo> immutableDecoderInfos = ImmutableList.copyOf(decoderInfos);
     decoderInfosCache.put(key, immutableDecoderInfos);
     return immutableDecoderInfos;
+  }
+
+  /**
+   * Returns a list of available extension decoders for the specified MIME type when {@link
+   * Flags#FLAG_UNIFIED_DECODER_RENDERER} is enabled.
+   *
+   * <p>This method is experimental and may be renamed or removed in a future release.
+   *
+   * @param mimeType The MIME type, or {@code null} if unknown.
+   * @param requiresSecureDecoder Whether a secure decoder is required.
+   * @param requiresTunnelingDecoder Whether a tunneling decoder is required.
+   * @return An unmodifiable list of {@link MediaCodecInfo} instances for extension decoders, or an
+   *     empty list if {@link Flags#FLAG_UNIFIED_DECODER_RENDERER} is disabled, {@code mimeType} is
+   *     {@code null}, secure or tunneling decoding is required, or no matching extension decoder is
+   *     available.
+   */
+  @ExperimentalApi // TODO(b/562381449): Remove or make non-experimental.
+  public static List<MediaCodecInfo> getExtensionDecoderInfos(
+      @Nullable String mimeType, boolean requiresSecureDecoder, boolean requiresTunnelingDecoder) {
+    if (!Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)
+        || mimeType == null
+        || requiresSecureDecoder
+        || requiresTunnelingDecoder) {
+      return ImmutableList.of();
+    }
+
+    String normalizedMimeType = MimeTypes.normalizeMimeType(mimeType);
+    if (!normalizedMimeType.equals(MimeTypes.VIDEO_AV1)) {
+      return ImmutableList.of();
+    }
+
+    return DAV1D_EXTENSION_LOADER.getCodecInfos();
   }
 
   /**
@@ -210,13 +228,64 @@ public final class MediaCodecUtil {
       boolean requiresTunnelingDecoder)
       throws DecoderQueryException {
     List<MediaCodecInfo> decoderInfos =
-        mediaCodecSelector.getDecoderInfos(
-            format.sampleMimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+        filterOutExtensionDecodersIfEncrypted(
+            mediaCodecSelector.getDecoderInfos(
+                format.sampleMimeType, requiresSecureDecoder, requiresTunnelingDecoder),
+            format);
     List<MediaCodecInfo> alternativeDecoderInfos =
         getAlternativeDecoderInfos(
             mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
     return ImmutableList.<MediaCodecInfo>builder()
         .addAll(decoderInfos)
+        .addAll(alternativeDecoderInfos)
+        .build();
+  }
+
+  /**
+   * Returns a list of decoders that can decode media in the specified format, in the priority order
+   * specified by the {@link MediaCodecSelector}. Unlike {@link #getDecoderInfosSoftMatch}, this
+   * method may exclude decoders that match the sample MIME type but do not support relevant format
+   * details.
+   *
+   * <p>This list is more complete than {@link #getDecoderInfos}, as it also considers alternative
+   * MIME types that are a close match using {@link #getAlternativeCodecMimeType}.
+   *
+   * @param context The application context.
+   * @param mediaCodecSelector The decoder selector.
+   * @param format The {@link Format} for which a decoder is required.
+   * @param requiresSecureDecoder Whether a secure decoder is required.
+   * @param requiresTunnelingDecoder Whether a tunneling decoder is required.
+   * @return A list of {@link MediaCodecInfo}s corresponding to decoders. May be empty.
+   * @throws DecoderQueryException Thrown if there was an error querying decoders.
+   */
+  @RequiresNonNull("#3.sampleMimeType")
+  public static List<MediaCodecInfo> getDecoderInfosSoftMatchFilteredByFormatSupport(
+      Context context,
+      MediaCodecSelector mediaCodecSelector,
+      Format format,
+      boolean requiresSecureDecoder,
+      boolean requiresTunnelingDecoder)
+      throws DecoderQueryException {
+
+    List<MediaCodecInfo> decoderInfos =
+        mediaCodecSelector.getDecoderInfos(
+            format.sampleMimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+    List<MediaCodecInfo> alternativeDecoderInfos =
+        getAlternativeDecoderInfos(
+            mediaCodecSelector, format, requiresSecureDecoder, requiresTunnelingDecoder);
+
+    List<MediaCodecInfo> filteredDecoderInfos =
+        ImmutableList.<MediaCodecInfo>builder()
+            .addAll(filterDecoderInfosByFormatSupport(context, decoderInfos, format))
+            .addAll(filterDecoderInfosByFormatSupport(context, alternativeDecoderInfos, format))
+            .build();
+
+    if (!filteredDecoderInfos.isEmpty()) {
+      return filteredDecoderInfos;
+    }
+
+    return ImmutableList.<MediaCodecInfo>builder()
+        .addAll(filterDecoderInfosByFunctionalFormatSupport(context, decoderInfos, format))
         .addAll(alternativeDecoderInfos)
         .build();
   }
@@ -249,21 +318,98 @@ public final class MediaCodecUtil {
     if (alternativeMimeType == null) {
       return ImmutableList.of();
     }
-    return mediaCodecSelector.getDecoderInfos(
-        alternativeMimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+    return filterOutUnsupportedAlternativeExtensionDecoders(
+        mediaCodecSelector.getDecoderInfos(
+            alternativeMimeType, requiresSecureDecoder, requiresTunnelingDecoder),
+        format);
+  }
+
+  /**
+   * Returns a list of decoders for {@linkplain #getAlternativeCodecMimeType alternative MIME types}
+   * that can decode samples of the provided {@link Format}, in the priority order specified by the
+   * {@link MediaCodecSelector}. Unlike {@link #getAlternativeDecoderInfos}, this method excludes
+   * decoders that do not support relevant format details.
+   *
+   * @param context The application context.
+   * @param mediaCodecSelector The decoder selector.
+   * @param format The {@link Format} for which an alternative decoder is required.
+   * @param requiresSecureDecoder Whether a secure decoder is required.
+   * @param requiresTunnelingDecoder Whether a tunneling decoder is required.
+   * @return A list of {@link MediaCodecInfo}s corresponding to alternative decoders. May be empty.
+   * @throws DecoderQueryException Thrown if there was an error querying decoders.
+   */
+  public static List<MediaCodecInfo> getAlternativeDecoderInfosFilteredByFormatSupport(
+      Context context,
+      MediaCodecSelector mediaCodecSelector,
+      Format format,
+      boolean requiresSecureDecoder,
+      boolean requiresTunnelingDecoder)
+      throws DecoderQueryException {
+    @Nullable String alternativeMimeType = getAlternativeCodecMimeType(format);
+    if (alternativeMimeType == null) {
+      return ImmutableList.of();
+    }
+    List<MediaCodecInfo> alternativeDecoderInfos =
+        mediaCodecSelector.getDecoderInfos(
+            alternativeMimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+    return filterDecoderInfosByFormatSupport(context, alternativeDecoderInfos, format);
+  }
+
+  private static ImmutableList<MediaCodecInfo> filterDecoderInfosByFormatSupport(
+      Context context, List<MediaCodecInfo> decoderInfos, Format format) {
+    ImmutableList.Builder<MediaCodecInfo> result = ImmutableList.builder();
+    for (MediaCodecInfo decoderInfo : decoderInfos) {
+      if (decoderInfo.isFormatSupported(context, format)) {
+        result.add(decoderInfo);
+      }
+    }
+    return result.build();
+  }
+
+  private static ImmutableList<MediaCodecInfo> filterDecoderInfosByFunctionalFormatSupport(
+      Context context, List<MediaCodecInfo> decoderInfos, Format format) {
+    ImmutableList.Builder<MediaCodecInfo> result = ImmutableList.builder();
+    for (MediaCodecInfo decoderInfo : decoderInfos) {
+      if (decoderInfo.isFormatFunctionallySupported(context, format)) {
+        result.add(decoderInfo);
+      }
+    }
+    return result.build();
   }
 
   /**
    * Returns a copy of the provided decoder list sorted such that decoders with functional format
-   * support are listed first. The returned list is modifiable for convenience.
+   * support are listed first. When an extension decoder fully supports {@code format} and no
+   * higher-priority non-extension decoder fully supports {@code format} (or has unknown {@code
+   * null} {@link MediaCodecInfo#capabilities} while functionally supporting {@code format}), that
+   * extension decoder is listed ahead of decoders with only functional support. Ties preserve the
+   * order of {@code decoderInfos}. The returned list is modifiable for convenience.
    */
   @CheckResult
   public static List<MediaCodecInfo> getDecoderInfosSortedByFormatSupport(
       Context context, List<MediaCodecInfo> decoderInfos, Format format) {
     decoderInfos = new ArrayList<>(decoderInfos);
+    Set<MediaCodecInfo> promotableExtensionDecoders = new HashSet<>();
+    for (int i = 0; i < decoderInfos.size(); i++) {
+      MediaCodecInfo decoderInfo = decoderInfos.get(i);
+      if (decoderInfo instanceof ExtensionCodecInfo) {
+        if (decoderInfo.isFormatSupported(context, format)) {
+          promotableExtensionDecoders.add(decoderInfo);
+        }
+      } else if (decoderInfo.isFormatSupported(context, format)
+          || (decoderInfo.capabilities == null
+              && decoderInfo.isFormatFunctionallySupported(context, format))) {
+        break;
+      }
+    }
     sortByScore(
         decoderInfos,
-        decoderInfo -> decoderInfo.isFormatFunctionallySupported(context, format) ? 1 : 0);
+        decoderInfo -> {
+          if (promotableExtensionDecoders.contains(decoderInfo)) {
+            return 2;
+          }
+          return decoderInfo.isFormatFunctionallySupported(context, format) ? 1 : 0;
+        });
     return decoderInfos;
   }
 
@@ -308,8 +454,7 @@ public final class MediaCodecUtil {
   public static int maxH264DecodableFrameSize() throws DecoderQueryException {
     if (maxH264DecodableFrameSize == -1) {
       int result = 0;
-      @Nullable
-      MediaCodecInfo decoderInfo =
+      @Nullable MediaCodecInfo decoderInfo =
           getDecoderInfo(MimeTypes.VIDEO_H264, /* secure= */ false, /* tunneling= */ false);
       if (decoderInfo != null) {
         for (CodecProfileLevel profileLevel : decoderInfo.getProfileLevels()) {
@@ -342,8 +487,7 @@ public final class MediaCodecUtil {
       replacement = "CodecSpecificDataUtil.getCodecProfileAndLevel(format)",
       imports = {"androidx.media3.common.util.CodecSpecificDataUtil"})
   @Deprecated
-  @Nullable
-  public static Pair<Integer, Integer> getCodecProfileAndLevel(Format format) {
+  public static @Nullable Pair<Integer, Integer> getCodecProfileAndLevel(Format format) {
     return CodecSpecificDataUtil.getCodecProfileAndLevel(format);
   }
 
@@ -355,8 +499,8 @@ public final class MediaCodecUtil {
    * @return A pair (profile constant, level constant) if the initializationData of the {@code
    *     format} is well-formed and recognized, or null otherwise.
    */
-  @Nullable
-  public static MediaCodecProfileAndLevel getHevcBaseLayerCodecProfileAndLevel(Format format) {
+  public static @Nullable MediaCodecProfileAndLevel getHevcBaseLayerCodecProfileAndLevel(
+      Format format) {
     String codecs = NalUnitUtil.getH265BaseLayerCodecsString(format.initializationData);
     if (codecs == null) {
       return null;
@@ -374,11 +518,12 @@ public final class MediaCodecUtil {
    *     Format} (besides the default {@link Format#sampleMimeType}), or null if no such alternative
    *     exists.
    */
-  @Nullable
-  public static String getAlternativeCodecMimeType(Format format) {
+  public static @Nullable String getAlternativeCodecMimeType(Format format) {
     if (MimeTypes.AUDIO_E_AC3_JOC.equals(format.sampleMimeType)) {
       // E-AC3 decoders can decode JOC streams, but in 2-D rather than 3-D.
-      return MimeTypes.AUDIO_E_AC3;
+      // Some devices (e.g. Pixel) integrate an EAC3 decoder that does not support EAC3-JOC
+      // stream decoding.
+      return supportsEac3JocFallbackDecoding() ? MimeTypes.AUDIO_E_AC3 : null;
     }
     if (MimeTypes.AUDIO_DTS_HD.equals(format.sampleMimeType)
         || MimeTypes.AUDIO_DTS_UHD_P2.equals(format.sampleMimeType)) {
@@ -387,11 +532,12 @@ public final class MediaCodecUtil {
     }
     if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) {
       // H.264/AVC, H.265/HEVC or AV1 decoders can decode the base layer of some DV profiles.
-      // This can't be done for profile CodecProfileLevel.DolbyVisionProfileDvheStn and profile
-      // CodecProfileLevel.DolbyVisionProfileDvheDtb because the first one is not backward
-      // compatible and the second one is deprecated and is not always backward compatible.
-      @Nullable
-      MediaCodecProfileAndLevel codecProfileAndLevel =
+      // This can't be done for profile CodecProfileLevel.DolbyVisionProfileDvheStn because it is
+      // not backward compatible, and can only be done for profiles
+      // CodecProfileLevel.DolbyVisionProfileDvheDtb and CodecProfileLevel.DolbyVisionProfileDvav110
+      // when they are not using the non-backward-compatible IPTPQc2 color format (indicated by full
+      // range ST2084 or unspecified transfer).
+      @Nullable MediaCodecProfileAndLevel codecProfileAndLevel =
           CodecSpecificDataUtil.getMediaCodecProfileAndLevel(format);
       if (codecProfileAndLevel != null && codecProfileAndLevel.isSupportableByMediaCodec()) {
         int profile = codecProfileAndLevel.getProfile();
@@ -400,13 +546,17 @@ public final class MediaCodecUtil {
           return MimeTypes.VIDEO_H265;
         } else if (profile == CodecProfileLevel.DolbyVisionProfileDvavSe) {
           return MimeTypes.VIDEO_H264;
-        } else if (profile == CodecProfileLevel.DolbyVisionProfileDvav110) {
+        } else if (profile == CodecProfileLevel.DolbyVisionProfileDvheDtb
+            || profile == CodecProfileLevel.DolbyVisionProfileDvav110) {
           if (format.colorInfo != null
-              && format.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084
+              && (format.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084
+                  || format.colorInfo.colorTransfer == Format.NO_VALUE)
               && format.colorInfo.colorRange == C.COLOR_RANGE_FULL) {
             return null;
           }
-          return MimeTypes.VIDEO_AV1;
+          return profile == CodecProfileLevel.DolbyVisionProfileDvheDtb
+              ? MimeTypes.VIDEO_H265
+              : MimeTypes.VIDEO_AV1;
         }
       }
     }
@@ -419,32 +569,90 @@ public final class MediaCodecUtil {
 
   // Internal methods.
 
+  private static List<MediaCodecInfo> filterOutExtensionDecodersIfEncrypted(
+      List<MediaCodecInfo> decoderInfos, Format format) {
+    if (decoderInfos.isEmpty()
+        || (format.cryptoType == C.CRYPTO_TYPE_NONE && format.drmInitData == null)) {
+      return decoderInfos;
+    }
+    ImmutableList.Builder<MediaCodecInfo> result = ImmutableList.builder();
+    for (int i = 0; i < decoderInfos.size(); i++) {
+      MediaCodecInfo decoderInfo = decoderInfos.get(i);
+      if (!(decoderInfo instanceof ExtensionCodecInfo)
+          || ((ExtensionCodecInfo) decoderInfo).isFormatDrmSupported(format)) {
+        result.add(decoderInfo);
+      }
+    }
+    return result.build();
+  }
+
+  private static List<MediaCodecInfo> filterOutUnsupportedAlternativeExtensionDecoders(
+      List<MediaCodecInfo> decoderInfos, Format format) {
+    boolean hasExtensionDecoder = false;
+    for (int i = 0; i < decoderInfos.size(); i++) {
+      if (decoderInfos.get(i) instanceof ExtensionCodecInfo) {
+        hasExtensionDecoder = true;
+        break;
+      }
+    }
+    if (!hasExtensionDecoder) {
+      return decoderInfos;
+    }
+    ImmutableList.Builder<MediaCodecInfo> result = ImmutableList.builder();
+    for (int i = 0; i < decoderInfos.size(); i++) {
+      MediaCodecInfo decoderInfo = decoderInfos.get(i);
+      if (!(decoderInfo instanceof ExtensionCodecInfo)) {
+        result.add(decoderInfo);
+      } else {
+        ExtensionCodecInfo extensionInfo = (ExtensionCodecInfo) decoderInfo;
+        if (extensionInfo.isFormatDrmSupported(format) && extensionInfo.isFormatSupported(format)) {
+          result.add(decoderInfo);
+        }
+      }
+    }
+    return result.build();
+  }
+
+  /**
+   * Returns whether the device supports decoding E-AC3 JOC streams using a standard E-AC3 decoder
+   * (in 2-D rather than 3-D).
+   *
+   * <p>Some devices (e.g. Pixel) have an E-AC3 decoder that cannot handle E-AC3 JOC streams at all,
+   * even in degraded 2-D. See <a href="https://github.com/androidx/media/pull/3257">Issue 3257</a>.
+   */
+  private static boolean supportsEac3JocFallbackDecoding() {
+    return !Objects.equals(Build.MANUFACTURER, "Google");
+  }
+
   /**
    * Returns {@link MediaCodecInfo}s for the given codec {@link CodecKey} in the order given by
-   * {@code mediaCodecList}.
+   * {@link MediaCodecList}.
    *
    * @param key The codec key.
-   * @param mediaCodecList The codec list.
    * @return The codec information for usable codecs matching the specified key.
    * @throws DecoderQueryException If there was an error querying the available decoders.
    */
-  private static ArrayList<MediaCodecInfo> getDecoderInfosInternal(
-      CodecKey key, MediaCodecListCompat mediaCodecList) throws DecoderQueryException {
+  private static List<MediaCodecInfo> getDecoderInfosInternal(CodecKey key)
+      throws DecoderQueryException {
     try {
       ArrayList<MediaCodecInfo> decoderInfos = new ArrayList<>();
       String mimeType = key.mimeType;
-      int numberOfCodecs = mediaCodecList.getCodecCount();
-      boolean secureDecodersExplicit = mediaCodecList.secureDecodersExplicit();
+      // MV-HEVC is handled by a special codec in the media_codecs.xml file. We need to get
+      // ALL_CODECS list to include the special codec.
+      boolean includeSpecialCodec = mimeType.equals(MimeTypes.VIDEO_MV_HEVC);
+      int codecKind =
+          key.secure || key.tunneling || includeSpecialCodec
+              ? MediaCodecList.ALL_CODECS
+              : MediaCodecList.REGULAR_CODECS;
       // Note: MediaCodecList is sorted by the framework such that the best decoders come first.
-      for (int i = 0; i < numberOfCodecs; i++) {
-        android.media.MediaCodecInfo codecInfo = mediaCodecList.getCodecInfoAt(i);
+      for (android.media.MediaCodecInfo codecInfo : new MediaCodecList(codecKind).getCodecInfos()) {
         if (isAlias(codecInfo)) {
           // Skip aliases of other codecs, since they will also be listed under their canonical
           // names.
           continue;
         }
         String name = codecInfo.getName();
-        if (!isCodecUsableDecoder(codecInfo, name, secureDecodersExplicit, mimeType)) {
+        if (codecInfo.isEncoder()) {
           continue;
         }
         @Nullable String codecMimeType = getCodecMimeType(codecInfo, name, mimeType);
@@ -454,28 +662,23 @@ public final class MediaCodecUtil {
         try {
           CodecCapabilities capabilities = codecInfo.getCapabilitiesForType(codecMimeType);
           boolean tunnelingSupported =
-              mediaCodecList.isFeatureSupported(
-                  CodecCapabilities.FEATURE_TunneledPlayback, codecMimeType, capabilities);
+              capabilities.isFeatureSupported(CodecCapabilities.FEATURE_TunneledPlayback);
           boolean tunnelingRequired =
-              mediaCodecList.isFeatureRequired(
-                  CodecCapabilities.FEATURE_TunneledPlayback, codecMimeType, capabilities);
+              capabilities.isFeatureRequired(CodecCapabilities.FEATURE_TunneledPlayback);
           if ((!key.tunneling && tunnelingRequired) || (key.tunneling && !tunnelingSupported)) {
             continue;
           }
           boolean secureSupported =
-              mediaCodecList.isFeatureSupported(
-                  CodecCapabilities.FEATURE_SecurePlayback, codecMimeType, capabilities);
+              capabilities.isFeatureSupported(CodecCapabilities.FEATURE_SecurePlayback);
           boolean secureRequired =
-              mediaCodecList.isFeatureRequired(
-                  CodecCapabilities.FEATURE_SecurePlayback, codecMimeType, capabilities);
+              capabilities.isFeatureRequired(CodecCapabilities.FEATURE_SecurePlayback);
           if ((!key.secure && secureRequired) || (key.secure && !secureSupported)) {
             continue;
           }
           boolean hardwareAccelerated = isHardwareAccelerated(codecInfo, mimeType);
           boolean softwareOnly = isSoftwareOnly(codecInfo, mimeType);
           boolean vendor = isVendor(codecInfo);
-          if ((secureDecodersExplicit && key.secure == secureSupported)
-              || (!secureDecodersExplicit && !key.secure)) {
+          if (key.secure == secureSupported) {
             decoderInfos.add(
                 MediaCodecInfo.newInstance(
                     name,
@@ -484,34 +687,11 @@ public final class MediaCodecUtil {
                     capabilities,
                     hardwareAccelerated,
                     softwareOnly,
-                    vendor,
-                    /* forceDisableAdaptive= */ false,
-                    /* forceSecure= */ false));
-          } else if (!secureDecodersExplicit && secureSupported) {
-            decoderInfos.add(
-                MediaCodecInfo.newInstance(
-                    name + ".secure",
-                    mimeType,
-                    codecMimeType,
-                    capabilities,
-                    hardwareAccelerated,
-                    softwareOnly,
-                    vendor,
-                    /* forceDisableAdaptive= */ false,
-                    /* forceSecure= */ true));
-            // It only makes sense to have one synthesized secure decoder, return immediately.
-            return decoderInfos;
+                    vendor));
           }
         } catch (Exception e) {
-          if (SDK_INT == 23 && !decoderInfos.isEmpty()) {
-            // Suppress error querying secondary codec capabilities up to API level 23.
-            Log.e(TAG, "Skipping codec " + name + " (failed to query capabilities)");
-          } else {
-            // Rethrow error querying primary codec capabilities, or secondary codec
-            // capabilities if API level is greater than 23.
-            Log.e(TAG, "Failed to query codec " + name + " (" + codecMimeType + ")");
-            throw e;
-          }
+          Log.e(TAG, "Failed to query codec " + name + " (" + codecMimeType + ")");
+          throw e;
         }
       }
       return decoderInfos;
@@ -533,8 +713,7 @@ public final class MediaCodecUtil {
    *     the codec can't be used. If non-null, the returned type will be equal to {@code mimeType}
    *     except in cases where the codec is known to use a non-standard MIME type alias.
    */
-  @Nullable
-  private static String getCodecMimeType(
+  private static @Nullable String getCodecMimeType(
       android.media.MediaCodecInfo info, String name, String mimeType) {
     String[] supportedTypes = info.getSupportedTypes();
     for (String supportedType : supportedTypes) {
@@ -569,49 +748,6 @@ public final class MediaCodecUtil {
   }
 
   /**
-   * Returns whether the specified codec is usable for decoding on the current device.
-   *
-   * @param info The codec information.
-   * @param name The name of the codec
-   * @param secureDecodersExplicit Whether secure decoders were explicitly listed, if present.
-   * @param mimeType The MIME type.
-   * @return Whether the specified codec is usable for decoding on the current device.
-   */
-  private static boolean isCodecUsableDecoder(
-      android.media.MediaCodecInfo info,
-      String name,
-      boolean secureDecodersExplicit,
-      String mimeType) {
-    if (info.isEncoder() || (!secureDecodersExplicit && name.endsWith(".secure"))) {
-      return false;
-    }
-
-    // Work around https://github.com/google/ExoPlayer/issues/3249.
-    if (SDK_INT < 24
-        && ("OMX.SEC.aac.dec".equals(name) || "OMX.Exynos.AAC.Decoder".equals(name))
-        && "samsung".equals(Build.MANUFACTURER)
-        && (Build.DEVICE.startsWith("zeroflte") // Galaxy S6
-            || Build.DEVICE.startsWith("zerolte") // Galaxy S6 Edge
-            || Build.DEVICE.startsWith("zenlte") // Galaxy S6 Edge+
-            || "SC-05G".equals(Build.DEVICE) // Galaxy S6
-            || "marinelteatt".equals(Build.DEVICE) // Galaxy S6 Active
-            || "404SC".equals(Build.DEVICE) // Galaxy S6 Edge
-            || "SC-04G".equals(Build.DEVICE)
-            || "SCV31".equals(Build.DEVICE))) {
-      return false;
-    }
-
-    // MTK AC3 decoder doesn't support decoding JOC streams in 2-D. See [Internal: b/69400041].
-    if (SDK_INT == 23
-        && MimeTypes.AUDIO_E_AC3_JOC.equals(mimeType)
-        && "OMX.MTK.AUDIO.DECODER.DSPAC3".equals(name)) {
-      return false;
-    }
-
-    return true;
-  }
-
-  /**
    * Modifies a list of {@link MediaCodecInfo}s to apply workarounds where we know better than the
    * platform.
    *
@@ -634,9 +770,7 @@ public final class MediaCodecUtil {
                 /* capabilities= */ null,
                 /* hardwareAccelerated= */ false,
                 /* softwareOnly= */ true,
-                /* vendor= */ false,
-                /* forceDisableAdaptive= */ false,
-                /* forceSecure= */ false));
+                /* vendor= */ false));
       }
       // Work around inconsistent raw audio decoding behavior across different devices.
       sortByScore(
@@ -790,119 +924,87 @@ public final class MediaCodecUtil {
 
   /** Stably sorts the provided {@code list} in-place, in order of decreasing score. */
   private static <T> void sortByScore(List<T> list, ScoreProvider<T> scoreProvider) {
-    Collections.sort(list, (a, b) -> scoreProvider.getScore(b) - scoreProvider.getScore(a));
+    list.sort((a, b) -> scoreProvider.getScore(b) - scoreProvider.getScore(a));
+  }
+
+  private static final class ExtensionDecoderLoader {
+
+    private final String mimeType;
+
+    @GuardedBy("this")
+    private boolean extensionLoaded;
+
+    @GuardedBy("this")
+    private @Nullable Method isAvailableMethod;
+
+    @GuardedBy("this")
+    private ImmutableList<MediaCodecInfo> codecInfos;
+
+    ExtensionDecoderLoader(String mimeType) {
+      this.mimeType = mimeType;
+      this.codecInfos = ImmutableList.of();
+    }
+
+    List<MediaCodecInfo> getCodecInfos() {
+      @Nullable Method isAvailableMethod;
+      ImmutableList<MediaCodecInfo> codecInfos;
+      synchronized (this) {
+        if (!extensionLoaded) {
+          if (!mimeType.equals(MimeTypes.VIDEO_AV1)) {
+            throw new IllegalArgumentException("Unsupported extension MIME type: " + mimeType);
+          }
+          // LINT.IfChange(dav1d_extension_discovery)
+          @Nullable Class<?> libraryClass = null;
+          try {
+            libraryClass = Class.forName("androidx.media3.decoder.av1.Dav1dLibrary");
+          } catch (ClassNotFoundException e) {
+            // Expected if extension artifact is not bundled.
+          }
+          if (libraryClass != null) {
+            try {
+              Method loadedIsAvailableMethod = libraryClass.getMethod("isAvailable");
+              MediaCodecInfo codecInfo =
+                  Class.forName("androidx.media3.decoder.av1.Dav1dCodecInfo")
+                      .asSubclass(MediaCodecInfo.class)
+                      .getConstructor()
+                      .newInstance();
+              // LINT.ThenChange(
+              //     ../../../../../../../proguard-rules.txt,
+              //
+              // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dLibrary.java:is_available,
+              //
+              // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecInfo.java:constructor)
+              this.isAvailableMethod = loadedIsAvailableMethod;
+              this.codecInfos = ImmutableList.of(codecInfo);
+            } catch (Exception e) {
+              // The extension is present, but reflective lookup or instantiation failed.
+              throw new IllegalStateException("Error loading extension for " + mimeType, e);
+            }
+          }
+          extensionLoaded = true;
+        }
+        isAvailableMethod = this.isAvailableMethod;
+        codecInfos = this.codecInfos;
+      }
+      if (isAvailableMethod == null) {
+        return ImmutableList.of();
+      }
+      try {
+        // isAvailable() is a static method, so passing a null receiver to Method.invoke is safe.
+        @SuppressWarnings("nullness:argument")
+        boolean isLibraryAvailable =
+            Objects.equals(isAvailableMethod.invoke(/* obj= */ null), true);
+        return isLibraryAvailable ? codecInfos : ImmutableList.of();
+      } catch (Exception e) {
+        throw new IllegalStateException("Error querying extension for " + mimeType, e);
+      }
+    }
   }
 
   /** Interface for providers of item scores. */
   private interface ScoreProvider<T> {
     /** Returns the score of the provided item. */
     int getScore(T t);
-  }
-
-  private interface MediaCodecListCompat {
-
-    /** The number of codecs in the list. */
-    int getCodecCount();
-
-    /**
-     * The info at the specified index in the list.
-     *
-     * @param index The index.
-     */
-    android.media.MediaCodecInfo getCodecInfoAt(int index);
-
-    /** Returns whether secure decoders are explicitly listed, if present. */
-    boolean secureDecodersExplicit();
-
-    /** Whether the specified {@link CodecCapabilities} {@code feature} is supported. */
-    boolean isFeatureSupported(String feature, String mimeType, CodecCapabilities capabilities);
-
-    /** Whether the specified {@link CodecCapabilities} {@code feature} is required. */
-    boolean isFeatureRequired(String feature, String mimeType, CodecCapabilities capabilities);
-  }
-
-  private static final class MediaCodecListCompatV21 implements MediaCodecListCompat {
-
-    private final int codecKind;
-
-    @Nullable private android.media.MediaCodecInfo[] mediaCodecInfos;
-
-    public MediaCodecListCompatV21(
-        boolean includeSecure, boolean includeTunneling, boolean includeSpecialCodec) {
-      codecKind =
-          includeSecure || includeTunneling || includeSpecialCodec
-              ? MediaCodecList.ALL_CODECS
-              : MediaCodecList.REGULAR_CODECS;
-    }
-
-    @Override
-    public int getCodecCount() {
-      ensureMediaCodecInfosInitialized();
-      return mediaCodecInfos.length;
-    }
-
-    @Override
-    public android.media.MediaCodecInfo getCodecInfoAt(int index) {
-      ensureMediaCodecInfosInitialized();
-      return mediaCodecInfos[index];
-    }
-
-    @Override
-    public boolean secureDecodersExplicit() {
-      return true;
-    }
-
-    @Override
-    public boolean isFeatureSupported(
-        String feature, String mimeType, CodecCapabilities capabilities) {
-      return capabilities.isFeatureSupported(feature);
-    }
-
-    @Override
-    public boolean isFeatureRequired(
-        String feature, String mimeType, CodecCapabilities capabilities) {
-      return capabilities.isFeatureRequired(feature);
-    }
-
-    @EnsuresNonNull({"mediaCodecInfos"})
-    private void ensureMediaCodecInfosInitialized() {
-      if (mediaCodecInfos == null) {
-        mediaCodecInfos = new MediaCodecList(codecKind).getCodecInfos();
-      }
-    }
-  }
-
-  private static final class MediaCodecListCompatV16 implements MediaCodecListCompat {
-
-    @Override
-    public int getCodecCount() {
-      return MediaCodecList.getCodecCount();
-    }
-
-    @Override
-    public android.media.MediaCodecInfo getCodecInfoAt(int index) {
-      return MediaCodecList.getCodecInfoAt(index);
-    }
-
-    @Override
-    public boolean secureDecodersExplicit() {
-      return false;
-    }
-
-    @Override
-    public boolean isFeatureSupported(
-        String feature, String mimeType, CodecCapabilities capabilities) {
-      // Secure decoders weren't explicitly listed prior to API level 21. We assume that a secure
-      // H264 decoder exists.
-      return CodecCapabilities.FEATURE_SecurePlayback.equals(feature)
-          && MimeTypes.VIDEO_H264.equals(mimeType);
-    }
-
-    @Override
-    public boolean isFeatureRequired(
-        String feature, String mimeType, CodecCapabilities capabilities) {
-      return false;
-    }
   }
 
   private static final class CodecKey {

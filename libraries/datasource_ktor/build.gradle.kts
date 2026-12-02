@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android { namespace = "androidx.media3.datasource.ktor" }
 
@@ -24,12 +21,11 @@ dependencies {
   api(libs.ktor.client.core)
   api(project(":lib-common"))
   api(project(":lib-datasource"))
-  implementation(libs.androidx.annotation)
   implementation(libs.kotlinx.coroutines.core)
+  androidTestRuntimeOnly(libs.dexmaker.mockito)
   androidTestImplementation(project(":test-utils"))
   androidTestImplementation(libs.androidx.test.runner)
-  androidTestImplementation(libs.dexmaker.mockito)
   androidTestImplementation(libs.ktor.client.okhttp)
-  androidTestImplementation(libs.okhttp.mockwebserver)
+  androidTestImplementation(libs.okhttp.mockwebserver3)
   androidTestImplementation(libs.test.parameter.injector)
 }

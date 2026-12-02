@@ -29,9 +29,7 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.util.Pair;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec.HttpMethod;
@@ -63,6 +61,7 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.RecordedRequest;
 import okio.Buffer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link Dispatcher} for {@link okhttp3.mockwebserver.MockWebServer} that allows per-path
@@ -121,6 +120,7 @@ public final class WebServerDispatcher extends Dispatcher {
       private byte[] requestBody;
       private byte @MonotonicNonNull [] data;
       private boolean supportsRangeRequests;
+      private int nonRangeResponseCode;
       private boolean includesContentLengthInRangeResponses;
       private boolean resolvesToUnknownLength;
       private @GzipSupport int gzipSupport;
@@ -131,6 +131,7 @@ public final class WebServerDispatcher extends Dispatcher {
         this.httpMethod = HTTP_METHOD_GET;
         this.requestHeaders = ImmutableListMultimap.of();
         this.requestBody = EMPTY_BYTE_ARRAY;
+        this.nonRangeResponseCode = 200;
         this.includesContentLengthInRangeResponses = true;
         this.gzipSupport = GZIP_SUPPORT_DISABLED;
         this.extraResponseHeaders = ImmutableListMultimap.of();
@@ -143,6 +144,7 @@ public final class WebServerDispatcher extends Dispatcher {
         this.requestBody = resource.getRequestBody();
         this.data = resource.getData();
         this.supportsRangeRequests = resource.supportsRangeRequests();
+        this.nonRangeResponseCode = resource.getNonRangeResponseCode();
         this.includesContentLengthInRangeResponses =
             resource.includesContentLengthInRangeResponses();
         this.resolvesToUnknownLength = resource.resolvesToUnknownLength();
@@ -230,6 +232,19 @@ public final class WebServerDispatcher extends Dispatcher {
       }
 
       /**
+       * Sets the HTTP response code to use when a range is not supported or not requested.
+       *
+       * <p>Defaults to 200.
+       *
+       * @return this builder, for convenience.
+       */
+      @CanIgnoreReturnValue
+      public Builder setNonRangeResponseCode(int nonRangeResponseCode) {
+        this.nonRangeResponseCode = nonRangeResponseCode;
+        return this;
+      }
+
+      /**
        * Sets if RFC 7233 HTTP 206 range responses should include a {@code Content-Length} header.
        *
        * <p>Setting this to false allows simulating servers or proxies that only include the {@code
@@ -304,6 +319,7 @@ public final class WebServerDispatcher extends Dispatcher {
             requestBody,
             checkNotNull(data),
             supportsRangeRequests,
+            nonRangeResponseCode,
             includesContentLengthInRangeResponses,
             resolvesToUnknownLength,
             gzipSupport,
@@ -317,6 +333,7 @@ public final class WebServerDispatcher extends Dispatcher {
     private final byte[] requestBody;
     private final byte[] data;
     private final boolean supportsRangeRequests;
+    private final int nonRangeResponseCode;
     private final boolean includesContentLengthInRangeResponses;
     private final boolean resolvesToUnknownLength;
     private final @GzipSupport int gzipSupport;
@@ -329,6 +346,7 @@ public final class WebServerDispatcher extends Dispatcher {
         byte[] requestBody,
         byte[] data,
         boolean supportsRangeRequests,
+        int nonRangeResponseCode,
         boolean includesContentLengthInRangeResponses,
         boolean resolvesToUnknownLength,
         @GzipSupport int gzipSupport,
@@ -339,10 +357,16 @@ public final class WebServerDispatcher extends Dispatcher {
       this.requestBody = requestBody;
       this.data = data;
       this.supportsRangeRequests = supportsRangeRequests;
+      this.nonRangeResponseCode = nonRangeResponseCode;
       this.includesContentLengthInRangeResponses = includesContentLengthInRangeResponses;
       this.resolvesToUnknownLength = resolvesToUnknownLength;
       this.gzipSupport = gzipSupport;
       this.extraResponseHeaders = extraResponseHeaders;
+    }
+
+    /** The HTTP response code when a range is not supported or not requested. */
+    public int getNonRangeResponseCode() {
+      return nonRangeResponseCode;
     }
 
     /** Returns the path this resource is available at. */
@@ -497,6 +521,7 @@ public final class WebServerDispatcher extends Dispatcher {
 
     @Nullable String rangeHeader = request.getHeader(HttpHeaders.RANGE);
     if (!resource.supportsRangeRequests() || rangeHeader == null) {
+      response.setResponseCode(resource.getNonRangeResponseCode());
       setResponseBody(
           response,
           preferredContentCoding,
@@ -505,8 +530,7 @@ public final class WebServerDispatcher extends Dispatcher {
       return response;
     }
 
-    @Nullable
-    Pair<@NullableType Integer, @NullableType Integer> range = getRangeHeader(rangeHeader);
+    @Nullable Pair<@Nullable Integer, @Nullable Integer> range = getRangeHeader(rangeHeader);
 
     if (range == null || (range.first != null && range.first >= resourceData.length)) {
       return response
@@ -618,10 +642,10 @@ public final class WebServerDispatcher extends Dispatcher {
    *
    * <p>Missing qvalues are stored in the map as -1.
    */
-  @Nullable
-  private static ImmutableMap<String, Float> getAcceptEncodingHeader(RecordedRequest request) {
-    @Nullable
-    List<String> headers = request.getHeaders().toMultimap().get(HttpHeaders.ACCEPT_ENCODING);
+  private static @Nullable ImmutableMap<String, Float> getAcceptEncodingHeader(
+      RecordedRequest request) {
+    @Nullable List<String> headers =
+        request.getHeaders().toMultimap().get(HttpHeaders.ACCEPT_ENCODING);
     if (headers == null) {
       return null;
     }
@@ -651,8 +675,7 @@ public final class WebServerDispatcher extends Dispatcher {
    * @param supportedContentCodings A list of content-codings supported by the server in order of
    *     preference.
    */
-  @Nullable
-  private static String getPreferredContentCoding(
+  private static @Nullable String getPreferredContentCoding(
       @Nullable ImmutableMap<String, Float> acceptEncodingHeader,
       List<String> supportedContentCodings) {
     if (acceptEncodingHeader == null) {
@@ -687,8 +710,7 @@ public final class WebServerDispatcher extends Dispatcher {
   /**
    * Parses an RFC 7233 Range header to its component parts. Returns null if the Range is invalid.
    */
-  @Nullable
-  private static Pair<@NullableType Integer, @NullableType Integer> getRangeHeader(
+  private static @Nullable Pair<@Nullable Integer, @Nullable Integer> getRangeHeader(
       String rangeHeader) {
     Pattern rangePattern = Pattern.compile("bytes=(\\d*)-(\\d*)");
     Matcher rangeMatcher = rangePattern.matcher(rangeHeader);
@@ -699,7 +721,7 @@ public final class WebServerDispatcher extends Dispatcher {
     String first = checkNotNull(rangeMatcher.group(1));
     String second = checkNotNull(rangeMatcher.group(2));
 
-    Pair<@NullableType Integer, @NullableType Integer> result =
+    Pair<@Nullable Integer, @Nullable Integer> result =
         Pair.create(
             first.isEmpty() ? null : Integer.parseInt(first),
             second.isEmpty() ? null : Integer.parseInt(second));

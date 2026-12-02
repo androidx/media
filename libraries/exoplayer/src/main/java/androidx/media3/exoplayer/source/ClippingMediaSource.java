@@ -23,9 +23,9 @@ import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.ExperimentalApi;
@@ -41,6 +41,7 @@ import java.lang.annotation.Target;
 import java.util.ArrayList;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * {@link MediaSource} that wraps a source and clips its timeline based on specified start/end
@@ -54,7 +55,6 @@ public final class ClippingMediaSource extends WrappingMediaSource {
 
     private final MediaSource mediaSource;
     private MediaItem.ClippingConfiguration.Builder config;
-
     private boolean enableClippingInMediaPeriod;
     private boolean buildCalled;
 
@@ -66,6 +66,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     public Builder(MediaSource mediaSource) {
       this.mediaSource = checkNotNull(mediaSource);
       this.config = new MediaItem.ClippingConfiguration.Builder();
+      enableClippingInMediaPeriod = Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     }
 
     /**
@@ -236,13 +237,12 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     }
 
     /**
-     * Sets whether an experimental setting to delegate end position clipping to the wrapped {@link
-     * MediaPeriod} is enabled.
+     * Sets whether to delegate end-position clipping to {@link MediaPeriod} instances.
      *
-     * <p>The default value is {@code false}.
+     * <p>The default value is determined by {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD}.
      *
-     * @param enableClippingInMediaPeriod Whether the end clipping should be delegated to the
-     *     wrapped {@link MediaPeriod}.
+     * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
+     *     MediaPeriod} instances.
      * @return This builder.
      */
     @ExperimentalApi // TODO: b/474538573 - Remove once clipping in media period is default.
@@ -317,8 +317,8 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   private final Timeline.Window window;
 
   private MediaItem.ClippingConfiguration config;
-  @Nullable private ClippingTimeline clippingTimeline;
-  @Nullable private IllegalClippingException clippingError;
+  private @Nullable Timeline childTimeline;
+  private @Nullable IllegalClippingException clippingError;
   private long periodStartUs;
   private long periodEndUs;
 
@@ -381,23 +381,31 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    boolean configChanged = false;
     if (enableClippingInMediaPeriod) {
       MediaItem.ClippingConfiguration oldConfig = config;
       config = mediaItem.clippingConfiguration;
-      if (clippingTimeline != null && shouldKeepWindowFixed()) {
+      configChanged = !config.equals(oldConfig);
+      if (configChanged && clippingError == null && shouldKeepWindowFixed()) {
         // If the window is not fixed, refreshClippedTimeline re-calculates the period clipping.
         // If the window is fixed, we need to make adjustments for the new config directly.
         updatePeriodClippingToNewConfig(oldConfig);
       }
     }
-    Timeline oldTimeline = clippingTimeline;
-    // Let the wrapped source update its internal state, which usually triggers a timeline refresh.
+    @Nullable Timeline oldChildTimeline = childTimeline;
+    // Let the wrapped source update its internal state.
     super.updateMediaItem(mediaItem);
-    if (enableClippingInMediaPeriod
-        && clippingTimeline != null
-        && clippingTimeline == oldTimeline) {
-      // If the timeline is unchanged, refresh it manually.
-      refreshClippedTimeline(clippingTimeline.timeline);
+    if (clippingError == null && childTimeline != null && childTimeline == oldChildTimeline) {
+      Timeline updatedChildTimeline = TimelineWithUpdatedMediaItem.create(childTimeline, mediaItem);
+      if (configChanged) {
+        // If the wrapped source did not refresh its timeline, refresh it manually with the updated
+        // media item.
+        refreshClippedTimeline(updatedChildTimeline);
+      } else {
+        // Keep the cached child timeline up to date without emitting an extra refresh so later
+        // refreshes (for example on releasePeriod) do not revert the updated MediaItem.
+        childTimeline = updatedChildTimeline;
+      }
     }
   }
 
@@ -427,7 +435,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     checkState(mediaPeriods.remove(mediaPeriod));
     mediaSource.releasePeriod(((ClippingMediaPeriod) mediaPeriod).mediaPeriod);
     if (mediaPeriods.isEmpty() && !config.relativeToLiveWindow) {
-      refreshClippedTimeline(checkNotNull(clippingTimeline).timeline);
+      refreshClippedTimeline(checkNotNull(childTimeline));
     }
   }
 
@@ -435,7 +443,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   protected void releaseSourceInternal() {
     super.releaseSourceInternal();
     clippingError = null;
-    clippingTimeline = null;
+    childTimeline = null;
   }
 
   @Override
@@ -478,6 +486,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
               ? C.TIME_END_OF_SOURCE
               : periodEndUs - windowPositionInPeriodUs;
     }
+    ClippingTimeline clippingTimeline;
     try {
       clippingTimeline =
           new ClippingTimeline(timeline, windowStartUs, windowEndUs, config.allowUnseekableMedia);
@@ -490,13 +499,14 @@ public final class ClippingMediaSource extends WrappingMediaSource {
       }
       return;
     }
+    childTimeline = timeline;
     refreshSourceInfo(clippingTimeline);
   }
 
-  @RequiresNonNull("clippingTimeline")
+  @RequiresNonNull("childTimeline")
   private void updatePeriodClippingToNewConfig(MediaItem.ClippingConfiguration oldConfig) {
     long windowDefaultOffset =
-        clippingTimeline.timeline.getWindow(/* windowIndex= */ 0, window).getDefaultPositionUs();
+        childTimeline.getWindow(/* windowIndex= */ 0, window).getDefaultPositionUs();
     long defaultOffsetChange =
         (oldConfig.relativeToDefaultPosition ? -windowDefaultOffset : 0)
             + (config.relativeToDefaultPosition ? windowDefaultOffset : 0);
@@ -511,9 +521,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     }
   }
 
-  @EnsuresNonNullIf(result = true, expression = "clippingTimeline")
+  @EnsuresNonNullIf(result = true, expression = "childTimeline")
   private boolean shouldKeepWindowFixed() {
-    return !mediaPeriods.isEmpty() && clippingTimeline != null && !config.relativeToLiveWindow;
+    return !mediaPeriods.isEmpty() && childTimeline != null && !config.relativeToLiveWindow;
   }
 
   /** Provides a clipped view of a specified timeline. */
@@ -593,6 +603,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     @Override
     public Period getPeriod(int periodIndex, Period period, boolean setIds) {
       timeline.getPeriod(/* periodIndex= */ 0, period, setIds);
+      if (period.originalDurationUs == C.TIME_UNSET) {
+        period.originalDurationUs = period.durationUs;
+      }
       long positionInClippedWindowUs = period.getPositionInWindowUs() - startUs;
       long periodDurationUs =
           durationUs == C.TIME_UNSET ? C.TIME_UNSET : durationUs - positionInClippedWindowUs;
@@ -603,7 +616,8 @@ public final class ClippingMediaSource extends WrappingMediaSource {
           periodDurationUs,
           positionInClippedWindowUs,
           AdPlaybackState.NONE,
-          period.isPlaceholder);
+          period.isPlaceholder,
+          period.originalDurationUs);
     }
   }
 }

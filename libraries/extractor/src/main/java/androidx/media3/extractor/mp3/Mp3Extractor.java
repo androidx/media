@@ -15,12 +15,15 @@
  */
 package androidx.media3.extractor.mp3;
 
+import static androidx.media3.common.Flags.FLAG_DETECT_HEADERLESS_VBR_MP3;
+import static androidx.media3.common.Flags.FLAG_USE_MP3_ID3_TLEN_DURATION;
+import static androidx.media3.common.Flags.isEnabled;
+import static androidx.media3.extractor.mp3.Mp3Util.computeAverageBitrate;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.annotation.ElementType.TYPE_USE;
 import static java.lang.annotation.RetentionPolicy.SOURCE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
@@ -47,6 +50,7 @@ import androidx.media3.extractor.metadata.id3.TextInformationFrame;
 import androidx.media3.extractor.mp3.Seeker.UnseekableSeeker;
 import com.google.common.math.LongMath;
 import com.google.common.primitives.Ints;
+import com.google.common.primitives.Longs;
 import java.io.EOFException;
 import java.io.IOException;
 import java.lang.annotation.Documented;
@@ -56,6 +60,7 @@ import java.math.RoundingMode;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Extracts data from the MP3 container format. */
 @UnstableApi
@@ -67,7 +72,8 @@ public final class Mp3Extractor implements Extractor {
   /**
    * Flags controlling the behavior of the extractor. Possible flag values are {@link
    * #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING}, {@link #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS},
-   * {@link #FLAG_ENABLE_INDEX_SEEKING} and {@link #FLAG_DISABLE_ID3_METADATA}.
+   * {@link #FLAG_ENABLE_INDEX_SEEKING}, {@link #FLAG_DISABLE_ID3_METADATA}, {@link
+   * #FLAG_DISABLE_ARTWORK_METADATA}, and {@link #FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION}.
    */
   @Documented
   @Retention(SOURCE)
@@ -79,7 +85,8 @@ public final class Mp3Extractor implements Extractor {
         FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS,
         FLAG_ENABLE_INDEX_SEEKING,
         FLAG_DISABLE_ID3_METADATA,
-        FLAG_DISABLE_ARTWORK_METADATA
+        FLAG_DISABLE_ARTWORK_METADATA,
+        FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION
       })
   public @interface Flags {}
 
@@ -105,14 +112,17 @@ public final class Mp3Extractor implements Extractor {
   /**
    * Flag to enable index seeking, in which a time-to-byte mapping is built as the file is read.
    *
-   * <p>This is used as a fallback in two cases:
+   * <p>This is used as a fallback in the following cases:
    *
    * <ul>
-   *   <li>The file contains metadata indicating it is VBR (e.g. Xing, VBRI or MLLT frames), but
-   *       doesn't contain enough information to support VBR-aware seeking (e.g. table of contents).
-   *   <li>The file is CBR (either indicated by explicit metadata, or absence of any VBR metadata),
-   *       the length of the file (in bytes) is not known, and {@link
-   *       #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS} is not set.
+   *   <li>The file is detected as VBR (either via metadata such as Xing, VBRI, or MLLT frames, or
+   *       by inspecting initial frame headers), but doesn't contain enough metadata to support
+   *       VBR-aware seeking (e.g. table of contents).
+   *   <li>The file has no explicit seeking or constant-bitrate metadata and {@link
+   *       #FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION} is set.
+   *   <li>The file is CBR (either indicated by explicit metadata, or assumed in the absence of VBR
+   *       metadata or detected bitrate variation), the length of the file (in bytes) is not known,
+   *       and {@link #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS} is not set.
    * </ul>
    *
    * <p>This seeker may require to scan a significant portion of the file to compute a seek point.
@@ -134,13 +144,45 @@ public final class Mp3Extractor implements Extractor {
   /** Flag to disable parsing of artwork metadata. */
   public static final int FLAG_DISABLE_ARTWORK_METADATA = 1 << 4;
 
+  /**
+   * Flag to disable assuming a constant bitrate for streams without explicit seeking or
+   * constant-bitrate metadata (such as Xing, Info, VBRI, or MLLT frames).
+   *
+   * <p>By default, streams that are not identified as variable bitrate (for example, streams
+   * without VBR metadata whose initial frames have a consistent bitrate) may be assumed to have a
+   * constant bitrate, allowing immediate seeking and duration estimation when the stream length is
+   * known. This assumption can produce inaccurate durations and seek positions for variable-bitrate
+   * streams that cannot be reliably identified as such.
+   *
+   * <p>When this flag is set, streams are not assumed to be constant bitrate unless explicit
+   * constant-bitrate metadata (such as a usable Info frame) is present. Seeking for streams without
+   * explicit seeking or constant-bitrate metadata then depends on the other flags:
+   *
+   * <ul>
+   *   <li>If {@link #FLAG_ENABLE_INDEX_SEEKING} is set, frame-index seeking is used.
+   *   <li>Otherwise, if {@link #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING} or {@link
+   *       #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS} is set, constant-bitrate seeking may be
+   *       forced as a fallback.
+   *   <li>Otherwise, seeking is disabled.
+   * </ul>
+   *
+   * <p>Streams with explicit seeking or constant-bitrate metadata (e.g. Xing with a table of
+   * contents, VBRI, MLLT, or usable Info frames) are unaffected by this flag.
+   */
+  public static final int FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION = 1 << 5;
+
   private static final String TAG = "Mp3Extractor";
 
   /** Predicate that matches ID3 frames containing only required gapless/seeking metadata. */
   private static final FramePredicate REQUIRED_ID3_FRAME_PREDICATE =
       (majorVersion, id0, id1, id2, id3) ->
           ((id0 == 'C' && id1 == 'O' && id2 == 'M' && (id3 == 'M' || majorVersion == 2))
-              || (id0 == 'M' && id1 == 'L' && id2 == 'L' && (id3 == 'T' || majorVersion == 2)));
+              || (id0 == 'M' && id1 == 'L' && id2 == 'L' && (id3 == 'T' || majorVersion == 2))
+              || (id0 == 'T'
+                  && id1 == 'L'
+                  && id2 == 'E'
+                  && (id3 == 'N' || majorVersion == 2)
+                  && isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION)));
 
   /**
    * The maximum number of bytes to peek when synchronizing or sniffing (excluding the ID3 header)
@@ -150,6 +192,17 @@ public final class Mp3Extractor implements Extractor {
 
   /** Maximum length of data read into {@link #scratch}. */
   private static final int SCRATCH_LENGTH = 10;
+
+  /**
+   * The maximum number of bytes to peek when detecting whether a stream without explicit seeking
+   * metadata has a variable bitrate.
+   *
+   * <p>This bounds startup peeking overhead while covering ~2 seconds of 32 kbps leading silence
+   * (85 frames at 48 kHz). Streams whose bitrate only varies beyond this window still fall back to
+   * the constant-bitrate assumption unless {@link #FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION} is
+   * set.
+   */
+  private static final int MAX_VBR_DETECTION_PEEK_BYTES = 8 * 1024;
 
   /** Mask that includes the audio header values that must match between frames. */
   private static final int MPEG_AUDIO_HEADER_MASK = 0xFFFE0C00;
@@ -179,8 +232,8 @@ public final class Mp3Extractor implements Extractor {
 
   private int synchronizedHeaderData;
 
-  @Nullable private Metadata id3Metadata;
-  @Nullable private Metadata xingMetadata;
+  private @Nullable Metadata id3Metadata;
+  private @Nullable Metadata xingMetadata;
   private long basisTimeUs;
   private long samplesRead;
   private long firstSamplePosition;
@@ -264,7 +317,11 @@ public final class Mp3Extractor implements Extractor {
     int readResult = readInternal(input);
     if (readResult == RESULT_END_OF_INPUT && seeker instanceof IndexSeeker) {
       // Duration is exact when index seeker is used.
-      long durationUs = computeTimeUs(samplesRead);
+      long finalSampleIndex = samplesRead - 1;
+      long durationUs =
+          finalSampleIndex >= 0
+              ? computeFinalIndexSeekerDurationUs(finalSampleIndex)
+              : C.TIME_UNSET;
       if (seeker.getDurationUs() != durationUs) {
         ((IndexSeeker) seeker).setDurationUs(durationUs);
         extractorOutput.seekMap(seeker);
@@ -390,6 +447,21 @@ public final class Mp3Extractor implements Extractor {
     return basisTimeUs + samplesRead * C.MICROS_PER_SECOND / synchronizedHeader.sampleRate;
   }
 
+  /**
+   * Returns the final duration to expose for an {@link IndexSeeker}.
+   *
+   * <p>Index seeking finalizes duration from the encoded samples read at EOF. When gapless metadata
+   * is present, this trims the encoder delay and padding so EOF finalization does not replace an
+   * initially gapless Xing/Info duration with the longer encoded duration.
+   */
+  private long computeFinalIndexSeekerDurationUs(long finalSampleIndex) {
+    long finalGaplessSampleIndex =
+        gaplessInfoHolder.hasGaplessInfo()
+            ? finalSampleIndex - gaplessInfoHolder.encoderDelay - gaplessInfoHolder.encoderPadding
+            : finalSampleIndex;
+    return finalGaplessSampleIndex >= 0 ? computeTimeUs(finalGaplessSampleIndex) : C.TIME_UNSET;
+  }
+
   private boolean synchronize(ExtractorInput input, boolean sniffing) throws IOException {
     int validFrameCount = 0;
     int candidateSynchronizedHeaderData = 0;
@@ -494,7 +566,10 @@ public final class Mp3Extractor implements Extractor {
     Seeker metadataSeeker = maybeHandleSeekMetadata(id3Metadata, input.getPosition());
 
     if (disableSeeking) {
-      return new UnseekableSeeker();
+      return new UnseekableSeeker(
+          /* durationUs= */ C.TIME_UNSET,
+          /* dataStartPosition= */ 0,
+          /* dataEndPosition= */ C.INDEX_UNSET);
     }
 
     Seeker resultSeeker;
@@ -502,13 +577,26 @@ public final class Mp3Extractor implements Extractor {
       resultSeeker = metadataSeeker;
     } else if (seekFrameSeeker != null) {
       resultSeeker = seekFrameSeeker;
-    } else {
+    } else if (shouldAssumeConstantBitrate(input)) {
       resultSeeker = getConstantBitrateSeeker(input);
+    } else {
+      long dataEndPosition =
+          input.getLength() != C.LENGTH_UNSET ? input.getLength() : C.INDEX_UNSET;
+      long durationUs =
+          isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION) ? getId3TlenUs(id3Metadata) : C.TIME_UNSET;
+      resultSeeker =
+          new UnseekableSeeker(
+              durationUs, /* dataStartPosition= */ input.getPosition(), dataEndPosition);
     }
 
+    // Note: Changes to this fallback chain may also affect shouldAssumeConstantBitrate().
     if ((flags & FLAG_ENABLE_INDEX_SEEKING) != 0 && !resultSeeker.isSeekable()) {
+      long durationUs = resultSeeker.getDurationUs();
+      if (durationUs == C.TIME_UNSET && isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION)) {
+        durationUs = getId3TlenUs(id3Metadata);
+      }
       return new IndexSeeker(
-          resultSeeker.getDurationUs(),
+          durationUs,
           /* dataStartPosition= */ input.getPosition(),
           resultSeeker.getDataEndPosition());
     }
@@ -521,41 +609,122 @@ public final class Mp3Extractor implements Extractor {
       return resultSeeker;
     }
 
+    long durationUs = resultSeeker.getDurationUs();
     long inputLength =
         resultSeeker.getDataEndPosition() != C.INDEX_UNSET
             ? resultSeeker.getDataEndPosition()
             : input.getLength();
-    if (resultSeeker.getDurationUs() == C.TIME_UNSET || inputLength == C.LENGTH_UNSET) {
+    if (inputLength == C.LENGTH_UNSET
+        && (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) == 0) {
+      // Constant bitrate seeking is not allowed when the input length is unknown unless
+      // FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS is set, so keep resultSeeker as-is.
+      return resultSeeker;
+    }
+    if (durationUs == C.TIME_UNSET || inputLength == C.LENGTH_UNSET) {
       // resultSeeker doesn't provide enough info to do 'enhanced' CBR seeking, so we just do
       // normal CBR seeking without any additional info from the file.
       return getConstantBitrateSeeker(input);
     }
-    // resultSeeker provides a duration and we know the input length, and CBR seeking has been
-    // requested, so we can do 'enhanced' CBR seeking using this info.
     long dataStart =
         resultSeeker.getDataStartPosition() != C.INDEX_UNSET
             ? resultSeeker.getDataStartPosition()
             : 0;
-    long audioLength = inputLength - dataStart;
-    int bitrate =
-        Ints.saturatedCast(
-            Util.scaleLargeValue(
-                audioLength,
-                Byte.SIZE * C.MICROS_PER_SECOND,
-                resultSeeker.getDurationUs(),
-                RoundingMode.HALF_UP));
-    // inputLength will never be LENGTH_UNSET because of the if-condition above, so we can
+    int averageBitrate = computeAverageBitrate(inputLength - dataStart, durationUs);
+    if (averageBitrate == C.RATE_UNSET_INT) {
+      // Bitrate couldn't be determined (dataStart >= inputLength?) so we just do normal CBR seeking
+      return getConstantBitrateSeeker(input);
+    }
+
+    // resultSeeker provides a duration and we know the input length, and CBR seeking has been
+    // requested, so we can do 'enhanced' CBR seeking using this info. inputLength will never be
+    // LENGTH_UNSET because of the if-condition above, so we can
     // pass (vacuously) false here for allowSeeksIfLengthUnknown.
     return new ConstantBitrateSeeker(
         inputLength,
         dataStart,
-        bitrate,
+        averageBitrate,
         /* frameSize= */ C.LENGTH_UNSET,
-        /* allowSeeksIfLengthUnknown= */ false);
+        /* allowSeeksIfLengthUnknown= */ false,
+        durationUs);
   }
 
   private boolean shouldFallbackToConstantBitrateSeeking(Seeker seeker) {
     return !seeker.isSeekable() && (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING) != 0;
+  }
+
+  /**
+   * Returns whether a stream without explicit seeking or bitrate metadata should be assumed to have
+   * a constant bitrate for seeking and duration estimation.
+   */
+  private boolean shouldAssumeConstantBitrate(ExtractorInput input) throws IOException {
+    if ((flags & FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION) != 0) {
+      return false;
+    }
+    if (!isEnabled(FLAG_DETECT_HEADERLESS_VBR_MP3)) {
+      return true;
+    }
+    boolean indexSeeking = (flags & FLAG_ENABLE_INDEX_SEEKING) != 0;
+    boolean cbrSeeking = (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING) != 0;
+    boolean cbrSeekingAlways = (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) != 0;
+    boolean hasTlenDuration =
+        isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION) && getId3TlenUs(id3Metadata) != C.TIME_UNSET;
+    if (input.getLength() == C.LENGTH_UNSET) {
+      // With unknown length, ConstantBitrateSeeker is already unseekable with C.TIME_UNSET
+      // duration unless FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS is set. Only peek when
+      // choosing between IndexSeeker and ConstantBitrateSeeker, or exposing an ID3 TLEN duration.
+      boolean canChangeSeeker =
+          (indexSeeking && cbrSeekingAlways)
+              || (!indexSeeking && !cbrSeekingAlways && hasTlenDuration);
+      return !canChangeSeeker || !peekIsVariableBitrate(input);
+    }
+    if (!indexSeeking && cbrSeeking && !hasTlenDuration) {
+      // With known length, FLAG_ENABLE_CONSTANT_BITRATE_SEEKING without FLAG_ENABLE_INDEX_SEEKING
+      // or a valid ID3 TLEN duration always falls back to getConstantBitrateSeeker(input).
+      return true;
+    }
+    return !peekIsVariableBitrate(input);
+  }
+
+  /**
+   * Peeks consecutive audio frames within {@link #MAX_VBR_DETECTION_PEEK_BYTES} bytes starting at
+   * the current input position and returns whether their header bitrate indices differ.
+   */
+  private boolean peekIsVariableBitrate(ExtractorInput input) throws IOException {
+    input.resetPeekPosition();
+    int firstBitrateIndex = C.INDEX_UNSET;
+    int peekedBytes = 0;
+    int previousFrameSize = 0;
+    try {
+      while (peekedBytes + 4 <= MAX_VBR_DETECTION_PEEK_BYTES) {
+        if (previousFrameSize > 0
+            && !input.advancePeekPosition(previousFrameSize - 4, /* allowEndOfInput= */ true)) {
+          break;
+        }
+        if (peekEndOfStreamOrHeader(input)) {
+          break;
+        }
+        scratch.setPosition(0);
+        int headerData = scratch.readInt();
+        int frameSize;
+        if (!headersMatch(headerData, synchronizedHeaderData)
+            || (frameSize = MpegAudioUtil.getFrameSize(headerData)) == C.LENGTH_UNSET) {
+          break;
+        }
+        int bitrateIndex = (headerData >>> 12) & 0xF;
+        if (firstBitrateIndex == C.INDEX_UNSET) {
+          firstBitrateIndex = bitrateIndex;
+        } else if (bitrateIndex != firstBitrateIndex) {
+          return true;
+        }
+        previousFrameSize = frameSize;
+        peekedBytes += frameSize;
+      }
+    } catch (EOFException e) {
+      // Reached end of stream before peeking all frames.
+    } finally {
+      input.resetPeekPosition();
+    }
+    return false;
   }
 
   /**
@@ -568,8 +737,7 @@ public final class Mp3Extractor implements Extractor {
    * @throws IOException Thrown if there was an error reading from the stream. Not expected if the
    *     next two frames were already peeked during synchronization.
    */
-  @Nullable
-  private Seeker maybeReadSeekFrame(ExtractorInput input) throws IOException {
+  private @Nullable Seeker maybeReadSeekFrame(ExtractorInput input) throws IOException {
     ParsableByteArray frame = new ParsableByteArray(synchronizedHeader.frameSize);
     input.peekFully(frame.getData(), 0, synchronizedHeader.frameSize);
     int xingBase =
@@ -638,8 +806,7 @@ public final class Mp3Extractor implements Extractor {
    * @return A {@link Seeker} if the {@link XingFrame} contains enough info to seek, or {@code null}
    *     otherwise.
    */
-  @Nullable
-  private Seeker getConstantBitrateSeeker(
+  private @Nullable Seeker getConstantBitrateSeeker(
       long infoFramePosition, XingFrame infoFrame, long fallbackStreamLength) {
     long durationUs = infoFrame.computeDurationUs();
     if (durationUs == C.TIME_UNSET) {
@@ -662,15 +829,13 @@ public final class Mp3Extractor implements Extractor {
 
     // Derive the bitrate and frame size by averaging over the length of playable audio, to allow
     // for 'mostly' CBR streams that might have a small number of frames with a different bitrate.
-    // We can assume infoFrame.frameCount is set, because otherwise computeDurationUs() would
-    // have returned C.TIME_UNSET above. See also https://github.com/androidx/media/issues/1376.
-    int averageBitrate =
-        Ints.checkedCast(
-            Util.scaleLargeValue(
-                audioLength,
-                C.BITS_PER_BYTE * C.MICROS_PER_SECOND,
-                durationUs,
-                RoundingMode.HALF_UP));
+    // See also https://github.com/androidx/media/issues/1376.
+    int averageBitrate = computeAverageBitrate(audioLength, durationUs);
+    if (averageBitrate == C.RATE_UNSET_INT) {
+      // Invalid Info sizes or durations should fall back to the next frame header bitrate rather
+      // than constructing a ConstantBitrateSeeker with an unset bitrate.
+      return null;
+    }
     int frameSize =
         Ints.checkedCast(LongMath.divide(audioLength, infoFrame.frameCount, RoundingMode.HALF_UP));
     // Set the seeker frame size to the average frame size (even though some constant bitrate
@@ -681,7 +846,8 @@ public final class Mp3Extractor implements Extractor {
         /* firstFramePosition= */ infoFramePosition + infoFrame.header.frameSize,
         averageBitrate,
         frameSize,
-        /* allowSeeksIfLengthUnknown= */ false);
+        /* allowSeeksIfLengthUnknown= */ false,
+        durationUs);
   }
 
   /**
@@ -734,8 +900,7 @@ public final class Mp3Extractor implements Extractor {
     return SEEK_HEADER_UNSET;
   }
 
-  @Nullable
-  private static MlltSeeker maybeHandleSeekMetadata(
+  private static @Nullable MlltSeeker maybeHandleSeekMetadata(
       @Nullable Metadata metadata, long firstFramePosition) {
     if (metadata == null) {
       return null;
@@ -752,10 +917,12 @@ public final class Mp3Extractor implements Extractor {
       return C.TIME_UNSET;
     }
     TextInformationFrame tlenFrame =
-        metadata.getFirstMatchingEntry(TextInformationFrame.class, tif -> tif.id.equals("TLEN"));
+        metadata.getFirstMatchingEntry(
+            TextInformationFrame.class, tif -> tif.id.equals("TLEN") || tif.id.equals("TLE"));
     if (tlenFrame == null) {
       return C.TIME_UNSET;
     }
-    return Util.msToUs(Long.parseLong(tlenFrame.values.get(0)));
+    @Nullable Long tlenMs = Longs.tryParse(tlenFrame.values.get(0));
+    return tlenMs != null && tlenMs > 0 ? Util.msToUs(tlenMs) : C.TIME_UNSET;
   }
 }

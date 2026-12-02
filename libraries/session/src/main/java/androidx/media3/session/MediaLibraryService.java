@@ -38,7 +38,6 @@ import android.os.IBinder;
 import android.text.TextUtils;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresPermission;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -57,6 +56,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Superclass to be extended by services hosting {@link MediaLibrarySession media library sessions}.
@@ -187,7 +187,9 @@ public abstract class MediaLibraryService extends MediaSessionService {
        * androidx.media.MediaBrowserServiceCompat.BrowserRoot}, then the main thread may be blocked
        * until the returned future is done. If your service may be queried by a legacy {@code
        * android.support.v4.media.MediaBrowserCompat}, you should ensure that the future completes
-       * quickly to avoid blocking the main thread for a long period of time.
+       * quickly to avoid blocking the main thread for a long period of time. In particular, the
+       * returned future must not be completed on or by posting to the application thread (or main
+       * thread), as this will cause a deadlock while the thread is blocked.
        *
        * @param session The session for this event.
        * @param browser The browser information.
@@ -545,33 +547,10 @@ public abstract class MediaLibraryService extends MediaSessionService {
       }
 
       /**
-       * Sets the custom layout of the session.
-       *
-       * <p>This method will be deprecated, prefer to use {@link #setMediaButtonPreferences}. Note
-       * that the media button preferences use {@link CommandButton#slots} to define the allowed
-       * button placement.
-       *
-       * <p>The buttons are converted to platform actions in the platform media session playback
-       * state for platform or legacy {@code android.support.v4.media.session.MediaControllerCompat}
-       * controllers (see {@code
-       * PlaybackStateCompat.Builder#addCustomAction(PlaybackStateCompat.CustomAction)}). When
-       * converting, the {@linkplain SessionCommand#customExtras custom extras of the session
-       * command} is used for the extras of the platform custom action.
-       *
-       * <p>Controllers that connect have the custom layout of the session available with the
-       * initial connection result by default. A custom layout specific to a controller can be set
-       * when the controller {@linkplain MediaLibrarySession.Callback#onConnectAsync connects} by
-       * using an {@link ConnectionResult.AcceptedResultBuilder}.
-       *
-       * <p>On the controller side, {@link CommandButton#isEnabled} is overridden according to the
-       * available commands of the controller.
-       *
-       * <p>Use {@link MediaSession#setCustomLayout} to update the custom layout during the lifetime
-       * of the session.
-       *
-       * @param customLayout The ordered list of {@link CommandButton command buttons}.
-       * @return The builder to allow chaining.
+       * @deprecated Use {@link #setMediaButtonPreferences(List)} instead. Note that media button
+       *     preferences use {@link CommandButton#slots} to define the allowed button placement.
        */
+      @Deprecated
       @UnstableApi
       @CanIgnoreReturnValue
       @Override
@@ -582,19 +561,19 @@ public abstract class MediaLibraryService extends MediaSessionService {
       /**
        * Sets the media button preferences.
        *
-       * <p>The button is converted to custom actions in the platform media session playback state
+       * <p>The buttons are converted to custom actions in the platform media session playback state
        * for platform or legacy {@code android.support.v4.media.session.MediaControllerCompat}
        * controllers (see {@code
        * PlaybackStateCompat.Builder#addCustomAction(PlaybackStateCompat.CustomAction)}). When
        * converting, the {@linkplain SessionCommand#customExtras custom extras of the session
-       * command} is used for the extras of the platform custom action.
+       * command} are used for the extras of the platform custom action.
        *
        * <p>Controllers that connect have the media button preferences of the session available with
        * the initial connection result by default. Media button preferences specific to a controller
        * can be set when the controller {@linkplain MediaSession.Callback#onConnectAsync connects}
        * by using an {@link ConnectionResult.AcceptedResultBuilder}.
        *
-       * <p>Use {@code MediaSession.setMediaButtonPreferences(..)} to update the media button
+       * <p>Use {@link MediaSession#setMediaButtonPreferences} to update the media button
        * preferences during the lifetime of the session.
        *
        * <p>On the controller side, the {@linkplain CommandButton#isEnabled enabled} flag is set to
@@ -604,7 +583,6 @@ public abstract class MediaLibraryService extends MediaSessionService {
        * @return The builder to allow chaining.
        */
       @CanIgnoreReturnValue
-      @UnstableApi
       @Override
       public Builder setMediaButtonPreferences(List<CommandButton> mediaButtonPreferences) {
         return super.setMediaButtonPreferences(mediaButtonPreferences);
@@ -1041,8 +1019,7 @@ public abstract class MediaLibraryService extends MediaSessionService {
   }
 
   @Override
-  @Nullable
-  public IBinder onBind(@Nullable Intent intent) {
+  public @Nullable IBinder onBind(@Nullable Intent intent) {
     if (intent == null) {
       return null;
     }
@@ -1058,6 +1035,5 @@ public abstract class MediaLibraryService extends MediaSessionService {
    * <p>It must return a {@link MediaLibrarySession} which is a subclass of {@link MediaSession}.
    */
   @Override
-  @Nullable
-  public abstract MediaLibrarySession onGetSession(ControllerInfo controllerInfo);
+  public abstract @Nullable MediaLibrarySession onGetSession(ControllerInfo controllerInfo);
 }

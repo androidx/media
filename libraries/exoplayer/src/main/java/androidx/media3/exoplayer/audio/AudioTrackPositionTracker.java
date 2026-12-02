@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.audio;
 
+import static android.media.AudioTrack.PLAYSTATE_PAUSED;
 import static android.media.AudioTrack.PLAYSTATE_PLAYING;
 import static android.media.AudioTrack.PLAYSTATE_STOPPED;
 import static android.os.Build.VERSION.SDK_INT;
@@ -28,11 +29,11 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import android.media.AudioTrack;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import java.lang.reflect.Method;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Wraps an {@link AudioTrack}, exposing a position based on {@link
@@ -119,6 +120,13 @@ import java.lang.reflect.Method;
 
   private static final long FORCE_RESET_WORKAROUND_TIMEOUT_MS = 200;
 
+  /**
+   * The minimum distance between the previous and current raw playback head position to treat a
+   * decrease in position as a 32-bit unsigned integer wrap-around rather than an unexpected
+   * position decrease or reset.
+   */
+  private static final long MIN_RAW_PLAYBACK_HEAD_POSITION_WRAP_DISTANCE = 1L << 31;
+
   private static final int MAX_PLAYHEAD_OFFSET_COUNT = 10;
   private static final int MIN_PLAYHEAD_OFFSET_SAMPLE_INTERVAL_US = 30_000;
   private static final int MIN_LATENCY_SAMPLE_INTERVAL_US = 50_0000;
@@ -138,7 +146,7 @@ import java.lang.reflect.Method;
   private long smoothedPlayheadOffsetUs;
   private long lastPlayheadSampleTimeUs;
 
-  @Nullable private Method getLatencyMethod;
+  private @Nullable Method getLatencyMethod;
   private long latencyUs;
 
   private long lastLatencySampleTimeUs;
@@ -166,6 +174,13 @@ import java.lang.reflect.Method;
   private boolean expectRawPlaybackHeadReset;
 
   private long sumRawPlaybackHeadPosition;
+  private boolean hasBeenStarted;
+
+  /**
+   * The number of written frames at which the position was last clamped to the written duration, or
+   * {@link C#INDEX_UNSET} if the position is not clamped.
+   */
+  private long clampedWrittenFrames;
 
   /**
    * Creates a new audio track position tracker.
@@ -196,7 +211,7 @@ import java.lang.reflect.Method;
     playheadOffsets = new long[MAX_PLAYHEAD_OFFSET_COUNT];
     lastSystemTimeUs = C.TIME_UNSET;
     lastPositionUs = C.TIME_UNSET;
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     outputSampleRate = audioTrack.getSampleRate();
     isOutputPcm = Util.isEncodingLinearPcm(outputEncoding);
     bufferSizeUs =
@@ -213,6 +228,7 @@ import java.lang.reflect.Method;
     latencyUs = 0;
     audioTrackPlaybackSpeed = 1f;
     onPositionAdvancingFromPositionUs = C.TIME_UNSET;
+    clampedWrittenFrames = C.INDEX_UNSET;
   }
 
   /**
@@ -236,6 +252,23 @@ import java.lang.reflect.Method;
    */
   public long getCurrentPositionUs(long writtenFrames) {
     AudioTrack audioTrack = checkNotNull(this.audioTrack);
+    long maxPositionUs = sampleCountToDurationUs(writtenFrames, outputSampleRate);
+    if (writtenFrames == clampedWrittenFrames) {
+      // Keep tracking the raw playback head while clamped, so that wraparounds and unexpected
+      // playback head resets (which unclamp the position) are still detected.
+      maybeUpdateRawPlaybackHeadPosition();
+      if (writtenFrames == clampedWrittenFrames) {
+        // No new frames were written since the position was clamped to the written duration.
+        // Don't re-estimate the position, as the reset sync params would move it back by the
+        // latency.
+        return maxPositionUs;
+      }
+    } else if (clampedWrittenFrames != C.INDEX_UNSET) {
+      // New frames were written after clamping; reset the timestamp poller so its initialization
+      // timeouts start fresh rather than expiring immediately after a long clamped period.
+      clampedWrittenFrames = C.INDEX_UNSET;
+      audioTimestampPoller.reset();
+    }
     if (audioTrack.getPlayState() == PLAYSTATE_PLAYING) {
       maybeSampleSyncParams();
     }
@@ -249,12 +282,9 @@ import java.lang.reflect.Method;
             ? audioTimestampPoller.getTimestampPositionUs(systemTimeUs, audioTrackPlaybackSpeed)
             : getPlaybackHeadPositionEstimateUs(systemTimeUs);
 
-    long maxPositionUs = sampleCountToDurationUs(writtenFrames, outputSampleRate);
     if (positionUs >= maxPositionUs) {
-      positionUs = maxPositionUs;
-      resetSyncParams();
-      audioTimestampPoller.reset();
-      return positionUs;
+      clampToWrittenDuration(writtenFrames);
+      return maxPositionUs;
     }
 
     int audioTrackPlayState = audioTrack.getPlayState();
@@ -287,6 +317,11 @@ import java.lang.reflect.Method;
         }
       }
 
+      if (positionUs >= maxPositionUs) {
+        clampToWrittenDuration(writtenFrames);
+        return maxPositionUs;
+      }
+
       lastSystemTimeUs = systemTimeUs;
       lastPositionUs = positionUs;
     } else if (audioTrackPlayState == PLAYSTATE_STOPPED) {
@@ -304,6 +339,7 @@ import java.lang.reflect.Method;
       stopTimestampUs = msToUs(clock.elapsedRealtime());
     }
     onPositionAdvancingFromPositionUs = getPlaybackHeadPositionUs();
+    hasBeenStarted = true;
     audioTimestampPoller.reset();
   }
 
@@ -360,7 +396,7 @@ import java.lang.reflect.Method;
   /** Resets the position tracker. Should be called when the audio track is flushed. */
   public void reset() {
     resetSyncParams();
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     rawPlaybackHeadPosition = 0;
     rawPlaybackHeadWrapCount = 0;
     expectRawPlaybackHeadReset = false;
@@ -371,6 +407,8 @@ import java.lang.reflect.Method;
     latencyUs = 0;
     audioTrackPlaybackSpeed = 1f;
     onPositionAdvancingFromPositionUs = C.TIME_UNSET;
+    hasBeenStarted = false;
+    clampedWrittenFrames = C.INDEX_UNSET;
   }
 
   private void maybeTriggerOnPositionAdvancingCallback(long positionUs) {
@@ -482,6 +520,12 @@ import java.lang.reflect.Method;
     lastSystemTimeUs = C.TIME_UNSET;
   }
 
+  private void clampToWrittenDuration(long writtenFrames) {
+    clampedWrittenFrames = writtenFrames > 0 ? writtenFrames : C.INDEX_UNSET;
+    resetSyncParams();
+    audioTimestampPoller.reset();
+  }
+
   private long getPlaybackHeadPositionUs() {
     return sampleCountToDurationUs(getPlaybackHeadPosition(), outputSampleRate);
   }
@@ -499,17 +543,28 @@ import java.lang.reflect.Method;
       long simulatedPlaybackHeadPositionAfterStop = getSimulatedPlaybackHeadPositionAfterStop();
       return min(endPlaybackHeadPosition, simulatedPlaybackHeadPositionAfterStop);
     }
+    maybeUpdateRawPlaybackHeadPosition();
+    return rawPlaybackHeadPosition + sumRawPlaybackHeadPosition + (rawPlaybackHeadWrapCount << 32);
+  }
+
+  /**
+   * Updates the raw playback head position from the {@link AudioTrack} if the track isn't stopped
+   * and enough time has passed since the last update.
+   */
+  private void maybeUpdateRawPlaybackHeadPosition() {
+    if (stopTimestampUs != C.TIME_UNSET) {
+      return;
+    }
     long currentTimeMs = clock.elapsedRealtime();
     if (currentTimeMs - lastRawPlaybackHeadPositionSampleTimeMs
         >= RAW_PLAYBACK_HEAD_POSITION_UPDATE_INTERVAL_MS) {
       updateRawPlaybackHeadPosition(currentTimeMs);
       lastRawPlaybackHeadPositionSampleTimeMs = currentTimeMs;
     }
-    return rawPlaybackHeadPosition + sumRawPlaybackHeadPosition + (rawPlaybackHeadWrapCount << 32);
   }
 
   private long getSimulatedPlaybackHeadPositionAfterStop() {
-    if (checkNotNull(this.audioTrack).getPlayState() == AudioTrack.PLAYSTATE_PAUSED) {
+    if (checkNotNull(this.audioTrack).getPlayState() == PLAYSTATE_PAUSED) {
       // If AudioTrack is paused while stopping, then return cached playback head position.
       return stopPlaybackHeadPosition;
     }
@@ -524,7 +579,7 @@ import java.lang.reflect.Method;
   private void updateRawPlaybackHeadPosition(long currentTimeMs) {
     AudioTrack audioTrack = checkNotNull(this.audioTrack);
     int state = audioTrack.getPlayState();
-    if (state == PLAYSTATE_STOPPED) {
+    if (state == PLAYSTATE_STOPPED || (!hasBeenStarted && state == PLAYSTATE_PAUSED)) {
       // The audio track hasn't been started. Keep initial zero timestamp.
       return;
     }
@@ -551,9 +606,15 @@ import java.lang.reflect.Method;
       if (expectRawPlaybackHeadReset) {
         sumRawPlaybackHeadPosition += this.rawPlaybackHeadPosition;
         expectRawPlaybackHeadReset = false;
-      } else {
+      } else if (this.rawPlaybackHeadPosition - rawPlaybackHeadPosition
+          >= MIN_RAW_PLAYBACK_HEAD_POSITION_WRAP_DISTANCE) {
         // The value must have wrapped around.
         rawPlaybackHeadWrapCount++;
+      } else {
+        resetSyncParams();
+        audioTimestampPoller.reset();
+        // The position clamped to the written duration is no longer valid after the reset.
+        clampedWrittenFrames = C.INDEX_UNSET;
       }
     }
     this.rawPlaybackHeadPosition = rawPlaybackHeadPosition;

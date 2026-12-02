@@ -23,7 +23,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.common.util.UnstableApi;
@@ -35,6 +34,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link BitmapLoader} implementation that uses a {@link DataSource} to support fetching images
@@ -56,9 +56,9 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
 
     private final Context context;
 
-    @Nullable private ListeningExecutorService listeningExecutorService;
-    @Nullable private DataSource.Factory dataSourceFactory;
-    @Nullable private BitmapFactory.Options options;
+    private @Nullable ListeningExecutorService listeningExecutorService;
+    private DataSource.@Nullable Factory dataSourceFactory;
+    private BitmapFactory.@Nullable Options options;
     private int maximumOutputDimension;
     private boolean makeShared;
 
@@ -108,13 +108,22 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
      * @return This builder.
      */
     @CanIgnoreReturnValue
-    public Builder setBitmapFactoryOptions(@Nullable BitmapFactory.Options options) {
+    public Builder setBitmapFactoryOptions(BitmapFactory.@Nullable Options options) {
       this.options = options;
       return this;
     }
 
     /**
      * Sets the maximum output dimension for decoded bitmaps.
+     *
+     * <p>The decoder downscales the image using power-of-2 {@code inSampleSize} (subsampling) until
+     * the larger dimension is less than or equal to the maximum output dimension.
+     *
+     * <p>Note: Because only power-of-2 scaling is supported during decoding, the returned bitmap
+     * can be significantly smaller than the requested maximum output dimension if the original size
+     * is just above the limit (e.g. decoding a 1080px image with a 900px limit results in a 540px
+     * image). If you need the bitmap to be scaled closer to the limit, you may need to post-process
+     * the decoded bitmap or wrap this loader in a custom loader that performs precise scaling.
      *
      * @param maximumOutputDimension The maximum output dimension in pixels.
      * @return This builder.
@@ -147,7 +156,7 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
 
   private final ListeningExecutorService listeningExecutorService;
   private final DataSource.Factory dataSourceFactory;
-  @Nullable private final BitmapFactory.Options options;
+  private final BitmapFactory.@Nullable Options options;
   private final int maximumOutputDimension;
   private final boolean makeShared;
 
@@ -185,7 +194,7 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
   public DataSourceBitmapLoader(
       ListeningExecutorService listeningExecutorService,
       DataSource.Factory dataSourceFactory,
-      @Nullable BitmapFactory.Options options) {
+      BitmapFactory.@Nullable Options options) {
     this(
         listeningExecutorService,
         dataSourceFactory,
@@ -200,7 +209,7 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
   public DataSourceBitmapLoader(
       ListeningExecutorService listeningExecutorService,
       DataSource.Factory dataSourceFactory,
-      @Nullable BitmapFactory.Options options,
+      BitmapFactory.@Nullable Options options,
       int maximumOutputDimension) {
     this.listeningExecutorService = listeningExecutorService;
     this.dataSourceFactory = dataSourceFactory;
@@ -230,27 +239,25 @@ public final class DataSourceBitmapLoader implements BitmapLoader {
 
   @Override
   public ListenableFuture<Bitmap> decodeBitmap(byte[] data) {
-    return listeningExecutorService.submit(
-        () ->
-            maybeAsShared(makeShared, decode(data, data.length, options, maximumOutputDimension)));
+    return listeningExecutorService.submit(() ->
+        maybeAsShared(makeShared, decode(data, data.length, options, maximumOutputDimension)));
   }
 
   @Override
   public ListenableFuture<Bitmap> loadBitmap(Uri uri) {
-    return listeningExecutorService.submit(
-        () ->
-            load(
-                dataSourceFactory.createDataSource(),
-                uri,
-                options,
-                maximumOutputDimension,
-                makeShared));
+    return listeningExecutorService.submit(() ->
+        load(
+            dataSourceFactory.createDataSource(),
+            uri,
+            options,
+            maximumOutputDimension,
+            makeShared));
   }
 
   private static Bitmap load(
       DataSource dataSource,
       Uri uri,
-      @Nullable BitmapFactory.Options options,
+      BitmapFactory.@Nullable Options options,
       int maximumOutputDimension,
       boolean makeShared)
       throws IOException {

@@ -25,6 +25,8 @@ import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
+import android.app.PendingIntent;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,7 +35,6 @@ import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
-import androidx.annotation.Nullable;
 import androidx.core.util.Predicate;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
@@ -43,11 +44,11 @@ import androidx.media3.common.Player;
 import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.ConditionVariable;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.session.MediaSession.ConnectionResult;
 import androidx.media3.session.MediaSession.ConnectionResult.AcceptedResultBuilder;
 import androidx.media3.test.session.common.HandlerThreadTestRule;
+import androidx.media3.test.session.common.SurfaceActivity;
 import androidx.media3.test.session.common.TestUtils;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -63,6 +64,8 @@ import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -85,9 +88,8 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer ->
-                    createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"))),
+            createPlayer(/* onPostCreationTask= */ createdPlayer ->
+                createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"))),
             Player.COMMAND_PLAY_PAUSE);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -127,12 +129,11 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
-                  createdPlayer.prepare();
-                  createdPlayer.play();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
+              createdPlayer.prepare();
+              createdPlayer.play();
+            }),
             Player.COMMAND_PLAY_PAUSE);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -284,13 +285,11 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithCommandSeekBack_actionRewindAdvertised() throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      /* startPositionMs= */ 500);
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"), /* startPositionMs= */ 500);
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_BACK);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -326,13 +325,11 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithoutCommandSeekBack_actionRewindNotAdvertised() throws Exception {
     Player player =
         createPlayerWithExcludedCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      /* startPositionMs= */ 500);
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"), /* startPositionMs= */ 500);
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_BACK);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -375,11 +372,10 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithCommandSeekForward_actionFastForwardAdvertised() throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_FORWARD);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -417,11 +413,10 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithoutCommandSeekForward_actionFastForwardNotAdvertised() throws Exception {
     Player player =
         createPlayerWithExcludedCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_FORWARD);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -466,11 +461,10 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithCommandSeekInCurrentMediaItem_actionSeekToAdvertised() throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -508,11 +502,10 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       throws Exception {
     Player player =
         createPlayerWithExcludedCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItem(MediaItem.fromUri("asset:///media/wav/sample.wav"));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -555,14 +548,13 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   public void playerWithCommandSeekToMediaItem_actionSkipToQueueItemAdvertised() throws Exception {
     Player player =
         createPlayerWithAvailableCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_TO_MEDIA_ITEM);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -599,14 +591,13 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       throws Exception {
     Player player =
         createPlayerWithExcludedCommand(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
+              createdPlayer.prepare();
+            }),
             Player.COMMAND_SEEK_TO_MEDIA_ITEM);
     MediaSession mediaSession = createMediaSession(player);
     MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
@@ -650,14 +641,13 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ new Player.Commands.Builder()
                 .add(Player.COMMAND_SEEK_TO_NEXT)
                 .build(),
@@ -700,14 +690,13 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ new Player.Commands.Builder()
                 .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                 .build(),
@@ -750,14 +739,13 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")));
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ Player.Commands.EMPTY,
             /* excludedCommands= */ new Player.Commands.Builder()
                 .addAll(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT)
@@ -804,16 +792,15 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
-                      /* startIndex= */ 1,
-                      /* startPositionMs= */ C.TIME_UNSET);
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
+                  /* startIndex= */ 1,
+                  /* startPositionMs= */ C.TIME_UNSET);
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ new Player.Commands.Builder()
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                 .build(),
@@ -856,16 +843,15 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
-                      /* startIndex= */ 1,
-                      /* startPositionMs= */ C.TIME_UNSET);
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
+                  /* startIndex= */ 1,
+                  /* startPositionMs= */ C.TIME_UNSET);
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ new Player.Commands.Builder()
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .build(),
@@ -908,16 +894,15 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
           throws Exception {
     Player player =
         createPlayerWithCommands(
-            createPlayer(
-                /* onPostCreationTask= */ createdPlayer -> {
-                  createdPlayer.setMediaItems(
-                      ImmutableList.of(
-                          MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                          MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
-                      /* startIndex= */ 1,
-                      /* startPositionMs= */ C.TIME_UNSET);
-                  createdPlayer.prepare();
-                }),
+            createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+              createdPlayer.setMediaItems(
+                  ImmutableList.of(
+                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                      MediaItem.fromUri("asset:///media/wav/sample_rf64.wav")),
+                  /* startIndex= */ 1,
+                  /* startPositionMs= */ C.TIME_UNSET);
+              createdPlayer.prepare();
+            }),
             /* availableCommands= */ Player.Commands.EMPTY,
             /* excludedCommands= */ new Player.Commands.Builder()
                 .addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
@@ -1434,11 +1419,10 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
         });
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              player.setAvailableCommands(
-                  new Player.Commands.Builder().add(Player.COMMAND_PREPARE).build());
-            });
+        .postAndSync(() -> {
+          player.setAvailableCommands(
+              new Player.Commands.Builder().add(Player.COMMAND_PREPARE).build());
+        });
 
     assertThat(eventsArrived.block(TIMEOUT_MS)).isTrue();
     assertThat(getEventsAsList(receivedEvents.get(0)))
@@ -1453,10 +1437,9 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
     eventsArrived.open();
     threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              player.setAvailableCommands(Player.Commands.EMPTY);
-            });
+        .postAndSync(() -> {
+          player.setAvailableCommands(Player.Commands.EMPTY);
+        });
 
     assertThat(eventsArrived.block(TIMEOUT_MS)).isTrue();
     assertThat(
@@ -1531,6 +1514,70 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
     assertThat(customAction.getExtras().get("key1")).isEqualTo("value1");
     assertThat(customAction.getExtras().get(MediaConstants.EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT))
         .isEqualTo(CommandButton.ICON_PLAY);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      onConnect_mediaNotificationController_sessionExtrasAndActivityConfigured_setsExtrasAndActivityOnLegacySession()
+          throws Exception {
+    Player player = createDefaultPlayer();
+    Bundle sessionExtras = new Bundle();
+    sessionExtras.putString("test_key", "test_value");
+    Intent intent = new Intent(ApplicationProvider.getApplicationContext(), SurfaceActivity.class);
+    PendingIntent sessionActivity =
+        PendingIntent.getActivity(
+            ApplicationProvider.getApplicationContext(),
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    MediaSession.Callback callback =
+        new MediaSession.Callback() {
+          @Override
+          public ListenableFuture<ConnectionResult> onConnectAsync(
+              MediaSession session, MediaSession.ControllerInfo controller) {
+            return Futures.immediateFuture(
+                new AcceptedResultBuilder(session, controller)
+                    .setSessionExtras(sessionExtras)
+                    .setSessionActivity(sessionActivity)
+                    .build());
+          }
+        };
+    MediaSession mediaSession = createMediaSession(player, callback);
+    connectMediaNotificationController(mediaSession);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+
+    assertThat(controllerCompat.getExtras().getString("test_key")).isEqualTo("test_value");
+    assertThat(controllerCompat.getSessionActivity()).isEqualTo(sessionActivity);
+
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void builder_withSessionExtrasAndActivity_setsExtrasAndActivityOnLegacySession()
+      throws Exception {
+    Player player = createDefaultPlayer();
+    Bundle sessionExtras = new Bundle();
+    sessionExtras.putString("test_key", "test_value");
+    Intent intent = new Intent(ApplicationProvider.getApplicationContext(), SurfaceActivity.class);
+    PendingIntent sessionActivity =
+        PendingIntent.getActivity(
+            ApplicationProvider.getApplicationContext(),
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    MediaSession mediaSession =
+        new MediaSession.Builder(ApplicationProvider.getApplicationContext(), player)
+            .setSessionExtras(sessionExtras)
+            .setSessionActivity(sessionActivity)
+            .build();
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+
+    assertThat(controllerCompat.getExtras().getString("test_key")).isEqualTo("test_value");
+    assertThat(controllerCompat.getSessionActivity()).isEqualTo(sessionActivity);
+
     mediaSession.release();
     releasePlayer(player);
   }
@@ -1657,10 +1704,9 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
         threadTestRule.getHandler());
 
     getInstrumentation()
-        .runOnMainSync(
-            () ->
-                mediaSession.setCustomLayout(
-                    mediaSession.getMediaNotificationControllerInfo(), customLayout));
+        .runOnMainSync(() ->
+            mediaSession.setCustomLayout(
+                mediaSession.getMediaNotificationControllerInfo(), customLayout));
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(initialCustomActions).isEmpty();
@@ -1873,10 +1919,9 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
         threadTestRule.getHandler());
 
     getInstrumentation()
-        .runOnMainSync(
-            () ->
-                mediaSession.setMediaButtonPreferences(
-                    mediaSession.getMediaNotificationControllerInfo(), mediaButtonPreferences));
+        .runOnMainSync(() ->
+            mediaSession.setMediaButtonPreferences(
+                mediaSession.getMediaNotificationControllerInfo(), mediaButtonPreferences));
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(initialCustomActions).isEmpty();
@@ -1901,15 +1946,14 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       playerWithMediaButtonPreferences_withBackForwardSlots_overridesPrevNextActionsWhenNeeded()
           throws Exception {
     Player player =
-        createPlayer(
-            /* onPostCreationTask= */ createdPlayer -> {
-              createdPlayer.setMediaItems(
-                  ImmutableList.of(
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      MediaItem.fromUri("asset:///media/wav/sample.wav")));
-              createdPlayer.seekToDefaultPosition(/* mediaItemIndex= */ 1);
-            });
+        createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+          createdPlayer.setMediaItems(
+              ImmutableList.of(
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                  MediaItem.fromUri("asset:///media/wav/sample.wav")));
+          createdPlayer.seekToDefaultPosition(/* mediaItemIndex= */ 1);
+        });
     SessionCommand command1 = new SessionCommand("command1", Bundle.EMPTY);
     SessionCommand command2 = new SessionCommand("command2", Bundle.EMPTY);
     SessionCommand command3 = new SessionCommand("command3", Bundle.EMPTY);
@@ -2059,15 +2103,14 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       playerWithMediaButtonPreferences_withForwardAndOverflowSlotsOnly_overridesPrevNextActionsWhenNeeded()
           throws Exception {
     Player player =
-        createPlayer(
-            /* onPostCreationTask= */ createdPlayer -> {
-              createdPlayer.setMediaItems(
-                  ImmutableList.of(
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      MediaItem.fromUri("asset:///media/wav/sample.wav"),
-                      MediaItem.fromUri("asset:///media/wav/sample.wav")));
-              createdPlayer.seekToDefaultPosition(/* mediaItemIndex= */ 1);
-            });
+        createPlayer(/* onPostCreationTask= */ createdPlayer -> {
+          createdPlayer.setMediaItems(
+              ImmutableList.of(
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                  MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                  MediaItem.fromUri("asset:///media/wav/sample.wav")));
+          createdPlayer.seekToDefaultPosition(/* mediaItemIndex= */ 1);
+        });
     SessionCommand command1 = new SessionCommand("command1", Bundle.EMPTY);
     SessionCommand command2 = new SessionCommand("command2", Bundle.EMPTY);
     ImmutableList<CommandButton> mediaButtonPreferences =
@@ -2297,13 +2340,12 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   private static Player createPlayer(Consumer<Player> onPostCreationTask) {
     AtomicReference<Player> playerRef = new AtomicReference<>();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              ExoPlayer exoPlayer =
-                  new ExoPlayer.Builder(ApplicationProvider.getApplicationContext()).build();
-              onPostCreationTask.accept(exoPlayer);
-              playerRef.set(exoPlayer);
-            });
+        .runOnMainSync(() -> {
+          ExoPlayer exoPlayer =
+              new ExoPlayer.Builder(ApplicationProvider.getApplicationContext()).build();
+          onPostCreationTask.accept(exoPlayer);
+          playerRef.set(exoPlayer);
+        });
     return playerRef.get();
   }
 
@@ -2312,7 +2354,7 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
   }
 
   private static MediaSession createMediaSession(
-      Player player, @Nullable MediaSession.Callback callback) {
+      Player player, MediaSession.@Nullable Callback callback) {
     MediaSession.Builder session =
         new MediaSession.Builder(ApplicationProvider.getApplicationContext(), player);
     if (callback != null) {
@@ -2370,8 +2412,8 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
       Predicate<PlaybackStateCompat> predicate)
       throws InterruptedException {
     while (true) {
-      @Nullable
-      PlaybackStateCompat playbackStateCompat = playbackStateCompats.poll(TIMEOUT_MS, MILLISECONDS);
+      @Nullable PlaybackStateCompat playbackStateCompat =
+          playbackStateCompats.poll(TIMEOUT_MS, MILLISECONDS);
       if (playbackStateCompat == null) {
         return false;
       } else if (predicate.test(playbackStateCompat)) {
@@ -2438,6 +2480,363 @@ public class MediaControllerCompatPlaybackStateCompatActionsWithMediaSessionTest
     assertThat(
             controllerCompat.getPlaybackState().getActions() & PlaybackStateCompat.ACTION_PREPARE)
         .isEqualTo(0);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void prepare_whenCommandGetTimelineNotAvailable_doesNotTriggerOnQueueChanged()
+      throws Exception {
+    Player player =
+        createPlayerWithExcludedCommand(
+            createPlayer(/* onPostCreationTask= */ createdPlayer ->
+                createdPlayer.setMediaItems(
+                    ImmutableList.of(
+                        MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                        MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3")))),
+            Player.COMMAND_GET_TIMELINE);
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+    CountDownLatch stateReadyLatch = new CountDownLatch(1);
+    getInstrumentation()
+        .runOnMainSync(() ->
+            player.addListener(
+                new Player.Listener() {
+                  @Override
+                  public void onPlaybackStateChanged(@Player.State int playbackState) {
+                    if (playbackState == Player.STATE_READY) {
+                      stateReadyLatch.countDown();
+                    }
+                  }
+                }));
+
+    getInstrumentation().runOnMainSync(player::prepare);
+
+    assertThat(stateReadyLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).isEmpty();
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void clearMediaItems_afterNonEmptyQueueSet_triggersOnQueueChangedWithNullOnce()
+      throws Exception {
+    Player player =
+        createPlayer(/* onPostCreationTask= */ createdPlayer ->
+            createdPlayer.setMediaItems(
+                ImmutableList.of(
+                    MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                    MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3"))));
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    CountDownLatch queueNullLatch = new CountDownLatch(1);
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+            if (queue == null) {
+              queueNullLatch.countDown();
+            }
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation().runOnMainSync(player::clearMediaItems);
+
+    assertThat(queueNullLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).containsExactly((Object) null);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      setAvailableCommands_togglingCommandGetTimelineOnMediaNotificationController_updatesQueueCorrectly()
+          throws Exception {
+    MediaItem mediaItem1 = MediaItem.fromUri("asset:///media/wav/sample.wav");
+    MediaItem mediaItem2 = MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3");
+    Player player =
+        createPlayer(/* onPostCreationTask= */ createdPlayer ->
+            createdPlayer.setMediaItems(ImmutableList.of(mediaItem1, mediaItem2)));
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    List<MediaSessionCompat.QueueItem> initialQueue = controllerCompat.getQueue();
+    connectMediaNotificationController(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    CountDownLatch queueNullLatch = new CountDownLatch(1);
+    CountDownLatch oneItemQueueLatch = new CountDownLatch(1);
+    CountDownLatch twoItemsQueueLatch = new CountDownLatch(1);
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+            if (queue == null) {
+              queueNullLatch.countDown();
+            } else if (queue.size() == 1) {
+              oneItemQueueLatch.countDown();
+            } else if (queue.size() == 2) {
+              twoItemsQueueLatch.countDown();
+            }
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          mediaSession.setAvailableCommands(
+              mediaSession.getMediaNotificationControllerInfo(),
+              ConnectionResult.DEFAULT_SESSION_COMMANDS,
+              ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                  .buildUpon()
+                  .remove(Player.COMMAND_GET_TIMELINE)
+                  .build());
+          player.removeMediaItem(/* index= */ 1);
+        });
+    assertThat(queueNullLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS));
+    assertThat(oneItemQueueLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().runOnMainSync(() -> player.addMediaItem(mediaItem2));
+
+    assertThat(twoItemsQueueLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(initialQueue).hasSize(2);
+    assertThat(receivedQueues).hasSize(3);
+    assertThat(receivedQueues.get(0)).isNull();
+    assertThat(receivedQueues.get(1)).hasSize(1);
+    assertThat(receivedQueues.get(2)).hasSize(2);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      setAvailableCommands_removingCommandGetTimelineWhenTimelineAlreadyEmpty_doesNotTriggerAdditionalOnQueueChanged()
+          throws Exception {
+    Player player =
+        createPlayer(/* onPostCreationTask= */ createdPlayer ->
+            createdPlayer.setMediaItems(
+                ImmutableList.of(
+                    MediaItem.fromUri("asset:///media/wav/sample.wav"),
+                    MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3"))));
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    connectMediaNotificationController(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    CountDownLatch queueNullLatch = new CountDownLatch(1);
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+            if (queue == null) {
+              queueNullLatch.countDown();
+            }
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation().runOnMainSync(player::clearMediaItems);
+
+    assertThat(queueNullLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).containsExactly((Object) null);
+
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    .buildUpon()
+                    .remove(Player.COMMAND_GET_TIMELINE)
+                    .build()));
+
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).containsExactly((Object) null);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      setAvailableCommands_togglingCommandGetTimelineWithoutTimelineMutations_clearsAndRestoresQueue()
+          throws Exception {
+    MediaItem mediaItem1 =
+        new MediaItem.Builder().setMediaId("id_1").setUri("asset:///media/wav/sample.wav").build();
+    MediaItem mediaItem2 =
+        new MediaItem.Builder()
+            .setMediaId("id_2")
+            .setUri("asset:///media/mp3/bear-id3.mp3")
+            .build();
+    Player player =
+        createPlayer(/* onPostCreationTask= */ createdPlayer ->
+            createdPlayer.setMediaItems(ImmutableList.of(mediaItem1, mediaItem2)));
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    connectMediaNotificationController(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    CountDownLatch queueNullLatch = new CountDownLatch(1);
+    CountDownLatch restoredQueueLatch = new CountDownLatch(1);
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+            if (queue == null) {
+              queueNullLatch.countDown();
+            } else {
+              restoredQueueLatch.countDown();
+            }
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    .buildUpon()
+                    .remove(Player.COMMAND_GET_TIMELINE)
+                    .build()));
+    assertThat(queueNullLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS));
+
+    assertThat(restoredQueueLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).hasSize(2);
+    assertThat(receivedQueues.get(0)).isNull();
+    assertThat(receivedQueues.get(1)).hasSize(2);
+    assertThat(receivedQueues.get(1).get(0).getDescription().getMediaId()).isEqualTo("id_1");
+    assertThat(receivedQueues.get(1).get(1).getDescription().getMediaId()).isEqualTo("id_2");
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      timelineMutations_whileCommandGetTimelineUnavailable_doesNotTriggerAdditionalOnQueueChanged()
+          throws Exception {
+    MediaItem mediaItem1 = MediaItem.fromUri("asset:///media/wav/sample.wav");
+    MediaItem mediaItem2 = MediaItem.fromUri("asset:///media/mp3/bear-id3.mp3");
+    Player player =
+        createPlayer(/* onPostCreationTask= */ createdPlayer ->
+            createdPlayer.setMediaItems(ImmutableList.of(mediaItem1, mediaItem2)));
+    MediaSession mediaSession = createMediaSession(player);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    connectMediaNotificationController(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    CountDownLatch queueNullLatch = new CountDownLatch(1);
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+            if (queue == null) {
+              queueNullLatch.countDown();
+            }
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    .buildUpon()
+                    .remove(Player.COMMAND_GET_TIMELINE)
+                    .build()));
+
+    assertThat(queueNullLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).containsExactly((Object) null);
+
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          player.addMediaItem(mediaItem1);
+          player.moveMediaItem(/* currentIndex= */ 0, /* newIndex= */ 2);
+          player.removeMediaItem(/* index= */ 1);
+          player.clearMediaItems();
+        });
+
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).containsExactly((Object) null);
+    mediaSession.release();
+    releasePlayer(player);
+  }
+
+  @Test
+  public void
+      setAvailableCommands_grantingCommandGetTimelineWhenTimelineEmpty_doesNotTriggerOnQueueChanged()
+          throws Exception {
+    Player player = createDefaultPlayer();
+    MediaSession.Callback callback =
+        new MediaSession.Callback() {
+          @Override
+          public ListenableFuture<ConnectionResult> onConnectAsync(
+              MediaSession session, MediaSession.ControllerInfo controller) {
+            if (session.isMediaNotificationController(controller)) {
+              return immediateFuture(
+                  new AcceptedResultBuilder(session, controller)
+                      .setAvailablePlayerCommands(
+                          ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                              .buildUpon()
+                              .remove(Player.COMMAND_GET_TIMELINE)
+                              .build())
+                      .build());
+            }
+            return MediaSession.Callback.super.onConnectAsync(session, controller);
+          }
+        };
+    MediaSession mediaSession = createMediaSession(player, callback);
+    connectMediaNotificationController(mediaSession);
+    MediaControllerCompat controllerCompat = createMediaControllerCompat(mediaSession);
+    List<List<MediaSessionCompat.QueueItem>> receivedQueues = new ArrayList<>();
+    controllerCompat.registerCallback(
+        new MediaControllerCompat.Callback() {
+          @Override
+          public void onQueueChanged(@Nullable List<MediaSessionCompat.QueueItem> queue) {
+            receivedQueues.add(queue);
+          }
+        },
+        new Handler(Looper.getMainLooper()));
+
+    getInstrumentation()
+        .runOnMainSync(() ->
+            mediaSession.setAvailableCommands(
+                mediaSession.getMediaNotificationControllerInfo(),
+                ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                ConnectionResult.DEFAULT_PLAYER_COMMANDS));
+
+    getInstrumentation().waitForIdleSync();
+    assertThat(receivedQueues).isEmpty();
     mediaSession.release();
     releasePlayer(player);
   }

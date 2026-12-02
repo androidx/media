@@ -15,7 +15,6 @@
  */
 package androidx.media3.exoplayer.source.chunk;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -26,11 +25,11 @@ import androidx.media3.extractor.ChunkIndex;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.TrackOutput;
-import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts samples and track {@link Format Formats} from chunks.
@@ -76,26 +75,6 @@ public interface ChunkExtractor {
     }
 
     /**
-     * Sets the set of video codecs for which within GOP sample dependency information should be
-     * parsed as part of extraction. Defaults to H.264 and H.265.
-     *
-     * <p>Having access to additional sample dependency information can speed up seeking. See {@link
-     * FragmentedMp4Extractor#FLAG_READ_WITHIN_GOP_SAMPLE_DEPENDENCIES}.
-     *
-     * <p>This method is experimental and will be renamed or removed in a future release.
-     *
-     * @param codecsToParseWithinGopSampleDependencies The set of codecs for which to parse within
-     *     GOP sample dependency information.
-     * @return This factory, for convenience.
-     */
-    @CanIgnoreReturnValue
-    @ExperimentalApi // TODO: b/470365670 - Remove method once config is enabled by default.
-    default Factory experimentalSetCodecsToParseWithinGopSampleDependencies(
-        @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-      return this;
-    }
-
-    /**
      * Returns the output {@link Format} of emitted {@linkplain C#TRACK_TYPE_TEXT text samples}
      * which were originally in {@code sourceFormat}.
      *
@@ -126,8 +105,7 @@ public interface ChunkExtractor {
      * @param playerId The {@link PlayerId} of the player using this chunk extractor.
      * @return A new {@link ChunkExtractor} instance, or null if not applicable.
      */
-    @Nullable
-    ChunkExtractor createProgressiveMediaExtractor(
+    @Nullable ChunkExtractor createProgressiveMediaExtractor(
         @C.TrackType int primaryTrackType,
         Format representationFormat,
         boolean enableEventMessageTrack,
@@ -156,15 +134,13 @@ public interface ChunkExtractor {
    * Returns the {@link ChunkIndex} most recently obtained from the chunks, or null if a {@link
    * ChunkIndex} has not been obtained.
    */
-  @Nullable
-  ChunkIndex getChunkIndex();
+  @Nullable ChunkIndex getChunkIndex();
 
   /**
    * Returns the sample {@link Format}s for the tracks identified by the extractor, or null if the
    * extractor has not finished identifying tracks.
    */
-  @Nullable
-  Format[] getSampleFormats();
+  Format @Nullable [] getSampleFormats();
 
   /**
    * Initializes the wrapper to output to {@link TrackOutput}s provided by the specified {@link

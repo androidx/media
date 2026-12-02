@@ -19,17 +19,14 @@ import static java.lang.Math.min;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.util.SparseArray;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.text.Cue;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.ParsableByteArray;
@@ -40,7 +37,8 @@ import androidx.media3.extractor.text.SubtitleParser;
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.List;
-import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link SubtitleParser} for DVB subtitles. */
 @UnstableApi
@@ -101,8 +99,6 @@ public final class DvbParser implements SubtitleParser {
   private final DisplayDefinition defaultDisplayDefinition;
   private final ClutDefinition defaultClutDefinition;
   private final SubtitleService subtitleService;
-
-  private @MonotonicNonNull Bitmap bitmap;
 
   /**
    * Constructs an instance for the given initialization data.
@@ -168,29 +164,22 @@ public final class DvbParser implements SubtitleParser {
           ImmutableList.of(), /* startTimeUs= */ C.TIME_UNSET, /* durationUs= */ C.TIME_UNSET);
     }
 
-    // Update the canvas bitmap if necessary.
     DisplayDefinition displayDefinition =
         subtitleService.displayDefinition != null
             ? subtitleService.displayDefinition
             : defaultDisplayDefinition;
-    if (bitmap == null
-        || displayDefinition.width + 1 != bitmap.getWidth()
-        || displayDefinition.height + 1 != bitmap.getHeight()) {
-      bitmap =
-          Bitmap.createBitmap(
-              displayDefinition.width + 1, displayDefinition.height + 1, Bitmap.Config.ARGB_8888);
-      canvas.setBitmap(bitmap);
-    }
 
     // Build the cues.
     List<Cue> cues = new ArrayList<>();
     SparseArray<PageRegion> pageRegions = pageComposition.regions;
     for (int i = 0; i < pageRegions.size(); i++) {
-      // Save clean clipping state.
-      canvas.save();
       PageRegion pageRegion = pageRegions.valueAt(i);
       int regionId = pageRegions.keyAt(i);
       RegionComposition regionComposition = subtitleService.regions.get(regionId);
+      Bitmap regionBitmap =
+          Bitmap.createBitmap(
+              regionComposition.width, regionComposition.height, Bitmap.Config.ARGB_8888);
+      canvas.setBitmap(regionBitmap);
 
       // Clip drawing to the current region and display definition window.
       int baseHorizontalAddress =
@@ -199,13 +188,14 @@ public final class DvbParser implements SubtitleParser {
           pageRegion.verticalAddress + displayDefinition.verticalPositionMinimum;
       int clipRight =
           min(
-              baseHorizontalAddress + regionComposition.width,
-              displayDefinition.horizontalPositionMaximum);
+              regionComposition.width,
+              displayDefinition.horizontalPositionMaximum - baseHorizontalAddress);
       int clipBottom =
           min(
-              baseVerticalAddress + regionComposition.height,
-              displayDefinition.verticalPositionMaximum);
-      canvas.clipRect(baseHorizontalAddress, baseVerticalAddress, clipRight, clipBottom);
+              regionComposition.height,
+              displayDefinition.verticalPositionMaximum - baseVerticalAddress);
+      canvas.save();
+      canvas.clipRect(0, 0, clipRight, clipBottom);
       ClutDefinition clutDefinition = subtitleService.cluts.get(regionComposition.clutId);
       if (clutDefinition == null) {
         clutDefinition = subtitleService.ancillaryCluts.get(regionComposition.clutId);
@@ -228,8 +218,8 @@ public final class DvbParser implements SubtitleParser {
               objectData,
               clutDefinition,
               regionComposition.depth,
-              baseHorizontalAddress + regionObject.horizontalPosition,
-              baseVerticalAddress + regionObject.verticalPosition,
+              regionObject.horizontalPosition,
+              regionObject.verticalPosition,
               paint,
               canvas);
         }
@@ -245,23 +235,12 @@ public final class DvbParser implements SubtitleParser {
           color = clutDefinition.clutEntries2Bit[regionComposition.pixelCode2Bit];
         }
         fillRegionPaint.setColor(color);
-        canvas.drawRect(
-            baseHorizontalAddress,
-            baseVerticalAddress,
-            baseHorizontalAddress + regionComposition.width,
-            baseVerticalAddress + regionComposition.height,
-            fillRegionPaint);
+        canvas.drawRect(0, 0, regionComposition.width, regionComposition.height, fillRegionPaint);
       }
 
       cues.add(
           new Cue.Builder()
-              .setBitmap(
-                  Bitmap.createBitmap(
-                      bitmap,
-                      baseHorizontalAddress,
-                      baseVerticalAddress,
-                      regionComposition.width,
-                      regionComposition.height))
+              .setBitmap(regionBitmap)
               .setPosition((float) baseHorizontalAddress / displayDefinition.width)
               .setPositionAnchor(Cue.ANCHOR_TYPE_START)
               .setLine(
@@ -271,9 +250,8 @@ public final class DvbParser implements SubtitleParser {
               .setBitmapHeight((float) regionComposition.height / displayDefinition.height)
               .build());
 
-      canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-      // Restore clean clipping state.
       canvas.restore();
+      canvas.setBitmap(null);
     }
 
     return new CuesWithTiming(
@@ -325,8 +303,8 @@ public final class DvbParser implements SubtitleParser {
         if (pageId == service.subtitlePageId && pageComposition != null) {
           RegionComposition regionComposition = parseRegionComposition(data, dataFieldLength);
           if (pageComposition.state == PAGE_STATE_NORMAL) {
-            @Nullable
-            RegionComposition existingRegionComposition = service.regions.get(regionComposition.id);
+            @Nullable RegionComposition existingRegionComposition =
+                service.regions.get(regionComposition.id);
             if (existingRegionComposition != null) {
               regionComposition.mergeFrom(existingRegionComposition);
             }
@@ -712,15 +690,15 @@ public final class DvbParser implements SubtitleParser {
     ParsableBitArray data = new ParsableBitArray(pixelData);
     int column = horizontalAddress;
     int line = verticalAddress;
-    @Nullable byte[] clutMapTable2To4 = null;
-    @Nullable byte[] clutMapTable2To8 = null;
-    @Nullable byte[] clutMapTable4To8 = null;
+    byte @Nullable [] clutMapTable2To4 = null;
+    byte @Nullable [] clutMapTable2To8 = null;
+    byte @Nullable [] clutMapTable4To8 = null;
 
     while (data.bitsLeft() != 0) {
       int dataType = data.readBits(8);
       switch (dataType) {
         case DATA_TYPE_2BP_CODE_STRING:
-          @Nullable byte[] clutMapTable2ToX;
+          byte @Nullable [] clutMapTable2ToX;
           if (regionDepth == REGION_DEPTH_8_BIT) {
             clutMapTable2ToX = clutMapTable2To8 == null ? defaultMap2To8 : clutMapTable2To8;
           } else if (regionDepth == REGION_DEPTH_4_BIT) {
@@ -734,7 +712,7 @@ public final class DvbParser implements SubtitleParser {
           data.byteAlign();
           break;
         case DATA_TYPE_4BP_CODE_STRING:
-          @Nullable byte[] clutMapTable4ToX;
+          byte @Nullable [] clutMapTable4ToX;
           if (regionDepth == REGION_DEPTH_8_BIT) {
             clutMapTable4ToX = clutMapTable4To8 == null ? defaultMap4To8 : clutMapTable4To8;
           } else {
@@ -774,7 +752,7 @@ public final class DvbParser implements SubtitleParser {
   private static int paint2BitPixelCodeString(
       ParsableBitArray data,
       int[] clutEntries,
-      @Nullable byte[] clutMapTable,
+      byte @Nullable [] clutMapTable,
       int column,
       int line,
       @Nullable Paint paint,
@@ -826,7 +804,7 @@ public final class DvbParser implements SubtitleParser {
   private static int paint4BitPixelCodeString(
       ParsableBitArray data,
       int[] clutEntries,
-      @Nullable byte[] clutMapTable,
+      byte @Nullable [] clutMapTable,
       int column,
       int line,
       @Nullable Paint paint,
@@ -884,7 +862,7 @@ public final class DvbParser implements SubtitleParser {
   private static int paint8BitPixelCodeString(
       ParsableBitArray data,
       int[] clutEntries,
-      @Nullable byte[] clutMapTable,
+      byte @Nullable [] clutMapTable,
       int column,
       int line,
       @Nullable Paint paint,
@@ -944,8 +922,8 @@ public final class DvbParser implements SubtitleParser {
     public final SparseArray<ClutDefinition> ancillaryCluts;
     public final SparseArray<ObjectData> ancillaryObjects;
 
-    @Nullable public DisplayDefinition displayDefinition;
-    @Nullable public PageComposition pageComposition;
+    public @Nullable DisplayDefinition displayDefinition;
+    public @Nullable PageComposition pageComposition;
 
     public SubtitleService(int subtitlePageId, int ancillaryPageId) {
       this.subtitlePageId = subtitlePageId;

@@ -31,6 +31,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -44,6 +45,7 @@ import android.os.IBinder;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.ForegroundColorSpan;
+import android.util.Rational;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -53,18 +55,20 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import androidx.media3.common.C;
 import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.OverlaySettings;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.ChannelMixingAudioProcessor;
 import androidx.media3.common.audio.ChannelMixingMatrix;
@@ -72,17 +76,17 @@ import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ElapsedRealtimeTicker;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
+import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.effect.BitmapOverlay;
 import androidx.media3.effect.Contrast;
 import androidx.media3.effect.DebugTraceUtil;
-import androidx.media3.effect.DefaultHardwareBufferEffectsPipeline;
+import androidx.media3.effect.DefaultGlFrameProcessor;
 import androidx.media3.effect.DrawableOverlay;
 import androidx.media3.effect.GlEffect;
-import androidx.media3.effect.GlShaderProgram;
-import androidx.media3.effect.HardwareBufferFrame;
 import androidx.media3.effect.HslAdjustment;
 import androidx.media3.effect.LanczosResample;
 import androidx.media3.effect.OverlayEffect;
@@ -95,13 +99,11 @@ import androidx.media3.effect.SingleColorLut;
 import androidx.media3.effect.StaticOverlaySettings;
 import androidx.media3.effect.TextOverlay;
 import androidx.media3.effect.TextureOverlay;
-import androidx.media3.effect.ndk.HardwareBufferJni;
-import androidx.media3.effect.ndk.NdkTransformerBuilder;
+import androidx.media3.effect.playservices.EnhancementSessionDecorator;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor;
 import androidx.media3.exoplayer.util.DebugTextViewHelper;
 import androidx.media3.transformer.Composition;
-import androidx.media3.transformer.CompositionFrameMetadata;
 import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
@@ -115,6 +117,7 @@ import androidx.media3.transformer.MediaProjectionAssetLoader;
 import androidx.media3.transformer.ProgressHolder;
 import androidx.media3.transformer.Transformer;
 import androidx.media3.transformer.VideoEncoderSettings;
+import androidx.media3.transformer.VideoFrameAggregationParameters;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import androidx.window.layout.WindowMetricsCalculator;
@@ -128,12 +131,12 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.jspecify.annotations.Nullable;
 
 /** An {@link Activity} that exports and plays media using {@link Transformer}. */
 public final class TransformerActivity extends AppCompatActivity {
@@ -161,19 +164,29 @@ public final class TransformerActivity extends AppCompatActivity {
   private Stopwatch exportStopwatch;
   private AspectRatioFrameLayout debugFrame;
 
-  @Nullable private DebugTextViewHelper debugTextViewHelper;
-  @Nullable private Intent screenCaptureToken;
-  @Nullable private MediaProjection mediaProjection;
-  @Nullable private ExoPlayer inputPlayer;
-  @Nullable private ExoPlayer outputPlayer;
-  @Nullable private Transformer transformer;
-  @Nullable private File outputFile;
-  @Nullable private File oldOutputFile;
+  private @Nullable DebugTextViewHelper debugTextViewHelper;
+  private @Nullable Intent screenCaptureToken;
+  private @Nullable MediaProjection mediaProjection;
+  private @Nullable ExoPlayer inputPlayer;
+  private @Nullable ExoPlayer outputPlayer;
+  private @Nullable Transformer transformer;
+  private @Nullable File outputFile;
+  private @Nullable File oldOutputFile;
 
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.transformer_activity);
+    updateSystemBarAppearance(getResources().getConfiguration());
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.root),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          return WindowInsetsCompat.CONSUMED;
+        });
 
     inputCardView = findViewById(R.id.input_card_view);
     outputCardView = findViewById(R.id.output_card_view);
@@ -239,6 +252,21 @@ public final class TransformerActivity extends AppCompatActivity {
     cleanUpExport();
   }
 
+  @Override
+  public void onConfigurationChanged(Configuration newConfig) {
+    super.onConfigurationChanged(newConfig);
+    updateSystemBarAppearance(newConfig);
+  }
+
+  private void updateSystemBarAppearance(Configuration config) {
+    if (SDK_INT >= 35) {
+      boolean isNightMode =
+          (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+          .setAppearanceLightStatusBars(!isNightMode);
+    }
+  }
+
   private void startExport() {
     Intent intent = getIntent();
     Uri inputUri = checkNotNull(intent.getData());
@@ -293,7 +321,7 @@ public final class TransformerActivity extends AppCompatActivity {
     MediaItem mediaItem = createMediaItem(bundle, inputUri);
     Util.maybeRequestReadStoragePermission(/* activity= */ this, mediaItem);
     Composition composition = createComposition(mediaItem, bundle);
-    Transformer transformer = createTransformer(bundle, composition, inputUri, outputFilePath);
+    Transformer transformer = createTransformer(bundle, inputUri, outputFilePath);
     exportStopwatch.reset();
     exportStopwatch.start();
     if (oldOutputFile == null) {
@@ -358,22 +386,39 @@ public final class TransformerActivity extends AppCompatActivity {
     return mediaItemBuilder.build();
   }
 
-  @OptIn(markerClass = androidx.media3.common.util.ExperimentalApi.class)
-  private Transformer createTransformer(
-      @Nullable Bundle bundle, Composition composition, Uri inputUri, String filePath) {
+  @OptIn(markerClass = ExperimentalApi.class)
+  private Transformer createTransformer(@Nullable Bundle bundle, Uri inputUri, String filePath) {
     Transformer.Builder transformerBuilder;
 
-    if (bundle != null && bundle.getBoolean(ConfigurationActivity.ENABLE_PACKET_PROCESSOR)) {
-      // We cannot use checkState(SDK_INT < 28); because the compiler is not smart enough.
-      if (SDK_INT < 28) {
-        throw new IllegalStateException("API version 28+ required to export with PacketProcessor");
+    if (bundle != null && bundle.getBoolean(ConfigurationActivity.ENABLE_FRAME_PROCESSOR)) {
+      FrameProcessor.Factory baseGlFactory =
+          new DefaultGlFrameProcessor.Factory.Builder(/* context= */ this).build();
+      FrameProcessor.Factory frameProcessorFactory;
+      if (bundle.getBoolean(ConfigurationActivity.ENABLE_GMS_VIDEO_ENHANCEMENT)) {
+        if (SDK_INT < 33) {
+          throw new UnsupportedOperationException(
+              getString(R.string.api_33_required_gms_video_enhancement));
+        }
+        boolean isTonemappingEnabled =
+            bundle.getBoolean(ConfigurationActivity.ENABLE_GMS_TONEMAPPING, true);
+        boolean isDeblurAndDenoiseVideoEnabled =
+            bundle.getBoolean(ConfigurationActivity.ENABLE_GMS_DEBLUR_DENOISE, false);
+        boolean isUpscaleVideoEnabled =
+            bundle.getBoolean(ConfigurationActivity.ENABLE_GMS_UPSCALE, false);
+
+        frameProcessorFactory =
+            new EnhancementSessionDecorator.Builder(/* context= */ this, baseGlFactory)
+                .setTonemappingEnabled(isTonemappingEnabled)
+                .setDeblurAndDenoiseVideoEnabled(isDeblurAndDenoiseVideoEnabled)
+                .setUpscaleVideoEnabled(isUpscaleVideoEnabled)
+                .build();
+      } else {
+        frameProcessorFactory = baseGlFactory;
       }
-      transformerBuilder = NdkTransformerBuilder.create(/* context= */ this);
-      transformerBuilder.setHardwareBufferEffectsPipeline(
-          DefaultHardwareBufferEffectsPipeline.create(
-              /* context= */ this,
-              HardwareBufferJni.INSTANCE,
-              /* overlaySettingsProvider= */ TransformerActivity::getOverlaySettings));
+
+      transformerBuilder =
+          new Transformer.Builder(/* context= */ this)
+              .setFrameProcessorFactory(frameProcessorFactory);
     } else {
       transformerBuilder = new Transformer.Builder(/* context= */ this);
     }
@@ -469,6 +514,7 @@ public final class TransformerActivity extends AppCompatActivity {
     return file;
   }
 
+  @OptIn(markerClass = ExperimentalApi.class)
   private Composition createComposition(MediaItem mediaItem, @Nullable Bundle bundle) {
     EditedMediaItem.Builder editedMediaItemBuilder = new EditedMediaItem.Builder(mediaItem);
     // Required for image inputs. For video inputs, it sets the target FPS.
@@ -498,13 +544,22 @@ public final class TransformerActivity extends AppCompatActivity {
         new Composition.Builder(editedMediaItemSequenceBuilder.build());
     if (bundle != null) {
       compositionBuilder.setHdrMode(bundle.getInt(ConfigurationActivity.HDR_MODE));
+      if (bundle.containsKey(ConfigurationActivity.FRAME_AGGREGATION_FPS)) {
+        float fps = bundle.getFloat(ConfigurationActivity.FRAME_AGGREGATION_FPS);
+        int numerator = Math.round(fps * 1000f);
+        if (numerator > 0) {
+          compositionBuilder.setVideoFrameAggregationParameters(
+              new VideoFrameAggregationParameters.Builder()
+                  .setFrameRate(new Rational(numerator, 1000))
+                  .build());
+        }
+      }
     }
     return compositionBuilder.build();
   }
 
   private ImmutableList<AudioProcessor> createAudioProcessorsFromBundle(Bundle bundle) {
-    @Nullable
-    boolean[] selectedAudioEffects =
+    boolean @Nullable [] selectedAudioEffects =
         bundle.getBooleanArray(ConfigurationActivity.AUDIO_EFFECTS_SELECTIONS);
 
     if (selectedAudioEffects == null) {
@@ -566,38 +621,6 @@ public final class TransformerActivity extends AppCompatActivity {
     ImmutableList.Builder<Effect> effects = new ImmutableList.Builder<>();
     if (selectedEffects[ConfigurationActivity.DIZZY_CROP_INDEX]) {
       effects.add(MatrixTransformationFactory.createDizzyCropEffect());
-    }
-    if (selectedEffects[ConfigurationActivity.EDGE_DETECTOR_INDEX]) {
-      try {
-        Class<?> clazz = Class.forName("androidx.media3.demo.transformer.MediaPipeShaderProgram");
-        Constructor<?> constructor =
-            clazz.getConstructor(
-                Context.class,
-                boolean.class,
-                String.class,
-                boolean.class,
-                String.class,
-                String.class);
-        effects.add(
-            (GlEffect)
-                (Context context, boolean useHdr) -> {
-                  try {
-                    return (GlShaderProgram)
-                        constructor.newInstance(
-                            context,
-                            useHdr,
-                            /* graphName= */ "edge_detector_mediapipe_graph.binarypb",
-                            /* isSingleFrameGraph= */ true,
-                            /* inputStreamName= */ "input_video",
-                            /* outputStreamName= */ "output_video");
-                  } catch (Exception e) {
-                    runOnUiThread(() -> showToast(R.string.no_media_pipe_error));
-                    throw new RuntimeException("Failed to load MediaPipeShaderProgram", e);
-                  }
-                });
-      } catch (Exception e) {
-        showToast(R.string.no_media_pipe_error);
-      }
     }
     if (selectedEffects[ConfigurationActivity.COLOR_FILTERS_INDEX]) {
       switch (bundle.getInt(ConfigurationActivity.COLOR_FILTER_SELECTION)) {
@@ -708,8 +731,8 @@ public final class TransformerActivity extends AppCompatActivity {
     return effects.build();
   }
 
-  @Nullable
-  private OverlayEffect createOverlayEffectFromBundle(Bundle bundle, boolean[] selectedEffects) {
+  private @Nullable OverlayEffect createOverlayEffectFromBundle(
+      Bundle bundle, boolean[] selectedEffects) {
     ImmutableList.Builder<TextureOverlay> overlaysBuilder = new ImmutableList.Builder<>();
     if (selectedEffects[ConfigurationActivity.OVERLAY_LOGO_AND_TIMER_INDEX]) {
       StaticOverlaySettings logoSettings =
@@ -921,6 +944,7 @@ public final class TransformerActivity extends AppCompatActivity {
       transformer.cancel();
       transformer = null;
     }
+
     if (outputFile != null) {
       outputFile.delete();
       outputFile = null;
@@ -963,14 +987,6 @@ public final class TransformerActivity extends AppCompatActivity {
     oldOutputFile = outputFile;
   }
 
-  @OptIn(markerClass = androidx.media3.common.util.ExperimentalApi.class)
-  private static OverlaySettings getOverlaySettings(HardwareBufferFrame frame) {
-    CompositionFrameMetadata metadata =
-        checkNotNull((CompositionFrameMetadata) frame.getMetadata());
-    return metadata.composition.videoCompositorSettings.getOverlaySettings(
-        metadata.sequenceIndex, frame.presentationTimeUs);
-  }
-
   private boolean isUsingMediaProjection() {
     return mediaProjection != null;
   }
@@ -984,8 +1000,7 @@ public final class TransformerActivity extends AppCompatActivity {
     private static final String ACTION_STOP = "stop";
 
     @Override
-    @Nullable
-    public IBinder onBind(Intent intent) {
+    public @Nullable IBinder onBind(Intent intent) {
       return null;
     }
 
@@ -1021,7 +1036,7 @@ public final class TransformerActivity extends AppCompatActivity {
 
   private final class DemoDebugViewProvider implements DebugViewProvider {
 
-    @Nullable private SurfaceView surfaceView;
+    private @Nullable SurfaceView surfaceView;
     private int width;
     private int height;
 
@@ -1030,9 +1045,8 @@ public final class TransformerActivity extends AppCompatActivity {
       height = C.LENGTH_UNSET;
     }
 
-    @Nullable
     @Override
-    public SurfaceView getDebugPreviewSurfaceView(int width, int height) {
+    public @Nullable SurfaceView getDebugPreviewSurfaceView(int width, int height) {
       checkState(
           surfaceView == null || (this.width == width && this.height == height),
           "Transformer should not change the output size mid-export.");
@@ -1045,33 +1059,32 @@ public final class TransformerActivity extends AppCompatActivity {
 
       // Update the UI on the main thread and wait for the output surface to be available.
       CountDownLatch surfaceCreatedCountDownLatch = new CountDownLatch(1);
-      runOnUiThread(
-          () -> {
-            surfaceView = new SurfaceView(/* context= */ TransformerActivity.this);
-            AspectRatioFrameLayout debugFrame = TransformerActivity.this.debugFrame;
-            debugFrame.addView(surfaceView);
-            debugFrame.setAspectRatio((float) width / height);
-            surfaceView
-                .getHolder()
-                .addCallback(
-                    new SurfaceHolder.Callback() {
-                      @Override
-                      public void surfaceCreated(SurfaceHolder surfaceHolder) {
-                        surfaceCreatedCountDownLatch.countDown();
-                      }
+      runOnUiThread(() -> {
+        surfaceView = new SurfaceView(/* context= */ TransformerActivity.this);
+        AspectRatioFrameLayout debugFrame = TransformerActivity.this.debugFrame;
+        debugFrame.addView(surfaceView);
+        debugFrame.setAspectRatio((float) width / height);
+        surfaceView
+            .getHolder()
+            .addCallback(
+                new SurfaceHolder.Callback() {
+                  @Override
+                  public void surfaceCreated(SurfaceHolder surfaceHolder) {
+                    surfaceCreatedCountDownLatch.countDown();
+                  }
 
-                      @Override
-                      public void surfaceChanged(
-                          SurfaceHolder surfaceHolder, int format, int width, int height) {
-                        // Do nothing.
-                      }
+                  @Override
+                  public void surfaceChanged(
+                      SurfaceHolder surfaceHolder, int format, int width, int height) {
+                    // Do nothing.
+                  }
 
-                      @Override
-                      public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
-                        // Do nothing.
-                      }
-                    });
-          });
+                  @Override
+                  public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
+                    // Do nothing.
+                  }
+                });
+      });
       try {
         surfaceCreatedCountDownLatch.await();
       } catch (InterruptedException e) {

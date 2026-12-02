@@ -33,7 +33,6 @@ import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.MediaSessionCompat.QueueItem;
 import android.support.v4.media.session.PlaybackStateCompat;
-import androidx.annotation.Nullable;
 import androidx.media.VolumeProviderCompat;
 import androidx.media3.common.util.Log;
 import androidx.media3.test.session.common.IRemoteMediaSessionCompat;
@@ -42,6 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A Service that creates {@link MediaSessionCompat} and calls its methods according to the client
@@ -53,6 +53,8 @@ public class MediaSessionCompatProviderService extends Service {
   public static final String METHOD_ON_PREPARE_FROM_MEDIA_ID = "onPrepareFromMediaId";
   public static final String METHOD_ON_PREPARE = "onPrepare";
   public static final String METHOD_ON_STOP = "onStop";
+  public static final String METHOD_ON_PLAY = "onPlay";
+  public static final String METHOD_ON_PLAY_FROM_MEDIA_ID = "onPlayFromMediaId";
 
   private static final String TAG = "MSCProviderService";
 
@@ -90,15 +92,14 @@ public class MediaSessionCompatProviderService extends Service {
     @Override
     public void create(String sessionTag) throws RemoteException {
       try {
-        handler.postAndSync(
-            () -> {
-              MediaSessionCompat session =
-                  new MediaSessionCompat(MediaSessionCompatProviderService.this, sessionTag);
-              CallCountingCallback callback = new CallCountingCallback(sessionTag);
-              session.setCallback(callback);
-              sessionMap.put(sessionTag, session);
-              callbackMap.put(sessionTag, callback);
-            });
+        handler.postAndSync(() -> {
+          MediaSessionCompat session =
+              new MediaSessionCompat(MediaSessionCompatProviderService.this, sessionTag);
+          CallCountingCallback callback = new CallCountingCallback(sessionTag);
+          session.setCallback(callback);
+          sessionMap.put(sessionTag, session);
+          callbackMap.put(sessionTag, callback);
+        });
       } catch (Exception e) {
         Log.e(TAG, "Exception occurred while creating MediaSessionCompat", e);
       }
@@ -256,6 +257,41 @@ public class MediaSessionCompatProviderService extends Service {
     public CallCountingCallback(String sessionTag) {
       this.sessionTag = sessionTag;
       callbackCallCounters = new HashMap<>();
+    }
+
+    @Override
+    public void onPlay() {
+      countCallbackCall(METHOD_ON_PLAY);
+      sessionMap.get(sessionTag).setMetadata(new MediaMetadataCompat.Builder().build());
+      sessionMap
+          .get(sessionTag)
+          .setPlaybackState(
+              new PlaybackStateCompat.Builder()
+                  .setState(
+                      PlaybackStateCompat.STATE_PLAYING,
+                      /* position= */ 0,
+                      /* playbackSpeed= */ 1.0f)
+                  .build());
+    }
+
+    @Override
+    public void onPlayFromMediaId(String mediaId, Bundle extras) {
+      countCallbackCall(METHOD_ON_PLAY_FROM_MEDIA_ID);
+      sessionMap
+          .get(sessionTag)
+          .setMetadata(
+              new MediaMetadataCompat.Builder()
+                  .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, mediaId)
+                  .build());
+      sessionMap
+          .get(sessionTag)
+          .setPlaybackState(
+              new PlaybackStateCompat.Builder()
+                  .setState(
+                      PlaybackStateCompat.STATE_PLAYING,
+                      /* position= */ 0,
+                      /* playbackSpeed= */ 1.0f)
+                  .build());
     }
 
     @Override

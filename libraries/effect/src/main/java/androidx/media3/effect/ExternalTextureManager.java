@@ -29,21 +29,21 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.graphics.SurfaceTexture;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.FrameInfo;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.VideoFrameProcessingException;
+import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Forwards externally produced frames that become available via a {@link SurfaceTexture} to an
@@ -88,6 +88,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final Queue<FrameInfo> pendingFrames;
   private final ScheduledExecutorService scheduledExecutorService;
   private final boolean experimentalAdjustSurfaceTextureTransformationMatrix;
+  private final ConditionVariable allFramesReleasedCondition;
 
   // Must be accessed on the GL thread.
   private int externalShaderProgramInputCapacity;
@@ -95,15 +96,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private boolean currentInputStreamEnded;
 
   // The frame that is sent downstream and is not done processing yet.
-  @Nullable private FrameInfo currentFrame;
-  @Nullable private FrameInfo lastRegisteredFrame;
+  private @Nullable FrameInfo currentFrame;
+  private @Nullable FrameInfo lastRegisteredFrame;
   private boolean automaticReregistration;
 
-  @Nullable private Future<?> forceSignalEndOfStreamFuture;
-  @Nullable private CountDownLatch releaseAllFramesLatch;
+  private @Nullable Future<?> forceSignalEndOfStreamFuture;
 
   private volatile boolean shouldRejectIncomingFrames;
-  @Nullable private volatile RuntimeException releaseAllFramesException;
+  private volatile @Nullable RuntimeException releaseAllFramesException;
 
   /**
    * Creates a new instance. The caller's thread must have a current GL context.
@@ -143,32 +143,33 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     textureTransformMatrix = new float[16];
     pendingFrames = new ConcurrentLinkedQueue<>();
     scheduledExecutorService = Util.newSingleThreadScheduledExecutor(TIMER_THREAD_NAME);
-    surfaceTexture.setOnFrameAvailableListener(
-        unused ->
-            videoFrameProcessingTaskExecutor.submit(
-                () -> {
-                  DebugTraceUtil.logEvent(COMPONENT_VFP, EVENT_SURFACE_TEXTURE_INPUT, C.TIME_UNSET);
-                  if (ExternalTextureManager.this.automaticReregistration) {
-                    pendingFrames.add(checkNotNull(lastRegisteredFrame));
-                  }
-                  if (shouldRejectIncomingFrames) {
-                    surfaceTexture.updateTexImage();
-                    pendingFrames.poll();
-                    if (releaseAllFramesLatch != null && pendingFrames.isEmpty()) {
-                      releaseAllFramesLatch.countDown();
-                    }
-                    return;
-                  }
+    allFramesReleasedCondition = new ConditionVariable();
+    allFramesReleasedCondition.open();
+    surfaceTexture.setOnFrameAvailableListener(unused ->
+        videoFrameProcessingTaskExecutor.submit(
+            () -> {
+              DebugTraceUtil.logEvent(COMPONENT_VFP, EVENT_SURFACE_TEXTURE_INPUT, C.TIME_UNSET);
+              if (ExternalTextureManager.this.automaticReregistration) {
+                pendingFrames.add(checkNotNull(lastRegisteredFrame));
+              }
+              if (shouldRejectIncomingFrames) {
+                surfaceTexture.updateTexImage();
+                pendingFrames.poll();
+                if (pendingFrames.isEmpty()) {
+                  allFramesReleasedCondition.open();
+                }
+                return;
+              }
 
-                  if (currentInputStreamEnded) {
-                    restartForceSignalEndOfStreamTimer();
-                  }
-                  availableFrameCount++;
-                  maybeQueueFrameToExternalShaderProgram();
-                },
-                // Ensures the available frame is consumed even if the task executor is flushed
-                // before the submitted task is executed.
-                /* isCancellable= */ false));
+              if (currentInputStreamEnded) {
+                restartForceSignalEndOfStreamTimer();
+              }
+              availableFrameCount++;
+              maybeQueueFrameToExternalShaderProgram();
+            },
+            // Ensures the available frame is consumed even if the task executor is flushed
+            // before the submitted task is executed.
+            /* isCancellable= */ false));
     surface = new Surface(surfaceTexture);
   }
 
@@ -187,11 +188,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   @Override
-  public void setDefaultBufferSize(int width, int height) {
-    surfaceTexture.setDefaultBufferSize(width, height);
-  }
-
-  @Override
   public Surface getInputSurface() {
     return surface;
   }
@@ -199,36 +195,34 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void onReadyToAcceptInputFrame() {
     ExternalShaderProgram shaderProgramPendingCapacityIncrement = externalShaderProgram;
-    videoFrameProcessingTaskExecutor.submit(
-        () -> {
-          if (shaderProgramPendingCapacityIncrement != this.externalShaderProgram) {
-            // TODO: b/428173453 - Revise threading model.
-            // It could happen that this method is scheduled to run after the externalShaderProgram
-            // is switched in setSamplingGlShaderProgram. If we don't check this, the capacity
-            // increment from the old sampling shader will be counted towards the new one.
-            return;
-          }
-          externalShaderProgramInputCapacity++;
-          maybeQueueFrameToExternalShaderProgram();
-        });
+    videoFrameProcessingTaskExecutor.submit(() -> {
+      if (shaderProgramPendingCapacityIncrement != this.externalShaderProgram) {
+        // TODO: b/428173453 - Revise threading model.
+        // It could happen that this method is scheduled to run after the externalShaderProgram
+        // is switched in setSamplingGlShaderProgram. If we don't check this, the capacity
+        // increment from the old sampling shader will be counted towards the new one.
+        return;
+      }
+      externalShaderProgramInputCapacity++;
+      maybeQueueFrameToExternalShaderProgram();
+    });
   }
 
   @Override
   public void onInputFrameProcessed(GlTextureInfo inputTexture) {
-    videoFrameProcessingTaskExecutor.submit(
-        () -> {
-          currentFrame = null;
-          if (currentInputStreamEnded && pendingFrames.isEmpty()) {
-            // Reset because there could be further input streams after the current one ends.
-            currentInputStreamEnded = false;
-            checkNotNull(externalShaderProgram).signalEndOfCurrentInputStream();
-            DebugTraceUtil.logEvent(
-                COMPONENT_EXTERNAL_TEXTURE_MANAGER, EVENT_SIGNAL_EOS, C.TIME_END_OF_SOURCE);
-            cancelForceSignalEndOfStreamTimer();
-          } else {
-            maybeQueueFrameToExternalShaderProgram();
-          }
-        });
+    videoFrameProcessingTaskExecutor.submit(() -> {
+      currentFrame = null;
+      if (currentInputStreamEnded && pendingFrames.isEmpty()) {
+        // Reset because there could be further input streams after the current one ends.
+        currentInputStreamEnded = false;
+        checkNotNull(externalShaderProgram).signalEndOfCurrentInputStream();
+        DebugTraceUtil.logEvent(
+            COMPONENT_EXTERNAL_TEXTURE_MANAGER, EVENT_SIGNAL_EOS, C.TIME_END_OF_SOURCE);
+        cancelForceSignalEndOfStreamTimer();
+      } else {
+        maybeQueueFrameToExternalShaderProgram();
+      }
+    });
   }
 
   @Override
@@ -272,24 +266,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public void signalEndOfCurrentInputStream() {
-    videoFrameProcessingTaskExecutor.submit(
-        () -> {
-          if (automaticReregistration) {
-            // We don't know how many frames are still pending in automatic mode, so reject further
-            // input and signal end-of-stream once the current frame (if any) has been handled until
-            // the next explicit registration.
-            shouldRejectIncomingFrames = true;
-          }
-          if (pendingFrames.isEmpty() && currentFrame == null) {
-            checkNotNull(externalShaderProgram).signalEndOfCurrentInputStream();
-            DebugTraceUtil.logEvent(
-                COMPONENT_EXTERNAL_TEXTURE_MANAGER, EVENT_SIGNAL_EOS, C.TIME_END_OF_SOURCE);
-            cancelForceSignalEndOfStreamTimer();
-          } else {
-            currentInputStreamEnded = true;
-            restartForceSignalEndOfStreamTimer();
-          }
-        });
+    videoFrameProcessingTaskExecutor.submit(() -> {
+      if (automaticReregistration) {
+        // We don't know how many frames are still pending in automatic mode, so reject further
+        // input and signal end-of-stream once the current frame (if any) has been handled until
+        // the next explicit registration.
+        shouldRejectIncomingFrames = true;
+      }
+      if (pendingFrames.isEmpty() && currentFrame == null) {
+        checkNotNull(externalShaderProgram).signalEndOfCurrentInputStream();
+        DebugTraceUtil.logEvent(
+            COMPONENT_EXTERNAL_TEXTURE_MANAGER, EVENT_SIGNAL_EOS, C.TIME_END_OF_SOURCE);
+        cancelForceSignalEndOfStreamTimer();
+      } else {
+        currentInputStreamEnded = true;
+        restartForceSignalEndOfStreamTimer();
+      }
+    });
   }
 
   @Override
@@ -316,23 +309,19 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void releaseAllRegisteredFrames() {
     // Blocks the calling thread until all the registered frames are received and released.
-    CountDownLatch releaseAllFramesLatch = new CountDownLatch(1);
-    this.releaseAllFramesLatch = releaseAllFramesLatch;
-    videoFrameProcessingTaskExecutor.submit(
-        () -> {
-          try {
-            removeAllSurfaceTextureFrames();
-          } catch (RuntimeException e) {
-            releaseAllFramesException = e;
-            Log.e(TAG, "Failed to remove texture frames", e);
-            if (this.releaseAllFramesLatch != null) {
-              this.releaseAllFramesLatch.countDown();
-            }
-          }
-        });
+    allFramesReleasedCondition.close();
+    videoFrameProcessingTaskExecutor.submit(() -> {
+      try {
+        removeAllSurfaceTextureFrames();
+      } catch (RuntimeException e) {
+        releaseAllFramesException = e;
+        Log.e(TAG, "Failed to remove texture frames", e);
+        allFramesReleasedCondition.open();
+      }
+    });
     try {
-      if (!releaseAllFramesLatch.await(SURFACE_TEXTURE_TIMEOUT_MS, MILLISECONDS)) {
-        Log.w(TAG, "Timeout reached while waiting for latch to be unblocked.");
+      if (!allFramesReleasedCondition.block(SURFACE_TEXTURE_TIMEOUT_MS)) {
+        Log.w(TAG, "Timeout reached while waiting for all registered frames to be released.");
       }
     } catch (InterruptedException e) {
       // Not re-thrown to not crash frame processing. Frame process can likely continue even when
@@ -340,7 +329,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       Thread.currentThread().interrupt();
       Log.w(TAG, "Interrupted when waiting for MediaCodec frames to arrive.");
     }
-    this.releaseAllFramesLatch = null;
+    allFramesReleasedCondition.open();
     if (releaseAllFramesException != null) {
       throw releaseAllFramesException;
     }
@@ -392,8 +381,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       surfaceTexture.updateTexImage();
       pendingFrames.remove();
     }
-    if (releaseAllFramesLatch != null && pendingFrames.isEmpty()) {
-      releaseAllFramesLatch.countDown();
+    if (pendingFrames.isEmpty()) {
+      allFramesReleasedCondition.open();
     }
   }
 

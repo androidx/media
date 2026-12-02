@@ -19,11 +19,13 @@
 package androidx.media3.docsamples.session
 
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -55,6 +57,52 @@ object ControlPlaybackKt {
   }
 
   @OptIn(UnstableApi::class)
+  fun publishPlaylistMetadata(player: Player) {
+    // [START publish_playlist_metadata]
+    // 1. Declare the playlist descriptive metadata on the Player
+    val playlistMetadata =
+      MediaMetadata.Builder()
+        .setTitle("Morning Vibes")
+        .setArtworkUri(Uri.parse("https://example.com/image/morning-vibes"))
+        .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+        .build()
+    player.setPlaylistMetadata(playlistMetadata)
+
+    // 2. Mark the playing track(s) with the playlistId it belongs to
+    val trackItem =
+      MediaItem.Builder()
+        .setMediaId("foobar:track:9b4d7g1j3l6n8p2s5t0v4x")
+        .setMediaMetadata(
+          MediaMetadata.Builder()
+            .setTitle("Example Track")
+            .setArtist("Example Artist")
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setPlaylistId("a8f3k9m2p7q4r1w6x5z0v2")
+            .build()
+        )
+        .build()
+    player.setMediaItem(trackItem)
+    // [END publish_playlist_metadata]
+  }
+
+  fun resumePlaylist(controller: MediaController) {
+    // [START resume_playlist]
+    val playlistItem =
+      MediaItem.Builder()
+        .setMediaId("a8f3k9m2p7q4r1w6x5z0v2")
+        .setMediaMetadata(
+          MediaMetadata.Builder()
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+            .setIsPlayable(true)
+            .build()
+        )
+        .build()
+    controller.setMediaItem(playlistItem)
+    controller.prepare()
+    controller.play()
+    // [END resume_playlist]
+  }
+
   fun commandButton() {
     // [START command_button]
     val button =
@@ -65,7 +113,6 @@ object ControlPlaybackKt {
     // [END command_button]
   }
 
-  @OptIn(UnstableApi::class)
   fun setMediaButtonPreferences(
     context: Context,
     player: Player,
@@ -80,7 +127,6 @@ object ControlPlaybackKt {
     // [END set_media_button_preferences]
   }
 
-  @OptIn(UnstableApi::class)
   fun updateMediaButtonPreferences(
     mediaSession: MediaSession,
     likeButton: CommandButton,

@@ -33,7 +33,6 @@ import android.graphics.SurfaceTexture;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Player.Commands;
 import androidx.media3.common.Player.Listener;
 import androidx.media3.common.SimpleBasePlayer.State;
@@ -56,6 +55,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.shadows.ShadowLooper;
@@ -122,6 +122,8 @@ public class SimpleBasePlayerTest {
                         .setPeriods(
                             ImmutableList.of(
                                 new SimpleBasePlayer.PeriodData.Builder(/* uid= */ new Object())
+                                    .setDurationUs(100_000)
+                                    .setOriginalDurationUs(200_000)
                                     .setAdPlaybackState(
                                         new AdPlaybackState(
                                             /* adsId= */ new Object(),
@@ -249,6 +251,7 @@ public class SimpleBasePlayerTest {
         new SimpleBasePlayer.PeriodData.Builder(/* uid= */ new Object())
             .setIsPlaceholder(true)
             .setDurationUs(600_000)
+            .setOriginalDurationUs(700_000)
             .setAdPlaybackState(
                 new AdPlaybackState(/* adsId= */ new Object(), /* adGroupTimesUs...= */ 555, 666))
             .build();
@@ -829,23 +832,16 @@ public class SimpleBasePlayerTest {
   }
 
   @Test
-  public void mediaItemDataBuilderBuild_presentationStartTimeIfNotLive_throwsException() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ new Object())
-                .setPresentationStartTimeMs(12)
-                .build());
-  }
+  public void mediaItemDataBuilderBuild_startTimeIfNotLive_setsValues() {
+    SimpleBasePlayer.MediaItemData mediaItemData =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ new Object())
+            .setPresentationStartTimeMs(12)
+            .setWindowStartTimeMs(23)
+            .build();
 
-  @Test
-  public void mediaItemDataBuilderBuild_windowStartTimeIfNotLive_throwsException() {
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ new Object())
-                .setWindowStartTimeMs(12)
-                .build());
+    assertThat(mediaItemData.liveConfiguration).isNull();
+    assertThat(mediaItemData.presentationStartTimeMs).isEqualTo(12);
+    assertThat(mediaItemData.windowStartTimeMs).isEqualTo(23);
   }
 
   @Test
@@ -866,6 +862,13 @@ public class SimpleBasePlayerTest {
         () ->
             new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ new Object())
                 .setLiveConfiguration(MediaItem.LiveConfiguration.UNSET)
+                .setWindowStartTimeMs(12)
+                .setPresentationStartTimeMs(13)
+                .build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ new Object())
                 .setWindowStartTimeMs(12)
                 .setPresentationStartTimeMs(13)
                 .build());
@@ -907,12 +910,14 @@ public class SimpleBasePlayerTest {
         new SimpleBasePlayer.PeriodData.Builder(uid)
             .setIsPlaceholder(true)
             .setDurationUs(600_000)
+            .setOriginalDurationUs(700_000)
             .setAdPlaybackState(adPlaybackState)
             .build();
 
     assertThat(periodData.uid).isEqualTo(uid);
     assertThat(periodData.isPlaceholder).isTrue();
     assertThat(periodData.durationUs).isEqualTo(600_000);
+    assertThat(periodData.originalDurationUs).isEqualTo(700_000);
     assertThat(periodData.adPlaybackState).isEqualTo(adPlaybackState);
   }
 
@@ -981,6 +986,7 @@ public class SimpleBasePlayerTest {
                         new SimpleBasePlayer.PeriodData.Builder(periodUid)
                             .setIsPlaceholder(true)
                             .setDurationUs(600_000)
+                            .setOriginalDurationUs(700_000)
                             .setAdPlaybackState(
                                 new AdPlaybackState(
                                     /* adsId= */ new Object(), /* adGroupTimesUs...= */ 555, 666))
@@ -1105,12 +1111,14 @@ public class SimpleBasePlayerTest {
     Timeline.Period period =
         timeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true);
     assertThat(period.durationUs).isEqualTo(C.TIME_UNSET);
+    assertThat(period.originalDurationUs).isEqualTo(C.TIME_UNSET);
     assertThat(period.isPlaceholder).isFalse();
     assertThat(period.positionInWindowUs).isEqualTo(0);
     assertThat(period.windowIndex).isEqualTo(0);
     assertThat(period.getAdGroupCount()).isEqualTo(0);
     period = timeline.getPeriod(/* periodIndex= */ 1, new Timeline.Period(), /* setIds= */ true);
     assertThat(period.durationUs).isEqualTo(600_000);
+    assertThat(period.originalDurationUs).isEqualTo(700_000);
     assertThat(period.isPlaceholder).isTrue();
     assertThat(period.positionInWindowUs).isEqualTo(-100_000);
     assertThat(period.windowIndex).isEqualTo(1);
@@ -1275,12 +1283,14 @@ public class SimpleBasePlayerTest {
     Timeline.Period period =
         timeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true);
     assertThat(period.durationUs).isEqualTo(C.TIME_UNSET);
+    assertThat(period.originalDurationUs).isEqualTo(C.TIME_UNSET);
     assertThat(period.isPlaceholder).isFalse();
     assertThat(period.positionInWindowUs).isEqualTo(0);
     assertThat(period.windowIndex).isEqualTo(0);
     assertThat(period.getAdGroupCount()).isEqualTo(0);
     period = timeline.getPeriod(/* periodIndex= */ 1, new Timeline.Period(), /* setIds= */ true);
     assertThat(period.durationUs).isEqualTo(600_000);
+    assertThat(period.originalDurationUs).isEqualTo(C.TIME_UNSET);
     assertThat(period.isPlaceholder).isTrue();
     assertThat(period.positionInWindowUs).isEqualTo(-100_000);
     assertThat(period.windowIndex).isEqualTo(1);
@@ -2364,6 +2374,67 @@ public class SimpleBasePlayerTest {
             return Futures.immediateVoidFuture();
           }
         };
+
+    player.setPlayWhenReady(true);
+
+    assertThat(callForwarded.get()).isFalse();
+  }
+
+  @Test
+  public void
+      setPlayWhenReady_withoutAvailableCommandAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+    State state =
+        new State.Builder()
+            .setAvailableCommands(
+                new Commands.Builder().addAllCommands().remove(Player.COMMAND_PLAY_PAUSE).build())
+            .build();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          {
+            setThrowWhenCommandUnavailable(true);
+          }
+
+          @Override
+          protected State getState() {
+            return state;
+          }
+        };
+
+    assertThrows(IllegalStateException.class, () -> player.setPlayWhenReady(true));
+  }
+
+  @Test
+  public void
+      setPlayWhenReady_afterReleaseWithoutAvailableCommandAndThrowWhenCommandUnavailable_isNotForwarded() {
+    State state =
+        new State.Builder()
+            .setAvailableCommands(
+                new Commands.Builder().addAllCommands().remove(Player.COMMAND_PLAY_PAUSE).build())
+            .build();
+    AtomicBoolean callForwarded = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          {
+            setThrowWhenCommandUnavailable(true);
+          }
+
+          @Override
+          protected State getState() {
+            return state;
+          }
+
+          @Override
+          protected ListenableFuture<?> handleRelease() {
+            return Futures.immediateVoidFuture();
+          }
+
+          @Override
+          protected ListenableFuture<?> handleSetPlayWhenReady(boolean playWhenReady) {
+            callForwarded.set(true);
+            return Futures.immediateVoidFuture();
+          }
+        };
+    player.release();
 
     player.setPlayWhenReady(true);
 
@@ -7462,6 +7533,100 @@ public class SimpleBasePlayerTest {
             new MediaItem.Builder().setMediaId("2").build()));
 
     assertThat(callForwarded.get()).isFalse();
+  }
+
+  @Test
+  public void
+      setMediaItems_withJustSetMediaItemCommandForSingleItemPlaylistAndThrowWhenCommandUnavailable_isForwarded() {
+    State state =
+        new State.Builder()
+            .setAvailableCommands(
+                new Commands.Builder()
+                    .addAllCommands()
+                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                    .build())
+            .build();
+    AtomicBoolean callForwarded = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          {
+            setThrowWhenCommandUnavailable(true);
+          }
+
+          @Override
+          protected State getState() {
+            return state;
+          }
+
+          @Override
+          protected ListenableFuture<?> handleSetMediaItems(
+              List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
+            callForwarded.set(true);
+            return Futures.immediateVoidFuture();
+          }
+        };
+
+    player.setMediaItems(ImmutableList.of(new MediaItem.Builder().setMediaId("new").build()));
+
+    assertThat(callForwarded.get()).isTrue();
+  }
+
+  @Test
+  public void
+      setMediaItems_withoutAvailableCommandForSingleItemPlaylistAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+    State state =
+        new State.Builder()
+            .setAvailableCommands(
+                new Commands.Builder()
+                    .addAllCommands()
+                    .removeAll(Player.COMMAND_CHANGE_MEDIA_ITEMS, Player.COMMAND_SET_MEDIA_ITEM)
+                    .build())
+            .build();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          {
+            setThrowWhenCommandUnavailable(true);
+          }
+
+          @Override
+          protected State getState() {
+            return state;
+          }
+        };
+    ImmutableList<MediaItem> mediaItems =
+        ImmutableList.of(new MediaItem.Builder().setMediaId("new").build());
+
+    assertThrows(IllegalStateException.class, () -> player.setMediaItems(mediaItems));
+  }
+
+  @Test
+  public void
+      setMediaItems_withoutAvailableCommandForMultiItemPlaylistAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+    State state =
+        new State.Builder()
+            .setAvailableCommands(
+                new Commands.Builder()
+                    .addAllCommands()
+                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                    .build())
+            .build();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          {
+            setThrowWhenCommandUnavailable(true);
+          }
+
+          @Override
+          protected State getState() {
+            return state;
+          }
+        };
+    ImmutableList<MediaItem> mediaItems =
+        ImmutableList.of(
+            new MediaItem.Builder().setMediaId("1").build(),
+            new MediaItem.Builder().setMediaId("2").build());
+
+    assertThrows(IllegalStateException.class, () -> player.setMediaItems(mediaItems));
   }
 
   @Test

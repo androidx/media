@@ -27,10 +27,12 @@ import static java.lang.Long.MAX_VALUE;
 import static java.lang.Long.MIN_VALUE;
 import static java.util.Arrays.copyOfRange;
 import static org.junit.Assert.assertArrayEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
@@ -52,8 +54,11 @@ import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.primitives.Bytes;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -218,6 +223,43 @@ public final class SampleQueueTest {
   }
 
   @Test
+  public void sampleMetadata_capacityIncreasesAfterWrapAround_preservesSamples() {
+    int numberOfSamplesToInput = 3 * SampleQueue.SAMPLE_CAPACITY_INCREMENT + 1;
+    byte[] sampleData = TestUtil.buildTestData(numberOfSamplesToInput);
+
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.sampleData(new ParsableByteArray(sampleData), /* length= */ numberOfSamplesToInput);
+    int discardedSampleCount = 0;
+    for (int i = 0; i < numberOfSamplesToInput; i++) {
+      sampleQueue.sourceId(i);
+      sampleQueue.sampleMetadata(
+          /* timeUs= */ i * 1000L,
+          /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+          /* size= */ 1,
+          /* offset= */ numberOfSamplesToInput - i - 1,
+          /* cryptoData= */ null);
+      if (i % 10 == 0) {
+        sampleQueue.skip(1);
+        sampleQueue.discardToRead();
+        discardedSampleCount++;
+      }
+    }
+
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    for (int i = discardedSampleCount; i < numberOfSamplesToInput; i++) {
+      assertThat(sampleQueue.peekSourceId()).isEqualTo(i);
+      assertReadSample(
+          /* timeUs= */ i * 1000L,
+          /* isKeyFrame= */ true,
+          /* isEncrypted= */ false,
+          /* sampleData= */ sampleData,
+          /* offset= */ i,
+          /* length= */ 1);
+    }
+    assertReadNothing(/* formatRequired= */ false);
+  }
+
+  @Test
   public void resetReleasesAllocations() {
     writeTestData();
     assertAllocationCount(10);
@@ -227,6 +269,30 @@ public final class SampleQueueTest {
 
   @Test
   public void readWithoutWrite() {
+    assertNoSamplesToRead(null);
+  }
+
+  @Test
+  public void emptyQueue_beforeAnySamplesQueued_handlesQueriesAndMutations() {
+    sampleQueue.sourceId(42);
+
+    assertThat(sampleQueue.peekSourceId()).isEqualTo(42);
+    assertThat(sampleQueue.seekTo(/* sampleIndex= */ 0)).isTrue();
+    assertThat(sampleQueue.seekTo(/* sampleIndex= */ 1)).isFalse();
+    assertThat(sampleQueue.seekTo(/* timeUs= */ 0, /* allowTimeBeyondBuffer= */ false)).isFalse();
+    assertThat(sampleQueue.seekTo(/* timeUs= */ 0, /* allowTimeBeyondBuffer= */ true)).isFalse();
+    assertThat(sampleQueue.getSkipCount(/* timeUs= */ 0, /* allowEndOfQueue= */ false))
+        .isEqualTo(0);
+    assertThat(sampleQueue.getSkipCount(/* timeUs= */ 0, /* allowEndOfQueue= */ true)).isEqualTo(0);
+    assertThat(sampleQueue.getFirstTimestampUs()).isEqualTo(MIN_VALUE);
+    assertThat(sampleQueue.getLargestQueuedTimestampUs()).isEqualTo(MIN_VALUE);
+    assertThat(sampleQueue.getLargestReadTimestampUs()).isEqualTo(MIN_VALUE);
+
+    sampleQueue.discardTo(
+        /* timeUs= */ 0, /* toKeyframe= */ false, /* stopAtReadPosition= */ false);
+    sampleQueue.discardToRead();
+    sampleQueue.discardToEnd();
+    sampleQueue.discardUpstreamSamples(/* discardFromIndex= */ 0);
     assertNoSamplesToRead(null);
   }
 
@@ -471,7 +537,8 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         sampleFormats,
-        sampleFlags);
+        sampleFlags,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
   }
 
@@ -492,7 +559,8 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         SAMPLE_FORMATS,
-        SAMPLE_FLAGS);
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
   }
 
@@ -513,7 +581,8 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         SAMPLE_FORMATS,
-        sampleFlags);
+        sampleFlags,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
   }
 
@@ -525,15 +594,108 @@ public final class SampleQueueTest {
     writeTestData(
         DATA, SAMPLE_SIZES, SAMPLE_OFFSETS, sampleTimestamps, SAMPLE_FORMATS, SAMPLE_FLAGS);
 
+    // The sample at 6000 might be the first one after the end, so the sample before it is held back
+    // until it's known whether it's the last one.
     assertReadTestData(
         /* startFormat= */ null,
         /* firstSampleIndex= */ 0,
-        /* sampleCount= */ 7,
+        /* sampleCount= */ 6,
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         SAMPLE_FORMATS,
         SAMPLE_FLAGS);
+    assertThat(sampleQueue.isReady(/* loadingFinished= */ false)).isFalse();
     assertReadNothing(/* formatRequired= */ false);
+  }
+
+  @Test
+  public void read_unorderedSamplesWithEndMaybeReachedAndLoadingFinished_readsLastSampleWithFlag() {
+    long[] sampleTimestamps = new long[] {0, 3000, 1000, 2000, 4000, 7000, 5000, 6000};
+
+    sampleQueue.setReadEndTimeUs(5500);
+    writeTestData(
+        DATA, SAMPLE_SIZES, SAMPLE_OFFSETS, sampleTimestamps, SAMPLE_FORMATS, SAMPLE_FLAGS);
+    assertReadTestData(
+        /* startFormat= */ null,
+        /* firstSampleIndex= */ 0,
+        /* sampleCount= */ 6,
+        /* sampleOffsetUs= */ 0,
+        sampleTimestamps,
+        SAMPLE_FORMATS,
+        SAMPLE_FLAGS);
+
+    // No more samples can confirm the end, so the sample before it is read as the last sample.
+    assertThat(sampleQueue.isReady(/* loadingFinished= */ true)).isTrue();
+    assertReadLastSample(
+        /* timeUs= */ 5000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        DATA.length - SAMPLE_OFFSETS[6] - SAMPLE_SIZES[6],
+        SAMPLE_SIZES[6]);
+    assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ true);
+  }
+
+  @Test
+  public void read_endMaybeReachedAndCandidateInDifferentFormat_doesNotReadFormat() {
+    writeFormat(FORMAT_1);
+    sampleQueue.setReadEndTimeUs(5500);
+    writeSample(DATA, /* timestampUs= */ 0, C.BUFFER_FLAG_KEY_FRAME);
+    writeSample(DATA, /* timestampUs= */ 1000, /* sampleFlags= */ 0);
+    writeFormat(FORMAT_2);
+    writeSample(DATA, /* timestampUs= */ 6000, /* sampleFlags= */ 0);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 0,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        DATA.length);
+
+    // The sample at 1000 is held back. The format of the sample at 6000, which might be the first
+    // one after the end, must not be read before it.
+    assertThat(sampleQueue.isReady(/* loadingFinished= */ false)).isFalse();
+    assertReadNothing(/* formatRequired= */ false);
+
+    assertReadLastSample(
+        /* timeUs= */ 1000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        DATA.length);
+    assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ true);
+  }
+
+  @Test
+  public void read_endMaybeReachedThenReordered_readsHeldBackSampleWithoutFlag() {
+    writeFormat(FORMAT_1);
+    sampleQueue.setReadEndTimeUs(5500);
+    writeSample(DATA, /* timestampUs= */ 0, C.BUFFER_FLAG_KEY_FRAME);
+    writeSample(DATA, /* timestampUs= */ 1000, /* sampleFlags= */ 0);
+    writeSample(DATA, /* timestampUs= */ 6000, /* sampleFlags= */ 0);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 0,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        DATA.length);
+    assertReadNothing(/* formatRequired= */ false);
+
+    // A reordered sample before the end shows that the sample at 6000 isn't the first one after it.
+    writeSample(DATA, /* timestampUs= */ 5000, /* sampleFlags= */ 0);
+
+    assertReadSample(
+        /* timeUs= */ 1000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        /* isLastSample= */ false,
+        DATA,
+        /* offset= */ 0,
+        DATA.length);
   }
 
   @Test
@@ -1047,6 +1209,28 @@ public final class SampleQueueTest {
         /* firstSampleIndex= */ 0,
         /* sampleCount= */ SAMPLE_TIMESTAMPS.length,
         /* sampleOffsetUs= */ 0);
+  }
+
+  @Test
+  public void isDiscardingAllSamplesToStartTime() {
+    Format syncAudioAacWithCodecs =
+        new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2").build();
+    Format syncAudioAacWithoutCodecs =
+        new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    Format syncAudioAacInvalidCodecs =
+        new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("invalid").build();
+    Format syncAudioRaw = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).build();
+    Format syncVideoApv = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_APV).build();
+    Format formatWithoutMimeType = new Format.Builder().build();
+
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(FORMAT_SYNC_SAMPLE_ONLY_1)).isTrue();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(FORMAT_1)).isFalse();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(syncAudioAacWithCodecs)).isTrue();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(syncAudioAacWithoutCodecs)).isFalse();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(syncAudioAacInvalidCodecs)).isFalse();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(syncAudioRaw)).isTrue();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(syncVideoApv)).isFalse();
+    assertThat(SampleQueue.isDiscardingAllSamplesToStartTime(formatWithoutMimeType)).isFalse();
   }
 
   @Test
@@ -1605,7 +1789,8 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         SAMPLE_FORMATS,
-        SAMPLE_FLAGS);
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
   }
 
@@ -1635,7 +1820,8 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         nextSampleTimestamps,
         SAMPLE_FORMATS,
-        SAMPLE_FLAGS);
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
   }
 
@@ -1663,18 +1849,57 @@ public final class SampleQueueTest {
         DATA, SAMPLE_SIZES, SAMPLE_OFFSETS, sampleTimestamps, sampleFormats, SAMPLE_FLAGS);
     sampleQueue.setReadEndTimeUs(5500);
 
+    // The sample at 6000 might be the first one after the end, so the sample before it is held back
+    // until it's known whether it's the last one.
     assertReadTestData(
         /* startFormat= */ null,
         /* firstSampleIndex= */ 0,
-        /* sampleCount= */ 6,
+        /* sampleCount= */ 5,
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         sampleFormats,
         SAMPLE_FLAGS);
     assertReadNothing(/* formatRequired= */ false);
 
+    // The third sample after the end confirms it, so the sample before it is read as the last one.
     writeSample(DATA, /* timestampUs= */ 8000, /* sampleFlags= */ 0);
+    assertReadSample(
+        /* timeUs= */ 5000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        /* isLastSample= */ true,
+        DATA,
+        DATA.length - SAMPLE_OFFSETS[5] - SAMPLE_SIZES[5],
+        SAMPLE_SIZES[5]);
     assertReadEndOfStream(/* formatRequired= */ false, /* loadingFinished= */ false);
+  }
+
+  @Test
+  public void setReadEndTimeUs_extendedAfterReadingLastSample_readsFollowingSamplesWithoutFlag() {
+    writeTestData();
+    sampleQueue.setReadEndTimeUs(3500);
+    assertReadTestData(
+        /* startFormat= */ null,
+        /* firstSampleIndex= */ 0,
+        /* sampleCount= */ 4,
+        /* sampleOffsetUs= */ 0,
+        SAMPLE_TIMESTAMPS,
+        SAMPLE_FORMATS,
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ true);
+
+    sampleQueue.setReadEndTimeUs(C.TIME_END_OF_SOURCE);
+
+    assertReadTestData(
+        /* startFormat= */ FORMAT_1,
+        /* firstSampleIndex= */ 4,
+        /* sampleCount= */ 4,
+        /* sampleOffsetUs= */ 0,
+        SAMPLE_TIMESTAMPS,
+        SAMPLE_FORMATS,
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ false);
+    assertReadNothing(/* formatRequired= */ false);
   }
 
   @Test
@@ -1720,8 +1945,739 @@ public final class SampleQueueTest {
         /* sampleOffsetUs= */ 0,
         sampleTimestamps,
         sampleFormats,
-        SAMPLE_FLAGS);
+        SAMPLE_FLAGS,
+        /* endsWithLastSample= */ true);
     assertReadEndOfStream(/* formatRequired= */ false);
+  }
+
+  @Test
+  public void
+      sampleMetadata_droppedNonKeyframeOnEmptyQueueAfterDownstreamDiscard_unwindsCorrectlyWithoutCorruption() {
+    sampleQueue.format(FORMAT_SYNC_SAMPLE_ONLY_1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertReadFormat(false, FORMAT_SYNC_SAMPLE_ONLY_1);
+    assertReadSample(
+        /* timeUs= */ 0,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    sampleQueue.discardToRead();
+    sampleQueue.setStartTimeUs(2000);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(0);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertReadSample(
+        /* timeUs= */ 2000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void sampleMetadata_droppedPrerollSample_unwindsSampleDataQueue() {
+    sampleQueue.format(FORMAT_SYNC_SAMPLE_ONLY_1);
+    sampleQueue.setStartTimeUs(1000);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(0);
+    assertReadFormat(false, FORMAT_SYNC_SAMPLE_ONLY_1);
+    assertNoSamplesToRead(FORMAT_SYNC_SAMPLE_ONLY_1);
+  }
+
+  @Test
+  public void sampleMetadata_droppedSpliceSample_unwindsSampleDataQueue() {
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertReadFormat(false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 1000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    sampleQueue.splice();
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 500,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertReadSample(
+        /* timeUs= */ 2000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void
+      sampleMetadata_droppedSampleSpanningMultipleAllocationNodes_freesAllocationsAndResetsWritePosition() {
+    sampleQueue.format(FORMAT_SYNC_SAMPLE_ONLY_1);
+    sampleQueue.setStartTimeUs(1000);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE * 3);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE * 3,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(0);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE * 2);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE * 2,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(2);
+    assertReadFormat(false, FORMAT_SYNC_SAMPLE_ONLY_1);
+    assertReadSample(
+        /* timeUs= */ 1000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE * 2);
+  }
+
+  @Test
+  public void
+      sampleMetadata_droppedSampleWithNonZeroOffset_skipsUnwindingToPreserveTrailingBytes() {
+    sampleQueue.format(FORMAT_SYNC_SAMPLE_ONLY_1);
+    sampleQueue.setStartTimeUs(1000);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE * 2);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ ALLOCATION_SIZE,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(2);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertReadFormat(false, FORMAT_SYNC_SAMPLE_ONLY_1);
+    assertReadSample(
+        /* timeUs= */ 1000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ ALLOCATION_SIZE,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void expectResume_traverseOverlap_unwindsOverlapBytesAndAppendsNewSamplesCleanly() {
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(2);
+
+    sampleQueue.expectResume();
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(2);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(2);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 3000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(3);
+    assertReadFormat(false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 1000000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 2000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 3000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void expectResume_audioTimestampDrift_clearsPendingResumeAndAppendsCleanly() {
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    sampleQueue.expectResume();
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000001,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1020000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(2);
+    assertReadFormat(false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 1000000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 1020000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void expectResume_duplicateTimestampsAtTail_dropsExactDuplicateCountAndAppends() {
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1000000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(3);
+
+    sampleQueue.expectResume();
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(3);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 2000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(3);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 3000000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(4);
+    assertReadFormat(false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 1000000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 2000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 2000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 3000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void expectResume_withNonZeroSampleOffset_unwindsOverlapAndAppendsCleanly() {
+    sampleQueue.format(FORMAT_1);
+    sampleQueue.setSampleOffsetUs(500000);
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 500000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(1);
+
+    sampleQueue.expectResume();
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 500000,
+        /* flags= */ C.BUFFER_FLAG_KEY_FRAME,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+    assertAllocationCount(1);
+
+    sampleQueue.sampleData(new ParsableByteArray(DATA), ALLOCATION_SIZE);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 1500000,
+        /* flags= */ 0,
+        /* size= */ ALLOCATION_SIZE,
+        /* offset= */ 0,
+        /* cryptoData= */ null);
+
+    assertAllocationCount(2);
+    assertReadFormat(false, FORMAT_1.buildUpon().setSubsampleOffsetUs(500000).build());
+    assertReadSample(
+        /* timeUs= */ 1000000,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+    assertReadSample(
+        /* timeUs= */ 2000000,
+        /* isKeyFrame= */ false,
+        /* isEncrypted= */ false,
+        DATA,
+        /* offset= */ 0,
+        ALLOCATION_SIZE);
+  }
+
+  @Test
+  public void
+      read_encryptedSampleWithSupplementalDataAndOmitSampleData_populatesEncryptedPayloadSize() {
+    SampleQueue queue = SampleQueue.createWithoutDrm(allocator);
+    queue.format(FORMAT_ENCRYPTED);
+    byte[] eightByteIv = new byte[] {1, 2, 3, 4, 5, 6, 7, 8};
+    byte[] payload = TestUtil.buildTestData(11, /* seed= */ 14);
+    byte[] supplemental = TestUtil.buildTestData(6, /* seed= */ 15);
+    byte[] encryptedWithSupplementalSample =
+        Bytes.concat(
+            new byte[] {0x08}, // subsampleEncryption = false, ivSize = 8
+            eightByteIv,
+            new byte[] {0, 0, 0, 11},
+            payload,
+            supplemental);
+    queue.sampleData(
+        new ParsableByteArray(encryptedWithSupplementalSample),
+        encryptedWithSupplementalSample.length);
+    queue.sampleMetadata(
+        /* timeUs= */ 0,
+        BUFFER_FLAG_KEY_FRAME | BUFFER_FLAG_ENCRYPTED | C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+        encryptedWithSupplementalSample.length,
+        /* offset= */ 0,
+        CRYPTO_DATA);
+    DecoderInputBuffer flagsOnlyBuffer = DecoderInputBuffer.newNoDataInstance();
+
+    int formatResult =
+        queue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    int omitDataResult =
+        queue.read(
+            formatHolder,
+            flagsOnlyBuffer,
+            FLAG_PEEK | FLAG_OMIT_SAMPLE_DATA,
+            /* loadingFinished= */ false);
+    inputBuffer.clear();
+    int fullReadResult =
+        queue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    inputBuffer.flip();
+
+    assertThat(formatResult).isEqualTo(RESULT_FORMAT_READ);
+    assertThat(omitDataResult).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(flagsOnlyBuffer.cryptoInfo.numSubSamples).isEqualTo(1);
+    assertThat(flagsOnlyBuffer.cryptoInfo.numBytesOfClearData).asList().containsExactly(0);
+    assertThat(flagsOnlyBuffer.cryptoInfo.numBytesOfEncryptedData)
+        .asList()
+        .containsExactly(payload.length);
+    assertThat(fullReadResult).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(inputBuffer.hasSupplementalData()).isTrue();
+    assertThat(inputBuffer.cryptoInfo.numBytesOfEncryptedData)
+        .asList()
+        .containsExactly(payload.length);
+    assertThat(inputBuffer.data).isEqualTo(ByteBuffer.wrap(payload));
+    assertThat(inputBuffer.supplementalData).isEqualTo(ByteBuffer.wrap(supplemental));
+  }
+
+  @Test
+  public void read_whenNotificationRequested_clearsPendingListener() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    int emptyReadResult =
+        sampleQueue.read(
+            formatHolder,
+            inputBuffer,
+            FLAG_PEEK | FLAG_OMIT_SAMPLE_DATA,
+            /* loadingFinished= */ false);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    assertThat(emptyReadResult).isEqualTo(RESULT_NOTHING_READ);
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void sampleMetadata_whenNotificationRequested_notifiesListenerOnce() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinishedEmptyQueue_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ true);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_afterLastSampleRead_returnsFalse() {
+    sampleQueue.format(FORMAT_1);
+    writeSample(
+        new byte[] {1},
+        /* timestampUs= */ 1_000,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_LAST_SAMPLE);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_unreadUpstreamFormat_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void sampleMetadata_discardedNonKeyframe_preservesPendingListenerUntilKeyframe() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, /* sampleFlags= */ 0);
+    int callbackCountAfterDiscardedSample = callbackCount.get();
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    assertThat(callbackCountAfterDiscardedSample).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_unreadSampleQueued_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void format_whenNotificationRequestedAndUpstreamFormatChanges_notifiesListenerOnce() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+
+    sampleQueue.format(FORMAT_1_COPY);
+    int callbackCountAfterUnchangedFormat = callbackCount.get();
+    sampleQueue.format(FORMAT_2);
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    assertThat(callbackCountAfterUnchangedFormat).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_pendingReadEndCandidate_notifiesOnConfirm() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.setReadEndTimeUs(1_000);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    writeSample(new byte[] {1}, /* timestampUs= */ 500, C.BUFFER_FLAG_KEY_FRAME);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    inputBuffer.clear();
+    writeSample(new byte[] {2}, /* timestampUs= */ 1_500, /* sampleFlags= */ 0);
+
+    boolean registeredWhileCandidatePending =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+    writeSample(new byte[] {3}, /* timestampUs= */ 1_800, /* sampleFlags= */ 0);
+    int callbackCountAfterSecondCandidate = callbackCount.get();
+    writeSample(new byte[] {4}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+    boolean registeredAfterConfirmed =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+    int confirmedReadResult =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(registeredWhileCandidatePending).isTrue();
+    assertThat(callbackCountAfterSecondCandidate).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+    assertThat(registeredAfterConfirmed).isFalse();
+    assertThat(confirmedReadResult).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(inputBuffer.isEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void preRelease_whenNotificationRequested_clearsListenerWithoutNotifying() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    sampleQueue.preRelease();
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void release_whenNotificationRequested_clearsListenerWithoutNotifying() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    sampleQueue.release();
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_newListener_replacesPendingListener() {
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener secondListener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean firstRegistered =
+        sampleQueue.requestSampleAvailableNotification(firstListener, /* loadingFinished= */ false);
+
+    boolean secondRegistered =
+        sampleQueue.requestSampleAvailableNotification(
+            secondListener, /* loadingFinished= */ false);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isTrue();
+    verify(firstListener, never()).onSampleAvailable();
+    verify(secondListener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_returnsFalse_clearsPendingListener() {
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener secondListener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean firstRegistered =
+        sampleQueue.requestSampleAvailableNotification(firstListener, /* loadingFinished= */ false);
+
+    boolean secondRegistered =
+        sampleQueue.requestSampleAvailableNotification(secondListener, /* loadingFinished= */ true);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isFalse();
+    verify(firstListener, never()).onSampleAvailable();
+    verify(secondListener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_waitingForDrmKeys_returnsFalse() {
+    when(mockDrmSession.getState()).thenReturn(DrmSession.STATE_OPENED);
+    when(mockDrmSession.playClearSamplesWithoutKeys()).thenReturn(true);
+    sampleQueue.format(FORMAT_ENCRYPTED);
+    sampleQueue.sampleData(new ParsableByteArray(new byte[] {0, 1}), /* length= */ 2);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        BUFFER_FLAG_KEY_FRAME | BUFFER_FLAG_ENCRYPTED,
+        /* size= */ 2,
+        /* offset= */ 0,
+        CRYPTO_DATA);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    inputBuffer.clear();
+    int result =
+        sampleQueue.read(
+            formatHolder,
+            inputBuffer,
+            FLAG_PEEK | FLAG_OMIT_SAMPLE_DATA,
+            /* loadingFinished= */ false);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_NOTHING_READ);
+    assertThat(inputBuffer.waitingForKeys).isTrue();
+    assertThat(registered).isFalse();
   }
 
   // Internal methods.
@@ -1900,6 +2856,39 @@ public final class SampleQueueTest {
       long[] sampleTimestampsUs,
       Format[] sampleFormats,
       int[] sampleFlags) {
+    assertReadTestData(
+        startFormat,
+        firstSampleIndex,
+        sampleCount,
+        sampleOffsetUs,
+        sampleTimestampsUs,
+        sampleFormats,
+        sampleFlags,
+        /* endsWithLastSample= */ false);
+  }
+
+  /**
+   * Asserts correct reading of standard test data from {@code sampleQueue}.
+   *
+   * @param startFormat The format of the last sample previously read from {@code sampleQueue}.
+   * @param firstSampleIndex The index of the first sample that's expected to be read.
+   * @param sampleCount The number of samples to read.
+   * @param sampleOffsetUs The expected sample offset.
+   * @param sampleTimestampsUs The expected sample timestamps, in microseconds.
+   * @param sampleFormats The expected sample formats.
+   * @param sampleFlags The expected sample flags.
+   * @param endsWithLastSample Whether the last sample read is expected to have {@link
+   *     C#BUFFER_FLAG_LAST_SAMPLE} set.
+   */
+  private void assertReadTestData(
+      @Nullable Format startFormat,
+      int firstSampleIndex,
+      int sampleCount,
+      long sampleOffsetUs,
+      long[] sampleTimestampsUs,
+      Format[] sampleFormats,
+      int[] sampleFlags,
+      boolean endsWithLastSample) {
     Format format = adjustFormat(startFormat, sampleOffsetUs);
     for (int i = firstSampleIndex; i < firstSampleIndex + sampleCount; i++) {
       // Use equals() on the read side despite using referential equality on the write side, since
@@ -1914,10 +2903,12 @@ public final class SampleQueueTest {
       assertReadFormat(true, testSampleFormat);
       // Assert the sample is as expected.
       long expectedTimeUs = sampleTimestampsUs[i] + sampleOffsetUs;
+      boolean isLastSample = endsWithLastSample && i == firstSampleIndex + sampleCount - 1;
       assertReadSample(
           expectedTimeUs,
           (sampleFlags[i] & C.BUFFER_FLAG_KEY_FRAME) != 0,
           /* isEncrypted= */ false,
+          isLastSample,
           DATA,
           DATA.length - SAMPLE_OFFSETS[i] - SAMPLE_SIZES[i],
           SAMPLE_SIZES[i]);
@@ -2062,6 +3053,30 @@ public final class SampleQueueTest {
       byte[] sampleData,
       int offset,
       int length) {
+    assertReadSample(
+        timeUs, isKeyFrame, isEncrypted, /* isLastSample= */ false, sampleData, offset, length);
+  }
+
+  /**
+   * Asserts {@link SampleQueue#read} returns {@link C#RESULT_BUFFER_READ} and that the buffer is
+   * filled with the specified sample data.
+   *
+   * @param timeUs The expected buffer timestamp.
+   * @param isKeyFrame The expected keyframe flag.
+   * @param isEncrypted The expected encrypted flag.
+   * @param isLastSample The expected last sample flag.
+   * @param sampleData An array containing the expected sample data.
+   * @param offset The offset in {@code sampleData} of the expected sample data.
+   * @param length The length of the expected sample data.
+   */
+  private void assertReadSample(
+      long timeUs,
+      boolean isKeyFrame,
+      boolean isEncrypted,
+      boolean isLastSample,
+      byte[] sampleData,
+      int offset,
+      int length) {
     // Check that peek whilst omitting data yields the expected values.
     formatHolder.format = null;
     DecoderInputBuffer flagsOnlyBuffer = DecoderInputBuffer.newNoDataInstance();
@@ -2072,20 +3087,13 @@ public final class SampleQueueTest {
             FLAG_OMIT_SAMPLE_DATA | FLAG_PEEK,
             /* loadingFinished= */ false);
     assertSampleBufferReadResult(
-        flagsOnlyBuffer, result, timeUs, isKeyFrame, isEncrypted, /* isLastSample= */ false);
+        flagsOnlyBuffer, result, timeUs, isKeyFrame, isEncrypted, isLastSample);
 
     // Check that peek yields the expected values.
     clearFormatHolderAndInputBuffer();
     result = sampleQueue.read(formatHolder, inputBuffer, FLAG_PEEK, /* loadingFinished= */ false);
     assertSampleBufferReadResult(
-        result,
-        timeUs,
-        isKeyFrame,
-        isEncrypted,
-        /* isLastSample= */ false,
-        sampleData,
-        offset,
-        length);
+        result, timeUs, isKeyFrame, isEncrypted, isLastSample, sampleData, offset, length);
 
     // Check that read yields the expected values.
     clearFormatHolderAndInputBuffer();
@@ -2093,14 +3101,7 @@ public final class SampleQueueTest {
         sampleQueue.read(
             formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
     assertSampleBufferReadResult(
-        result,
-        timeUs,
-        isKeyFrame,
-        isEncrypted,
-        /* isLastSample= */ false,
-        sampleData,
-        offset,
-        length);
+        result, timeUs, isKeyFrame, isEncrypted, isLastSample, sampleData, offset, length);
   }
 
   /**
@@ -2244,7 +3245,7 @@ public final class SampleQueueTest {
   private static final class MockDrmSessionManager implements DrmSessionManager {
 
     private final DrmSession mockDrmSession;
-    @Nullable private DrmSession mockPlaceholderDrmSession;
+    private @Nullable DrmSession mockPlaceholderDrmSession;
 
     private MockDrmSessionManager(DrmSession mockDrmSession) {
       this.mockDrmSession = mockDrmSession;
@@ -2254,9 +3255,8 @@ public final class SampleQueueTest {
     public void setPlayer(Looper playbackLooper, PlayerId playerId) {}
 
     @Override
-    @Nullable
-    public DrmSession acquireSession(
-        @Nullable DrmSessionEventListener.EventDispatcher eventDispatcher, Format format) {
+    public @Nullable DrmSession acquireSession(
+        DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher, Format format) {
       return format.drmInitData != null ? mockDrmSession : mockPlaceholderDrmSession;
     }
 
@@ -2266,5 +3266,219 @@ public final class SampleQueueTest {
           ? FakeCryptoConfig.TYPE
           : C.CRYPTO_TYPE_NONE;
     }
+  }
+
+  @Test
+  public void peekNextSampleSize_withoutSamples_returnsNegativeOne() {
+    int sampleSize = sampleQueue.peekNextSampleSize();
+
+    assertThat(sampleSize).isEqualTo(-1);
+  }
+
+  @Test
+  public void peekNextSampleSize_withNormalSample_returnsPayloadSize() {
+    sampleQueue.format(FORMAT_1);
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    writeSample(sampleData, /* timestampUs= */ 0, C.BUFFER_FLAG_KEY_FRAME);
+
+    int sampleSize = sampleQueue.peekNextSampleSize();
+
+    assertThat(sampleSize).isEqualTo(4);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    assertReadSample(
+        /* timeUs= */ 0,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ false,
+        sampleData,
+        /* offset= */ 0,
+        /* length= */ 4);
+  }
+
+  @Test
+  public void peekNextSampleSize_withEncryptedSample_returnsPayloadSize() {
+    when(mockDrmSession.getState()).thenReturn(DrmSession.STATE_OPENED_WITH_KEYS);
+    sampleQueue.format(FORMAT_ENCRYPTED);
+    byte[] initializationVector = new byte[] {1, 2, 3, 4, 5, 6, 7, 8};
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    byte[] encryptedSampleData =
+        Bytes.concat(
+            new byte[] {
+              0x08, // subsampleEncryption = false (1 bit), ivSize = 8 (7 bits).
+            },
+            initializationVector,
+            sampleData);
+    writeSample(
+        encryptedSampleData,
+        /* timestampUs= */ 0,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_ENCRYPTED);
+
+    int sampleSize = sampleQueue.peekNextSampleSize();
+
+    assertThat(sampleSize).isEqualTo(4);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_ENCRYPTED_WITH_EXO_MEDIA_CRYPTO_TYPE);
+    assertReadSample(
+        /* timeUs= */ 0,
+        /* isKeyFrame= */ true,
+        /* isEncrypted= */ true,
+        sampleData,
+        /* offset= */ 0,
+        /* length= */ 4);
+  }
+
+  @Test
+  public void peekNextSampleSize_withSupplementalData_returnsPayloadSize() {
+    sampleQueue.format(FORMAT_1);
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    byte[] supplementalData = new byte[] {9, 8, 7};
+
+    int size = sampleData.length;
+    byte[] scratch =
+        new byte[] {(byte) (size >>> 24), (byte) (size >>> 16), (byte) (size >>> 8), (byte) size};
+    byte[] sampleWithSupplemental = Bytes.concat(scratch, sampleData, supplementalData);
+    writeSample(
+        sampleWithSupplemental,
+        /* timestampUs= */ 0,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA);
+
+    int sampleSize = sampleQueue.peekNextSampleSize();
+
+    assertThat(sampleSize).isEqualTo(4);
+
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    formatHolder.clear();
+    inputBuffer.clear();
+    int result =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(inputBuffer.timeUs).isEqualTo(0);
+    assertThat(inputBuffer.isKeyFrame()).isTrue();
+    inputBuffer.flip();
+    byte[] readData = new byte[inputBuffer.data.limit()];
+    inputBuffer.data.get(readData);
+    assertThat(readData).isEqualTo(sampleData);
+    assertThat(inputBuffer.hasSupplementalData()).isTrue();
+    byte[] readSupplementalData = new byte[inputBuffer.supplementalData.limit()];
+    inputBuffer.supplementalData.get(readSupplementalData);
+    assertThat(readSupplementalData).isEqualTo(supplementalData);
+  }
+
+  @Test
+  public void read_withOmitSampleDataOnEncryptedSample_populatesCryptoInfoOnly() {
+    when(mockDrmSession.getState()).thenReturn(DrmSession.STATE_OPENED_WITH_KEYS);
+    sampleQueue.format(FORMAT_ENCRYPTED);
+    byte[] initializationVector = new byte[] {1, 2, 3, 4, 5, 6, 7, 8};
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    byte[] encryptedSampleData =
+        Bytes.concat(
+            new byte[] {
+              0x08, // subsampleEncryption = false (1 bit), ivSize = 8 (7 bits).
+            },
+            initializationVector,
+            sampleData);
+    writeSample(
+        encryptedSampleData,
+        /* timestampUs= */ 0,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_ENCRYPTED);
+    byte[] secondSampleData = new byte[] {5, 6, 7, 8};
+    writeSample(secondSampleData, /* timestampUs= */ 1000000, C.BUFFER_FLAG_KEY_FRAME);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_ENCRYPTED_WITH_EXO_MEDIA_CRYPTO_TYPE);
+    formatHolder.clear();
+    inputBuffer.clear();
+
+    int result =
+        sampleQueue.read(
+            formatHolder, inputBuffer, FLAG_OMIT_SAMPLE_DATA, /* loadingFinished= */ false);
+    boolean firstSampleEncrypted = inputBuffer.isEncrypted();
+    byte[] firstSampleIv = inputBuffer.cryptoInfo.iv;
+    boolean firstSampleDataIsNull = inputBuffer.data == null;
+    inputBuffer.clear();
+    int result2 =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(firstSampleEncrypted).isTrue();
+    assertThat(firstSampleIv)
+        .isEqualTo(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0});
+    assertThat(firstSampleDataIsNull).isTrue();
+    assertThat(result2).isEqualTo(RESULT_BUFFER_READ);
+    inputBuffer.flip();
+    byte[] readData2 = new byte[inputBuffer.data.limit()];
+    inputBuffer.data.get(readData2);
+    assertThat(readData2).isEqualTo(secondSampleData);
+  }
+
+  @Test
+  public void read_withOmitSampleDataOnSupplementalData_omitsDataAndSupplementalData() {
+    sampleQueue.format(FORMAT_1);
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    byte[] supplementalData = new byte[] {9, 8, 7};
+    int size = sampleData.length;
+    byte[] scratch =
+        new byte[] {(byte) (size >>> 24), (byte) (size >>> 16), (byte) (size >>> 8), (byte) size};
+    byte[] sampleWithSupplemental = Bytes.concat(scratch, sampleData, supplementalData);
+    writeSample(
+        sampleWithSupplemental,
+        /* timestampUs= */ 0,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA);
+    byte[] secondSampleData = new byte[] {5, 6, 7, 8};
+    writeSample(secondSampleData, /* timestampUs= */ 1000000, C.BUFFER_FLAG_KEY_FRAME);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    formatHolder.clear();
+    inputBuffer.clear();
+
+    int result =
+        sampleQueue.read(
+            formatHolder, inputBuffer, FLAG_OMIT_SAMPLE_DATA, /* loadingFinished= */ false);
+    boolean firstSampleDataIsNull = inputBuffer.data == null;
+    boolean firstSampleHasSupplemental = inputBuffer.hasSupplementalData();
+    boolean firstSampleSupplementalIsNull = inputBuffer.supplementalData == null;
+    inputBuffer.clear();
+    int result2 =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(firstSampleDataIsNull).isTrue();
+    assertThat(firstSampleHasSupplemental).isTrue();
+    assertThat(firstSampleSupplementalIsNull).isTrue();
+    assertThat(result2).isEqualTo(RESULT_BUFFER_READ);
+    inputBuffer.flip();
+    byte[] readData2 = new byte[inputBuffer.data.limit()];
+    inputBuffer.data.get(readData2);
+    assertThat(readData2).isEqualTo(secondSampleData);
+  }
+
+  @Test
+  public void read_withOmitSampleDataOnNormalSample_omitsData() {
+    sampleQueue.format(FORMAT_1);
+    byte[] sampleData = new byte[] {1, 2, 3, 4};
+    writeSample(sampleData, /* timestampUs= */ 0, C.BUFFER_FLAG_KEY_FRAME);
+    byte[] secondSampleData = new byte[] {5, 6, 7, 8};
+    writeSample(secondSampleData, /* timestampUs= */ 1000000, C.BUFFER_FLAG_KEY_FRAME);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    formatHolder.clear();
+    inputBuffer.clear();
+
+    int result =
+        sampleQueue.read(
+            formatHolder, inputBuffer, FLAG_OMIT_SAMPLE_DATA, /* loadingFinished= */ false);
+    boolean firstSampleDataIsNull = inputBuffer.data == null;
+    boolean firstSampleHasSupplemental = inputBuffer.hasSupplementalData();
+    inputBuffer.clear();
+    int result2 =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(firstSampleDataIsNull).isTrue();
+    assertThat(firstSampleHasSupplemental).isFalse();
+    assertThat(result2).isEqualTo(RESULT_BUFFER_READ);
+    inputBuffer.flip();
+    byte[] readData2 = new byte[inputBuffer.data.limit()];
+    inputBuffer.data.get(readData2);
+    assertThat(readData2).isEqualTo(secondSampleData);
   }
 }

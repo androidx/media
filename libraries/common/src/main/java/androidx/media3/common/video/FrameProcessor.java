@@ -15,11 +15,11 @@
  */
 package androidx.media3.common.video;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ExperimentalApi;
 import java.util.List;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /** Consumes {@linkplain List<AsyncFrame> frames}, and outputs to a {@link FrameWriter}. */
 @ExperimentalApi // TODO: b/498176910 Remove once FrameProcessor is production ready.
@@ -56,6 +56,9 @@ public interface FrameProcessor extends AutoCloseable {
 
     /**
      * Creates a {@link FrameProcessor} that sends frames to the given {@link FrameWriter}.
+     *
+     * <p>The created {@link FrameProcessor} does not {@linkplain FrameWriter#close() close} the
+     * passed in {@link FrameWriter}.
      *
      * @param output The {@link FrameWriter} to which the {@link FrameProcessor} outputs.
      * @param listenerExecutor The {@link Executor} on which the {@code listener} is invoked.

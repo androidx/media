@@ -20,6 +20,7 @@ import static androidx.media3.test.utils.WebServerDispatcher.getRequestPath;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.play;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -35,8 +36,8 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.ParserException;
@@ -72,8 +73,10 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.upstream.CmcdConfiguration;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
+import androidx.media3.test.utils.BindFlag;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.ThrowingSubtitleParserFactory;
 import androidx.media3.test.utils.WebServerDispatcher;
 import androidx.media3.test.utils.robolectric.CapturingRenderersFactory;
@@ -85,6 +88,7 @@ import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -96,6 +100,7 @@ import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
@@ -115,6 +120,7 @@ public final class DashPlaybackTest {
   }
 
   @ParameterizedRobolectricTestRunner.Parameter(0)
+  @BindFlag(Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION)
   public Boolean perStreamMediaProgressionEnabled;
 
   @Rule
@@ -122,6 +128,8 @@ public final class DashPlaybackTest {
       ShadowMediaCodecConfig.withAllDefaultSupportedCodecs();
 
   @Rule public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Test
   public void webvttStandaloneFile() throws Exception {
@@ -132,7 +140,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -172,7 +179,6 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(webvttNotFoundDataSourceFactory))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -320,7 +326,7 @@ public final class DashPlaybackTest {
    * at this transition.
    */
   @Test
-  @Ignore("Flaky: b/514594662")
+  @Ignore("Flaky on CI: b/568494440")
   public void webvttInMp4_transientLoadError_playbackContinues() throws Exception {
     MockWebServer mockWebServer = new MockWebServer();
     WebServerDispatcher webServerDispatcher =
@@ -352,10 +358,13 @@ public final class DashPlaybackTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory capturingRenderersFactory =
         new CapturingRenderersFactory(applicationContext, clock);
+    // Disable stuck buffering detection because the test setup requires a player in the buffering
+    // state and waiting for the subtitle load, inevitably causing a potential race between the
+    // simulated time and real time.
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
+            .setStuckBufferingDetectionTimeoutMs(Integer.MAX_VALUE)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -387,11 +396,10 @@ public final class DashPlaybackTest {
     // Ensure the loading error is processed by the player, and the segment is subsequently
     // successfully loaded, before playback starts (otherwise in the test playback progresses too
     // quickly, and completes (without any subtitles) before the load error is encountered). The
-    // 4 load errors allow for the default 3 retries, plus a final failure which propagates to
-    // TextRenderer.
+    // 3 load errors allow for the default 3 retries before the final retry succeeds.
     advance(player)
         .ignoringNonFatalErrors()
-        .untilBackgroundThreadCondition(() -> secondSubtitleFailureCount.get() == 4);
+        .untilBackgroundThreadCondition(() -> secondSubtitleFailureCount.get() == 3);
     secondSubtitleResolves.set(true);
     advance(player)
         .ignoringNonFatalErrors()
@@ -423,7 +431,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -463,7 +470,6 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(ttmlNotFoundDataSourceFactory))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -504,7 +510,6 @@ public final class DashPlaybackTest {
                     .setSubtitleParserFactory(
                         new ThrowingSubtitleParserFactory(
                             () -> new IllegalStateException("test subtitle parsing error"))))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -552,7 +557,6 @@ public final class DashPlaybackTest {
                 new DashMediaSource.Factory(new DefaultDataSource.Factory(applicationContext))
                     .experimentalParseSubtitlesDuringExtraction(false))
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -594,7 +598,6 @@ public final class DashPlaybackTest {
                 new DashMediaSource.Factory(new DefaultDataSource.Factory(applicationContext))
                     .experimentalParseSubtitlesDuringExtraction(true))
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -617,6 +620,130 @@ public final class DashPlaybackTest {
         applicationContext, playbackOutput, "playbackdumps/dash/cea608.dump");
   }
 
+  @Test
+  public void cea608_twoChannelsDeclared_englishSelected() throws Exception {
+    Context applicationContext = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    CapturingRenderersFactory capturingRenderersFactory =
+        new CapturingRenderersFactory(applicationContext, clock);
+    ExoPlayer player =
+        new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
+            .setClock(clock)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    AnalyticsListener analyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(analyticsListener);
+    PlaybackOutput playbackOutput = PlaybackOutput.register(player, capturingRenderersFactory);
+
+    DefaultTrackSelector trackSelector =
+        checkNotNull((DefaultTrackSelector) player.getTrackSelector());
+    trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredTextLanguage("en"));
+    player.setMediaItem(MediaItem.fromUri("asset:///media/dash/cea608_two_channels/manifest.mpd"));
+    player.prepare();
+    advance(player).untilFullyBuffered();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    player.release();
+    surface.release();
+
+    DumpFileAsserts.assertOutput(
+        applicationContext, playbackOutput, "playbackdumps/dash/cea608_two_channels_en.dump");
+    ArgumentCaptor<MediaLoadData> downstreamFormats = ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(analyticsListener, atLeastOnce())
+        .onDownstreamFormatChanged(any(), downstreamFormats.capture());
+    Format downstreamTextFormat =
+        downstreamFormats.getAllValues().stream()
+            .filter(m -> m.trackType == C.TRACK_TYPE_TEXT)
+            .map(m -> m.trackFormat)
+            .collect(onlyElement());
+    assertThat(downstreamTextFormat.language).isEqualTo("en");
+    assertThat(downstreamTextFormat.accessibilityChannel).isEqualTo(1);
+  }
+
+  @Test
+  public void cea608_twoChannelsDeclared_spanishSelected() throws Exception {
+    Context applicationContext = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    CapturingRenderersFactory capturingRenderersFactory =
+        new CapturingRenderersFactory(applicationContext, clock);
+    ExoPlayer player =
+        new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
+            .setClock(clock)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    AnalyticsListener analyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(analyticsListener);
+    PlaybackOutput playbackOutput = PlaybackOutput.register(player, capturingRenderersFactory);
+
+    DefaultTrackSelector trackSelector =
+        checkNotNull((DefaultTrackSelector) player.getTrackSelector());
+    trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredTextLanguage("es"));
+    player.setMediaItem(MediaItem.fromUri("asset:///media/dash/cea608_two_channels/manifest.mpd"));
+    player.prepare();
+    advance(player).untilFullyBuffered();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    player.release();
+    surface.release();
+
+    DumpFileAsserts.assertOutput(
+        applicationContext, playbackOutput, "playbackdumps/dash/cea608_two_channels_es.dump");
+    ArgumentCaptor<MediaLoadData> downstreamFormats = ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(analyticsListener, atLeastOnce())
+        .onDownstreamFormatChanged(any(), downstreamFormats.capture());
+    Format downstreamTextFormat =
+        downstreamFormats.getAllValues().stream()
+            .filter(m -> m.trackType == C.TRACK_TYPE_TEXT)
+            .map(m -> m.trackFormat)
+            .collect(onlyElement());
+    assertThat(downstreamTextFormat.language).isEqualTo("es");
+    assertThat(downstreamTextFormat.accessibilityChannel).isEqualTo(2);
+  }
+
+  @Test
+  public void cea608_twoChannelsDeclaredReversed_englishSelected() throws Exception {
+    Context applicationContext = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    CapturingRenderersFactory capturingRenderersFactory =
+        new CapturingRenderersFactory(applicationContext, clock);
+    ExoPlayer player =
+        new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
+            .setClock(clock)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    AnalyticsListener analyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(analyticsListener);
+    PlaybackOutput playbackOutput = PlaybackOutput.register(player, capturingRenderersFactory);
+
+    DefaultTrackSelector trackSelector =
+        checkNotNull((DefaultTrackSelector) player.getTrackSelector());
+    trackSelector.setParameters(trackSelector.buildUponParameters().setPreferredTextLanguage("en"));
+    player.setMediaItem(
+        MediaItem.fromUri("asset:///media/dash/cea608_two_channels_reversed/manifest.mpd"));
+    player.prepare();
+    advance(player).untilFullyBuffered();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    player.release();
+    surface.release();
+
+    DumpFileAsserts.assertOutput(
+        applicationContext, playbackOutput, "playbackdumps/dash/cea608_two_channels_en.dump");
+    ArgumentCaptor<MediaLoadData> downstreamFormats = ArgumentCaptor.forClass(MediaLoadData.class);
+    verify(analyticsListener, atLeastOnce())
+        .onDownstreamFormatChanged(any(), downstreamFormats.capture());
+    Format downstreamTextFormat =
+        downstreamFormats.getAllValues().stream()
+            .filter(m -> m.trackType == C.TRACK_TYPE_TEXT)
+            .map(m -> m.trackFormat)
+            .collect(onlyElement());
+    assertThat(downstreamTextFormat.language).isEqualTo("en");
+    assertThat(downstreamTextFormat.accessibilityChannel).isEqualTo(1);
+  }
+
   // https://github.com/google/ExoPlayer/issues/8710
   @Test
   public void emsgNearToPeriodBoundary() throws Exception {
@@ -627,7 +754,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -657,7 +783,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -694,7 +819,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -726,7 +850,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     PlaybackOutput playbackOutput = PlaybackOutput.registerWithoutRendererCapture(player);
 
@@ -750,7 +873,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     PlaybackOutput playbackOutput = PlaybackOutput.registerWithoutRendererCapture(player);
     player.setMediaItem(MediaItem.fromUri("asset:///media/dash/thumbnails/sample.mpd"));
@@ -777,9 +899,7 @@ public final class DashPlaybackTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory capturingRenderersFactory =
         new CapturingRenderersFactory(applicationContext, clock);
-    BundledChunkExtractor.Factory chunkExtractorFactory =
-        new BundledChunkExtractor.Factory()
-            .experimentalSetCodecsToParseWithinGopSampleDependencies(C.VIDEO_CODEC_FLAG_H264);
+    BundledChunkExtractor.Factory chunkExtractorFactory = new BundledChunkExtractor.Factory();
     DataSource.Factory defaultDataSourceFactory = new DefaultDataSource.Factory(applicationContext);
     DashMediaSource.Factory dashMediaSourceFactory =
         new DashMediaSource.Factory(
@@ -790,7 +910,6 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setMediaSourceFactory(dashMediaSourceFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -811,9 +930,7 @@ public final class DashPlaybackTest {
   @Test
   public void playVideo_usingWithinGopSampleDependencies_withSeekAfterEoS() throws Exception {
     Context applicationContext = ApplicationProvider.getApplicationContext();
-    BundledChunkExtractor.Factory chunkExtractorFactory =
-        new BundledChunkExtractor.Factory()
-            .experimentalSetCodecsToParseWithinGopSampleDependencies(C.VIDEO_CODEC_FLAG_H264);
+    BundledChunkExtractor.Factory chunkExtractorFactory = new BundledChunkExtractor.Factory();
     DataSource.Factory defaultDataSourceFactory = new DefaultDataSource.Factory(applicationContext);
     DashMediaSource.Factory dashMediaSourceFactory =
         new DashMediaSource.Factory(
@@ -824,7 +941,6 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(applicationContext)
             .setMediaSourceFactory(dashMediaSourceFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
 
     player.setMediaItem(MediaItem.fromUri("asset:///media/dash/standalone-webvtt/sample.mpd"));
@@ -847,9 +963,7 @@ public final class DashPlaybackTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory capturingRenderersFactory =
         new CapturingRenderersFactory(applicationContext, clock);
-    BundledChunkExtractor.Factory chunkExtractorFactory =
-        new BundledChunkExtractor.Factory()
-            .experimentalSetCodecsToParseWithinGopSampleDependencies(C.VIDEO_CODEC_FLAG_H265);
+    BundledChunkExtractor.Factory chunkExtractorFactory = new BundledChunkExtractor.Factory();
     DataSource.Factory defaultDataSourceFactory = new DefaultDataSource.Factory(applicationContext);
     DashMediaSource.Factory dashMediaSourceFactory =
         new DashMediaSource.Factory(
@@ -860,7 +974,6 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setMediaSourceFactory(dashMediaSourceFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     player.setTrackSelectionParameters(
         player.getTrackSelectionParameters().buildUpon().setPreferredTextLanguage("en").build());
@@ -893,7 +1006,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -921,7 +1033,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -942,6 +1053,42 @@ public final class DashPlaybackTest {
   }
 
   @Test
+  public void multiPeriod_period1FirstChunkFailsWithRetriableError_propagatesError()
+      throws Exception {
+    Context applicationContext = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    CapturingRenderersFactory capturingRenderersFactory =
+        new CapturingRenderersFactory(applicationContext, clock);
+    DataSource.Factory failingDataSourceFactory =
+        new ResolvingDataSource.Factory(
+            new DefaultDataSource.Factory(applicationContext),
+            dataSpec -> {
+              if (dataSpec.uri.toString().contains("period1.video.mp4")) {
+                throw new EOFException("Simulated retriable failure for period 1");
+              }
+              return dataSpec;
+            });
+    ExoPlayer player =
+        new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
+            .setClock(clock)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(failingDataSourceFactory))
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setMediaItem(
+        MediaItem.fromUri("asset:///media/dash/multi-track-with-offset/multi-period.mpd"));
+
+    player.prepare();
+    player.play();
+    ExoPlaybackException error = TestPlayerRunHelper.runUntilError(player);
+    player.release();
+    surface.release();
+
+    assertThat(error).isNotNull();
+    assertThat(error).hasCauseThat().isInstanceOf(EOFException.class);
+  }
+
+  @Test
   public void multiTrack_withOffsetsAndDelayedInit_playsAllExpectedSamples() throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
@@ -955,14 +1102,11 @@ public final class DashPlaybackTest {
         new ExoPlayer.Builder(context, capturingRenderersFactory)
             .setClock(clock)
             .setMediaSourceFactory(
-                new DefaultMediaSourceFactory(
-                    () ->
-                        new DelayingDataSource(
-                            defaultDataSourceFactory.createDataSource(),
-                            clock,
-                            /* shouldDelay= */ dataSpec ->
-                                dataSpec.uri.toString().contains("audio"))))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
+                new DefaultMediaSourceFactory(() ->
+                    new DelayingDataSource(
+                        defaultDataSourceFactory.createDataSource(),
+                        clock,
+                        /* shouldDelay= */ dataSpec -> dataSpec.uri.toString().contains("audio"))))
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -992,7 +1136,6 @@ public final class DashPlaybackTest {
             .setMediaSourceFactory(
                 new DefaultMediaSourceFactory(applicationContext)
                     .setCmcdConfigurationFactory(CmcdConfiguration.Factory.DEFAULT))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -1017,7 +1160,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     AnalyticsListenerImpl analyticsListener = new AnalyticsListenerImpl();
     player.addAnalyticsListener(analyticsListener);
@@ -1063,7 +1205,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Player.Listener listener = mock(Player.Listener.class);
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
@@ -1103,7 +1244,6 @@ public final class DashPlaybackTest {
             .setMediaSourceFactory(
                 new DefaultMediaSourceFactory(applicationContext)
                     .setCmcdConfigurationFactory(CmcdConfiguration.Factory.DEFAULT))
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -1143,7 +1283,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -1170,7 +1309,6 @@ public final class DashPlaybackTest {
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, capturingRenderersFactory)
             .setClock(clock)
-            .enablePerStreamMediaProgression(perStreamMediaProgressionEnabled)
             .build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
     player.setVideoSurface(surface);
@@ -1200,7 +1338,11 @@ public final class DashPlaybackTest {
     for (String asset : contents) {
       try {
         Uri assetUri =
-            new Uri.Builder().scheme("asset").appendPath(assetDirectory).appendPath(asset).build();
+            new Uri.Builder()
+                .scheme(C.ASSET_SCHEME)
+                .appendPath(assetDirectory)
+                .appendPath(asset)
+                .build();
         assetDataSource.open(new DataSpec(assetUri));
         resources.add(
             new WebServerDispatcher.Resource.Builder()
@@ -1216,8 +1358,8 @@ public final class DashPlaybackTest {
 
   private static final class AnalyticsListenerImpl implements AnalyticsListener {
 
-    @Nullable private LoadEventInfo loadErrorEventInfo;
-    @Nullable private IOException loadError;
+    private @Nullable LoadEventInfo loadErrorEventInfo;
+    private @Nullable IOException loadError;
 
     @Override
     public void onLoadError(
@@ -1262,8 +1404,7 @@ public final class DashPlaybackTest {
           /* enableDecoderFallback= */ false,
           eventHandler,
           videoRendererEventListener,
-          DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
-          /* parseAv1SampleDependencies= */ false) {
+          DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY) {
         @Override
         protected boolean processOutputBuffer(
             long positionUs,
@@ -1336,9 +1477,8 @@ public final class DashPlaybackTest {
       return dataSource.open(dataSpec);
     }
 
-    @Nullable
     @Override
-    public Uri getUri() {
+    public @Nullable Uri getUri() {
       return dataSource.getUri();
     }
 

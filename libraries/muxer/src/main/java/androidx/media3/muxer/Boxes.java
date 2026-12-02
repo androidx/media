@@ -16,6 +16,10 @@
 package androidx.media3.muxer;
 
 import static androidx.media3.common.MimeTypes.allSamplesAreSyncSamples;
+import static androidx.media3.common.util.Util.getPcmFrameSize;
+import static androidx.media3.common.util.Util.isEncodingLinearPcm;
+import static androidx.media3.common.util.Util.isFloatPcmEncoding;
+import static androidx.media3.common.util.Util.isPcmEncodingBigEndian;
 import static androidx.media3.muxer.MuxerUtil.UNSIGNED_INT_MAX_VALUE;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -26,7 +30,6 @@ import static java.lang.Math.min;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -34,18 +37,20 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.BoxUtils;
 import androidx.media3.container.MdtaMetadataEntry;
 import androidx.media3.container.Mp4LocationData;
 import androidx.media3.container.NalUnitUtil;
+import androidx.media3.container.XmpData;
 import androidx.media3.muxer.FragmentedMp4Writer.SampleMetadata;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
-import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -55,13 +60,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.PolyNull;
+import org.jspecify.annotations.Nullable;
 
 /** Writes out various types of boxes as per MP4 (ISO/IEC 14496-12) standards. */
 /* package */ final class Boxes {
-  /** Total number of bytes in an integer. */
-  private static final int BYTES_PER_INTEGER = 4;
-
   /** Box size (4 bytes) + Box name (4 bytes) */
   public static final int BOX_HEADER_SIZE = 8;
 
@@ -72,10 +76,13 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   public static final int LARGE_SIZE_BOX_HEADER_SIZE = 16;
 
   /** The size (in bytes) of the mfhd box content. */
-  public static final int MFHD_BOX_CONTENT_SIZE = 2 * BYTES_PER_INTEGER;
+  public static final int MFHD_BOX_CONTENT_SIZE = 2 * Integer.BYTES;
 
   /** The size (in bytes) of the tfhd box content. */
-  public static final int TFHD_BOX_CONTENT_SIZE = 4 * BYTES_PER_INTEGER;
+  public static final int TFHD_BOX_CONTENT_SIZE = 4 * Integer.BYTES;
+
+  /** The size (in bytes) of the tfdt box content. */
+  public static final int TFDT_BOX_CONTENT_SIZE = Integer.BYTES + Long.BYTES;
 
   /** The maximum size (in bytes) of boxes that have fixed sizes. */
   private static final int MAX_FIXED_LEAF_BOX_SIZE = 200;
@@ -101,27 +108,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   private Boxes() {}
 
-  public static final ImmutableList<Byte> XMP_UUID =
-      ImmutableList.of(
-          (byte) 0xBE,
-          (byte) 0x7A,
-          (byte) 0xCF,
-          (byte) 0xCB,
-          (byte) 0x97,
-          (byte) 0xA9,
-          (byte) 0x42,
-          (byte) 0xE8,
-          (byte) 0x9C,
-          (byte) 0x71,
-          (byte) 0x99,
-          (byte) 0x94,
-          (byte) 0x91,
-          (byte) 0xE3,
-          (byte) 0xAF,
-          (byte) 0xAC);
-
   /** Returns the moov box. */
-  @SuppressWarnings("InlinedApi")
   public static ByteBuffer moov(
       List<Track> tracks,
       MetadataCollector metadataCollector,
@@ -184,7 +171,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
               track.writtenSamples,
               track.videoUnitTimebase(),
               lastSampleDurationBehavior,
-              track.endOfStreamTimestampUs);
+              getEndOfStreamTimestampUs(track, tracks, lastSampleDurationBehavior));
 
       long trackDurationInTrackUnitsVu = 0;
       for (int j = 0; j < sampleDurationsVu.size(); j++) {
@@ -318,7 +305,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
     if (metadataCollector.xmpData != null) {
       return BoxUtils.concatenateBuffers(
-          moovBox, uuid(XMP_UUID, ByteBuffer.wrap(metadataCollector.xmpData.data)));
+          moovBox, uuid(XmpData.XMP_UUID, ByteBuffer.wrap(metadataCollector.xmpData.data)));
     } else {
       // No need for another copy if there is no XMP to be appended.
       return moovBox;
@@ -635,7 +622,10 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     }
 
     String locationString =
-        Util.formatInvariant("%+.4f%+.4f/", location.latitude, location.longitude);
+        location.altitude != Mp4LocationData.ALTITUDE_UNSET
+            ? Util.formatInvariant(
+                "%+.4f%+.4f%+.4f/", location.latitude, location.longitude, location.altitude)
+            : Util.formatInvariant("%+.4f%+.4f/", location.latitude, location.longitude);
 
     ByteBuffer xyzBoxContents = ByteBuffer.allocate(locationString.length() + 2 + 2);
     xyzBoxContents.putShort((short) (xyzBoxContents.capacity() - 4));
@@ -668,7 +658,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
       // Add header size to wrap each key into a "mdta" box.
       totalSizeToStoreKeys += mdtaMetadataEntries.get(i).key.length() + BOX_HEADER_SIZE;
     }
-    ByteBuffer contents = ByteBuffer.allocate(2 * BYTES_PER_INTEGER + totalSizeToStoreKeys);
+    ByteBuffer contents = ByteBuffer.allocate(2 * Integer.BYTES + totalSizeToStoreKeys);
     contents.putInt(0x0); // version and flags
     contents.putInt(mdtaMetadataEntries.size()); // Entry count
 
@@ -692,7 +682,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
       // Add additional 16 bytes for writing metadata associated to each value.
       // Add header size to wrap each value into a "data" box.
       totalSizeToStoreValues +=
-          mdtaMetadataEntries.get(i).value.length + 4 * BYTES_PER_INTEGER + BOX_HEADER_SIZE;
+          mdtaMetadataEntries.get(i).value.length + 4 * Integer.BYTES + BOX_HEADER_SIZE;
     }
 
     ByteBuffer contents = ByteBuffer.allocate(totalSizeToStoreValues);
@@ -702,7 +692,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
       MdtaMetadataEntry currentMdtaMetadataEntry = mdtaMetadataEntries.get(i);
 
       ByteBuffer valueContents =
-          ByteBuffer.allocate(2 * BYTES_PER_INTEGER + currentMdtaMetadataEntry.value.length);
+          ByteBuffer.allocate(2 * Integer.BYTES + currentMdtaMetadataEntry.value.length);
       valueContents.putInt(currentMdtaMetadataEntry.typeIndicator);
       valueContents.putInt(currentMdtaMetadataEntry.localeIndicator);
       valueContents.put(currentMdtaMetadataEntry.value);
@@ -728,10 +718,66 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
    *
    * <p>This box is used for XMP and other metadata.
    */
-  public static ByteBuffer uuid(List<Byte> uuid, ByteBuffer contents) {
+  public static ByteBuffer uuid(UUID uuid, ByteBuffer contents) {
     checkArgument(contents.remaining() > 0);
-    return BoxUtils.wrapBoxesIntoBox(
-        "uuid", ImmutableList.of(ByteBuffer.wrap(Bytes.toArray(uuid)), contents));
+    ByteBuffer uuidBuffer = ByteBuffer.allocate(16);
+    uuidBuffer.putLong(uuid.getMostSignificantBits());
+    uuidBuffer.putLong(uuid.getLeastSignificantBits());
+    uuidBuffer.flip();
+    return BoxUtils.wrapBoxesIntoBox("uuid", ImmutableList.of(uuidBuffer, contents));
+  }
+
+  /**
+   * Checks that a track with the given {@link Format} can be written, by creating its sample entry
+   * box.
+   *
+   * <p>Missing {@linkplain Format#initializationData codec-specific data} does not throw as it
+   * might be obtained from the bitstream later.
+   *
+   * @throws IllegalArgumentException If the track can not be written.
+   */
+  public static void checkFormatSupported(Format format) {
+    checkArgument(format.sampleMimeType != null, "The sample MIME type is not set.");
+    try {
+      switch (MimeTypes.getTrackType(format.sampleMimeType)) {
+        case C.TRACK_TYPE_VIDEO:
+          ByteBuffer unusedVideoSampleEntry = videoSampleEntry(format);
+          break;
+        case C.TRACK_TYPE_AUDIO:
+          ByteBuffer unusedAudioSampleEntry = audioSampleEntry(format);
+          break;
+        case C.TRACK_TYPE_METADATA:
+        case C.TRACK_TYPE_UNKNOWN:
+          ByteBuffer unusedMetadataSampleEntry = getMetadataSampleEntry(format);
+          break;
+        default:
+          throw new IllegalArgumentException("Unsupported track type");
+      }
+    } catch (MissingCodecSpecificDataException e) {
+      // Missing codec-specific data is valid at this point, as it might be obtained from the
+      // bitstream later. Malformed codec-specific data is invalid and throws above.
+    }
+  }
+
+  /**
+   * Evaluates {@code expression} and throws a {@link MissingCodecSpecificDataException} if the
+   * expression evaluates to {@code false}.
+   *
+   * @param expression A boolean expression.
+   * @param errorMessage The exception message.
+   * @throws MissingCodecSpecificDataException If {@code expression} is false.
+   */
+  private static void checkCodecSpecificDataPresent(boolean expression, String errorMessage) {
+    if (!expression) {
+      throw new MissingCodecSpecificDataException(errorMessage);
+    }
+  }
+
+  /** Exception thrown when required codec-specific data (CSD) is missing. */
+  private static final class MissingCodecSpecificDataException extends IllegalArgumentException {
+    private MissingCodecSpecificDataException(String message) {
+      super(message);
+    }
   }
 
   /** Returns an audio sample entry box based on the MIME type. */
@@ -744,19 +790,21 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
     contents.putInt(0x0); // reserved
     contents.putShort((short) 0x0); // reserved
-    contents.putShort((short) 0x1); // data ref index
+    contents.putShort((short) 0x1); // data ref index (points to the first entry in dref table)
     contents.putInt(0x0); // reserved
     contents.putInt(0x0); // reserved
 
     final boolean isIamf = Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_IAMF);
     final int channelCount = isIamf ? 0 : format.channelCount;
     contents.putShort((short) channelCount);
+    // In AudioSampleEntry v0, sample_size is fixed to 16 as a template value (ISO/IEC 14496-12).
+    // The actual PCM bit depth for fpcm/ipcm is specified in the pcmC box.
     contents.putShort((short) 16); // sample size
     contents.putShort((short) 0x0); // predefined
     contents.putShort((short) 0x0); // reserved
 
     final int sampleRate = isIamf ? 0 : format.sampleRate;
-    contents.putInt(sampleRate << 16);
+    contents.putInt(sampleRate << 16); // 16.16 fixed-point format.
 
     contents.put(codecSpecificBox);
 
@@ -779,10 +827,20 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
         return damrBox(/* mode= */ (short) 0x83FF); // mode set: all enabled for AMR-WB
       case MimeTypes.AUDIO_OPUS:
         return dOpsBox(format);
+      case MimeTypes.AUDIO_E_AC3:
+      case MimeTypes.AUDIO_E_AC3_JOC:
+        return dec3Box(format);
       case MimeTypes.AUDIO_IAMF:
         return iacbBox(format);
       case MimeTypes.AUDIO_RAW:
-        return ByteBuffer.allocate(0); // No codec specific box for raw audio.
+        if (!isEncodingLinearPcm(format.pcmEncoding) || format.pcmEncoding == C.ENCODING_PCM_8BIT) {
+          throw new IllegalArgumentException("Unsupported encoding: " + format.pcmEncoding);
+        }
+        if (format.pcmEncoding == C.ENCODING_PCM_16BIT
+            || format.pcmEncoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN) {
+          return ByteBuffer.allocate(0);
+        }
+        return pcmCBox(format);
       case MimeTypes.VIDEO_H263:
         return d263Box(format);
       case MimeTypes.VIDEO_H264:
@@ -1047,8 +1105,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     }
 
     ByteBuffer contents =
-        ByteBuffer.allocate(
-            2 * BYTES_PER_INTEGER + 2 * compositionOffsets.size() * BYTES_PER_INTEGER);
+        ByteBuffer.allocate(2 * Integer.BYTES + 2 * compositionOffsets.size() * Integer.BYTES);
 
     int versionAndFlags = 1 << 24; // version (value 1, 8 bits) + flag (value 0, 24 bits)
     contents.putInt(versionAndFlags);
@@ -1132,19 +1189,34 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   /** Returns the stsz (sample size) box. */
   public static ByteBuffer stsz(List<BufferInfo> writtenSamples) {
-    ByteBuffer contents = ByteBuffer.allocate(writtenSamples.size() * 4 + MAX_FIXED_LEAF_BOX_SIZE);
+    boolean sameSampleSize = !writtenSamples.isEmpty() && writtenSamples.get(0).size != 0;
+    int firstSampleSize = writtenSamples.isEmpty() ? 0 : writtenSamples.get(0).size;
+    if (sameSampleSize) {
+      for (int i = 1; i < writtenSamples.size(); i++) {
+        if (writtenSamples.get(i).size != firstSampleSize) {
+          sameSampleSize = false;
+          break;
+        }
+      }
+    }
+
+    int capacity =
+        sameSampleSize
+            ? MAX_FIXED_LEAF_BOX_SIZE
+            : (writtenSamples.size() * 4 + MAX_FIXED_LEAF_BOX_SIZE);
+    ByteBuffer contents = ByteBuffer.allocate(capacity);
 
     contents.putInt(0x0); // version and flags
 
-    // TODO: b/270583563 - Consider optimizing for identically-sized samples.
-    // sample_size: specifying the default sample size. Set to zero to indicate that the samples
-    // have different sizes and they are stored in the sample size table.
-    contents.putInt(0);
-
-    contents.putInt(writtenSamples.size()); // sample_count
-
-    for (int i = 0; i < writtenSamples.size(); i++) {
-      contents.putInt(writtenSamples.get(i).size);
+    if (sameSampleSize) {
+      contents.putInt(firstSampleSize); // sample_size
+      contents.putInt(writtenSamples.size()); // sample_count
+    } else {
+      contents.putInt(0); // sample_size
+      contents.putInt(writtenSamples.size()); // sample_count
+      for (int i = 0; i < writtenSamples.size(); i++) {
+        contents.putInt(writtenSamples.get(i).size); // entry_size
+      }
     }
 
     contents.flip();
@@ -1186,7 +1258,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns the stco (32-bit chunk offset) box. */
   public static ByteBuffer stco(List<Long> writtenChunkOffsets) {
     ByteBuffer contents =
-        ByteBuffer.allocate(2 * BYTES_PER_INTEGER + writtenChunkOffsets.size() * BYTES_PER_INTEGER);
+        ByteBuffer.allocate(2 * Integer.BYTES + writtenChunkOffsets.size() * Integer.BYTES);
 
     contents.putInt(0x0); // version and flags
     contents.putInt(writtenChunkOffsets.size()); // entry_count: unsigned int(32)
@@ -1204,8 +1276,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns the co64 (64-bit chunk offset) box. */
   public static ByteBuffer co64(List<Long> writtenChunkOffsets) {
     ByteBuffer contents =
-        ByteBuffer.allocate(
-            2 * BYTES_PER_INTEGER + 2 * writtenChunkOffsets.size() * BYTES_PER_INTEGER);
+        ByteBuffer.allocate(2 * Integer.BYTES + 2 * writtenChunkOffsets.size() * Integer.BYTES);
 
     contents.putInt(0x0); // version and flags
     contents.putInt(writtenChunkOffsets.size()); // entry_count: unsigned int(32)
@@ -1264,8 +1335,13 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     return BoxUtils.wrapBoxesIntoBox("stbl", Arrays.asList(subBoxes));
   }
 
-  /** Creates the ftyp box. */
-  public static ByteBuffer ftyp() {
+  /**
+   * Creates the ftyp box.
+   *
+   * @param additionalCompatibleBrands Additional compatible brands to declare, beyond the default
+   *     set ({@code isom}, {@code iso2}, {@code mp41}).
+   */
+  /* package */ static ByteBuffer ftyp(List<String> additionalCompatibleBrands) {
     List<ByteBuffer> boxBytes = new ArrayList<>();
 
     String majorVersion = "isom";
@@ -1277,9 +1353,15 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     minorBytes.flip();
     boxBytes.add(minorBytes);
 
-    String[] compatibleBrands = {"isom", "iso2", "mp41"};
+    List<String> compatibleBrands = new ArrayList<>(Arrays.asList("isom", "iso2", "mp41"));
+    compatibleBrands.addAll(additionalCompatibleBrands);
     for (String compatibleBrand : compatibleBrands) {
-      boxBytes.add(ByteBuffer.wrap(Util.getUtf8Bytes(compatibleBrand)));
+      byte[] compatibleBrandBytes = Util.getUtf8Bytes(compatibleBrand);
+      checkArgument(
+          compatibleBrandBytes.length == 4,
+          "Compatible brand must be 4 bytes: %s",
+          compatibleBrand);
+      boxBytes.add(ByteBuffer.wrap(compatibleBrandBytes));
     }
 
     return BoxUtils.wrapBoxesIntoBox("ftyp", boxBytes);
@@ -1301,8 +1383,17 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   }
 
   /** Returns a track fragment (traf) box. */
-  public static ByteBuffer traf(ByteBuffer tfhdBox, ByteBuffer trunBox) {
-    return BoxUtils.wrapBoxesIntoBox("traf", ImmutableList.of(tfhdBox, trunBox));
+  public static ByteBuffer traf(ByteBuffer tfhdBox, ByteBuffer tfdtBox, ByteBuffer trunBox) {
+    return BoxUtils.wrapBoxesIntoBox("traf", ImmutableList.of(tfhdBox, tfdtBox, trunBox));
+  }
+
+  /** Returns a track fragment base media decode time (tfdt) box. */
+  public static ByteBuffer tfdt(long baseMediaDecodeTime) {
+    ByteBuffer contents = ByteBuffer.allocate(TFDT_BOX_CONTENT_SIZE);
+    contents.putInt(0x01000000); // Version 1 (64-bit), flags = 0
+    contents.putLong(baseMediaDecodeTime);
+    contents.flip();
+    return BoxUtils.wrapIntoBox("tfdt", contents);
   }
 
   /** Returns a track fragment header (tfhd) box. */
@@ -1356,11 +1447,11 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     return BoxUtils.wrapIntoBox("trun", contents);
   }
 
-  /** Returns the size required for {@link #trun(int, List, int, boolean)} box content. */
+  /** Returns the size required for {@link #trun} box content. */
   public static int getTrunBoxContentSize(int sampleCount, boolean hasBFrame) {
-    int trunBoxFixedSize = 3 * BYTES_PER_INTEGER;
+    int trunBoxFixedSize = 3 * Integer.BYTES;
     int intWrittenPerSample = hasBFrame ? 4 : 3;
-    return trunBoxFixedSize + intWrittenPerSample * sampleCount * BYTES_PER_INTEGER;
+    return trunBoxFixedSize + intWrittenPerSample * sampleCount * Integer.BYTES;
   }
 
   /** Returns a movie extends (mvex) box. */
@@ -1370,7 +1461,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   /** Returns a track extends (trex) box. */
   public static ByteBuffer trex(int trackId) {
-    ByteBuffer contents = ByteBuffer.allocate(6 * BYTES_PER_INTEGER);
+    ByteBuffer contents = ByteBuffer.allocate(6 * Integer.BYTES);
     contents.putInt(0x0); // version and flags
     contents.putInt(trackId);
     contents.putInt(1); // default_sample_description_index
@@ -1402,12 +1493,12 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   /** Returns the track reference type box. */
   private static ByteBuffer trefTypeBox(int referenceType, List<Integer> trackIds) {
-    ByteBuffer contents = ByteBuffer.allocate(trackIds.size() * BYTES_PER_INTEGER);
+    ByteBuffer contents = ByteBuffer.allocate(trackIds.size() * Integer.BYTES);
     for (int i = 0; i < trackIds.size(); i++) {
       contents.putInt(trackIds.get(i));
     }
     contents.flip();
-    byte[] typeBytes = Util.toByteArray(referenceType);
+    byte[] typeBytes = Ints.toByteArray(referenceType);
     return BoxUtils.wrapIntoBox(typeBytes, contents);
   }
 
@@ -1468,7 +1559,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   /** Returns the avcC box as per ISO/IEC 14496-15: 5.3.3.1.2. */
   private static ByteBuffer avcCBox(Format format) {
-    checkArgument(
+    checkCodecSpecificDataPresent(
         format.initializationData.size() >= 2,
         "csd-0 and/or csd-1 not found in the format for avcC box.");
 
@@ -1496,8 +1587,13 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     sps.get(spsData);
     sps.rewind();
 
-    NalUnitUtil.SpsData h264SpsData =
-        NalUnitUtil.parseSpsNalUnit(spsData, /* nalOffset= */ 0, spsData.length);
+    NalUnitUtil.SpsData h264SpsData;
+    try {
+      h264SpsData = NalUnitUtil.parseSpsNalUnit(spsData, /* nalOffset= */ 0, spsData.length);
+    } catch (IllegalStateException | IndexOutOfBoundsException e) {
+      // The NAL unit bit reader throws these when reading beyond the end of a truncated SPS.
+      throw new IllegalArgumentException("Invalid SPS in csd-0 for avcC box.", e);
+    }
     contents.put((byte) h264SpsData.profileIdc); // AVCProfileIndication
     contents.put((byte) h264SpsData.constraintsFlagsAndReservedZero2Bits); // profile_compatibility
     contents.put((byte) h264SpsData.levelIdc); // AVCLevelIndication
@@ -1510,7 +1606,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
     ImmutableList<ByteBuffer> csd1NalUnits = AnnexBUtils.findNalUnits(csd1ByteBuffer);
     // TODO: b/436789610 - Handle more than one PPS data.
-    checkState(!csd1NalUnits.isEmpty(), "PPS data not found in csd1 for avcC box.");
+    checkArgument(!csd1NalUnits.isEmpty(), "PPS data not found in csd1 for avcC box.");
 
     contents.put((byte) 0x01); // numOfPictureParameterSets
 
@@ -1523,10 +1619,18 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     return BoxUtils.wrapIntoBox("avcC", contents);
   }
 
+  private static ByteBuffer dec3Box(Format format) {
+    checkCodecSpecificDataPresent(
+        !format.initializationData.isEmpty(), "csd-0 not found in format for dec3 box.");
+    byte[] csd0 = format.initializationData.get(0);
+    checkArgument(csd0.length > 0, "csd-0 is empty for dec3 box.");
+    return BoxUtils.wrapIntoBox("dec3", ByteBuffer.wrap(csd0));
+  }
+
   /** Returns the hvcC box as per ISO/IEC 14496-15: 8.3.3.1.2. */
   private static ByteBuffer hvcCBox(Format format) {
     // For H.265, all three codec-specific NALUs (VPS, SPS, PPS) are packed into csd-0.
-    checkArgument(
+    checkCodecSpecificDataPresent(
         !format.initializationData.isEmpty(), "csd-0 not found in the format for hvcC box.");
 
     byte[] csd0 = format.initializationData.get(0);
@@ -1538,11 +1642,16 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
     ImmutableList<ByteBuffer> nalusWithEmulationPrevention =
         AnnexBUtils.findNalUnits(csd0ByteBuffer);
+    checkArgument(
+        nalusWithEmulationPrevention.size() >= 2,
+        "VPS and SPS data not found in csd-0 for hvcC box.");
 
     // Remove emulation prevention bytes to parse the actual csd-0 data.
     // For storing the csd-0 data into MP4 file, use original NALUs with emulation prevention bytes.
     List<ByteBuffer> nalusWithoutEmulationPrevention = new ArrayList<>();
     for (int i = 0; i < nalusWithEmulationPrevention.size(); i++) {
+      checkArgument(
+          nalusWithEmulationPrevention.get(i).hasRemaining(), "Empty NALU in csd-0 for hvcC box.");
       nalusWithoutEmulationPrevention.add(
           AnnexBUtils.stripEmulationPrevention(nalusWithEmulationPrevention.get(i)));
     }
@@ -1555,6 +1664,8 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     if (vps.get(vps.position()) != 0x40) {
       throw new IllegalArgumentException("First NALU in csd-0 is not the VPS.");
     }
+    // The VPS fields up to general_level_idc (byte 17) are read below.
+    checkArgument(vps.remaining() >= 18, "VPS in csd-0 is too short for hvcC box.");
 
     // general_profile_space (2 bits) + general_tier_flag (1 bit) + general_profile_idc (5 bits)
     contents.put(vps.get(6));
@@ -1578,9 +1689,15 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     sps.get(spsArray);
     sps.rewind();
 
-    NalUnitUtil.H265SpsData h265SpsData =
-        NalUnitUtil.parseH265SpsNalUnit(
-            spsArray, /* nalOffset= */ 0, /* nalLimit= */ spsArray.length, /* vpsData= */ null);
+    NalUnitUtil.H265SpsData h265SpsData;
+    try {
+      h265SpsData =
+          NalUnitUtil.parseH265SpsNalUnit(
+              spsArray, /* nalOffset= */ 0, /* nalLimit= */ spsArray.length, /* vpsData= */ null);
+    } catch (IllegalStateException | IndexOutOfBoundsException e) {
+      // The NAL unit bit reader throws these when reading beyond the end of a truncated SPS.
+      throw new IllegalArgumentException("Invalid SPS in csd-0 for hvcC box.", e);
+    }
 
     byte chromaFormat = (byte) (0xFC | h265SpsData.chromaFormatIdc); // First 6 bits reserved
     byte bitDepthLumaMinus8 =
@@ -1620,14 +1737,14 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns the apvC box. */
   private static ByteBuffer apvCBox(Format format) {
     // For APV, the entire codec-specific box is packed into csd-0.
-    checkArgument(
+    checkCodecSpecificDataPresent(
         !format.initializationData.isEmpty(), "csd-0 is not found in the format for apvC box");
 
     byte[] csd0 = format.initializationData.get(0);
     checkArgument(csd0.length > 0, "csd-0 is empty for apvC box.");
 
     int versionAndFlags = 0;
-    ByteBuffer apvcBoxContent = ByteBuffer.allocate(csd0.length + BYTES_PER_INTEGER);
+    ByteBuffer apvcBoxContent = ByteBuffer.allocate(csd0.length + Integer.BYTES);
     apvcBoxContent.putInt(versionAndFlags);
     apvcBoxContent.put(csd0);
     apvcBoxContent.flip();
@@ -1638,6 +1755,8 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns the av1C box. */
   private static ByteBuffer av1CBox(Format format) {
     // For AV1, the entire codec-specific box is packed into csd-0.
+    checkCodecSpecificDataPresent(
+        !format.initializationData.isEmpty(), "csd-0 is not found in the format for av1C box");
     byte[] csd0 = format.initializationData.get(0);
 
     return BoxUtils.wrapIntoBox("av1C", ByteBuffer.wrap(csd0));
@@ -1658,7 +1777,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns a dolby vision box as per Dolby Vision ISO media format. */
   private static ByteBuffer doviSpecificBox(Format format) {
     @Nullable Pair<Integer, Integer> profileAndLevel = getDolbyVisionProfileAndLevel(format);
-    checkNotNull(profileAndLevel, "Can't identify Dolby vision profile");
+    checkArgument(profileAndLevel != null, "Can't identify Dolby vision profile");
     ByteBuffer avcHevcBox = profileAndLevel.first <= 8 ? hvcCBox(format) : avcCBox(format);
     byte[] dolbyVisionCsd =
         CodecSpecificDataUtil.buildDolbyVisionInitializationData(
@@ -1670,7 +1789,7 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   /** Returns the vpcC box as per VP Codec ISO Media File Format Binding v1.0. */
   private static ByteBuffer vpcCBox(Format format) {
     // For VP9, the CodecPrivate or vpcCBox data is packed into csd-0.
-    checkArgument(
+    checkCodecSpecificDataPresent(
         !format.initializationData.isEmpty(), "csd-0 is not found in the format for vpcC box");
     byte[] csd0 = format.initializationData.get(0);
     checkArgument(csd0.length > 3, "csd-0 for vp9 is invalid.");
@@ -1729,6 +1848,9 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     for (int i = 0; i < csd0.length; i += 3) {
       int id = csd0[i];
       int dataIndex = i + 2;
+      if (id >= 1 && id <= 4) {
+        checkArgument(dataIndex < csd0.length, "csd-0 for vp9 is invalid.");
+      }
       switch (id) {
         case 1:
           profile = csd0[dataIndex];
@@ -1787,7 +1909,6 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
   }
 
   /** Returns the colr box. */
-  @SuppressWarnings("InlinedApi")
   private static ByteBuffer colrBox(ColorInfo colorInfo) {
     ByteBuffer contents = ByteBuffer.allocate(20);
     contents.put((byte) 'n');
@@ -1812,8 +1933,8 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
 
   /** Returns codec specific fourcc for Dolby vision. */
   private static String getDoviFourcc(Format format) {
-    Pair<Integer, Integer> profileAndLevel = getDolbyVisionProfileAndLevel(format);
-    checkNotNull(profileAndLevel, "Dolby Vision profile and level is not found.");
+    @Nullable Pair<Integer, Integer> profileAndLevel = getDolbyVisionProfileAndLevel(format);
+    checkArgument(profileAndLevel != null, "Dolby Vision profile and level is not found.");
     switch (profileAndLevel.first) {
       case 5:
         return "dvh1";
@@ -1845,15 +1966,23 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
         return "s263";
       case MimeTypes.AUDIO_OPUS:
         return "Opus";
+      case MimeTypes.AUDIO_E_AC3:
+      case MimeTypes.AUDIO_E_AC3_JOC:
+        return "ec-3";
       case MimeTypes.AUDIO_IAMF:
         return "iamf";
       case MimeTypes.AUDIO_RAW:
+        if (!isEncodingLinearPcm(format.pcmEncoding) || format.pcmEncoding == C.ENCODING_PCM_8BIT) {
+          throw new IllegalArgumentException("Unsupported encoding: " + format.pcmEncoding);
+        }
         if (format.pcmEncoding == C.ENCODING_PCM_16BIT) {
           return "sowt";
         } else if (format.pcmEncoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN) {
           return "twos";
+        } else if (isFloatPcmEncoding(format.pcmEncoding)) {
+          return "fpcm";
         } else {
-          throw new IllegalArgumentException("Unsupported PCM encoding: " + format.pcmEncoding);
+          return "ipcm";
         }
       case MimeTypes.VIDEO_H264:
         return "avc1";
@@ -1874,9 +2003,30 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     }
   }
 
+  /** Returns the pcmC (PCM configuration) box. */
+  private static ByteBuffer pcmCBox(Format format) {
+    checkArgument(Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW));
+    // 16-bit integer PCM does not write a pcmC box and is written with 'sowt' or 'twos' sample
+    // entry instead for wider compatibility.
+    checkArgument(
+        isEncodingLinearPcm(format.pcmEncoding)
+            && format.pcmEncoding != C.ENCODING_PCM_8BIT
+            && format.pcmEncoding != C.ENCODING_PCM_16BIT
+            && format.pcmEncoding != C.ENCODING_PCM_16BIT_BIG_ENDIAN);
+
+    ByteBuffer contents = ByteBuffer.allocate(6);
+    contents.putInt(0x0); // version (0) and flags (0)
+    // Format flags: bit 0 indicates Little-Endian (0x01), 0x00 is Big-Endian.
+    byte formatFlags = isPcmEncodingBigEndian(format.pcmEncoding) ? (byte) 0x00 : (byte) 0x01;
+    contents.put(formatFlags);
+    contents.put((byte) (getPcmFrameSize(format.pcmEncoding, /* channelCount= */ 1) * 8));
+    contents.flip();
+    return BoxUtils.wrapIntoBox("pcmC", contents);
+  }
+
   /** Returns the esds box. */
   private static ByteBuffer esdsBox(Format format) {
-    checkArgument(
+    checkCodecSpecificDataPresent(
         !format.initializationData.isEmpty(), "csd-0 not found in the format for esds box.");
 
     byte[] csd0 = format.initializationData.get(0);
@@ -1983,6 +2133,8 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
    * </ul>
    */
   private static ByteBuffer iacbBox(Format format) {
+    checkCodecSpecificDataPresent(
+        !format.initializationData.isEmpty(), "csd-0 not found in the format for iacb box.");
     checkArgument(
         format.initializationData.size() == 1,
         "Expected only 1 byte array of initialization data for IAMF codec, but found %s.",
@@ -1999,29 +2151,39 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     return BoxUtils.wrapIntoBox("iacb", contents);
   }
 
-  /** Returns the audio dOps box for Opus codec as per RFC-7845: 5.1. */
+  /**
+   * Returns the audio {@code dOps} box for Opus codec as per Opus-in-ISOBMFF Section 4.3.2,
+   * converted from {@code csd-0} ({@code OpusHead} per RFC 7845 Section 5.1).
+   */
   private static ByteBuffer dOpsBox(Format format) {
-    checkArgument(
+    checkCodecSpecificDataPresent(
         !format.initializationData.isEmpty(), "csd-0 not found in the format for dOps box.");
 
     int opusHeadSignatureLength = 8;
+    int minimumDopsPayloadSize = 11;
     byte[] csd0 = CodecSpecificDataUtil.getOpusInitializationData(format);
-    // As csd0 contains 'OpusHead' in first 8 bytes, csd0 length should be greater than 8.
-    checkArgument(csd0.length >= opusHeadSignatureLength);
-    ByteBuffer contents = ByteBuffer.allocate(csd0.length);
-    // Skip 8 bytes containing "OpusHead".
-    contents.put(
-        /* src */ csd0,
-        /* offset */ opusHeadSignatureLength,
-        /* length */ csd0.length - opusHeadSignatureLength);
+    // As csd0 contains 'OpusHead' in first 8 bytes followed by at least 11 bytes of header payload,
+    // csd0 length must be at least 19.
+    checkArgument(csd0.length >= opusHeadSignatureLength + minimumDopsPayloadSize);
+    int dOpsPayloadSize = csd0.length - opusHeadSignatureLength;
+    ByteBuffer csd0Buffer =
+        ByteBuffer.wrap(csd0, opusHeadSignatureLength, dOpsPayloadSize)
+            .order(ByteOrder.LITTLE_ENDIAN);
 
-    // For encapsulation of OPUS in MP4, the version byte (byte 0) in dOps box should be 0.
-    // (See https://opus-codec.org/docs/opus_in_isobmff.html, Section 4.3.2 Opus Specific Box).
-    // And for Ogg containers, the version byte is
-    // expected to be 1 (See https://www.rfc-editor.org/rfc/rfc7845#section-5.1, Section 5.1.2).
-    // The contents are otherwise identical.
-    checkState(contents.get(0) == 0 || contents.get(0) == 1);
-    contents.put(0, (byte) 0);
+    // For encapsulation of OPUS in MP4, the version byte in dOps box should be 0 and multi-byte
+    // fields (PreSkip, InputSampleRate, OutputGain) are big-endian
+    // (See https://opus-codec.org/docs/opus_in_isobmff.html, Section 4.3.2 Opus Specific Box),
+    // whereas RFC 7845 OpusHead uses version 1 and little-endian byte order
+    // (See https://www.rfc-editor.org/rfc/rfc7845#section-5.1).
+    byte version = csd0Buffer.get();
+    checkArgument(version == 0 || version == 1, "Invalid OpusHead version in csd-0 for dOps box.");
+    ByteBuffer contents = ByteBuffer.allocate(dOpsPayloadSize);
+    contents.put((byte) 0); // Version (0 in dOps)
+    contents.put(csd0Buffer.get()); // OutputChannelCount
+    contents.putShort(csd0Buffer.getShort()); // PreSkip
+    contents.putInt(csd0Buffer.getInt()); // InputSampleRate
+    contents.putShort(csd0Buffer.getShort()); // OutputGain
+    contents.put(csd0Buffer); // ChannelMappingFamily and optional ChannelMappingTable
 
     contents.flip();
 
@@ -2099,19 +2261,97 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     return minInputPtsUs != Long.MAX_VALUE ? minInputPtsUs : C.TIME_UNSET;
   }
 
+  /**
+   * Returns the end of stream timestamp (in microseconds) of the {@code track}, or {@link
+   * C#TIME_UNSET} if there is none.
+   *
+   * <p>With {@link
+   * Mp4Muxer#LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS}
+   * only, a track without an end of stream sample that has a {@link
+   * Mp4Muxer#TRACK_REFERENCE_TYPE_RNDR} reference ends where the referenced tracks end, if that is
+   * after its last sample and the last sample duration fits in 32 bits.
+   */
+  private static long getEndOfStreamTimestampUs(
+      Track track,
+      List<Track> tracks,
+      @Mp4Muxer.LastSampleDurationBehavior int lastSampleDurationBehavior) {
+    @Nullable List<Integer> referencedTrackIds =
+        track.trackReferences.get(Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR);
+    if (track.endOfStreamTimestampUs != C.TIME_UNSET
+        || referencedTrackIds == null
+        || track.writtenSamples.isEmpty()
+        || lastSampleDurationBehavior == Mp4Muxer.LAST_SAMPLE_DURATION_BEHAVIOR_SET_TO_ZERO) {
+      return track.endOfStreamTimestampUs;
+    }
+    long referencedTracksEndTimestampUs = C.TIME_UNSET;
+    for (int i = 0; i < tracks.size(); i++) {
+      Track referencedTrack = tracks.get(i);
+      if (!referencedTrackIds.contains(referencedTrack.id)
+          || referencedTrack.writtenSamples.isEmpty()) {
+        continue;
+      }
+      int videoUnitTimebase = referencedTrack.videoUnitTimebase();
+      List<Integer> sampleDurationsVu =
+          convertPresentationTimestampsToDurationsVu(
+              referencedTrack.writtenSamples,
+              videoUnitTimebase,
+              lastSampleDurationBehavior,
+              referencedTrack.endOfStreamTimestampUs);
+      long endTimestampVu =
+          vuFromUs(getLastPresentationTimestampUs(referencedTrack), videoUnitTimebase)
+              + Iterables.getLast(sampleDurationsVu);
+      referencedTracksEndTimestampUs =
+          max(referencedTracksEndTimestampUs, usFromVu(endTimestampVu, videoUnitTimebase));
+    }
+    long lastPresentationTimestampUs = getLastPresentationTimestampUs(track);
+    if (referencedTracksEndTimestampUs <= lastPresentationTimestampUs) {
+      return C.TIME_UNSET;
+    }
+    long lastSampleDurationVu =
+        vuFromUs(referencedTracksEndTimestampUs, track.videoUnitTimebase())
+            - vuFromUs(lastPresentationTimestampUs, track.videoUnitTimebase());
+    return lastSampleDurationVu <= Integer.MAX_VALUE
+        ? referencedTracksEndTimestampUs
+        : C.TIME_UNSET;
+  }
+
+  /** Returns the largest presentation timestamp (in microseconds) of the written samples. */
+  private static long getLastPresentationTimestampUs(Track track) {
+    long lastPresentationTimestampUs = C.TIME_UNSET;
+    for (int i = 0; i < track.writtenSamples.size(); i++) {
+      lastPresentationTimestampUs =
+          max(lastPresentationTimestampUs, track.writtenSamples.get(i).presentationTimeUs);
+    }
+    return lastPresentationTimestampUs;
+  }
+
+  /** Returns whether the Dolby Vision profile of the given {@link Format} is supported. */
+  /* package */ static boolean isDolbyVisionProfileSupported(Format format) {
+    @Nullable Pair<Integer, Integer> profileAndLevel = getDolbyVisionProfileAndLevel(format);
+    return profileAndLevel != null
+        && (profileAndLevel.first == 5 || profileAndLevel.first == 8 || profileAndLevel.first == 9);
+  }
+
   /** Returns profile and level of dolby vision */
-  @Nullable
-  /* package */ static Pair<Integer, Integer> getDolbyVisionProfileAndLevel(Format format) {
-    checkNotNull(format.codecs, "Codec string is null for Dolby Vision format.");
+  /* package */ static @Nullable Pair<Integer, Integer> getDolbyVisionProfileAndLevel(
+      Format format) {
+    if (format.codecs == null) {
+      return null;
+    }
     List<String> parts = Splitter.on('.').splitToList(format.codecs);
     if (parts.size() < 3) {
       // The codec has fewer parts than required by the Dolby Vision codec string format.
       Log.w(TAG, "Invalid Dolby Vision codec string: " + format.codecs);
       return null;
     }
-    int profile = Integer.parseInt(parts.get(1));
-    int level = Integer.parseInt(parts.get(2));
-    return Pair.create(profile, level);
+    try {
+      int profile = Integer.parseInt(parts.get(1));
+      int level = Integer.parseInt(parts.get(2));
+      return Pair.create(profile, level);
+    } catch (NumberFormatException e) {
+      Log.w(TAG, "Invalid Dolby Vision codec string: " + format.codecs, e);
+      return null;
+    }
   }
 
   /** Returns H263 profile and level from codec string. */
@@ -2132,5 +2372,84 @@ import org.checkerframework.checker.nullness.qual.PolyNull;
     } catch (NumberFormatException e) {
       return DEFAULT_H263_PROFILE_AND_LEVEL;
     }
+  }
+
+  /** Represents an entry in the 'tfra' (Track Fragment Random Access) box. */
+  public static class TfraEntry {
+    public final long time;
+    public final long moofOffset;
+    public final int trafNumber;
+    public final int trunNumber;
+    public final int sampleNumber;
+
+    public TfraEntry(long time, long moofOffset, int trafNumber) {
+      this.time = time;
+      this.moofOffset = moofOffset;
+      this.trafNumber = trafNumber;
+      this.trunNumber = 1;
+      this.sampleNumber = 1;
+    }
+  }
+
+  /** Returns a 'tfra' (Track Fragment Random Access) box. */
+  public static ByteBuffer tfra(int trackId, List<TfraEntry> entries) {
+    int headerSize = 4; // version (1 byte) + flags (3 bytes)
+    int fixedFieldsSize =
+        4 // track_ID (4 bytes)
+            + 4 // length_size_of_traf_num (2 bits), length_size_of_trun_num (2 bits),
+            // length_size_of_sample_num (2 bits), reserved (26 bits)
+            + 4; // number_of_entry (4 bytes)
+
+    int entrySize = 8 + 8 + 1 + 1 + 1;
+    int contentSize = headerSize + fixedFieldsSize + (entries.size() * entrySize);
+
+    ByteBuffer contents = ByteBuffer.allocate(contentSize);
+    contents.putInt(1 << 24); // version 1 (byte 0 = 0x01), flags = 0 (bytes 1-3 = 0x000000)
+    contents.putInt(trackId);
+    // Reserved (26 bits = 0) + length_size_of_traf_num (2 bits = 0: 1 byte)
+    // + length_size_of_trun_num (2 bits = 0: 1 byte) + length_size_of_sample_num (2 bits = 0: 1
+    // byte).
+    contents.putInt(0x00000000);
+    contents.putInt(entries.size());
+
+    for (int i = 0; i < entries.size(); i++) {
+      TfraEntry entry = entries.get(i);
+      checkState(entry.trafNumber <= 255, "trafNumber must fit in 1 byte");
+      checkState(entry.trunNumber <= 255, "trunNumber must fit in 1 byte");
+      checkState(entry.sampleNumber <= 255, "sampleNumber must fit in 1 byte");
+      contents.putLong(entry.time);
+      contents.putLong(entry.moofOffset);
+      contents.put((byte) entry.trafNumber); // 1-based index of traf box in enclosing moof
+      contents.put((byte) entry.trunNumber); // 1-based index of trun box in enclosing traf
+      contents.put((byte) entry.sampleNumber); // 1-based index of sample in enclosing trun
+    }
+
+    contents.flip();
+    return BoxUtils.wrapIntoBox("tfra", contents);
+  }
+
+  /** Returns an 'mfro' (Movie Fragment Random Access Offset) box. */
+  public static ByteBuffer mfro(int mfraSize) {
+    ByteBuffer contents = ByteBuffer.allocate(8);
+    contents.putInt(0x00000000); // version 0, flags = 0
+    contents.putInt(mfraSize);
+    contents.flip();
+    return BoxUtils.wrapIntoBox("mfro", contents);
+  }
+
+  /** Returns an 'mfra' (Movie Fragment Random Access) box containing all tfra boxes and mfro. */
+  public static ByteBuffer mfra(List<ByteBuffer> tfraBoxes) {
+    int totalTfraSize = 0;
+    for (int i = 0; i < tfraBoxes.size(); i++) {
+      totalTfraSize += tfraBoxes.get(i).remaining();
+    }
+    int mfroBoxSize = BOX_HEADER_SIZE + 8; // 16 bytes total
+    int mfraBoxSize = BOX_HEADER_SIZE + totalTfraSize + mfroBoxSize;
+
+    List<ByteBuffer> allBoxes = new ArrayList<>(tfraBoxes.size() + 1);
+    allBoxes.addAll(tfraBoxes);
+    allBoxes.add(mfro(mfraBoxSize));
+
+    return BoxUtils.wrapBoxesIntoBox("mfra", allBoxes);
   }
 }

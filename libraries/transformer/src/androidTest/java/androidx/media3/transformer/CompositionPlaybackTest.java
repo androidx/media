@@ -16,50 +16,54 @@
 
 package androidx.media3.transformer;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION;
 import static androidx.media3.common.Player.REPEAT_MODE_ALL;
 import static androidx.media3.common.Player.REPEAT_MODE_OFF;
-import static androidx.media3.common.util.Util.isRunningOnEmulator;
 import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
+import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_WITH_INCREASING_TIMESTAMPS;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_GAMMA22_1S;
 import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_80KHZ_MONO_20_REPEATING_1_SAMPLES_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
+import static androidx.media3.test.utils.PlayerFence.futureWhen;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 import static com.google.common.truth.Truth.assertThat;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.content.Context;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaItem.ClippingConfiguration;
-import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.audio.SpeedProvider;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
+import androidx.media3.test.utils.CountDownFuture;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.PassthroughAudioProcessor;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.nio.ByteBuffer;
 import java.nio.ShortBuffer;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -67,7 +71,8 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class CompositionPlaybackTest {
 
-  private static final long TEST_TIMEOUT_MS = isRunningOnEmulator() ? 20_000 : 10_000;
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
+
   private static final MediaItem VIDEO_MEDIA_ITEM = MediaItem.fromUri(MP4_ADVANCED_ASSET.uri);
   private static final long VIDEO_DURATION_US = MP4_ADVANCED_ASSET.videoDurationUs;
   private static final ImmutableList<Long> VIDEO_TIMESTAMPS_US =
@@ -86,25 +91,22 @@ public class CompositionPlaybackTest {
       };
 
   private final Context context = getInstrumentation().getContext().getApplicationContext();
-  private final PlayerTestListener playerTestListener = new PlayerTestListener(TEST_TIMEOUT_MS);
 
   private @MonotonicNonNull CompositionPlayer player;
 
   @After
   public void tearDown() {
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              if (player != null) {
-                player.release();
-              }
-            });
+        .runOnMainSync(() -> {
+          if (player != null) {
+            player.release();
+          }
+        });
   }
 
   @Test
-  public void seek_withScrubbingModeDuringPlayback_doesNotCrash()
-      throws PlaybackException, TimeoutException {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
+  public void seek_withScrubbingModeDuringPlayback_doesNotCrash() throws Exception {
+    SettableFuture<Void> readyFuture = SettableFuture.create();
     EditedMediaItem item =
         new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
             .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
@@ -114,29 +116,28 @@ public class CompositionPlaybackTest {
                 EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(item)))
             .build();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player =
-                  new CompositionPlayer.Builder(context)
-                      .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
-                      .build();
-              player.addListener(listener);
-              player.addAnalyticsListener(listener);
-              player.setComposition(composition);
-              player.prepare();
-              player.play();
-            });
-    listener.waitUntilPlayerReady();
+        .runOnMainSync(() -> {
+          player =
+              new CompositionPlayer.Builder(context)
+                  .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+                  .build();
+          readyFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_READY));
+          player.setComposition(composition);
+          player.prepare();
+          player.play();
+        });
+    readyFuture.get();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.setScrubbingModeEnabled(true);
-              player.seekTo(500);
-              player.setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setScrubbingModeEnabled(true);
+          player.seekTo(500);
+          player.setScrubbingModeEnabled(false);
+        });
 
-    listener.waitUntilPlayerEnded();
+    endedFuture.get();
   }
 
   @Test
@@ -240,17 +241,17 @@ public class CompositionPlaybackTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item, item)))
             .build();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.seekTo(250);
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.seekTo(250);
+          player.play();
+        });
+    endedFuture.get();
 
     // Next audio frame after seek of 250ms is 252.979ms (b/458654879).
     assertThat(processor.positionOffsetsUs).containsExactly(0L, 252_979L, 44000L).inOrder();
@@ -274,17 +275,17 @@ public class CompositionPlaybackTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item, item)))
             .build();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.seekTo(250);
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.seekTo(250);
+          player.play();
+        });
+    endedFuture.get();
 
     // Next audio frame after seek of 250ms and clip start of 500ms is 763.818ms.
     // Next audio frame after clip start of 500ms is 508.399ms (b/458654879).
@@ -305,17 +306,17 @@ public class CompositionPlaybackTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item, item)))
             .build();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.seekTo(250);
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.seekTo(250);
+          player.play();
+        });
+    endedFuture.get();
 
     // Seek at 250ms resolves to 500ms, and next audio frame is 508.399ms (b/458654879).
     // 250ms + (8.399ms / 2) gives us position offset.
@@ -372,17 +373,17 @@ public class CompositionPlaybackTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item, item)))
             .build();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.seekTo(100);
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.seekTo(100);
+          player.play();
+        });
+    endedFuture.get();
 
     // Seek at 100ms with clip start of 500ms resolves to 700ms (500ms + 100ms * 2x). Next audio
     // frame is 717.378ms. 100ms + ((717.378ms - 700ms) / 2) gives us position offset.
@@ -398,45 +399,34 @@ public class CompositionPlaybackTest {
         new Composition.Builder(
                 EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
             .build();
-    CountDownLatch repetitionEndedLatch = new CountDownLatch(2);
-    AtomicReference<@NullableType PlaybackException> playbackException = new AtomicReference<>();
+    CountDownFuture twoRepetitions = new CountDownFuture(2);
 
+    AtomicReference<ListenableFuture<Void>> supervisedFuture = new AtomicReference<>();
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.addListener(
-                  new Player.Listener() {
-                    @Override
-                    public void onPositionDiscontinuity(
-                        Player.PositionInfo oldPosition,
-                        Player.PositionInfo newPosition,
-                        int reason) {
-                      if (reason == DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                        repetitionEndedLatch.countDown();
-                      }
-                    }
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.addListener(
+              new Player.Listener() {
+                @Override
+                public void onPositionDiscontinuity(
+                    Player.PositionInfo oldPosition, Player.PositionInfo newPosition, int reason) {
+                  if (reason == DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    twoRepetitions.countDown();
+                  }
+                }
+              });
+          supervisedFuture.set(futureWhen(player).withSupervision(twoRepetitions));
+          player.setComposition(composition);
+          player.setRepeatMode(REPEAT_MODE_ALL);
+          player.prepare();
+          player.play();
+        });
+    supervisedFuture.get().get();
 
-                    @Override
-                    public void onPlayerError(PlaybackException error) {
-                      playbackException.set(error);
-                      while (repetitionEndedLatch.getCount() > 0) {
-                        repetitionEndedLatch.countDown();
-                      }
-                    }
-                  });
-              player.setComposition(composition);
-              player.setRepeatMode(REPEAT_MODE_ALL);
-              player.prepare();
-              player.play();
-            });
-    boolean latchTimedOut = !repetitionEndedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS);
-
-    assertThat(playbackException.get()).isNull();
-    assertThat(latchTimedOut).isFalse();
     getInstrumentation().runOnMainSync(() -> player.setRepeatMode(REPEAT_MODE_OFF));
-    playerTestListener.waitUntilPlayerEnded();
+    endedFuture.get();
   }
 
   @Test
@@ -479,8 +469,7 @@ public class CompositionPlaybackTest {
   }
 
   @Test
-  public void audioOnlySingleAsset_inAudioVideoSequence_doesNotOutputSilence()
-      throws PlaybackException, TimeoutException {
+  public void audioOnlySingleAsset_inAudioVideoSequence_doesNotOutputSilence() throws Exception {
     EditedMediaItem audioClip =
         new EditedMediaItem.Builder(
                 MediaItem.fromUri(WAV_80KHZ_MONO_20_REPEATING_1_SAMPLES_ASSET.uri))
@@ -510,22 +499,21 @@ public class CompositionPlaybackTest {
             .setEffects(new Effects(ImmutableList.of(teeAudioProcessor), ImmutableList.of()))
             .build();
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.play();
+        });
+    endedFuture.get();
     assertThat(samplesProcessedCount.get()).isEqualTo(20);
   }
 
   @Test
-  public void playback_singleAssetAudioSequence_doesNotUnderrun()
-      throws PlaybackException, TimeoutException {
+  public void playback_singleAssetAudioSequence_doesNotUnderrun() throws Exception {
     EditedMediaItem clip =
         new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
             .setDurationUs(1_000_000L)
@@ -550,22 +538,21 @@ public class CompositionPlaybackTest {
     AudioSink sink = new DefaultAudioSink.Builder(context).build();
     sink.setListener(sinkListener);
 
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player = new CompositionPlayer.Builder(context).setAudioSink(sink).build();
-              player.addListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player = new CompositionPlayer.Builder(context).setAudioSink(sink).build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.setComposition(composition);
+          player.prepare();
+          player.play();
+        });
+    endedFuture.get();
     assertThat(underrunCount.get()).isEqualTo(0);
   }
 
   @Test
-  public void playback_audioSequenceWithMiddleGap_doesNotCrash()
-      throws PlaybackException, TimeoutException {
+  public void playback_audioSequenceWithMiddleGap_doesNotCrash() throws Exception {
     EditedMediaItem clip =
         new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
             .setDurationUs(1_000_000L)
@@ -582,8 +569,7 @@ public class CompositionPlaybackTest {
   }
 
   @Test
-  public void playback_audioSequenceWithStartGap_doesNotCrash()
-      throws PlaybackException, TimeoutException {
+  public void playback_audioSequenceWithStartGap_doesNotCrash() throws Exception {
     EditedMediaItem clip =
         new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
             .setDurationUs(1_000_000L)
@@ -600,8 +586,7 @@ public class CompositionPlaybackTest {
   }
 
   @Test
-  public void playback_audioSequenceWithMiddleGapAndVideoSequence_doesNotCrash()
-      throws PlaybackException, TimeoutException {
+  public void playback_audioSequenceWithMiddleGapAndVideoSequence_doesNotCrash() throws Exception {
     EditedMediaItem audioClip =
         new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
             .setDurationUs(1_000_000L)
@@ -641,7 +626,7 @@ public class CompositionPlaybackTest {
                 EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
             .build();
 
-    runCompositionPlayer(composition);
+    DecoderCounters videoDecoderCounters = runCompositionPlayer(composition);
 
     // Input: 1 sec video at 60 fps; Output: 1 sec video at 30 fps = ~30 frames
     assertThat(inputTimestampRecordingShaderProgram.getInputTimestampsUs())
@@ -651,14 +636,8 @@ public class CompositionPlaybackTest {
             566_666L, 600_000L, 633_333L, 666_666L, 700_000L, 733_333L, 766_666L, 800_000L,
             833_333L, 866_666L, 900_000L, 933_333L, 966_666L, 983_333L)
         .inOrder();
-    DecoderCounters videoDecoderCounters = playerTestListener.getVideoDecoderCounters();
-    if (SDK_INT >= 34) {
-      // Frames are dropped by MediaCodec internally.
-      assertThat(videoDecoderCounters.skippedOutputBufferCount).isEqualTo(0);
-    } else {
-      // Frames are dropped after MediaCodec output.
-      assertThat(videoDecoderCounters.skippedOutputBufferCount).isEqualTo(29);
-    }
+    // Frames are dropped after MediaCodec output.
+    assertThat(videoDecoderCounters.skippedOutputBufferCount).isEqualTo(29);
   }
 
   @Test
@@ -681,7 +660,7 @@ public class CompositionPlaybackTest {
                 EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
             .build();
 
-    runCompositionPlayer(composition);
+    DecoderCounters videoDecoderCounters = runCompositionPlayer(composition);
 
     // Input: 1 sec video containing B-frames at 30 fps; Output: 1 sec video at 15 fps = ~15 frames
     assertThat(inputTimestampRecordingShaderProgram.getInputTimestampsUs())
@@ -689,8 +668,6 @@ public class CompositionPlaybackTest {
             0L, 66_733L, 133_466L, 200_200L, 266_933L, 333_666L, 400_400L, 467_133L, 533_866L,
             600_600L, 667_333L, 734_066L, 800_800L, 867_533L, 934_266L, 967_633L)
         .inOrder();
-    ;
-    DecoderCounters videoDecoderCounters = playerTestListener.getVideoDecoderCounters();
     // For input containing B-frames, frames are always dropped after MediaCodec output.
     assertThat(videoDecoderCounters.skippedOutputBufferCount).isEqualTo(14);
   }
@@ -729,21 +706,20 @@ public class CompositionPlaybackTest {
 
   @Ignore("TODO: b/521754606 - Fix flakiness and re-enable")
   @Test
-  public void playback_withVeryShortItems_succeeds() throws Exception {
+  public void playback_withVeryShortClippedMediaItems_succeeds() throws Exception {
     // Use items with duration of 33ms to showcase the stuck playback issue (b/475201870).
-    String uri = "asset:///media/mp4/h264_4k_30fps_10sec.mp4";
     ImmutableList.Builder<EditedMediaItem> editedMediaItems = new ImmutableList.Builder<>();
     EditedMediaItem editedMediaItem =
         new EditedMediaItem.Builder(
                 new MediaItem.Builder()
-                    .setUri(uri)
+                    .setUri(MP4_ASSET_WITH_INCREASING_TIMESTAMPS.uri)
                     .setClippingConfiguration(
                         new MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(0)
                             .setEndPositionMs(33L)
                             .build())
                     .build())
-            .setDurationUs(10_000_000)
+            .setDurationUs(MP4_ASSET_WITH_INCREASING_TIMESTAMPS.videoDurationUs)
             .build();
     for (int i = 0; i < 3; i++) {
       editedMediaItems.add(editedMediaItem);
@@ -759,35 +735,49 @@ public class CompositionPlaybackTest {
         /* perStreamMediaProgressionEnabled= */ true);
   }
 
-  private void runCompositionPlayer(Composition composition)
-      throws PlaybackException, TimeoutException {
-    runCompositionPlayer(
+  /**
+   * Runs the composition and returns the video {@link DecoderCounters} (if any) from the player.
+   */
+  @CanIgnoreReturnValue
+  private @Nullable DecoderCounters runCompositionPlayer(Composition composition)
+      throws InterruptedException, ExecutionException {
+    return runCompositionPlayer(
         composition,
         /* videoPrewarmingEnabled= */ true,
         /* perStreamMediaProgressionEnabled= */ false);
   }
 
-  private void runCompositionPlayer(
+  /**
+   * Runs the composition and returns the video {@link DecoderCounters} (if any) from the player.
+   */
+  @CanIgnoreReturnValue
+  private @Nullable DecoderCounters runCompositionPlayer(
       Composition composition,
       boolean videoPrewarmingEnabled,
       boolean perStreamMediaProgressionEnabled)
-      throws PlaybackException, TimeoutException {
+      throws InterruptedException, ExecutionException {
+    if (perStreamMediaProgressionEnabled) {
+      Flags.enableFlag(Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION);
+    } else {
+      Flags.disableFlag(Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION);
+    }
+    SettableFuture<Void> endedFuture = SettableFuture.create();
+    DecoderCountersListener decoderCountersListener = new DecoderCountersListener();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player =
-                  new CompositionPlayer.Builder(context)
-                      .setVideoPrewarmingEnabled(videoPrewarmingEnabled)
-                      .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
-                      .setPerStreamMediaProgressionEnabled(perStreamMediaProgressionEnabled)
-                      .build();
-              player.addListener(playerTestListener);
-              player.addAnalyticsListener(playerTestListener);
-              player.setComposition(composition);
-              player.prepare();
-              player.play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          player =
+              new CompositionPlayer.Builder(context)
+                  .setVideoPrewarmingEnabled(videoPrewarmingEnabled)
+                  .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+                  .build();
+          endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
+          player.addAnalyticsListener(decoderCountersListener);
+          player.setComposition(composition);
+          player.prepare();
+          player.play();
+        });
+    endedFuture.get();
+    return decoderCountersListener.getVideoDecoderCounters();
   }
 
   private static class PositionOffsetRecorder extends PassthroughAudioProcessor {

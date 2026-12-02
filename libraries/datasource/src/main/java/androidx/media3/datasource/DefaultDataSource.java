@@ -21,7 +21,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -31,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link DataSource} that supports multiple URI schemes. The supported schemes are:
@@ -66,7 +66,7 @@ public final class DefaultDataSource implements DataSource {
 
     private final Context context;
     private final DataSource.Factory baseDataSourceFactory;
-    @Nullable private TransferListener transferListener;
+    private @Nullable TransferListener transferListener;
 
     /**
      * Creates an instance.
@@ -123,7 +123,6 @@ public final class DefaultDataSource implements DataSource {
 
   private static final String TAG = "DefaultDataSource";
 
-  private static final String SCHEME_ASSET = "asset";
   private static final String SCHEME_CONTENT = ContentResolver.SCHEME_CONTENT;
   private static final String SCHEME_RTMP = "rtmp";
   private static final String SCHEME_UDP = "udp";
@@ -139,15 +138,15 @@ public final class DefaultDataSource implements DataSource {
   private final DataSource baseDataSource;
 
   // Lazily initialized.
-  @Nullable private DataSource fileDataSource;
-  @Nullable private DataSource assetDataSource;
-  @Nullable private DataSource contentDataSource;
-  @Nullable private DataSource rtmpDataSource;
-  @Nullable private DataSource udpDataSource;
-  @Nullable private DataSource dataSchemeDataSource;
-  @Nullable private DataSource rawResourceDataSource;
+  private @Nullable DataSource fileDataSource;
+  private @Nullable DataSource assetDataSource;
+  private @Nullable DataSource contentDataSource;
+  private @Nullable DataSource rtmpDataSource;
+  private @Nullable DataSource udpDataSource;
+  private @Nullable DataSource dataSchemeDataSource;
+  private @Nullable DataSource rawResourceDataSource;
 
-  @Nullable private DataSource dataSource;
+  private @Nullable DataSource dataSource;
 
   /**
    * Constructs a new instance, optionally configured to follow cross-protocol redirects.
@@ -251,15 +250,10 @@ public final class DefaultDataSource implements DataSource {
     checkState(dataSource == null);
     // Choose the correct source for the scheme.
     String scheme = dataSpec.uri.getScheme();
-    if (Util.isLocalFileUri(dataSpec.uri)) {
-      String uriPath = dataSpec.uri.getPath();
-      if (uriPath != null && uriPath.startsWith("/android_asset/")) {
-        dataSource = getAssetDataSource();
-      } else {
-        dataSource = getFileDataSource();
-      }
-    } else if (SCHEME_ASSET.equals(scheme)) {
+    if (Util.getAssetPath(dataSpec.uri) != null) {
       dataSource = getAssetDataSource();
+    } else if (Util.isLocalFileUri(dataSpec.uri)) {
+      dataSource = getFileDataSource();
     } else if (SCHEME_CONTENT.equals(scheme)) {
       dataSource = getContentDataSource();
     } else if (SCHEME_RTMP.equals(scheme)) {
@@ -285,8 +279,7 @@ public final class DefaultDataSource implements DataSource {
 
   @UnstableApi
   @Override
-  @Nullable
-  public Uri getUri() {
+  public @Nullable Uri getUri() {
     return dataSource == null ? null : dataSource.getUri();
   }
 

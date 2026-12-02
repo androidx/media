@@ -30,7 +30,6 @@ import android.media.ImageReader;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.GlObjectsProvider;
@@ -45,6 +44,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -65,10 +65,10 @@ public final class FinalShaderProgramWrapperTest {
   private @MonotonicNonNull GlObjectsProvider glObjectsProvider;
   private @MonotonicNonNull EGLSurface placeholderEglSurface;
   private @MonotonicNonNull VideoFrameProcessingTaskExecutor videoFrameProcessingTaskExecutor;
-  @Nullable private VideoFrameProcessingException videoFrameProcessingException;
-  @Nullable private VideoFrameProcessor.Listener videoFrameProcessorListener;
-  @Nullable private InputListener inputListener;
-  @Nullable private FinalShaderProgramWrapper.Listener listener;
+  private @Nullable VideoFrameProcessingException videoFrameProcessingException;
+  private VideoFrameProcessor.@Nullable Listener videoFrameProcessorListener;
+  private @Nullable InputListener inputListener;
+  private FinalShaderProgramWrapper.@Nullable Listener listener;
   private @MonotonicNonNull SurfaceInfo outputSurfaceInfo;
   private @MonotonicNonNull List<GlTextureInfo> inputTextureInfos;
 
@@ -182,25 +182,23 @@ public final class FinalShaderProgramWrapperTest {
     }
     // Call release on a new thread as the current thread is the VideoFrameProcessingThread.
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              try {
-                videoFrameProcessingTaskExecutor.release(
-                    /* releaseTask= */ () -> {
-                      if (finalShaderProgramWrapper != null) {
-                        finalShaderProgramWrapper.release();
-                      }
-                      for (GlTextureInfo textureInfo : inputTextureInfos) {
-                        GlUtil.deleteTexture(textureInfo.texId);
-                      }
-                      if (eglContext != null && eglDisplay != null) {
-                        GlUtil.destroyEglContext(eglDisplay, eglContext);
-                      }
-                    });
-              } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
+        .runOnMainSync(() -> {
+          try {
+            videoFrameProcessingTaskExecutor.release(/* releaseTask= */ () -> {
+              if (finalShaderProgramWrapper != null) {
+                finalShaderProgramWrapper.release();
+              }
+              for (GlTextureInfo textureInfo : inputTextureInfos) {
+                GlUtil.deleteTexture(textureInfo.texId);
+              }
+              if (eglContext != null && eglDisplay != null) {
+                GlUtil.destroyEglContext(eglDisplay, eglContext);
               }
             });
+          } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+          }
+        });
   }
 
   @Test
@@ -334,13 +332,12 @@ public final class FinalShaderProgramWrapperTest {
             2,
             DefaultVideoFrameProcessor.WORKING_COLOR_SPACE_DEFAULT,
             renderFramesAutomatically);
-    videoFrameProcessingTaskExecutor.invoke(
-        () -> {
-          checkNotNull(inputListener);
-          checkNotNull(listener);
-          finalShaderProgramWrapper.setInputListener(inputListener);
-          finalShaderProgramWrapper.setListener(listener);
-        });
+    videoFrameProcessingTaskExecutor.invoke(() -> {
+      checkNotNull(inputListener);
+      checkNotNull(listener);
+      finalShaderProgramWrapper.setInputListener(inputListener);
+      finalShaderProgramWrapper.setListener(listener);
+    });
     finalShaderProgramWrapper.setOutputSurfaceInfo(outputSurfaceInfo);
   }
 }

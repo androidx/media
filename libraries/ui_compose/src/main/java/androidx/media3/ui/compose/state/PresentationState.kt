@@ -16,9 +16,9 @@
 
 package androidx.media3.ui.compose.state
 
-import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,8 +29,8 @@ import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
-import androidx.media3.common.listen
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Remembers the value of [PresentationState] created based on the passed [Player] and launches a
@@ -63,78 +63,123 @@ fun rememberPresentationState(
  *
  * @param[keepContentOnReset] whether the currently displayed video frame or media artwork is kept
  *   visible when tracks change or player changes. Defaults to false.
- * @property[videoSizeDp] wraps [Player.getVideoSize] in Compose's [Size], becomes `null` when
- *   either height or width of the video is zero, or [player] is null. Takes into account
- *   [VideoSize.pixelWidthHeightRatio] to return a Size in [Dp][androidx.compose.ui.unit.Dp], i.e.
- *   device-independent pixel. To use this measurement in Compose's Drawing and Layout stages,
- *   convert it into pixels using [Density.toPx][androidx.compose.ui.unit.Density.toPx]. Note that
- *   for cases where `pixelWidthHeightRatio` is not equal to 1, the rescaling will be down, i.e.
- *   reducing the width or the height to achieve the same aspect ratio in square pixels.
+ * @property[videoAspectRatio] the aspect ratio of the video (width / height), adjusted for
+ *   [VideoSize.pixelWidthHeightRatio]. Becomes `null` when either height or width of the video is
+ *   zero, or [player] is null.
  * @property[coverSurface] set to false when the Player emits [Player.EVENT_RENDERED_FIRST_FRAME]
  *   and reset back to true on [Player.EVENT_TRACKS_CHANGED] depending on the number and type of
  *   tracks.
+ * @property[showArtwork] set to true when artwork should be displayed. It does not guarantee that
+ *   the current media item actually contains artwork data; the caller is responsible for validating
+ *   the presence of artwork before rendering.
  */
+@Stable
 @UnstableApi
 class PresentationState(keepContentOnReset: Boolean = false) {
-  var videoSizeDp: Size? by mutableStateOf(null)
-    private set
+  private var _adjustedVideoSize by mutableStateOf<Size?>(null)
+
+  /**
+   * Wraps the video size in Compose's [Size].
+   *
+   * @deprecated Use [videoAspectRatio] instead.
+   */
+  @Deprecated("Use videoAspectRatio instead.")
+  val videoSizeDp: Size?
+    get() = _adjustedVideoSize
+
+  val videoAspectRatio: Float?
+    get() = _adjustedVideoSize?.run { width / height }
 
   var coverSurface by mutableStateOf(true)
     private set
 
-  var keepContentOnReset: Boolean = keepContentOnReset
+  var showArtwork by mutableStateOf(false)
+    private set
+
+  internal var keepContentOnReset: Boolean = keepContentOnReset
     set(value) {
       if (value != field) {
         field = value
-        maybeHideSurface(player)
+        updateForCurrentTrackSelections(player)
       }
     }
 
-  @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
-  var player: Player? = null
+  private var playerStateObserver: PlayerStateObserver? = null
+
+  internal var player: Player? = null
     set(value) {
+      if (field == value) return
       field = value
-      // Only update the size if we are attaching a player OR if we don't need to keep the content
-      if (value != null || !keepContentOnReset) {
-        videoSizeDp = getVideoSizeDp(value)
+      playerStateObserver =
+        value?.observeState(
+          Player.EVENT_VIDEO_SIZE_CHANGED,
+          Player.EVENT_RENDERED_FIRST_FRAME,
+          Player.EVENT_TRACKS_CHANGED,
+          Player.EVENT_TRACK_SELECTION_PARAMETERS_CHANGED,
+          initialStateUpdater = ::initializeState,
+          stateUpdater = ::updateState,
+        )
+      if (value == null) {
+        if (!keepContentOnReset) {
+          _adjustedVideoSize = null
+        }
+        updateForCurrentTrackSelections(null)
       }
-      maybeHideSurface(value)
     }
 
   private var lastPeriodUidWithTracks: Any? = null
 
+  private val period = Timeline.Period()
+
   /**
    * Subscribes to updates from [Player.Events] and listens to
    * * [Player.EVENT_VIDEO_SIZE_CHANGED] to determine pixelWidthHeightRatio-adjusted video size
-   * * [Player.EVENT_RENDERED_FIRST_FRAME] and [Player.EVENT_TRACKS_CHANGED]to determine whether the
-   *   surface is ready to be shown
+   * * [Player.EVENT_RENDERED_FIRST_FRAME], [Player.EVENT_TRACKS_CHANGED], and
+   *   [Player.EVENT_TRACK_SELECTION_PARAMETERS_CHANGED] to determine whether the surface is ready
+   *   to be shown
+   *
+   * @param player The [Player] to observe. If `null`, nothing is observed, but this still suspends
+   *   until cancelled.
+   * @return Nothing This function never returns normally. It will either continue indefinitely or
+   *   terminate due to an exception or cancellation, also when the player is `null`.
    */
-  suspend fun observe(player: Player?) {
+  suspend fun observe(player: Player?): Nothing {
     try {
       this@PresentationState.player = player
-      player?.listen { events ->
-        if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED)) {
-          if (videoSize != VideoSize.UNKNOWN && playbackState != Player.STATE_IDLE) {
-            this@PresentationState.videoSizeDp = getVideoSizeDp(player)
-          }
-        }
-        if (events.contains(Player.EVENT_RENDERED_FIRST_FRAME)) {
-          // open shutter, video available
-          coverSurface = false
-        }
-        if (events.contains(Player.EVENT_TRACKS_CHANGED)) {
-          if (!shouldKeepSurfaceVisible(player)) {
-            maybeHideSurface(player)
-          }
-        }
-      }
+      (playerStateObserver ?: awaitCancellation()).observe()
     } finally {
       this@PresentationState.player = null
     }
   }
 
-  private fun getVideoSizeDp(player: Player?): Size? {
-    player ?: return null
+  private fun initializeState(player: Player) {
+    _adjustedVideoSize = getAdjustedVideoSize(player)
+    updateForCurrentTrackSelections(player)
+  }
+
+  private fun updateState(player: Player, events: Player.Events) {
+    if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED)) {
+      if (player.videoSize != VideoSize.UNKNOWN && player.playbackState != Player.STATE_IDLE) {
+        _adjustedVideoSize = getAdjustedVideoSize(player)
+      }
+    }
+    if (events.contains(Player.EVENT_RENDERED_FIRST_FRAME)) {
+      // open shutter, video available
+      coverSurface = false
+    }
+    if (
+      events.containsAny(
+        Player.EVENT_TRACKS_CHANGED,
+        Player.EVENT_TRACK_SELECTION_PARAMETERS_CHANGED,
+      )
+    ) {
+      if (!shouldKeepSurfaceVisible(player)) {
+        updateForCurrentTrackSelections(player)
+      }
+    }
+  }
+
+  private fun getAdjustedVideoSize(player: Player): Size? {
     var videoSize = Size(player.videoSize.width.toFloat(), player.videoSize.height.toFloat())
     if (videoSize.width == 0f || videoSize.height == 0f) return null
 
@@ -147,18 +192,25 @@ class PresentationState(keepContentOnReset: Boolean = false) {
     return videoSize
   }
 
-  private fun maybeHideSurface(player: Player?) {
+  internal fun updateForCurrentTrackSelections(player: Player?) {
     if (player != null) {
       val hasTracks =
         player.isCommandAvailable(Player.COMMAND_GET_TRACKS) && !player.currentTracks.isEmpty
       if (!keepContentOnReset && !hasTracks) {
         coverSurface = true
+        showArtwork = false
       }
-      if (hasTracks && !hasSelectedVideoTrack(player)) {
-        coverSurface = true
+      if (hasTracks) {
+        if (!hasSelectedVideoTrack(player)) {
+          // Nothing is rendered to the surface without a video track, so keep it covered. With a
+          // video track, the shutter is lifted on EVENT_RENDERED_FIRST_FRAME instead.
+          coverSurface = true
+        }
+        showArtwork = !hasSelectedVideoTrack(player)
       }
     } else {
       coverSurface = coverSurface || !keepContentOnReset
+      showArtwork = showArtwork && keepContentOnReset
     }
   }
 
@@ -175,7 +227,6 @@ class PresentationState(keepContentOnReset: Boolean = false) {
       return false
     }
 
-    val period = Timeline.Period()
     if (player.isCommandAvailable(Player.COMMAND_GET_TRACKS) && !player.currentTracks.isEmpty) {
       lastPeriodUidWithTracks =
         timeline.getPeriod(player.currentPeriodIndex, period, /* setIds= */ true).uid

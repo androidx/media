@@ -15,11 +15,11 @@
  */
 package androidx.media3.decoder.opus;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.util.LibraryLoader;
 import androidx.media3.common.util.UnstableApi;
+import org.jspecify.annotations.Nullable;
 
 /** Configures and queries the underlying native library. */
 @UnstableApi
@@ -37,7 +37,7 @@ public final class OpusLibrary {
         }
       };
 
-  private static @C.CryptoType int cryptoType = C.CRYPTO_TYPE_UNSUPPORTED;
+  private static volatile @C.CryptoType int cryptoType = C.CRYPTO_TYPE_UNSUPPORTED;
 
   private OpusLibrary() {}
 
@@ -52,8 +52,8 @@ public final class OpusLibrary {
    * @param libraries The names of the Opus native libraries.
    */
   public static void setLibraries(@C.CryptoType int cryptoType, String... libraries) {
-    OpusLibrary.cryptoType = cryptoType;
     LOADER.setLibraries(libraries);
+    OpusLibrary.cryptoType = cryptoType;
   }
 
   /** Returns whether the underlying library is available, loading it if necessary. */
@@ -62,8 +62,7 @@ public final class OpusLibrary {
   }
 
   /** Returns the version of the underlying library if available, or null otherwise. */
-  @Nullable
-  public static String getVersion() {
+  public static @Nullable String getVersion() {
     return isAvailable() ? opusGetVersion() : null;
   }
 

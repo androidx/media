@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,11 +28,13 @@ import androidx.media3.exoplayer.source.ForwardingTimeline;
  * A custom {@link Timeline} for sources that have {@link AdPlaybackState} split among multiple
  * periods.
  *
- * <p>For each period a modified {@link AdPlaybackState} is created:
+ * <p>The ad group times in the input {@link AdPlaybackState} must be relative to the start of the
+ * first {@link Timeline.Period} (i.e. {@code timeUs = 0} corresponds to the start of period 0). For
+ * each period a modified {@link AdPlaybackState} is created:
  *
  * <ul>
- *   <li>Ad group time is offset relative to period start time
- *   <li>Post-roll ad group is kept only for last period
+ *   <li>Ad group time is offset relative to the period's start time
+ *   <li>Post-roll ad group is kept only for the last period
  *   <li>Ad group count and indices are kept unchanged
  * </ul>
  */
@@ -47,8 +49,8 @@ public final class AdTimeline extends ForwardingTimeline {
    *
    * @param contentTimeline The timeline of the content alongside which ads will be played.
    * @param adPlaybackState The state of the media's ads. The ad group times in this state must be
-   *     relative to the start of the window (i.e. timeUs = 0 corresponds to the start of the
-   *     window).
+   *     relative to the start of the first {@link Timeline.Period} (i.e. {@code timeUs = 0}
+   *     corresponds to the start of the first period).
    */
   public AdTimeline(Timeline contentTimeline, AdPlaybackState adPlaybackState) {
     super(contentTimeline);
@@ -57,12 +59,14 @@ public final class AdTimeline extends ForwardingTimeline {
     this.adPlaybackStates = new AdPlaybackState[periodCount];
 
     Timeline.Period period = new Timeline.Period();
+    timeline.getPeriod(0, period);
+    long period0PositionInWindowUs = period.positionInWindowUs;
     for (int periodIndex = 0; periodIndex < periodCount; periodIndex++) {
       timeline.getPeriod(periodIndex, period);
       adPlaybackStates[periodIndex] =
           forPeriod(
               adPlaybackState,
-              period.positionInWindowUs,
+              period.positionInWindowUs - period0PositionInWindowUs,
               period.durationUs,
               /* isLastPeriod= */ periodIndex == periodCount - 1);
     }
@@ -82,7 +86,8 @@ public final class AdTimeline extends ForwardingTimeline {
         durationUs,
         period.getPositionInWindowUs(),
         adPlaybackStates[periodIndex],
-        period.isPlaceholder);
+        period.isPlaceholder,
+        period.originalDurationUs);
     return period;
   }
 

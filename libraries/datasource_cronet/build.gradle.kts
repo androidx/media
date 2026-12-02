@@ -11,10 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android { namespace = "androidx.media3.datasource.cronet" }
 
@@ -24,9 +21,9 @@ dependencies {
   api(project(":lib-common"))
   api(project(":lib-datasource"))
   implementation(libs.androidx.annotation)
+  androidTestRuntimeOnly(libs.dexmaker.mockito)
   androidTestImplementation(libs.androidx.test.rules)
   androidTestImplementation(libs.androidx.test.runner)
-  androidTestImplementation(libs.dexmaker.mockito)
   // Instrumentation tests assume that an app-packaged version of cronet is available.
   androidTestImplementation(libs.cronet.embedded)
   androidTestImplementation(project(":test-utils"))

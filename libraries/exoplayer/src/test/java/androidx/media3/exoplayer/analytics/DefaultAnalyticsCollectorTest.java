@@ -78,7 +78,6 @@ import android.graphics.SurfaceTexture;
 import android.os.Looper;
 import android.util.SparseArray;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
@@ -96,6 +95,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -138,6 +138,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -795,11 +796,10 @@ public final class DefaultAnalyticsCollectorTest {
     player.prepare();
     runUntilPlaybackState(player, Player.STATE_READY);
     player
-        .createMessage(
-            (message, payload) -> {
-              throw ExoPlaybackException.createForSource(
-                  new IOException(), PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
-            })
+        .createMessage((message, payload) -> {
+          throw ExoPlaybackException.createForSource(
+              new IOException(), PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
+        })
         .send();
     runUntilError(player);
     player.seekTo(/* positionMs= */ 0);
@@ -1078,28 +1078,24 @@ public final class DefaultAnalyticsCollectorTest {
         new FakeMediaSource.Builder()
             .setTimeline(adTimeline)
             .setDrmSessionManager(DrmSessionManager.DRM_UNSUPPORTED)
-            .setTrackDataFactory(
-                (unusedFormat, mediaPeriodId) -> {
-                  if (mediaPeriodId.isAd()) {
-                    return ImmutableList.of(
-                        oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
-                        END_OF_STREAM_ITEM);
-                  } else {
-                    // Provide a single sample before and after the midroll ad and another after the
-                    // postroll.
-                    return ImmutableList.of(
-                        oneByteSample(
-                            windowOffsetInFirstPeriodUs + C.MICROS_PER_SECOND,
-                            C.BUFFER_FLAG_KEY_FRAME),
-                        oneByteSample(
-                            windowOffsetInFirstPeriodUs + 6 * C.MICROS_PER_SECOND,
-                            C.BUFFER_FLAG_KEY_FRAME),
-                        oneByteSample(
-                            windowOffsetInFirstPeriodUs + contentDurationsUs,
-                            C.BUFFER_FLAG_KEY_FRAME),
-                        END_OF_STREAM_ITEM);
-                  }
-                })
+            .setTrackDataFactory((unusedFormat, mediaPeriodId) -> {
+              if (mediaPeriodId.isAd()) {
+                return ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM);
+              } else {
+                // Provide a single sample before and after the midroll ad and another after the
+                // postroll.
+                return ImmutableList.of(
+                    oneByteSample(
+                        windowOffsetInFirstPeriodUs + C.MICROS_PER_SECOND, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(
+                        windowOffsetInFirstPeriodUs + 6 * C.MICROS_PER_SECOND,
+                        C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(
+                        windowOffsetInFirstPeriodUs + contentDurationsUs, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM);
+              }
+            })
             .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
             .build();
     ExoPlayer player = setupPlayer();
@@ -1320,25 +1316,22 @@ public final class DefaultAnalyticsCollectorTest {
     FakeMediaSource fakeMediaSource =
         new FakeMediaSource.Builder()
             .setTimeline(adTimeline)
-            .setTrackDataFactory(
-                (unusedFormat, mediaPeriodId) -> {
-                  if (mediaPeriodId.isAd()) {
-                    return ImmutableList.of(
-                        oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
-                        END_OF_STREAM_ITEM);
-                  } else {
-                    // Provide a sample before the midroll and another after the seek point below
-                    // (6s).
-                    return ImmutableList.of(
-                        oneByteSample(
-                            windowOffsetInFirstPeriodUs + C.MICROS_PER_SECOND,
-                            C.BUFFER_FLAG_KEY_FRAME),
-                        oneByteSample(
-                            windowOffsetInFirstPeriodUs + 7 * C.MICROS_PER_SECOND,
-                            C.BUFFER_FLAG_KEY_FRAME),
-                        END_OF_STREAM_ITEM);
-                  }
-                })
+            .setTrackDataFactory((unusedFormat, mediaPeriodId) -> {
+              if (mediaPeriodId.isAd()) {
+                return ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM);
+              } else {
+                // Provide a sample before the midroll and another after the seek point below
+                // (6s).
+                return ImmutableList.of(
+                    oneByteSample(
+                        windowOffsetInFirstPeriodUs + C.MICROS_PER_SECOND, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(
+                        windowOffsetInFirstPeriodUs + 7 * C.MICROS_PER_SECOND,
+                        C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM);
+              }
+            })
             .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
             .build();
     ExoPlayer player = setupPlayer();
@@ -2079,6 +2072,98 @@ public final class DefaultAnalyticsCollectorTest {
     assertThat(releasedEventTime.getValue().realtimeMs).isGreaterThan(videoDisableTimeMs);
   }
 
+  @Test
+  public void onVolumeChanged_afterStopDuringLiveStreamPrerollAd_reportsEventTimeWithAdTimeline()
+      throws Exception {
+    AdPlaybackState adPlaybackState =
+        FakeTimeline.createAdPlaybackState(
+            /* adsPerAdGroup= */ 1,
+            /* adGroupTimesUs...= */ TimelineWindowDefinition
+                .DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US);
+    Timeline liveTimelineWithPreroll =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setLive(true)
+                .setAdPlaybackStates(ImmutableList.of(adPlaybackState))
+                .build());
+    ExoPlayer player = setupPlayer();
+    AnalyticsListener analyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(analyticsListener);
+    player.setMediaSource(
+        new FakeMediaSource(liveTimelineWithPreroll, ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_READY);
+    assertThat(player.isPlayingAd()).isTrue();
+
+    player.stop();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.setVolume(0f);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> eventTimeCaptor =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    verify(analyticsListener).onVolumeChanged(eventTimeCaptor.capture(), eq(0f));
+    AnalyticsListener.EventTime eventTime = eventTimeCaptor.getValue();
+    assertThat(eventTime.mediaPeriodId).isNotNull();
+    assertThat(eventTime.mediaPeriodId.isAd()).isTrue();
+    Timeline.Period period =
+        eventTime.timeline.getPeriodByUid(eventTime.mediaPeriodId.periodUid, new Timeline.Period());
+    assertThat(period.getAdGroupCount()).isEqualTo(1);
+    assertThat(period.getAdGroupTimeUs(eventTime.mediaPeriodId.adGroupIndex))
+        .isEqualTo(TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US);
+  }
+
+  @Test
+  public void
+      onVolumeChanged_afterStopDuringLiveStreamContentBeforeMidrollAd_reportsEventTimeWithAdTimeline()
+          throws Exception {
+    long midrollAdGroupTimeUs =
+        TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US + 5 * C.MICROS_PER_SECOND;
+    AdPlaybackState adPlaybackState =
+        FakeTimeline.createAdPlaybackState(
+            /* adsPerAdGroup= */ 1, /* adGroupTimesUs...= */ midrollAdGroupTimeUs);
+    Timeline liveTimelineWithMidroll =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setLive(true)
+                .setAdPlaybackStates(ImmutableList.of(adPlaybackState))
+                .build());
+    ExoPlayer player = setupPlayer();
+    AnalyticsListener analyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(analyticsListener);
+    player.setMediaSource(
+        new FakeMediaSource(liveTimelineWithMidroll, ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_READY);
+    assertThat(player.isPlayingAd()).isFalse();
+
+    player.stop();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.setVolume(0f);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> eventTimeCaptor =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    verify(analyticsListener).onVolumeChanged(eventTimeCaptor.capture(), eq(0f));
+    // Verify that the volume changed event was reported for a content period pointing to the
+    // upcoming ad group.
+    AnalyticsListener.EventTime eventTime = eventTimeCaptor.getValue();
+    assertThat(eventTime.mediaPeriodId).isNotNull();
+    assertThat(eventTime.mediaPeriodId.isAd()).isFalse();
+    assertThat(eventTime.mediaPeriodId.nextAdGroupIndex).isEqualTo(0);
+    assertThat(eventTime.eventPlaybackPositionMs).isLessThan(Util.usToMs(midrollAdGroupTimeUs));
+    // Verify that the ad group time matches the original timeline.
+    Timeline.Period period =
+        eventTime.timeline.getPeriodByUid(eventTime.mediaPeriodId.periodUid, new Timeline.Period());
+    assertThat(period.getAdGroupCount()).isEqualTo(1);
+    assertThat(period.getAdGroupTimeUs(eventTime.mediaPeriodId.nextAdGroupIndex))
+        .isEqualTo(midrollAdGroupTimeUs);
+  }
+
   private void populateEventIds(Timeline timeline) {
     period0 =
         new EventWindowAndPeriodId(
@@ -2159,7 +2244,7 @@ public final class DefaultAnalyticsCollectorTest {
   private static final class EventWindowAndPeriodId {
 
     private final int windowIndex;
-    @Nullable private final MediaPeriodId mediaPeriodId;
+    private final @Nullable MediaPeriodId mediaPeriodId;
 
     public EventWindowAndPeriodId(int windowIndex, @Nullable MediaPeriodId mediaPeriodId) {
       this.windowIndex = windowIndex;

@@ -16,11 +16,13 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.common.util.Util.isRunningOnEmulator;
+import static androidx.media3.test.utils.TestUtil.createSyncFence;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
+import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.HandlerThread;
 import androidx.media3.common.ColorInfo;
@@ -31,6 +33,7 @@ import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.transformer.AndroidTestUtil.ForceEncodeEncoderFactory;
 import androidx.media3.transformer.EncoderFrameWriter.Listener;
 import androidx.test.core.app.ApplicationProvider;
@@ -41,6 +44,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -73,26 +77,25 @@ public class EncoderFrameWriterAndroidTest {
   @Before
   public void setUp() {
     Context context = ApplicationProvider.getApplicationContext();
-    ForceEncodeEncoderFactory encoderFactory =
-        new ForceEncodeEncoderFactory(
-            new DefaultEncoderFactory.Builder(context).setEnableFallback(false).build());
-
     createdEncoder = new AtomicReference<>();
     endOfStreamSignaled = new AtomicBoolean();
     errorException = new AtomicReference<>();
 
+    Codec.EncoderFactory encoderFactory =
+        new ForwardingEncoderFactory(
+            new ForceEncodeEncoderFactory(
+                new DefaultEncoderFactory.Builder(context).setEnableFallback(false).build())) {
+          @Override
+          public Codec createForVideoEncoding(Format format, @Nullable LogSessionId logSessionId)
+              throws ExportException {
+            Codec encoder = super.createForVideoEncoding(format, logSessionId);
+            createdEncoder.set(encoder);
+            return encoder;
+          }
+        };
+
     EncoderFrameWriter.Listener listener =
         new Listener() {
-          @Override
-          public Format onConfigure(Format requestedFormat) {
-            return requestedFormat;
-          }
-
-          @Override
-          public void onEncoderCreated(Codec encoder) {
-            createdEncoder.set(encoder);
-          }
-
           @Override
           public void onEndOfStream() {
             endOfStreamSignaled.set(true);
@@ -125,21 +128,6 @@ public class EncoderFrameWriterAndroidTest {
     if (handlerThread != null) {
       handlerThread.quit();
     }
-  }
-
-  @Test
-  public void configure_withImpossibleFormat_invokesErrorListener() {
-    Format impossibleFormat =
-        new Format.Builder()
-            .setWidth(1)
-            .setHeight(1)
-            .setSampleMimeType(MimeTypes.VIDEO_H264)
-            .build();
-
-    encoderFrameWriter.configure(impossibleFormat, Frame.USAGE_VIDEO_ENCODE);
-
-    assertThat(createdEncoder.get()).isNull();
-    assertThat(errorException.get()).isNotNull();
   }
 
   @Test
@@ -228,6 +216,20 @@ public class EncoderFrameWriterAndroidTest {
 
     // Verify the listener received the callback.
     assertThat(endOfStreamSignaled.get()).isTrue();
+    assertThat(errorException.get()).isNull();
+  }
+
+  @Test
+  public void queueInputFrame_withFence_closesFence() throws Exception {
+    encoderFrameWriter.configure(TEST_ENCODING_FORMAT, Frame.USAGE_VIDEO_ENCODE);
+    AsyncFrame asyncFrame =
+        encoderFrameWriter.dequeueInputFrame(/* wakeupExecutor= */ directExecutor(), () -> {});
+    SyncFenceWrapper writeCompleteFence = createSyncFence();
+
+    encoderFrameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+    // The image holds its own duplicate of the fence, so the writer closes the fence it was given.
+    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
     assertThat(errorException.get()).isNull();
   }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT1.500000S" type="static" xmlns:cenc="urn:mpeg:cenc:2013" mediaPresentationDuration="PT0H0M5.000S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+  <Period id="0" duration="PT5.000S">
+    <AdaptationSet mimeType="video/mp4">
+      <Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015" value="CC1=eng;CC2=spa"/>
+      <Representation codecs="avc1.4d401e" width="640" height="360" bandwidth="22000" id="sd-dash">
+        <BaseURL>video.mp4</BaseURL>
+        <SegmentList presentationTimeOffset="0" duration="50000" timescale="10000">
+          <Initialization range="0-839"/>
+          <SegmentURL mediaRange="840-13670"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

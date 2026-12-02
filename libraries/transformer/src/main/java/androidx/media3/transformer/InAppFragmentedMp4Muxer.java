@@ -15,6 +15,10 @@
  */
 package androidx.media3.transformer;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
+
+import android.os.ParcelFileDescriptor;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
@@ -32,11 +36,12 @@ import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 
 /** {@link Muxer} implementation that uses a {@link FragmentedMp4Muxer}. */
-// TODO: b/372417042 - Add E2E tests for producing fragmented MP4 output.
 @UnstableApi
 public final class InAppFragmentedMp4Muxer implements Muxer {
   /** {@link Muxer.Factory} for {@link InAppFragmentedMp4Muxer}. */
@@ -101,6 +106,48 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
     }
 
     @Override
+    public InAppFragmentedMp4Muxer create(ParcelFileDescriptor pfd) throws MuxerException {
+      @Nullable FragmentedMp4Muxer muxer = null;
+      try {
+        checkArgument(pfd.getFileDescriptor().valid(), "ParcelFileDescriptor is closed or invalid");
+        FragmentedMp4Muxer.Builder builder =
+            new FragmentedMp4Muxer.Builder(
+                new ParcelFileDescriptor.AutoCloseOutputStream(pfd).getChannel());
+        if (fragmentDurationMs != C.TIME_UNSET) {
+          builder.setFragmentDurationMs(fragmentDurationMs);
+        }
+        muxer = builder.build();
+
+        return new InAppFragmentedMp4Muxer(muxer, videoDurationUs);
+      } catch (RuntimeException e) {
+        MuxerException muxerException =
+            new MuxerException(
+                "Error creating InAppFragmentedMp4Muxer from ParcelFileDescriptor", e);
+        closeResourceAndSuppressException(muxerException, muxer, pfd);
+        throw muxerException;
+      }
+    }
+
+    private static void closeResourceAndSuppressException(
+        MuxerException muxerException,
+        @Nullable FragmentedMp4Muxer muxer,
+        ParcelFileDescriptor pfd) {
+      if (muxer != null) {
+        try {
+          muxer.close();
+        } catch (MuxerException e) {
+          muxerException.addSuppressed(e);
+        }
+      } else {
+        try {
+          pfd.close();
+        } catch (IOException e) {
+          muxerException.addSuppressed(e);
+        }
+      }
+    }
+
+    @Override
     public ImmutableList<String> getSupportedSampleMimeTypes(@C.TrackType int trackType) {
       if (trackType == C.TRACK_TYPE_VIDEO) {
         return FragmentedMp4Muxer.SUPPORTED_VIDEO_SAMPLE_MIME_TYPES;
@@ -121,6 +168,7 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
   private final long videoDurationUs;
 
   private int videoTrackId;
+  private boolean isClosed;
 
   private InAppFragmentedMp4Muxer(FragmentedMp4Muxer muxer, long videoDurationUs) {
     this.muxer = muxer;
@@ -129,7 +177,8 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
   }
 
   @Override
-  public int addTrack(Format format) {
+  public int addTrack(Format format) throws MuxerException {
+    checkState(!isClosed, "InAppFragmentedMp4Muxer is closed.");
     int trackId = muxer.addTrack(format);
     if (MimeTypes.isVideo(format.sampleMimeType)) {
       muxer.addMetadataEntry(new Mp4OrientationData(format.rotationDegrees));
@@ -141,6 +190,7 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
   @Override
   public void writeSampleData(int trackId, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws MuxerException {
+    checkState(!isClosed, "InAppFragmentedMp4Muxer is closed.");
     if (videoDurationUs != C.TIME_UNSET
         && trackId == videoTrackId
         && bufferInfo.presentationTimeUs > videoDurationUs) {
@@ -158,6 +208,7 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
 
   @Override
   public void addMetadataEntry(Metadata.Entry metadataEntry) {
+    checkState(!isClosed, "InAppFragmentedMp4Muxer is closed.");
     if (MuxerUtil.isMetadataSupported(metadataEntry)) {
       muxer.addMetadataEntry(metadataEntry);
     }
@@ -165,14 +216,19 @@ public final class InAppFragmentedMp4Muxer implements Muxer {
 
   @Override
   public void close() throws MuxerException {
-    if (videoDurationUs != C.TIME_UNSET && videoTrackId != TRACK_ID_UNSET) {
-      BufferInfo bufferInfo =
-          new BufferInfo(
-              /* presentationTimeUs= */ videoDurationUs,
-              /* size= */ 0,
-              C.BUFFER_FLAG_END_OF_STREAM);
-      writeSampleData(videoTrackId, ByteBuffer.allocateDirect(0), bufferInfo);
+    if (isClosed) {
+      return;
     }
-    muxer.close();
+    isClosed = true;
+    try (muxer) {
+      if (videoDurationUs != C.TIME_UNSET && videoTrackId != TRACK_ID_UNSET) {
+        BufferInfo bufferInfo =
+            new BufferInfo(
+                /* presentationTimeUs= */ videoDurationUs,
+                /* size= */ 0,
+                C.BUFFER_FLAG_END_OF_STREAM);
+        muxer.writeSampleData(videoTrackId, ByteBuffer.allocateDirect(0), bufferInfo);
+      }
+    }
   }
 }

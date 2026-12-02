@@ -21,18 +21,22 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.media.MediaCodecInfo;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.CodecSpecificDataUtil.MediaCodecProfileAndLevel;
 import androidx.media3.test.utils.TestUtil;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.nio.ByteBuffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link CodecSpecificDataUtil}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class CodecSpecificDataUtilTest {
 
   @Test
@@ -90,6 +94,164 @@ public class CodecSpecificDataUtilTest {
         "vp09.02.10.10.01.09.16.09.01",
         MediaCodecInfo.CodecProfileLevel.VP9Profile2,
         MediaCodecInfo.CodecProfileLevel.VP9Level1);
+  }
+
+  @Test
+  public void getCodecProfileAndLevel_withHevcProfileMainCodecString_returnsHevcProfileMain() {
+    assertCodecProfileAndLevelForCodecsString(
+        MimeTypes.VIDEO_H265,
+        "hvc1.1.4.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+  }
+
+  @Test
+  public void
+      getCodecProfileAndLevel_withHevcProfileMain10AndNullColorInfo_returnsHevcProfileMain10() {
+    assertCodecProfileAndLevelForCodecsString(
+        MimeTypes.VIDEO_H265,
+        "hvc1.2.4.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+  }
+
+  @Test
+  public void
+      getCodecProfileAndLevel_withHevcProfileMain10AndColorTransferSt2084_returnsHevcProfileMain10Hdr10() {
+    ColorInfo colorInfo = new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setCodecs("hvc1.2.4.L153.B0")
+            .setColorInfo(colorInfo)
+            .build();
+
+    assertCodecProfileAndLevelForFormat(
+        format,
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+  }
+
+  @Test
+  public void
+      getCodecProfileAndLevel_withHevcProfileMain10AndColorTransferHlg_returnsHevcProfileMain10() {
+    ColorInfo colorInfo = new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setCodecs("hvc1.2.4.L153.B0")
+            .setColorInfo(colorInfo)
+            .build();
+
+    assertCodecProfileAndLevelForFormat(
+        format,
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+  }
+
+  private enum HevcCodecStringTestCase {
+    // general_profile_idc=0 is reserved/non-conformant per ITU-T H.265 Clause 7.4.4, but we
+    // deliberately resolve the profile from general_profile_compatibility_flags (Annex A.3.2 /
+    // A.3.3). See https://github.com/androidx/media/issues/3568.
+    MAIN_10(
+        "hvc1.0.4.H150.90",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    MAIN_10_ST2084(
+        "hvc1.0.4.H150.90",
+        C.COLOR_TRANSFER_ST2084,
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    MAIN(
+        "hvc1.0.2.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51),
+    MAIN_AND_MAIN_10(
+        "hvc1.0.6.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51),
+    HIGH_BIT_SET(
+        "hvc1.0.80000004.H150.90",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    // Valid Main Still Picture (general_profile_idc=3) compatible with Main (bit 1).
+    MAIN_STILL_COMPAT_MAIN(
+        "hvc1.3.E.L93.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel31),
+    // general_profile_idc=2 takes precedence over compatibility flags (bit 1 is also set).
+    MAIN_10_IDC_PRECEDENCE(
+        "hvc1.2.6.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+
+    private final String codecs;
+    private final @C.ColorTransfer int colorTransfer;
+    private final int expectedProfile;
+    private final int expectedLevel;
+
+    HevcCodecStringTestCase(String codecs, int expectedProfile, int expectedLevel) {
+      this(codecs, Format.NO_VALUE, expectedProfile, expectedLevel);
+    }
+
+    HevcCodecStringTestCase(
+        String codecs, @C.ColorTransfer int colorTransfer, int expectedProfile, int expectedLevel) {
+      this.codecs = codecs;
+      this.colorTransfer = colorTransfer;
+      this.expectedProfile = expectedProfile;
+      this.expectedLevel = expectedLevel;
+    }
+  }
+
+  @Test
+  public void getCodecProfileAndLevel_hevc_returnsProfileAndLevel(
+      @TestParameter HevcCodecStringTestCase testCase) {
+    Format.Builder formatBuilder =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(testCase.codecs);
+    if (testCase.colorTransfer != Format.NO_VALUE) {
+      formatBuilder.setColorInfo(
+          new ColorInfo.Builder().setColorTransfer(testCase.colorTransfer).build());
+    }
+
+    assertCodecProfileAndLevelForFormat(
+        formatBuilder.build(), testCase.expectedProfile, testCase.expectedLevel);
+  }
+
+  @Test
+  public void getMediaCodecProfileAndLevel_hevcWithUnsupportedProfileOrLevel_returnsUnsupportable(
+      @TestParameter({
+            // general_profile_idc=0 is non-conformant (see
+            // https://github.com/androidx/media/issues/3568); no matching compatibility bits.
+            "hvc1.0.0.H150.90",
+            // RExt profile (general_profile_idc=4) with no Main/Main 10 compatibility bits.
+            "hvc1.4.10.L150.90",
+            // Valid Main 10 profile (general_profile_idc=2), unknown level.
+            "hvc1.2.4.H999.90"
+          })
+          String codecs) {
+    Format format =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(codecs).build();
+
+    MediaCodecProfileAndLevel result = getMediaCodecProfileAndLevel(format);
+
+    assertThat(result).isNotNull();
+    assertThat(result.isSupportableByMediaCodec()).isFalse();
+  }
+
+  @Test
+  public void getMediaCodecProfileAndLevel_hevcMalformed_returnsNull(
+      @TestParameter({
+            "hvc1.99999999999.4.H150.90", // general_profile_idc overflows 32-bit signed int.
+            "hvc1.0..H150.90", // Empty compatibility flags.
+            "hvc1.0.xyz.H150.90", // Non-hex compatibility flags.
+            "hvc1.0.100000000.H150.90", // Overflows 32-bit unsigned int.
+            "hvc1.0.-4.H150.90" // Negative value.
+          })
+          String codecs) {
+    Format format =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(codecs).build();
+
+    assertThat(getMediaCodecProfileAndLevel(format)).isNull();
   }
 
   @Test
@@ -337,6 +499,30 @@ public class CodecSpecificDataUtilTest {
   @Test
   public void
       getDolbyVisionBaseLayerMimeType_withNonFallbackCompatibleFormat_returnsBaseEncoding() {
+    // Profile 7.0 (Full Range PQ) which does NOT allow fallback.
+    Format formatDvheDtbNoFallbackPossible =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06")
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_FULL)
+                    .build())
+            .build();
+    // Profile 7.6 (Limited Range PQ) which allows fallback to H.265.
+    Format formatDvheDtbFallbackToHevc =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06")
+            .setColorInfo(
+                new ColorInfo.Builder()
+                    .setColorSpace(C.COLOR_SPACE_BT2020)
+                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                    .setColorRange(C.COLOR_RANGE_LIMITED)
+                    .build())
+            .build();
     // Profile 10.0 (Full Range PQ) which does NOT allow fallback.
     Format formatDav1NoFallbackPossible =
         new Format.Builder()
@@ -362,10 +548,116 @@ public class CodecSpecificDataUtilTest {
                     .build())
             .build();
 
+    assertThat(
+            CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(formatDvheDtbNoFallbackPossible))
+        .isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(formatDvheDtbFallbackToHevc))
+        .isEqualTo(MimeTypes.VIDEO_H265);
     assertThat(CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(formatDav1NoFallbackPossible))
         .isEqualTo(MimeTypes.VIDEO_AV1);
     assertThat(CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(formatDav1FallbackToAv1))
         .isEqualTo(MimeTypes.VIDEO_AV1);
+  }
+
+  @Test
+  public void isHdr10PlusMetadata_withHdr10PlusPrefix_returnsTrue() {
+    byte[] hdr10PlusBytes =
+        TestUtil.createByteArray(0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x00, 0x01, 0x02, 0x03);
+    ByteBuffer buffer = ByteBuffer.wrap(hdr10PlusBytes);
+    assertThat(CodecSpecificDataUtil.isHdr10PlusMetadata(buffer)).isTrue();
+  }
+
+  @Test
+  public void isHdr10PlusMetadata_withNonHdr10PlusPrefix_returnsFalse() {
+    byte[] nonHdr10PlusBytes =
+        TestUtil.createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03);
+    ByteBuffer buffer = ByteBuffer.wrap(nonHdr10PlusBytes);
+    assertThat(CodecSpecificDataUtil.isHdr10PlusMetadata(buffer)).isFalse();
+  }
+
+  @Test
+  public void isHdr10PlusMetadata_withShortBuffer_returnsFalse() {
+    byte[] shortBytes = TestUtil.createByteArray(0xB5, 0x00, 0x3C);
+    ByteBuffer buffer = ByteBuffer.wrap(shortBytes);
+    assertThat(CodecSpecificDataUtil.isHdr10PlusMetadata(buffer)).isFalse();
+  }
+
+  @Test
+  public void isHdr10PlusMetadata_withOffset_returnsTrue() {
+    byte[] bytes =
+        TestUtil.createByteArray(0x00, 0x00, 0x00, 0x01, 0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x00);
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    assertThat(CodecSpecificDataUtil.isHdr10PlusMetadata(buffer, 4, buffer.limit())).isTrue();
+  }
+
+  @Test
+  public void isHagcMetadata_withHagcPrefix_returnsTrue() {
+    byte[] hagcBytes =
+        TestUtil.createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03);
+    assertThat(CodecSpecificDataUtil.isHagcMetadata(hagcBytes, hagcBytes.length)).isTrue();
+
+    ByteBuffer buffer = ByteBuffer.wrap(hagcBytes);
+    assertThat(CodecSpecificDataUtil.isHagcMetadata(buffer)).isTrue();
+  }
+
+  @Test
+  public void isHagcMetadata_withShortBuffer_returnsFalse() {
+    byte[] shortBytes = TestUtil.createByteArray(0xB5, 0x00, 0x90);
+    assertThat(CodecSpecificDataUtil.isHagcMetadata(shortBytes, shortBytes.length)).isFalse();
+
+    ByteBuffer buffer = ByteBuffer.wrap(shortBytes);
+    assertThat(CodecSpecificDataUtil.isHagcMetadata(buffer)).isFalse();
+  }
+
+  @Test
+  public void isHagcTrack_withValidHagc_returnsTrue() {
+    byte[] hagcBytes =
+        TestUtil.createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03);
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
+            .setInitializationData(ImmutableList.of(hagcBytes))
+            .build();
+    assertThat(CodecSpecificDataUtil.isHagcTrack(format)).isTrue();
+  }
+
+  @Test
+  public void isHagcTrack_withoutHagc_returnsFalse() {
+    byte[] badBytes = TestUtil.createByteArray(0x00, 0x01, 0x02);
+    Format formatWithBadBytes =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
+            .setInitializationData(ImmutableList.of(badBytes))
+            .build();
+    assertThat(CodecSpecificDataUtil.isHagcTrack(formatWithBadBytes)).isFalse();
+
+    Format formatWithoutInitData =
+        new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35).build();
+    assertThat(CodecSpecificDataUtil.isHagcTrack(formatWithoutInitData)).isFalse();
+
+    Format formatWithWrongMimeType =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setInitializationData(ImmutableList.of(badBytes))
+            .build();
+    assertThat(CodecSpecificDataUtil.isHagcTrack(formatWithWrongMimeType)).isFalse();
+  }
+
+  @Test
+  public void buildHagcMetadataFormat_called_returnsIt35FormatWithHagcHeaderAsInitData() {
+    Format format = CodecSpecificDataUtil.buildHagcMetadataFormat();
+
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.APPLICATION_ITUT_T35);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0))
+        .isEqualTo(TestUtil.createByteArray(0xB5, 0x00, 0x90, 0x00, 0x01));
+  }
+
+  @Test
+  public void isHagcTrack_withBuildHagcMetadataFormat_returnsTrue() {
+    Format format = CodecSpecificDataUtil.buildHagcMetadataFormat();
+
+    assertThat(CodecSpecificDataUtil.isHagcTrack(format)).isTrue();
   }
 
   private static void assertCodecProfileAndLevelForCodecsString(

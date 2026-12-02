@@ -20,13 +20,12 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.util.ExperimentalApi;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
@@ -37,6 +36,7 @@ import androidx.media3.exoplayer.source.ClippingMediaSource.IllegalClippingExcep
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import java.io.IOException;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Wraps a {@link MediaPeriod} and clips its {@link SampleStream}s to provide a subsequence of their
@@ -45,20 +45,21 @@ import java.util.List;
 @UnstableApi
 public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callback {
 
+  private static final SampleStream.Listener NO_OP_LISTENER = () -> {};
+
   /** The {@link MediaPeriod} wrapped by this clipping media period. */
   public final MediaPeriod mediaPeriod;
 
   private final boolean enableClippingInMediaPeriod;
 
-  @Nullable private MediaPeriod.Callback callback;
-  private @NullableType ClippingSampleStream[] sampleStreams;
+  private MediaPeriod.@Nullable Callback callback;
+  private @Nullable ClippingSampleStream[] sampleStreams;
   private long pendingInitialDiscontinuityPositionUs;
-  private boolean hasProcessedInitialDiscontinuity;
   private boolean usesStreamPrerollFlags;
   private long lastReportedDiscontinuityUs;
   /* package */ long startUs;
   /* package */ long endUs;
-  @Nullable private IllegalClippingException clippingError;
+  private @Nullable IllegalClippingException clippingError;
   private boolean isPeriodClippingEndPosition;
 
   /**
@@ -82,7 +83,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
         enableInitialDiscontinuity,
         startUs,
         endUs,
-        /* enableClippingInMediaPeriod= */ false);
+        Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD));
   }
 
   /**
@@ -90,16 +91,16 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
    * MediaPeriod}'s sample streams.
    *
    * <p>If the start point is guaranteed to be a key frame, pass {@code false} to {@code
-   * enableInitialPositionDiscontinuity} to suppress an initial discontinuity when the period is
-   * first read from.
+   * enableInitialDiscontinuity} to suppress an initial discontinuity when a period is first read
+   * from.
    *
    * @param mediaPeriod The media period to clip.
    * @param enableInitialDiscontinuity Whether the initial discontinuity should be enabled.
    * @param startUs The clipping start time, in microseconds.
    * @param endUs The clipping end time, in microseconds, or {@link C#TIME_END_OF_SOURCE} to
    *     indicate the end of the period.
-   * @param enableClippingInMediaPeriod Whether the end clipping should be delegated to the {@code
-   *     mediaPeriod}.
+   * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
+   *     MediaPeriod} instances.
    */
   @ExperimentalApi // TODO: b/474538573 - Remove once clipping in media period is default.
   public ClippingMediaPeriod(
@@ -173,13 +174,13 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     sampleStreams = new ClippingSampleStream[streams.length];
-    @NullableType SampleStream[] childStreams = new SampleStream[streams.length];
+    @Nullable SampleStream[] childStreams = new SampleStream[streams.length];
     for (int i = 0; i < streams.length; i++) {
       sampleStreams[i] = (ClippingSampleStream) streams[i];
       childStreams[i] = sampleStreams[i] != null ? sampleStreams[i].childStream : null;
@@ -196,18 +197,17 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
         sampleStreams[i] = null;
       } else if (sampleStreams[i] == null || sampleStreams[i].childStream != childStreams[i]) {
         boolean hasPreroll =
-            isPendingInitialDiscontinuity()
+            pendingInitialDiscontinuityPositionUs != C.TIME_UNSET
                 && shouldKeepInitialDiscontinuity(realEnablePositionUs, positionUs, selections, i);
         sampleStreams[i] = new ClippingSampleStream(checkNotNull(childStreams[i]), hasPreroll);
         anyTrackHasPreroll |= hasPreroll;
+      } else if (pendingInitialDiscontinuityPositionUs != C.TIME_UNSET) {
+        anyTrackHasPreroll |= sampleStreams[i].hasPreroll;
       }
       streams[i] = sampleStreams[i];
     }
     pendingInitialDiscontinuityPositionUs =
         anyTrackHasPreroll ? correctedEnablePositionUs : C.TIME_UNSET;
-    if (usesStreamPrerollFlags) {
-      hasProcessedInitialDiscontinuity = true;
-    }
 
     return correctedEnablePositionUs;
   }
@@ -229,9 +229,13 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
   }
 
   @Override
+  public boolean supportsStreamPrerollFlags() {
+    return mediaPeriod.supportsStreamPrerollFlags();
+  }
+
+  @Override
   public long readDiscontinuity() {
     if (isPendingInitialDiscontinuity()) {
-      hasProcessedInitialDiscontinuity = true;
       long initialDiscontinuityUs = pendingInitialDiscontinuityPositionUs;
       pendingInitialDiscontinuityPositionUs = C.TIME_UNSET;
       lastReportedDiscontinuityUs = initialDiscontinuityUs;
@@ -239,6 +243,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
       long childDiscontinuityUs = readDiscontinuity();
       return childDiscontinuityUs != C.TIME_UNSET ? childDiscontinuityUs : initialDiscontinuityUs;
     }
+    pendingInitialDiscontinuityPositionUs = C.TIME_UNSET;
     long discontinuityUs = mediaPeriod.readDiscontinuity();
     if (discontinuityUs == C.TIME_UNSET) {
       return C.TIME_UNSET;
@@ -329,8 +334,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
   }
 
   /* package */ boolean isPendingInitialDiscontinuity() {
-    return pendingInitialDiscontinuityPositionUs != C.TIME_UNSET
-        && !hasProcessedInitialDiscontinuity;
+    return !usesStreamPrerollFlags && pendingInitialDiscontinuityPositionUs != C.TIME_UNSET;
   }
 
   private SeekParameters clipSeekParameters(long positionUs, SeekParameters seekParameters) {
@@ -351,17 +355,17 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
   }
 
   private static boolean shouldKeepInitialDiscontinuity(
-      long startUs,
+      long enablePositionUs,
       long requestedPositionUs,
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       int streamIndex) {
-    // If the source adjusted the start position to be before the requested position, we need to
+    // If the source adjusted the enable position to be before the requested position, we need to
     // report a discontinuity to ensure renderers decode-only the samples before the requested start
     // position.
-    if (startUs < requestedPositionUs) {
+    if (enablePositionUs < requestedPositionUs) {
       return true;
     }
-    // If the clipping start position is non-zero, the clipping sample streams will adjust
+    // If the enable position is non-zero, the clipping sample streams will adjust
     // timestamps on buffers they read from the unclipped sample streams. These adjusted buffer
     // timestamps can be negative, because sample streams provide buffers starting at a key-frame,
     // which may be before the clipping start point. When the renderer reads a buffer with a
@@ -370,7 +374,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
     // discontinuity which resets the renderers before they read the clipping sample stream.
     // However, for tracks where all samples are sync samples, we assume they have random access
     // seek behaviour and do not need an initial discontinuity to reset the renderer.
-    if (startUs != 0) {
+    if (enablePositionUs != 0) {
       if (selections[streamIndex] != null) {
         Format selectedFormat = selections[streamIndex].getSelectedFormat();
         return !MimeTypes.allSamplesAreSyncSamples(
@@ -391,7 +395,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
 
   /** Wraps a {@link SampleStream} and clips its samples. */
   private final class ClippingSampleStream implements SampleStream {
-    public final SampleStream childStream;
+    private final SampleStream childStream;
     private final boolean hasPreroll;
     private boolean sentEos;
 
@@ -400,8 +404,20 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
       this.hasPreroll = hasPreroll;
     }
 
-    public void clearSentEos() {
+    private void clearSentEos() {
       sentEos = false;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      if (!isPeriodClippingEndPosition
+          && (sentEos
+              || (endUs != C.TIME_END_OF_SOURCE
+                  && getBufferedPositionUs() == C.TIME_END_OF_SOURCE))) {
+        boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
+        return false;
+      }
+      return childStream.requestSampleAvailableNotification(listener);
     }
 
     @Override
@@ -470,7 +486,12 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
       if (endUs != C.TIME_END_OF_SOURCE) {
         flags |= FLAG_STRICT_DURATION;
       }
-      if (hasPreroll) {
+      // A non-zero clipping start introduces preroll the wrapped period cannot know about, because
+      // sample streams provide buffers starting at a key-frame that may precede the clipping start
+      // point. With a zero clipping start the samples delivered are exactly the samples the wrapped
+      // period delivers, so its own report is exact and must not be overwritten with the
+      // conservative assumption made by the enable-position heuristic.
+      if (supportsStreamPrerollFlags() && startUs != 0 && hasPreroll) {
         flags &= ~FLAG_MAYBE_HAS_PREROLL;
         flags |= FLAG_HAS_PREROLL;
       }

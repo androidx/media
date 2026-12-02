@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.UnstableApi;
@@ -29,6 +28,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.jspecify.annotations.Nullable;
 
 /** Encapsulates information describing an MP4 track. */
 @UnstableApi
@@ -43,14 +43,15 @@ public final class Track {
     private long movieTimescale;
     private long durationUs;
     private long mediaDurationUs;
-    @Nullable private Format format;
+    private @Nullable Format format;
     private @Transformation int sampleTransformation;
-    @Nullable private TrackEncryptionBox[] sampleDescriptionEncryptionBoxes;
+    private TrackEncryptionBox @Nullable [] sampleDescriptionEncryptionBoxes;
     private int nalUnitLengthFieldLength;
-    @Nullable private ImmutableLongArray editListDurations;
-    @Nullable private ImmutableLongArray editListMediaTimes;
+    private @Nullable ImmutableLongArray editListDurations;
+    private @Nullable ImmutableLongArray editListMediaTimes;
     private boolean shouldBeExposed;
     private int chapterTrackId;
+    private int mebxKeyId;
 
     public Builder() {
       type = C.TRACK_TYPE_UNKNOWN;
@@ -61,6 +62,7 @@ public final class Track {
       sampleTransformation = TRANSFORMATION_NONE;
       shouldBeExposed = true;
       chapterTrackId = C.INDEX_UNSET;
+      mebxKeyId = C.INDEX_UNSET;
     }
 
     private Builder(Track track) {
@@ -78,6 +80,7 @@ public final class Track {
       editListMediaTimes = track.editListMediaTimes;
       shouldBeExposed = track.shouldBeExposed;
       chapterTrackId = track.chapterTrackId;
+      mebxKeyId = track.mebxKeyId;
     }
 
     /**
@@ -184,7 +187,7 @@ public final class Track {
      */
     @CanIgnoreReturnValue
     public Builder setSampleDescriptionEncryptionBoxes(
-        @Nullable TrackEncryptionBox[] sampleDescriptionEncryptionBoxes) {
+        TrackEncryptionBox @Nullable [] sampleDescriptionEncryptionBoxes) {
       this.sampleDescriptionEncryptionBoxes =
           sampleDescriptionEncryptionBoxes == null
               ? null
@@ -253,6 +256,16 @@ public final class Track {
     }
 
     /**
+     * Sets the target {@code local_key_id} to extract when {@link Track#sampleTransformation} is
+     * {@link #TRANSFORMATION_MEBX_UNBOX}.
+     */
+    @CanIgnoreReturnValue
+    /* package */ Builder setMebxKeyId(int mebxKeyId) {
+      this.mebxKeyId = mebxKeyId;
+      return this;
+    }
+
+    /**
      * Builds a new {@link Track} instance.
      *
      * @throws NullPointerException if {@link #setFormat} has not been called.
@@ -265,12 +278,13 @@ public final class Track {
 
   /**
    * The transformation to apply to samples in the track, if any. One of {@link
-   * #TRANSFORMATION_NONE} or {@link #TRANSFORMATION_CEA608_CDAT}.
+   * #TRANSFORMATION_NONE}, {@link #TRANSFORMATION_CEA608_CDAT}, or {@link
+   * #TRANSFORMATION_MEBX_UNBOX}.
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
-  @IntDef({TRANSFORMATION_NONE, TRANSFORMATION_CEA608_CDAT})
+  @IntDef({TRANSFORMATION_NONE, TRANSFORMATION_CEA608_CDAT, TRANSFORMATION_MEBX_UNBOX})
   public @interface Transformation {}
 
   /** A no-op sample transformation. */
@@ -278,6 +292,12 @@ public final class Track {
 
   /** A transformation for caption samples in cdat atoms. */
   public static final int TRANSFORMATION_CEA608_CDAT = 1;
+
+  /**
+   * A transformation for boxed metadata samples in {@code mebx} tracks, extracting the box payload
+   * matching the target {@code local_key_id}.
+   */
+  public static final int TRANSFORMATION_MEBX_UNBOX = 2;
 
   /** An unset or unknown timescale. */
   public static final long TIMESCALE_UNSET = -1;
@@ -318,13 +338,13 @@ public final class Track {
    * Durations of edit list segments in the {@linkplain #movieTimescale movie timescale}, or {@code
    * null} if there is no edit list.
    */
-  @Nullable public final ImmutableLongArray editListDurations;
+  public final @Nullable ImmutableLongArray editListDurations;
 
   /**
    * Media times for edit list segments in the {@linkplain #timescale track timescale}, or {@code
    * null} if there is no edit list.
    */
-  @Nullable public final ImmutableLongArray editListMediaTimes;
+  public final @Nullable ImmutableLongArray editListMediaTimes;
 
   /**
    * The length in bytes of the NALUnitLength field in each sample. 0 for tracks that don't use
@@ -338,7 +358,13 @@ public final class Track {
   /** Whether the track should be exposed to the player. */
   public final boolean shouldBeExposed;
 
-  @Nullable private final TrackEncryptionBox[] sampleDescriptionEncryptionBoxes;
+  /**
+   * The target {@code local_key_id} to extract when {@link #sampleTransformation} is {@link
+   * #TRANSFORMATION_MEBX_UNBOX}.
+   */
+  /* package */ final int mebxKeyId;
+
+  private final TrackEncryptionBox @Nullable [] sampleDescriptionEncryptionBoxes;
 
   private Track(Builder builder) {
     this.id = builder.id;
@@ -355,6 +381,7 @@ public final class Track {
     this.editListMediaTimes = builder.editListMediaTimes;
     this.shouldBeExposed = builder.shouldBeExposed;
     this.chapterTrackId = builder.chapterTrackId;
+    this.mebxKeyId = builder.mebxKeyId;
   }
 
   /**
@@ -370,10 +397,10 @@ public final class Track {
       long mediaDurationUs,
       Format format,
       @Transformation int sampleTransformation,
-      @Nullable TrackEncryptionBox[] sampleDescriptionEncryptionBoxes,
+      TrackEncryptionBox @Nullable [] sampleDescriptionEncryptionBoxes,
       int nalUnitLengthFieldLength,
-      @Nullable long[] editListDurations,
-      @Nullable long[] editListMediaTimes,
+      long @Nullable [] editListDurations,
+      long @Nullable [] editListMediaTimes,
       boolean shouldBeExposed,
       int chapterTrackId) {
     this.id = id;
@@ -393,6 +420,7 @@ public final class Track {
         editListMediaTimes == null ? null : ImmutableLongArray.copyOf(editListMediaTimes);
     this.shouldBeExposed = shouldBeExposed;
     this.chapterTrackId = chapterTrackId;
+    mebxKeyId = C.INDEX_UNSET;
   }
 
   /** Returns a new {@link Builder} initialized with the values of this instance. */
@@ -407,8 +435,8 @@ public final class Track {
    * @return The {@link TrackEncryptionBox} for the given sample description index. Maybe null if no
    *     such entry exists.
    */
-  @Nullable
-  public TrackEncryptionBox getSampleDescriptionEncryptionBox(int sampleDescriptionIndex) {
+  public @Nullable TrackEncryptionBox getSampleDescriptionEncryptionBox(
+      int sampleDescriptionIndex) {
     return sampleDescriptionEncryptionBoxes == null
         ? null
         : sampleDescriptionEncryptionBoxes[sampleDescriptionIndex];

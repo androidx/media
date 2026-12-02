@@ -18,9 +18,9 @@ package androidx.media3.decoder.av1;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
+import android.os.Process;
 import android.view.Surface;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -30,6 +30,7 @@ import androidx.media3.decoder.VideoDecoderOutputBuffer;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /** dAV1d decoder. */
 @UnstableApi
@@ -58,6 +59,8 @@ public final class Dav1dDecoder
   @GuardedBy("lock")
   private final DecoderInputBuffer[] availableInputBuffers;
 
+  private final VideoDecoderOutputBuffer[] allOutputBuffers;
+
   @GuardedBy("lock")
   private final VideoDecoderOutputBuffer[] availableOutputBuffers;
 
@@ -75,12 +78,10 @@ public final class Dav1dDecoder
   private int availableOutputBufferCount;
 
   @GuardedBy("lock")
-  @Nullable
-  private DecoderInputBuffer dequeuedInputBuffer;
+  private @Nullable DecoderInputBuffer dequeuedInputBuffer;
 
   @GuardedBy("lock")
-  @Nullable
-  private Dav1dDecoderException exception;
+  private @Nullable Dav1dDecoderException exception;
 
   @GuardedBy("lock")
   private boolean flushed;
@@ -95,14 +96,10 @@ public final class Dav1dDecoder
   private long outputStartTimeUs;
 
   @GuardedBy("lock")
-  @Nullable
-  private Callback callback;
+  private @Nullable Callback callback;
 
   @GuardedBy("lock")
-  @Nullable
-  private Executor executor;
-
-  @Nullable private Surface surface;
+  private @Nullable Executor executor;
 
   /**
    * Creates a Dav1dDecoder.
@@ -115,6 +112,11 @@ public final class Dav1dDecoder
    *     default decoder behavior for setting the threads.
    * @param maxFrameDelay Maximum amount of frames libdav1d can be behind on.
    * @param useCustomAllocator Whether to use a custom allocator for the decoder.
+   * @param threadPriority The thread priority for the decode thread and native worker threads.
+   *     {@link Process#setThreadPriority} expects a value between [-20, 19] or if the value is
+   *     {@link C#THREAD_PRIORITY_NO_OP}, then the thread priority will not be set. Values beyond
+   *     this range will be clamped to the nearest value in the range. Specific values can be found
+   *     in {@link Process} with the prefix {@code THREAD_PRIORITY_*}.
    * @throws Dav1dDecoderException Thrown if an exception occurs when initializing the decoder.
    */
   // Suppressing nulless for UnderInitialization and method.invocation.
@@ -125,7 +127,8 @@ public final class Dav1dDecoder
       int initialInputBufferSize,
       int threads,
       int maxFrameDelay,
-      boolean useCustomAllocator)
+      boolean useCustomAllocator,
+      int threadPriority)
       throws Dav1dDecoderException {
     if (!Dav1dLibrary.isAvailable()) {
       throw new Dav1dDecoderException("Failed to load decoder native library.");
@@ -143,15 +146,29 @@ public final class Dav1dDecoder
       allInputBuffers[i].ensureSpaceForWrite(initialInputBufferSize);
       availableInputBuffers[i] = allInputBuffers[i];
     }
+    allOutputBuffers = new VideoDecoderOutputBuffer[numOutputBuffers];
     availableOutputBuffers = new VideoDecoderOutputBuffer[numOutputBuffers];
     availableOutputBufferCount = numOutputBuffers;
     for (int i = 0; i < availableOutputBufferCount; i++) {
-      availableOutputBuffers[i] = new VideoDecoderOutputBuffer(this::releaseOutputBuffer);
+      allOutputBuffers[i] = new VideoDecoderOutputBuffer(this::releaseOutputBuffer);
+      availableOutputBuffers[i] = allOutputBuffers[i];
     }
     decodeThread =
         new Thread("ExoPlayer:Dav1dDecoder") {
           @Override
           public void run() {
+            try {
+              if (threadPriority != C.THREAD_PRIORITY_NO_OP) {
+                Process.setThreadPriority(threadPriority);
+              }
+            } catch (RuntimeException e) {
+              synchronized (lock) {
+                Dav1dDecoder.this.exception =
+                    new Dav1dDecoderException("Failed to set thread priority", e);
+                lock.notify();
+                return;
+              }
+            }
             synchronized (lock) {
               Dav1dDecoder.this.dav1dDecoderContext =
                   dav1dInit(threads, maxFrameDelay, useCustomAllocator, numInputBuffers);
@@ -195,13 +212,17 @@ public final class Dav1dDecoder
   }
 
   @Override
-  @Nullable
-  public final DecoderInputBuffer dequeueInputBuffer() throws Dav1dDecoderException {
+  public final @Nullable DecoderInputBuffer dequeueInputBuffer() throws Dav1dDecoderException {
     synchronized (lock) {
       maybeThrowException();
-      checkState(dequeuedInputBuffer == null || flushed);
+      checkState(dequeuedInputBuffer == null);
+      if (flushed) {
+        // A flush is pending on the decode thread. Do not dequeue post-flush input until
+        // flushInternal() finishes draining queuedInputBuffers.
+        return null;
+      }
       dequeuedInputBuffer =
-          availableInputBufferCount == 0 || flushed
+          availableInputBufferCount == 0
               ? null
               : availableInputBuffers[--availableInputBufferCount];
       return dequeuedInputBuffer;
@@ -220,8 +241,8 @@ public final class Dav1dDecoder
   }
 
   @Override
-  @Nullable
-  public final VideoDecoderOutputBuffer dequeueOutputBuffer() throws Dav1dDecoderException {
+  public final @Nullable VideoDecoderOutputBuffer dequeueOutputBuffer()
+      throws Dav1dDecoderException {
     synchronized (lock) {
       maybeThrowException();
       if (queuedOutputBuffers.isEmpty() || flushed) {
@@ -232,8 +253,28 @@ public final class Dav1dDecoder
   }
 
   @Override
+  public final int getAndResetSkippedOutputBufferCount() {
+    synchronized (lock) {
+      if (flushed) {
+        return 0;
+      }
+      int count = skippedOutputBufferCount;
+      skippedOutputBufferCount = 0;
+      for (VideoDecoderOutputBuffer queuedOutputBuffer : queuedOutputBuffers) {
+        count += queuedOutputBuffer.skippedOutputBufferCount;
+        queuedOutputBuffer.skippedOutputBufferCount = 0;
+      }
+      return count;
+    }
+  }
+
+  @Override
   public final void flush() {
     synchronized (lock) {
+      if (dequeuedInputBuffer != null) {
+        releaseInputBufferInternal(dequeuedInputBuffer);
+        dequeuedInputBuffer = null;
+      }
       flushed = true;
       lock.notify();
     }
@@ -247,10 +288,11 @@ public final class Dav1dDecoder
   }
 
   @Override
-  public final void setCallback(Callback callback, Executor executor) {
+  public final void setCallback(@Nullable Callback callback, @Nullable Executor executor) {
+    checkArgument(callback == null || executor != null);
     synchronized (lock) {
       this.callback = callback;
-      this.executor = executor;
+      this.executor = callback != null ? executor : null;
     }
   }
 
@@ -296,11 +338,15 @@ public final class Dav1dDecoder
       maybeThrowException();
       // Re-check inside the synchronized block, as the decoder could have been released between
       // the first check and acquiring the lock.
-      if (dav1dDecoderContext == 0) {
+      if (released || dav1dDecoderContext == 0) {
         throw new Dav1dDecoderException("Decoder is released.");
       }
       if (outputMode != C.VIDEO_OUTPUT_MODE_SURFACE_YUV) {
         throw new Dav1dDecoderException("Unsupported Output Mode.");
+      }
+      if (surface == null || !surface.isValid()) {
+        throw new Dav1dDecoderException(
+            "Failed to render output buffer to surface: invalid surface.");
       }
       int error = dav1dRenderFrame(dav1dDecoderContext, surface, outputBuffer);
       if (error != DAV1D_OK) {
@@ -335,16 +381,13 @@ public final class Dav1dDecoder
     return new Dav1dDecoderException("Unexpected decode error", error);
   }
 
-  // Setting and checking deprecated decode-only flag for compatibility with custom decoders that
-  // are still using it.
   private boolean decode() throws InterruptedException {
-    DecoderInputBuffer inputBuffer;
-    VideoDecoderOutputBuffer outputBuffer;
+    @Nullable DecoderInputBuffer inputBuffer;
+    @Nullable VideoDecoderOutputBuffer outputBuffer;
+    @Nullable Callback callbackToNotify = null;
+    @Nullable Executor executorToUse = null;
     // Wait until we have an input and output buffer to decode.
     synchronized (lock) {
-      if (flushed) {
-        flushInternal();
-      }
       while (!released && !(canDecodeInputBuffer() && canDecodeOutputBuffer()) && !flushed) {
         lock.wait();
       }
@@ -354,42 +397,41 @@ public final class Dav1dDecoder
       if (flushed) {
         // Flushed may have changed after lock.wait() is finished.
         flushInternal();
-        // Queued Input Buffers have been cleared, there is no data to decode.
-        return true;
+        if (availableInputBufferCount > 0) {
+          callbackToNotify = this.callback;
+          executorToUse = this.executor;
+        }
+        inputBuffer = null;
+        outputBuffer = null;
+      } else {
+        inputBuffer = queuedInputBuffers.removeFirst();
+        outputBuffer = availableOutputBuffers[--availableOutputBufferCount];
       }
-      inputBuffer = queuedInputBuffers.removeFirst();
-      outputBuffer = availableOutputBuffers[--availableOutputBufferCount];
+    }
+    if (inputBuffer == null || outputBuffer == null) {
+      if (callbackToNotify != null && executorToUse != null) {
+        executorToUse.execute(callbackToNotify::onInputBufferAvailable);
+      }
+      // Queued Input Buffers have been cleared, there is no data to decode.
+      return true;
     }
 
-    if (inputBuffer.isEndOfStream()) {
-      outputBuffer.addFlag(C.BUFFER_FLAG_END_OF_STREAM);
-      releaseInputBuffer(inputBuffer);
-      synchronized (lock) {
-        if (flushed) {
-          outputBuffer.release();
-          flushInternal();
-        } else {
-          outputBuffer.skippedOutputBufferCount = skippedOutputBufferCount;
-          skippedOutputBufferCount = 0;
-          queuedOutputBuffers.addLast(outputBuffer);
-          Decoder.Callback currentCallback = this.callback;
-          Executor currentExecutor = this.executor;
-          if (currentCallback != null && currentExecutor != null) {
-            currentExecutor.execute(currentCallback::onOutputBufferAvailable);
-          }
+    boolean isEndOfStream = inputBuffer.isEndOfStream();
+    @Nullable Dav1dDecoderException exception = null;
+    try {
+      int status;
+      if (isEndOfStream) {
+        releaseInputBuffer(inputBuffer);
+      } else {
+        @C.BufferFlags int flags = 0;
+        boolean decodeOnly =
+            !isAtLeastOutputStartTimeUs(inputBuffer.timeUs) && !inputBuffer.isLastSample();
+        if (inputBuffer.isFirstSample()) {
+          flags |= C.BUFFER_FLAG_FIRST_SAMPLE;
         }
-      }
-    } else {
-      @C.BufferFlags int flags = 0;
-      boolean decodeOnly = false;
-      if (!isAtLeastOutputStartTimeUs(inputBuffer.timeUs)) {
-        decodeOnly = true;
-      }
-      if (inputBuffer.isFirstSample()) {
-        flags |= C.BUFFER_FLAG_FIRST_SAMPLE;
-      }
-      @Nullable Dav1dDecoderException exception = null;
-      try {
+        if (inputBuffer.isLastSample()) {
+          flags |= C.BUFFER_FLAG_LAST_SAMPLE;
+        }
         ByteBuffer inputData = Util.castNonNull(inputBuffer.data);
         int inputOffset = inputData.position();
         int inputSize = inputData.remaining();
@@ -400,7 +442,7 @@ public final class Dav1dDecoder
             break;
           }
         }
-        int status =
+        status =
             dav1dDecode(
                 dav1dDecoderContext,
                 inputBuffer,
@@ -422,69 +464,105 @@ public final class Dav1dDecoder
             queuedInputBuffers.addFirst(inputBuffer);
           }
         }
-        while ((status = dav1dGetFrame(dav1dDecoderContext, outputBuffer)) == DAV1D_OK
-            || status == DAV1D_DECODE_ONLY) {
-          if (status == DAV1D_DECODE_ONLY) {
-            outputBuffer.shouldBeSkipped = true;
-          }
-          synchronized (lock) {
-            if (flushed) {
-              outputBuffer.release();
-              flushInternal();
-              break;
-            } else if (!isAtLeastOutputStartTimeUs(outputBuffer.timeUs)
-                || outputBuffer.shouldBeSkipped) {
-              skippedOutputBufferCount++;
-              outputBuffer.release();
-            } else {
-              outputBuffer.skippedOutputBufferCount = skippedOutputBufferCount;
-              skippedOutputBufferCount = 0;
-              queuedOutputBuffers.addLast(outputBuffer);
-              Decoder.Callback currentCallback = this.callback;
-              Executor currentExecutor = this.executor;
-              if (currentCallback != null && currentExecutor != null) {
-                currentExecutor.execute(currentCallback::onOutputBufferAvailable);
-              }
-            }
-            while (!released && !canDecodeOutputBuffer() && !flushed) {
-              lock.wait();
-            }
-            if (released) {
-              return false;
-            }
-            if (flushed) {
-              flushInternal();
-              return true;
-            }
-            outputBuffer = availableOutputBuffers[--availableOutputBufferCount];
-          }
-        }
-        if (status == DAV1D_ERROR) {
-          throw new Dav1dDecoderException(
-              "dav1dGetFrame error: " + dav1dGetErrorMessage(dav1dDecoderContext));
-        } else if (status == DAV1D_EAGAIN) {
-          outputBuffer.release();
-        }
-      } catch (RuntimeException e) {
-        // This can occur if a sample is malformed in a way that the decoder is not robust against.
-        // We don't want the process to die in this case, but we do want to propagate the error.
-        exception = createUnexpectedDecodeException(e);
-      } catch (OutOfMemoryError e) {
-        // This can occur if a sample is malformed in a way that causes the decoder to think it
-        // needs to allocate a large amount of memory. We don't want the process to die in this
-        // case, but we do want to propagate the error.
-        exception = createUnexpectedDecodeException(e);
-      } catch (Dav1dDecoderException e) {
-        exception = e;
       }
-      if (exception != null) {
+      while ((status = dav1dGetFrame(dav1dDecoderContext, outputBuffer)) == DAV1D_OK
+          || status == DAV1D_DECODE_ONLY) {
+        if (status == DAV1D_DECODE_ONLY) {
+          outputBuffer.shouldBeSkipped = true;
+        }
+        if (!queueOrSkipOutputBuffer(outputBuffer)) {
+          return true;
+        }
+        if (!isEndOfStream) {
+          // dav1d_get_picture sets c->drain = 1, so a second consecutive dav1dGetFrame call
+          // without an intervening dav1dDecode synchronously drains delayed worker frames when
+          // maxFrameDelay > 1. Any additional frame already ready in libdav1d will be emitted on
+          // the next decode() iteration when dav1dDecode returns DAV1D_EAGAIN.
+          break;
+        }
         synchronized (lock) {
-          this.exception = exception;
+          while (!released && !canDecodeOutputBuffer() && !flushed) {
+            lock.wait();
+          }
+          if (released) {
+            return false;
+          }
+          if (flushed) {
+            return true;
+          }
+          outputBuffer = availableOutputBuffers[--availableOutputBufferCount];
         }
-        return false;
       }
+      if (status == DAV1D_ERROR) {
+        throw new Dav1dDecoderException(
+            "dav1dGetFrame error: " + dav1dGetErrorMessage(dav1dDecoderContext));
+      }
+      if (isEndOfStream) {
+        outputBuffer.addFlag(C.BUFFER_FLAG_END_OF_STREAM);
+        if (!queueOrSkipOutputBuffer(outputBuffer)) {
+          return true;
+        }
+      } else if (status == DAV1D_EAGAIN) {
+        outputBuffer.release();
+      }
+    } catch (RuntimeException e) {
+      // This can occur if a sample is malformed in a way that the decoder is not robust against.
+      // We don't want the process to die in this case, but we do want to propagate the error.
+      exception = createUnexpectedDecodeException(e);
+    } catch (OutOfMemoryError e) {
+      // This can occur if a sample is malformed in a way that causes the decoder to think it
+      // needs to allocate a large amount of memory. We don't want the process to die in this
+      // case, but we do want to propagate the error.
+      exception = createUnexpectedDecodeException(e);
+    } catch (Dav1dDecoderException e) {
+      exception = e;
+    }
+    if (exception != null) {
+      synchronized (lock) {
+        this.exception = exception;
+        callbackToNotify = this.callback;
+        executorToUse = this.executor;
+      }
+      if (callbackToNotify != null && executorToUse != null) {
+        executorToUse.execute(callbackToNotify::onOutputBufferAvailable);
+      }
+      return false;
     }
     releaseUnusedInputBuffers(dav1dDecoderContext, this);
+    return true;
+  }
+
+  /**
+   * Queues or skips {@code outputBuffer}, or releases it if a flush is pending.
+   *
+   * @return {@code false} if a flush is pending and the caller should return early to process it;
+   *     {@code true} otherwise.
+   */
+  private boolean queueOrSkipOutputBuffer(VideoDecoderOutputBuffer outputBuffer) {
+    @Nullable Callback callbackToNotify = null;
+    @Nullable Executor executorToUse = null;
+    synchronized (lock) {
+      if (flushed) {
+        outputBuffer.release();
+        return false;
+      }
+      if ((!outputBuffer.isEndOfStream()
+              && !isAtLeastOutputStartTimeUs(outputBuffer.timeUs)
+              && !outputBuffer.isLastSample())
+          || outputBuffer.shouldBeSkipped) {
+        skippedOutputBufferCount++;
+        outputBuffer.release();
+      } else {
+        outputBuffer.skippedOutputBufferCount = skippedOutputBufferCount;
+        skippedOutputBufferCount = 0;
+        queuedOutputBuffers.addLast(outputBuffer);
+        callbackToNotify = this.callback;
+        executorToUse = this.executor;
+      }
+    }
+    if (callbackToNotify != null && executorToUse != null) {
+      executorToUse.execute(callbackToNotify::onOutputBufferAvailable);
+    }
     return true;
   }
 
@@ -496,30 +574,31 @@ public final class Dav1dDecoder
   }
 
   private void releaseInputBuffer(DecoderInputBuffer inputBuffer) {
+    @Nullable Callback callbackToNotify = null;
+    @Nullable Executor executorToUse = null;
     synchronized (lock) {
-      releaseInputBufferInternal(inputBuffer);
+      // Prevent the EAGAIN double-free race condition:
+      if (!queuedInputBuffers.contains(inputBuffer)) {
+        releaseInputBufferInternal(inputBuffer);
+        if (!flushed && !released) {
+          callbackToNotify = this.callback;
+          executorToUse = this.executor;
+        }
+      }
+    }
+    if (callbackToNotify != null && executorToUse != null) {
+      executorToUse.execute(callbackToNotify::onInputBufferAvailable);
     }
   }
 
   private void releaseInputBuffer(int bufferIndex) {
-    synchronized (lock) {
-      DecoderInputBuffer inputBuffer = allInputBuffers[bufferIndex];
-      // Prevent the EAGAIN double-free race condition:
-      if (!queuedInputBuffers.contains(inputBuffer)) {
-        releaseInputBufferInternal(inputBuffer);
-      }
-    }
+    releaseInputBuffer(allInputBuffers[bufferIndex]);
   }
 
   @GuardedBy("lock")
   private void releaseInputBufferInternal(DecoderInputBuffer inputBuffer) {
     inputBuffer.clear();
     availableInputBuffers[availableInputBufferCount++] = inputBuffer;
-    Decoder.Callback currentCallback = this.callback;
-    Executor currentExecutor = this.executor;
-    if (currentCallback != null && currentExecutor != null) {
-      currentExecutor.execute(currentCallback::onInputBufferAvailable);
-    }
   }
 
   @GuardedBy("lock")
@@ -548,17 +627,20 @@ public final class Dav1dDecoder
   @GuardedBy("lock")
   private void flushInternal() {
     skippedOutputBufferCount = 0;
-    if (dequeuedInputBuffer != null) {
-      releaseInputBufferInternal(dequeuedInputBuffer);
-      dequeuedInputBuffer = null;
-    }
-    while (!queuedInputBuffers.isEmpty()) {
-      releaseInputBufferInternal(queuedInputBuffers.removeFirst());
-    }
     while (!queuedOutputBuffers.isEmpty()) {
       queuedOutputBuffers.removeFirst().release();
     }
     dav1dFlush(dav1dDecoderContext);
+    // dav1d_flush frees the data of packets it was still holding (e.g. frame-delayed input), which
+    // queues their input buffers as unused cookies. Return them now: decode() may have exited early
+    // on this flush without reaching its own releaseUnusedInputBuffers call, and the next decode()
+    // waits for queued input that can't arrive if every input buffer is stranded. This must run
+    // before queuedInputBuffers is drained: a buffer re-queued on DAV1D_EAGAIN also has a stale
+    // unused cookie, and releaseInputBuffer(int) skips it only while it is still queued.
+    releaseUnusedInputBuffers(dav1dDecoderContext, this);
+    while (!queuedInputBuffers.isEmpty()) {
+      releaseInputBufferInternal(queuedInputBuffers.removeFirst());
+    }
     flushed = false;
   }
 
@@ -582,10 +664,19 @@ public final class Dav1dDecoder
     synchronized (lock) {
       if (this.dav1dDecoderContext != 0) {
         context = this.dav1dDecoderContext;
-        // Release any queued output buffers before closing the decoder context, as their release
-        // method depends on a valid context.
-        while (!queuedOutputBuffers.isEmpty()) {
-          queuedOutputBuffers.removeFirst().release();
+        // Clear queued output buffers before closing the decoder context.
+        queuedOutputBuffers.clear();
+        // Free the native frames still attached to output buffers that the caller has dequeued but
+        // not released yet (e.g. a renderer releasing the decoder while holding a frame). Once the
+        // context is cleared, releaseOutputBuffer() can no longer free them, so they would leak.
+        // dav1dReleaseFrame clears the attached frame, so a later release() of the same buffer only
+        // returns it to the pool. Skip buffers without an attached frame: besides avoiding needless
+        // JNI calls, this keeps the init-failure path (where the JNI field IDs may not be set up)
+        // from calling into the native code at all.
+        for (VideoDecoderOutputBuffer outputBuffer : allOutputBuffers) {
+          if (outputBuffer.decoderPrivate != 0) {
+            dav1dReleaseFrame(context, outputBuffer);
+          }
         }
         this.dav1dDecoderContext = 0;
       }

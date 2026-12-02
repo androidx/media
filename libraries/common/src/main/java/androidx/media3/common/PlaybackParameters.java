@@ -20,9 +20,9 @@ import static com.google.common.base.Preconditions.checkArgument;
 import android.os.Bundle;
 import androidx.annotation.CheckResult;
 import androidx.annotation.FloatRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import org.jspecify.annotations.Nullable;
 
 /** Parameters that apply to playback, including speed setting. */
 public final class PlaybackParameters {
@@ -116,8 +116,8 @@ public final class PlaybackParameters {
   @Override
   public int hashCode() {
     int result = 17;
-    result = 31 * result + Float.floatToRawIntBits(speed);
-    result = 31 * result + Float.floatToRawIntBits(pitch);
+    result = 31 * result + Float.hashCode(speed);
+    result = 31 * result + Float.hashCode(pitch);
     return result;
   }
 

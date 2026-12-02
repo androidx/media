@@ -44,7 +44,7 @@ to clone this GitHub repository and depend on the modules locally.
 
 ### From the Google Maven repository
 
-#### 1. Add module dependencies
+#### Add module dependencies
 
 The easiest way to get started using AndroidX Media is to add Gradle
 dependencies on the libraries you need in the `build.gradle.kts` file of your
@@ -79,26 +79,6 @@ details.
 
 [AndroidX Media3 developer.android.com page]: https://developer.android.com/jetpack/androidx/releases/media3#declaring_dependencies
 [libraries directory]: libraries
-
-#### 2. Turn on Java 8 support
-
-If not enabled already, you also need to turn on Java 8 support in all
-`build.gradle.kts` files depending on AndroidX Media, by adding the following to
-the `android` section:
-
-```kotlin
-compileOptions {
-  targetCompatibility = JavaVersion.VERSION_1_8
-}
-```
-
-Or in Gradle Groovy DSL `build.gradle`:
-
-```groovy
-compileOptions {
-    targetCompatibility JavaVersion.VERSION_1_8
-}
-```
 
 ### Locally
 
@@ -177,10 +157,15 @@ By default, the [MIDI module](libraries/decoder_midi) is disabled as a local
 dependency, because it requires additional Maven repository config. If you want
 to use it as a local dependency, please configure the JitPack repository as
 [described in the module README](libraries/decoder_midi/README.md#getting-the-module),
-and then enable building the module in by modifying `modules.kt` file:
+and then enable building the module by modifying `Media3Modules.kt`:
 
 ```kotlin
-Media3Module("libraries/decoder_midi", "media3-exoplayer-midi", includeInCompositeBuild = true)
+Media3Module(
+  "libraries/decoder_midi",
+  "media3-exoplayer-midi",
+  "Media3 MIDI decoder module",
+  includeInCompositeBuild = true,
+)
 ```
 
 ## Developing AndroidX Media

@@ -17,26 +17,30 @@ package androidx.media3.exoplayer.hls;
 
 import static androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FALLBACK_TYPE_LOCATION;
 import static androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK;
+import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.net.Uri;
 import android.os.SystemClock;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.TimestampAdjuster;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.SeekParameters;
@@ -51,11 +55,11 @@ import androidx.media3.exoplayer.hls.playlist.HlsRedundantGroup.GroupKey;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.chunk.Chunk;
 import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.CmcdConfiguration;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackOptions;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackSelection;
-import androidx.media3.exoplayer.upstream.contentsteering.ContentSteeringTracker;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.test.utils.ExoPlayerTestRunner;
@@ -70,10 +74,16 @@ import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -101,6 +111,8 @@ public class HlsChunkSourceTest {
   private static final String PLAYLIST_LIVE_EMPTY = "media/m3u8/media_playlist_live_empty";
   private static final String PLAYLIST_LIVE_LOW_LATENCY_PARTS_ONLY =
       "media/m3u8/live_low_latency_parts_only";
+  private static final String PLAYLIST_LIVE_LOW_LATENCY_LAGGED =
+      "media/m3u8/live_low_latency_media_can_block_reload";
   private static final Uri PLAYLIST_URI = Uri.parse("http://example.com/");
   private static final Uri PLAYLIST_URI_2 = Uri.parse("http://example2.com/");
   private static final long PLAYLIST_START_PERIOD_OFFSET_US = 8_000_000L;
@@ -116,13 +128,19 @@ public class HlsChunkSourceTest {
   private static final String DEFAULT_PATHWAY_ID = ".";
 
   @Mock private HlsPlaylistTracker mockPlaylistTracker;
-  @Mock private ContentSteeringTracker mockContentSteeringTracker;
+  private HlsContentSteeringTracker.Callback mockCallback;
+  private HlsContentSteeringTracker contentSteeringTracker;
 
   @Before
-  public void setUp() {
+  public void setUp() throws Exception {
     when(mockPlaylistTracker.excludeMediaPlaylist(any(), anyLong())).thenReturn(true);
-    when(mockContentSteeringTracker.excludeCurrentPathway(anyLong())).thenReturn(true);
-    when(mockContentSteeringTracker.isActive()).thenReturn(true);
+    mockCallback = mock(HlsContentSteeringTracker.Callback.class);
+    contentSteeringTracker = createFakeContentSteeringTracker(mockPlaylistTracker, mockCallback);
+  }
+
+  @After
+  public void tearDown() {
+    contentSteeringTracker.release();
   }
 
   @Test
@@ -726,6 +744,185 @@ public class HlsChunkSourceTest {
   }
 
   @Test
+  public void getNextChunk_withContentSteeringActive_chunkHasSteeredPathwayId() throws Exception {
+    HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
+    HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
+    HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
+
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(0).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 0,
+        /* largestReadPositionUs= */ 0,
+        /* queue= */ ImmutableList.of(),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk.steeredPathwayId).isEqualTo("CDN-A");
+
+    // Switch/select CDN-B pathway ID for all redundant groups
+    for (HlsRedundantGroup group : redundantGroups) {
+      group.setCurrentPathwayId("CDN-B");
+    }
+
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 4_000_000,
+        /* largestReadPositionUs= */ 0,
+        /* queue= */ ImmutableList.of((HlsMediaChunk) output.chunk),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk.steeredPathwayId).isEqualTo("CDN-B");
+  }
+
+  @Test
+  public void getNextChunk_withContentSteeringInactive_chunkSteeredPathwayIdIsNull()
+      throws IOException {
+    HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(null);
+    HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
+    HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
+
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(0).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 0,
+        /* largestReadPositionUs= */ 0,
+        /* queue= */ ImmutableList.of(),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk.steeredPathwayId).isNull();
+
+    // Switch/select CDN-B pathway ID for all redundant groups
+    for (HlsRedundantGroup group : redundantGroups) {
+      group.setCurrentPathwayId("CDN-B");
+    }
+
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 4_000_000,
+        /* largestReadPositionUs= */ 0,
+        /* queue= */ ImmutableList.of((HlsMediaChunk) output.chunk),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk.steeredPathwayId).isNull();
+  }
+
+  @Test
+  public void getNextChunk_switchedPathwayToLaggedLivePlaylist_getsNullChunk() throws Exception {
+    HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
+    HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
+    Uri urlForCdnA = Uri.parse("https://test/media-a/playlist0.m3u8");
+    Uri urlForCdnB = Uri.parse("https://test/media-b/playlist0.m3u8");
+    // CDN-A has 6 segments (mediaSequence 10..15, covering 8s..32s in period).
+    HlsMediaPlaylist playlistA =
+        (HlsMediaPlaylist)
+            new HlsPlaylistParser()
+                .parse(
+                    urlForCdnA,
+                    TestUtil.getInputStream(
+                        ApplicationProvider.getApplicationContext(),
+                        PLAYLIST_LIVE_LOW_LATENCY_SEGMENTS_AND_PARTS));
+    // CDN-B lags behind CDN-A with 4 segments (mediaSequence 10..13, covering 8s..24s in period).
+    HlsMediaPlaylist laggedPlaylistB =
+        (HlsMediaPlaylist)
+            new HlsPlaylistParser()
+                .parse(
+                    urlForCdnB,
+                    TestUtil.getInputStream(
+                        ApplicationProvider.getApplicationContext(),
+                        PLAYLIST_LIVE_LOW_LATENCY_LAGGED));
+    when(mockPlaylistTracker.isLive()).thenReturn(true);
+    when(mockPlaylistTracker.getPlaylistSnapshot(eq(urlForCdnA), anyBoolean()))
+        .thenReturn(playlistA);
+    when(mockPlaylistTracker.getPlaylistSnapshot(eq(urlForCdnB), anyBoolean()))
+        .thenReturn(laggedPlaylistB);
+    HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
+
+    // Load segment 15 (28s to 32s in period) from CDN-A.
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(29_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 29_000_000,
+        /* largestReadPositionUs= */ 29_000_000,
+        /* queue= */ ImmutableList.of(),
+        /* allowEndOfStream= */ true,
+        output);
+    HlsMediaChunk firstChunk = (HlsMediaChunk) output.chunk;
+    loadMediaChunk(firstChunk, testChunkSource);
+    assertThat(firstChunk.playlistUrl).isEqualTo(urlForCdnA);
+    assertThat(firstChunk.chunkIndex).isEqualTo(15);
+
+    // Switch pathway to CDN-B, whose snapshot (ends at 24s) is behind loadPositionUs (32s).
+    for (HlsRedundantGroup group : redundantGroups) {
+      group.setCurrentPathwayId("CDN-B");
+    }
+    output.clear();
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(29_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 32_000_000,
+        /* largestReadPositionUs= */ 29_000_000,
+        /* queue= */ ImmutableList.of(firstChunk),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk).isNull();
+    assertThat(output.playlistUrl).isEqualTo(urlForCdnB);
+    assertThat(output.endOfStream).isFalse();
+  }
+
+  @Test
+  public void getNextChunk_forcedToKeepOldTrackWithInvalidNewPathwaySnapshot_getsNullChunk()
+      throws Exception {
+    HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
+    HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
+    TrackGroup trackGroup = testChunkSource.getTrackGroup();
+    FakeTrackSelection trackSelection1 = new FakeTrackSelection(trackGroup, /* selectedIndex= */ 0);
+    trackSelection1.enable();
+    FakeTrackSelection trackSelection2 = new FakeTrackSelection(trackGroup, /* selectedIndex= */ 1);
+    trackSelection2.enable();
+    testChunkSource.setTrackSelection(trackSelection1);
+    HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
+
+    // Load first chunk on Track 0 (CDN-A) starting at 16s.
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(8_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 16_000_000,
+        /* largestReadPositionUs= */ 8_000_000,
+        /* queue= */ ImmutableList.of(),
+        /* allowEndOfStream= */ true,
+        output);
+    HlsMediaChunk firstChunk = (HlsMediaChunk) output.chunk;
+    loadMediaChunk(firstChunk, testChunkSource);
+
+    // Switch pathway to CDN-B and change track selection to Track 1.
+    for (HlsRedundantGroup group : redundantGroups) {
+      group.setCurrentPathwayId("CDN-B");
+    }
+    testChunkSource.setTrackSelection(trackSelection2);
+    Uri track0CdnBUrl = Uri.parse("https://test/media-b/playlist0.m3u8");
+    // Simulate that Track 0's CDN-B playlist snapshot is not valid yet when reverting to Track 0.
+    when(mockPlaylistTracker.isSnapshotValid(eq(track0CdnBUrl))).thenReturn(false);
+    when(mockPlaylistTracker.getPlaylistSnapshot(eq(track0CdnBUrl), anyBoolean())).thenReturn(null);
+
+    output.clear();
+    testChunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(8_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 18_000_000,
+        /* largestReadPositionUs= */ 16_000_001,
+        /* queue= */ ImmutableList.of(firstChunk),
+        /* allowEndOfStream= */ true,
+        output);
+
+    assertThat(output.chunk).isNull();
+    assertThat(output.playlistUrl).isEqualTo(track0CdnBUrl);
+    assertThat(output.endOfStream).isFalse();
+  }
+
+  @Test
   public void getChunkPublicationState_withCmcdQueryParameters_returnsPublished() throws Exception {
     CmcdConfiguration.Factory cmcdConfigurationFactory =
         mediaItem ->
@@ -846,6 +1043,53 @@ public class HlsChunkSourceTest {
         output);
     HlsMediaChunk secondChunk = (HlsMediaChunk) output.chunk;
 
+    assertThat(firstChunk.playlistUrl).isEqualTo(PLAYLIST_URI);
+    assertThat(firstChunk.shouldSpliceIn()).isFalse();
+    assertThat(firstChunk.startTimeUs).isEqualTo(16_000_000);
+    assertThat(secondChunk.playlistUrl).isEqualTo(PLAYLIST_URI_2);
+    assertThat(secondChunk.shouldSpliceIn()).isTrue();
+    assertThat(secondChunk.startTimeUs).isEqualTo(16_000_000);
+  }
+
+  @Test
+  public void getNextChunk_changedTrackSelectionAfterIncompleteChunkLoad_returnsShouldSpliceInTrue()
+      throws Exception {
+    HlsChunkSource chunkSource =
+        createHlsChunkSource(
+            ImmutableMap.of(
+                PLAYLIST_URI,
+                PLAYLIST_INDEPENDENT_SEGMENTS,
+                PLAYLIST_URI_2,
+                PLAYLIST_INDEPENDENT_SEGMENTS));
+    TrackGroup trackGroup = chunkSource.getTrackGroup();
+    FakeTrackSelection trackSelection1 = new FakeTrackSelection(trackGroup, /* selectedIndex= */ 0);
+    trackSelection1.enable();
+    FakeTrackSelection trackSelection2 = new FakeTrackSelection(trackGroup, /* selectedIndex= */ 1);
+    trackSelection2.enable();
+    chunkSource.setTrackSelection(trackSelection1);
+    HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
+
+    // Select first chunk, starting at 16 seconds, without completing its load.
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(8_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 16_000_000,
+        /* largestReadPositionUs= */ 8_000_000,
+        /* queue= */ ImmutableList.of(),
+        /* allowEndOfStream= */ true,
+        output);
+    HlsMediaChunk firstChunk = (HlsMediaChunk) output.chunk;
+    // Switch track selection and request the chunk again from firstChunk.startTimeUs (16 seconds).
+    chunkSource.setTrackSelection(trackSelection2);
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(8_000_000).setPlaybackSpeed(1.0f).build(),
+        /* loadPositionUs= */ 16_000_000,
+        /* largestReadPositionUs= */ 8_000_000,
+        /* queue= */ ImmutableList.of(firstChunk),
+        /* allowEndOfStream= */ true,
+        output);
+    HlsMediaChunk secondChunk = (HlsMediaChunk) output.chunk;
+
+    assertThat(firstChunk.isLoadCompleted()).isFalse();
     assertThat(firstChunk.playlistUrl).isEqualTo(PLAYLIST_URI);
     assertThat(firstChunk.shouldSpliceIn()).isFalse();
     assertThat(firstChunk.startTimeUs).isEqualTo(16_000_000);
@@ -1154,9 +1398,9 @@ public class HlsChunkSourceTest {
 
   @Test
   public void createFallbackOptionsForPlaylistError_withContentSteeringActive_returnsCorrectResult()
-      throws IOException {
+      throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     Uri failingPlaylistUrl = Uri.parse("https://test/media-a/playlist0.m3u8");
     // There is a playlist url from the same pathway but of a different track has been excluded.
@@ -1179,9 +1423,9 @@ public class HlsChunkSourceTest {
 
   @Test
   public void createFallbackOptionsForChunkError_withContentSteeringActive_returnsCorrectResult()
-      throws IOException {
+      throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     HlsChunkSource.HlsChunkHolder output = new HlsChunkSource.HlsChunkHolder();
     testChunkSource.getNextChunk(
@@ -1268,9 +1512,9 @@ public class HlsChunkSourceTest {
 
   @Test
   public void onPlaylistErrorWithContentSteeringActive_fallbackSelectionIsNull_returnsFalse()
-      throws IOException {
+      throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1285,9 +1529,9 @@ public class HlsChunkSourceTest {
   @Test
   public void
       onPlaylistErrorWithContentSteeringActive_fallbackSelectionIsTrackType_excludesTrackAndPlaylist()
-          throws IOException {
+          throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1304,15 +1548,15 @@ public class HlsChunkSourceTest {
     assertThat(trackSelection.isTrackExcluded(/* index= */ 0, SystemClock.elapsedRealtime()))
         .isTrue();
     verify(mockPlaylistTracker).excludeMediaPlaylist(playlistUrl, 10_000);
-    verify(mockContentSteeringTracker, never()).excludeCurrentPathway(anyLong());
+    verify(mockCallback, never()).onCurrentPathwayUpdated(any(), any(), anyLong());
   }
 
   @Test
   public void
       onPlaylistErrorWithContentSteeringActive_fallbackSelectionIsLocationType_excludesCurrentPathway()
-          throws IOException {
+          throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1330,7 +1574,11 @@ public class HlsChunkSourceTest {
             playlistUrl, new FallbackSelection(FALLBACK_TYPE_LOCATION, 10_000));
 
     assertThat(exclusionResult).isTrue();
-    verify(mockContentSteeringTracker).excludeCurrentPathway(10_000);
+    verify(mockCallback)
+        .onCurrentPathwayUpdated(
+            /* currentPathwayId= */ "CDN-B",
+            /* previousPathwayId= */ "CDN-A",
+            /* previousPathwayExcludeDurationMs= */ 10_000L);
     assertThat(trackSelection.isTrackExcluded(/* index= */ 1, SystemClock.elapsedRealtime()))
         .isFalse();
   }
@@ -1411,9 +1659,9 @@ public class HlsChunkSourceTest {
 
   @Test
   public void onChunkErrorWithContentSteeringActive_fallbackSelectionIsNull_returnsFalse()
-      throws IOException {
+      throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1434,9 +1682,9 @@ public class HlsChunkSourceTest {
 
   @Test
   public void onChunkErrorWithContentSteeringActive_fallbackSelectionIsTrackType_excludesTrackOnly()
-      throws IOException {
+      throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1458,15 +1706,15 @@ public class HlsChunkSourceTest {
     assertThat(exclusionResult).isTrue();
     assertThat(trackSelection.isTrackExcluded(0, SystemClock.elapsedRealtime())).isTrue();
     verify(mockPlaylistTracker, never()).excludeMediaPlaylist(any(), anyLong());
-    verify(mockContentSteeringTracker, never()).excludeCurrentPathway(anyLong());
+    verify(mockCallback, never()).onCurrentPathwayUpdated(any(), any(), anyLong());
   }
 
   @Test
   public void
       onChunkErrorWithContentSteeringActive_fallbackSelectionIsLocationType_excludesCurrentPathway()
-          throws IOException {
+          throws Exception {
     HlsRedundantGroup[] redundantGroups = createSampleRedundantGroups();
-    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(mockContentSteeringTracker);
+    when(mockPlaylistTracker.getContentSteeringTracker()).thenReturn(contentSteeringTracker);
     HlsChunkSource testChunkSource = createHlsChunkSource(redundantGroups, mockPlaylistTracker);
     TrackGroup trackGroup = testChunkSource.getTrackGroup();
     TestTrackSelection trackSelection = new TestTrackSelection(trackGroup, /* selectedIndex= */ 0);
@@ -1491,7 +1739,11 @@ public class HlsChunkSourceTest {
             output.chunk, new FallbackSelection(FALLBACK_TYPE_LOCATION, 10_000));
 
     assertThat(exclusionResult).isTrue();
-    verify(mockContentSteeringTracker).excludeCurrentPathway(10_000);
+    verify(mockCallback)
+        .onCurrentPathwayUpdated(
+            /* currentPathwayId= */ "CDN-B",
+            /* previousPathwayId= */ "CDN-A",
+            /* previousPathwayExcludeDurationMs= */ 10_000L);
     assertThat(trackSelection.isTrackExcluded(/* index= */ 1, SystemClock.elapsedRealtime()))
         .isFalse();
   }
@@ -1721,9 +1973,9 @@ public class HlsChunkSourceTest {
             /* positionUs= */ 0,
             /* muxedAudioFormat= */ null,
             mock(DrmSessionManager.class),
-            mock(DrmSessionEventListener.EventDispatcher.class),
+            new DrmSessionEventListener.EventDispatcher(),
             mock(LoadErrorHandlingPolicy.class),
-            mock(MediaSourceEventListener.EventDispatcher.class),
+            new MediaSourceEventListener.EventDispatcher(),
             /* metadataType= */ HlsMediaSource.METADATA_TYPE_ID3,
             /* downloadExecutor= */ null);
     mediaChunk.init(sampleStreamWrapper, ImmutableList.of());
@@ -1762,5 +2014,68 @@ public class HlsChunkSourceTest {
     public void clearTrackExclusions() {
       Arrays.fill(excludeUntilMs, 0);
     }
+  }
+
+  private static HlsContentSteeringTracker createFakeContentSteeringTracker(
+      HlsPlaylistTracker playlistTracker, HlsContentSteeringTracker.Callback callback)
+      throws TimeoutException {
+    String initialPathwayId = "CDN-B";
+    String steeringManifest =
+        "{\"VERSION\": 1, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-B\", \"CDN-C\"]}";
+    FakeDataSource fakeDataSource =
+        new FakeDataSource(
+            new FakeDataSet()
+                .newDefaultData()
+                .appendReadData(steeringManifest.getBytes(Charset.defaultCharset()))
+                .endData());
+
+    // Mock redundant groups to define available pathways
+    HlsRedundantGroup redundantGroup1 =
+        new HlsRedundantGroup(
+            new HlsRedundantGroup.GroupKey(new Format.Builder().build(), /* stableId= */ "id1"),
+            "CDN-A",
+            Uri.parse("https://url-a"));
+    redundantGroup1.put("CDN-B", Uri.parse("https://url-b"));
+    redundantGroup1.put("CDN-C", Uri.parse("https://url-c"));
+
+    when(playlistTracker.getRedundantGroups(HlsRedundantGroup.VARIANT))
+        .thenReturn(ImmutableList.of(redundantGroup1));
+    when(playlistTracker.getRedundantGroups(HlsRedundantGroup.VIDEO_RENDITION))
+        .thenReturn(ImmutableList.of());
+    when(playlistTracker.getRedundantGroups(HlsRedundantGroup.AUDIO_RENDITION))
+        .thenReturn(ImmutableList.of());
+    when(playlistTracker.getRedundantGroups(HlsRedundantGroup.SUBTITLE_RENDITION))
+        .thenReturn(ImmutableList.of());
+
+    AtomicBoolean manifestLoaded = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              String currentPathwayId = invocation.getArgument(0);
+              String previousPathwayId = invocation.getArgument(1);
+              if (Objects.equals("CDN-A", currentPathwayId)
+                  && Objects.equals("CDN-B", previousPathwayId)) {
+                manifestLoaded.set(true);
+              }
+              return null;
+            })
+        .when(callback)
+        .onCurrentPathwayUpdated(any(), any(), anyLong());
+    HlsContentSteeringTracker tracker =
+        new HlsContentSteeringTracker(
+            dataType -> fakeDataSource,
+            /* downloadExecutorSupplier= */ null,
+            playlistTracker,
+            callback,
+            BandwidthMeter.NO_OP,
+            Clock.DEFAULT);
+    tracker.start(
+        Uri.parse("https://steering"),
+        ImmutableList.of(initialPathwayId),
+        new MediaSourceEventListener.EventDispatcher());
+    runMainLooperUntil(manifestLoaded::get);
+    verify(callback, times(2)).onCurrentPathwayUpdated(any(), any(), anyLong());
+    clearInvocations(callback);
+
+    return tracker;
   }
 }

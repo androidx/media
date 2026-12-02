@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.Parcelable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.MediaLibraryService.LibraryParams;
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession;
@@ -106,35 +107,19 @@ public final class MediaConstants {
       androidx.media3.session.legacy.MediaConstants.EXTRAS_KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID;
 
   /**
-   * {@link Bundle} key to indicate a preference that a region of space for the skip to next control
-   * should always be blocked out in the UI, even when the seek to next standard action is not
-   * supported.
-   *
-   * <p>This may be used when the session temporarily disallows {@link
-   * androidx.media3.common.Player#COMMAND_SEEK_TO_NEXT} by design.
-   *
-   * @see MediaSession#setSessionExtras(Bundle)
-   * @see MediaController.Listener#onExtrasChanged(MediaController, Bundle)
-   * @see androidx.media3.common.Player#COMMAND_SEEK_TO_NEXT
-   * @see androidx.media3.common.Player#COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+   * @deprecated Use {@link MediaSession#setMediaButtonPreferences} and {@link
+   *     CommandButton.Builder#setSlots} to configure button slot placement instead.
    */
+  @Deprecated
   public static final String EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT =
       androidx.media3.session.legacy.MediaConstants
           .SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_NEXT;
 
   /**
-   * {@link Bundle} key to indicate a preference that a region of space for the skip to previous
-   * control should always be blocked out in the UI, even when the seek to previous standard action
-   * is not supported.
-   *
-   * <p>This may be used when the session temporarily disallows {@link
-   * androidx.media3.common.Player#COMMAND_SEEK_TO_PREVIOUS} by design.
-   *
-   * @see MediaSession#setSessionExtras(Bundle)
-   * @see MediaController.Listener#onExtrasChanged(MediaController, Bundle)
-   * @see androidx.media3.common.Player#COMMAND_SEEK_TO_PREVIOUS
-   * @see androidx.media3.common.Player#COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+   * @deprecated Use {@link MediaSession#setMediaButtonPreferences} and {@link
+   *     CommandButton.Builder#setSlots} to configure button slot placement instead.
    */
+  @Deprecated
   public static final String EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV =
       androidx.media3.session.legacy.MediaConstants
           .SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_PREV;
@@ -479,6 +464,67 @@ public final class MediaConstants {
   @UnstableApi
   public static final String EXTRAS_KEY_MEDIA_TYPE_COMPAT =
       "androidx.media3.session.EXTRAS_KEY_MEDIA_TYPE_COMPAT";
+
+  /**
+   * {@link Bundle} key used to indicate the suggested content type in {@link LibraryParams#extras}
+   * of a {@link MediaLibrarySession.Callback#onGetChildren(MediaLibrarySession,
+   * MediaSession.ControllerInfo, String, int, int, LibraryParams)} request.
+   *
+   * <p>TYPE: String.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_SUGGESTED_TYPE =
+      "androidx.media3.session.EXTRAS_KEY_SUGGESTED_TYPE";
+
+  /**
+   * {@link Bundle} key used to indicate the cache time-to-live (TTL) in seconds for suggestions in
+   * {@link LibraryParams#extras} of a {@link LibraryResult} returned by {@link
+   * MediaLibrarySession.Callback#onGetChildren(MediaLibrarySession, MediaSession.ControllerInfo,
+   * String, int, int, LibraryParams)}.
+   *
+   * <p>TYPE: long.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_TTL_SECONDS =
+      "androidx.media3.session.EXTRAS_KEY_TTL_SECONDS";
+
+  /**
+   * {@link Bundle} key used to indicate the {@link MediaMetadata#playlistId} in the legacy {@code
+   * android.support.v4.media.MediaDescriptionCompat} as a String extra and as a String value in
+   * {@code android.support.v4.media.MediaMetadataCompat}.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_PLAYLIST_ID =
+      "androidx.media3.session.EXTRAS_KEY_PLAYLIST_ID";
+
+  /**
+   * {@link Bundle} key used to indicate the playlist title (corresponding to {@link
+   * Player#getPlaylistMetadata()}{@code .title}) in the legacy {@code
+   * android.support.v4.media.MediaDescriptionCompat} as a String extra and as a String value in
+   * {@code android.support.v4.media.MediaMetadataCompat}.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_PLAYLIST_TITLE =
+      "androidx.media3.session.EXTRAS_KEY_PLAYLIST_TITLE";
+
+  /**
+   * {@link Bundle} key used to indicate the playlist artwork URI (corresponding to {@link
+   * Player#getPlaylistMetadata()}{@code .artworkUri}) in the legacy {@code
+   * android.support.v4.media.MediaDescriptionCompat} as a String extra and as a String value in
+   * {@code android.support.v4.media.MediaMetadataCompat}.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_PLAYLIST_ARTWORK_URI =
+      "androidx.media3.session.EXTRAS_KEY_PLAYLIST_ARTWORK_URI";
+
+  /**
+   * {@link Bundle} key used to indicate the {@link MediaMetadata#categories} in the legacy {@code
+   * android.support.v4.media.MediaDescriptionCompat} as a comma-separated String extra and as a
+   * comma-separated String value in {@code android.support.v4.media.MediaMetadataCompat}.
+   */
+  @UnstableApi
+  public static final String EXTRAS_KEY_CATEGORIES =
+      "androidx.media3.session.EXTRAS_KEY_CATEGORIES";
 
   /**
    * {@link Bundle} key used to indicate the {@link CommandButton.Icon} in the extras of the

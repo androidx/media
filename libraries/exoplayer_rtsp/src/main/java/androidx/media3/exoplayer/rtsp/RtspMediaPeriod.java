@@ -23,12 +23,10 @@ import static java.lang.Math.min;
 
 import android.net.Uri;
 import android.os.Handler;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
@@ -57,8 +55,10 @@ import java.io.IOException;
 import java.net.BindException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.SocketFactory;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link MediaPeriod} that loads an RTSP stream. */
 /* package */ final class RtspMediaPeriod implements MediaPeriod {
@@ -87,8 +87,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   private @MonotonicNonNull Callback callback;
   private @MonotonicNonNull ImmutableList<TrackGroup> trackGroups;
-  @Nullable private IOException preparationError;
-  @Nullable private RtspPlaybackException playbackException;
+  private @Nullable IOException preparationError;
+  private @Nullable RtspPlaybackException playbackException;
 
   private long requestedSeekPositionUs;
   private long pendingSeekPositionUs;
@@ -183,9 +183,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
 
@@ -279,39 +279,45 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     //     used in the following PLAY request.
 
     // TODO(internal: b/213153670) Handle dropped seek position.
-    if (getBufferedPositionUs() == 0 && !isUsingRtpTcp) {
+    if (getBufferedPositionUs() == 0 && !prepared && !isUsingRtpTcp) {
       // Stores the seek position for later, if no RTP packet is received when using UDP.
       pendingSeekPositionUsForTcpRetry = positionUs;
       return positionUs;
     }
 
     discardBuffer(positionUs, /* toKeyframe= */ false);
-    requestedSeekPositionUs = positionUs;
 
     if (isSeekPending()) {
+      requestedSeekPositionUs = positionUs;
       switch (rtspClient.getState()) {
         case RtspClient.RTSP_STATE_READY:
           // PLAY request is sent, yet to receive the response. requestedSeekPositionUs stores the
           // new position to do another seek upon receiving the PLAY response.
-          return positionUs;
+          break;
         case RtspClient.RTSP_STATE_PLAYING:
-          // Pending PAUSE response, updates client with the newest seek position for the following
-          // PLAY request.
-          pendingSeekPositionUs = positionUs;
-          rtspClient.seekToUs(pendingSeekPositionUs);
-          return positionUs;
+        // Pending PAUSE response, updates client with the newest seek position for the following
+        // PLAY request.
         case RtspClient.RTSP_STATE_UNINITIALIZED:
         case RtspClient.RTSP_STATE_INIT:
+          // Pending SETUP response, updates client with the newest seek position for the PLAY
+          // request.
+          pendingSeekPositionUs = positionUs;
+          rtspClient.seekToUs(pendingSeekPositionUs);
+          break;
         default:
-          // Never happens.
           throw new IllegalStateException();
       }
+      for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
+        rtspLoaderWrappers.get(i).seekTo(positionUs);
+      }
+      return positionUs;
     }
 
     if (seekInsideBufferUs(positionUs)) {
       return positionUs;
     }
 
+    requestedSeekPositionUs = positionUs;
     pendingSeekPositionUs = positionUs;
 
     if (loadingFinished) {
@@ -389,6 +395,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   // SampleStream methods.
 
+  /* package */ boolean requestSampleAvailableNotification(
+      int sampleQueueIndex, SampleStream.Listener listener) {
+    return rtspLoaderWrappers.get(sampleQueueIndex).requestSampleAvailableNotification(listener);
+  }
+
   /* package */ boolean isReady(int trackGroupIndex) {
     return !suppressRead() && rtspLoaderWrappers.get(trackGroupIndex).isSampleQueueReady();
   }
@@ -418,8 +429,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   // Internal methods.
 
-  @Nullable
-  private RtpDataLoadable getLoadableByTrackUri(Uri trackUri) {
+  private @Nullable RtpDataLoadable getLoadableByTrackUri(Uri trackUri) {
     for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
       if (!rtspLoaderWrappers.get(i).canceled) {
         RtpLoadInfo loadInfo = rtspLoaderWrappers.get(i).loadInfo;
@@ -475,7 +485,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
 
     if (transportReady && trackSelected) {
-      rtspClient.setupSelectedTracks(selectedLoadInfos);
+      ImmutableList.Builder<RtspClient.TrackSetupInfo> trackSetupInfos = ImmutableList.builder();
+      for (int i = 0; i < selectedLoadInfos.size(); i++) {
+        RtpLoadInfo loadInfo = selectedLoadInfos.get(i);
+        trackSetupInfos.add(
+            new RtspClient.TrackSetupInfo(loadInfo.getTrackUri(), loadInfo.getTransport()));
+      }
+      rtspClient.setupSelectedTracks(trackSetupInfos.build());
     }
   }
 
@@ -535,7 +551,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     @Override
     public void onLoadCompleted(
         RtpDataLoadable loadable, long elapsedRealtimeMs, long loadDurationMs) {
-      if (getBufferedPositionUs() == 0) {
+      if (getBufferedPositionUs() == 0 && !prepared) {
         if (!isUsingRtpTcp) {
           // Retry playback with TCP if no sample has been received so far, and we are not already
           // using TCP. Retrying will setup new loadables, so will not retry with the current
@@ -546,15 +562,20 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
 
       // Cancel the loader wrapper associated with the completed loadable.
+      SampleStream.@Nullable Listener pendingListener = null;
       for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
         RtspLoaderWrapper loaderWrapper = rtspLoaderWrappers.get(i);
         if (loaderWrapper.loadInfo.loadable == loadable) {
+          pendingListener = loaderWrapper.takePendingSampleAvailableListener();
           loaderWrapper.cancelLoad();
           break;
         }
       }
 
       rtspClient.signalPlaybackEnded();
+      if (pendingListener != null) {
+        pendingListener.onSampleAvailable();
+      }
     }
 
     @Override
@@ -585,6 +606,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       } else if (!isBindException) {
         playbackException =
             new RtspPlaybackException(/* message= */ loadable.rtspMediaTrack.uri.toString(), error);
+        notifyPendingSampleAvailableListeners();
       }
       return Loader.DONT_RETRY;
     }
@@ -657,8 +679,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           requestedSeekPositionUs = C.TIME_UNSET;
         } else {
           // Resets pendingSeekPositionUs to perform a fresh RTSP seek.
+          long seekPositionUs = requestedSeekPositionUs;
           pendingSeekPositionUs = C.TIME_UNSET;
-          seekToUs(requestedSeekPositionUs);
+          requestedSeekPositionUs = C.TIME_UNSET;
+          seekToUs(seekPositionUs);
         }
       } else if (pendingSeekPositionUsForTcpRetry != C.TIME_UNSET && isUsingRtpTcp) {
         seekToUs(pendingSeekPositionUsForTcpRetry);
@@ -674,6 +698,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         retryWithRtpTcp();
       } else {
         playbackException = error;
+        notifyPendingSampleAvailableListeners();
       }
     }
 
@@ -697,18 +722,28 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
   }
 
+  private void notifyPendingSampleAvailableListeners() {
+    for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
+      SampleStream.@Nullable Listener pendingListener =
+          rtspLoaderWrappers.get(i).takePendingSampleAvailableListener();
+      if (pendingListener != null) {
+        pendingListener.onSampleAvailable();
+      }
+    }
+  }
+
   private void retryWithRtpTcp() {
     // Retry should only run once.
     isUsingRtpTcp = true;
 
     rtspClient.retryWithRtpTcp();
 
-    @Nullable
-    RtpDataChannel.Factory fallbackRtpDataChannelFactory =
+    RtpDataChannel.@Nullable Factory fallbackRtpDataChannelFactory =
         rtpDataChannelFactory.createFallbackDataChannelFactory();
     if (fallbackRtpDataChannelFactory == null) {
       playbackException =
           new RtspPlaybackException("No fallback data channel factory for TCP retry");
+      notifyPendingSampleAvailableListeners();
       return;
     }
 
@@ -723,6 +758,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         RtspLoaderWrapper newLoaderWrapper =
             new RtspLoaderWrapper(
                 loaderWrapper.loadInfo.mediaTrack, /* trackId= */ i, fallbackRtpDataChannelFactory);
+        SampleStream.@Nullable Listener pendingListener =
+            loaderWrapper.takePendingSampleAvailableListener();
+        if (pendingListener != null
+            && !newLoaderWrapper.requestSampleAvailableNotification(pendingListener)) {
+          pendingListener.onSampleAvailable();
+        }
         newLoaderWrappers.add(newLoaderWrapper);
         newLoaderWrapper.startLoading();
         if (selectedLoadInfos.contains(loaderWrapper.loadInfo)) {
@@ -753,6 +794,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     public SampleStreamImpl(int track) {
       this.track = track;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      return RtspMediaPeriod.this.requestSampleAvailableNotification(track, listener);
     }
 
     @Override
@@ -788,6 +834,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private final SampleQueue sampleQueue;
     private boolean canceled;
     private boolean released;
+    private @Nullable OneShotSampleAvailableListener pendingSampleAvailableListener;
 
     /**
      * Creates a new instance.
@@ -816,12 +863,41 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           loadInfo.loadable, /* callback= */ internalListener, /* defaultMinRetryCount= */ 0);
     }
 
+    private boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      checkNotNull(listener);
+      clearPendingSampleAvailableListener();
+      if (playbackException != null) {
+        return false;
+      }
+      OneShotSampleAvailableListener wrappedListener = new OneShotSampleAvailableListener(listener);
+      if (!sampleQueue.requestSampleAvailableNotification(
+          wrappedListener, /* loadingFinished= */ canceled)) {
+        return false;
+      }
+      pendingSampleAvailableListener = wrappedListener;
+      return true;
+    }
+
+    private void clearPendingSampleAvailableListener() {
+      if (pendingSampleAvailableListener != null) {
+        pendingSampleAvailableListener.clear();
+        pendingSampleAvailableListener = null;
+      }
+    }
+
+    private SampleStream.@Nullable Listener takePendingSampleAvailableListener() {
+      @Nullable OneShotSampleAvailableListener wrapper = pendingSampleAvailableListener;
+      pendingSampleAvailableListener = null;
+      return wrapper != null ? wrapper.take() : null;
+    }
+
     public boolean isSampleQueueReady() {
       return sampleQueue.isReady(/* loadingFinished= */ canceled);
     }
 
     public @ReadDataResult int read(
         FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+      clearPendingSampleAvailableListener();
       return sampleQueue.read(formatHolder, buffer, readFlags, /* loadingFinished= */ canceled);
     }
 
@@ -834,6 +910,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     /** Cancels loading. */
     public void cancelLoad() {
       if (!canceled) {
+        clearPendingSampleAvailableListener();
         loadInfo.loadable.cancelLoad();
         canceled = true;
 
@@ -864,9 +941,34 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       if (released) {
         return;
       }
+      clearPendingSampleAvailableListener();
       loader.release();
       sampleQueue.release();
       released = true;
+    }
+  }
+
+  private static final class OneShotSampleAvailableListener implements SampleStream.Listener {
+    private final AtomicReference<SampleStream.@Nullable Listener> listenerRef;
+
+    private OneShotSampleAvailableListener(SampleStream.Listener listener) {
+      this.listenerRef = new AtomicReference<>(listener);
+    }
+
+    @Override
+    public void onSampleAvailable() {
+      SampleStream.@Nullable Listener listener = listenerRef.getAndSet(null);
+      if (listener != null) {
+        listener.onSampleAvailable();
+      }
+    }
+
+    private SampleStream.@Nullable Listener take() {
+      return listenerRef.getAndSet(null);
+    }
+
+    private void clear() {
+      listenerRef.set(null);
     }
   }
 
@@ -877,7 +979,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     private final RtpDataLoadable loadable;
 
-    @Nullable private String transport;
+    private @Nullable String transport;
 
     /** Creates a new instance. */
     public RtpLoadInfo(
@@ -892,9 +994,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           (transport, rtpDataChannel) -> {
             RtpLoadInfo.this.transport = transport;
 
-            @Nullable
-            RtspMessageChannel.InterleavedBinaryDataListener interleavedBinaryDataListener =
-                rtpDataChannel.getInterleavedBinaryDataListener();
+            RtspMessageChannel.@Nullable InterleavedBinaryDataListener
+                interleavedBinaryDataListener = rtpDataChannel.getInterleavedBinaryDataListener();
             if (interleavedBinaryDataListener != null) {
               rtspClient.registerInterleavedDataChannel(
                   rtpDataChannel.getLocalPort(), interleavedBinaryDataListener);

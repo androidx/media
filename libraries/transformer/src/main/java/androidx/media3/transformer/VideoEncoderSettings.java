@@ -21,11 +21,9 @@ import static android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR;
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
-import android.annotation.SuppressLint;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.UnstableApi;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -33,6 +31,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.jspecify.annotations.Nullable;
 
 /** Represents the video encoder settings. */
 @UnstableApi
@@ -61,7 +60,6 @@ public final class VideoEncoderSettings {
    *   <li>Constant bitrate: {@link MediaCodecInfo.EncoderCapabilities#BITRATE_MODE_CBR}.
    * </ul>
    */
-  @SuppressLint("InlinedApi")
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
@@ -84,6 +82,7 @@ public final class VideoEncoderSettings {
     private int maxBFrames;
     private int numNonBidirectionalTemporalLayers;
     private int numBidirectionalTemporalLayers;
+    private int complexity;
 
     /** Creates a new instance. */
     public Builder() {
@@ -98,6 +97,7 @@ public final class VideoEncoderSettings {
       this.maxBFrames = NO_VALUE;
       this.numNonBidirectionalTemporalLayers = NO_VALUE;
       this.numBidirectionalTemporalLayers = NO_VALUE;
+      this.complexity = NO_VALUE;
     }
 
     private Builder(VideoEncoderSettings videoEncoderSettings) {
@@ -113,6 +113,7 @@ public final class VideoEncoderSettings {
       this.numNonBidirectionalTemporalLayers =
           videoEncoderSettings.numNonBidirectionalTemporalLayers;
       this.numBidirectionalTemporalLayers = videoEncoderSettings.numBidirectionalTemporalLayers;
+      this.complexity = videoEncoderSettings.complexity;
     }
 
     /**
@@ -233,17 +234,43 @@ public final class VideoEncoderSettings {
      * encoder.
      *
      * @param numNonBidirectionalLayers the number of predictive layers to have. This value must be
-     *     stricly positive. A value of '0' explicitly requests no temporal layers from the encoder,
-     *     regardless of the requested 'numBidirectionalLayers'.
+     *     greater than or equal to zero, or {@link #NO_VALUE} if {@code numBidirectionalLayers} is
+     *     also {@link #NO_VALUE}. A value of '0' explicitly requests no temporal layers from the
+     *     encoder, in which case {@code numBidirectionalLayers} must be '0' or {@link #NO_VALUE}.
      * @param numBidirectionalLayers the number of bi-directional layers to have. This value must be
-     *     greater than or equal to zero. A value greater than 1 constructs a hierarchical-B coding
+     *     greater than or equal to zero, or {@link #NO_VALUE} if {@code numNonBidirectionalLayers}
+     *     is '0' or {@link #NO_VALUE}. A value greater than 1 constructs a hierarchical-B coding
      *     structure.
      * @return This builder.
      */
     @CanIgnoreReturnValue
     public Builder setTemporalLayers(int numNonBidirectionalLayers, int numBidirectionalLayers) {
+      checkArgument(
+          (numNonBidirectionalLayers == NO_VALUE && numBidirectionalLayers == NO_VALUE)
+              || (numNonBidirectionalLayers == 0
+                  && (numBidirectionalLayers == 0 || numBidirectionalLayers == NO_VALUE))
+              || (numNonBidirectionalLayers > 0 && numBidirectionalLayers >= 0),
+          "Invalid temporal layers: numNonBidirectionalLayers=%s, numBidirectionalLayers=%s",
+          numNonBidirectionalLayers,
+          numBidirectionalLayers);
       this.numNonBidirectionalTemporalLayers = numNonBidirectionalLayers;
       this.numBidirectionalTemporalLayers = numBidirectionalLayers;
+      return this;
+    }
+
+    /**
+     * Sets the encoding complexity. The default value is {@link #NO_VALUE} which indicates that no
+     * {@linkplain MediaFormat#KEY_COMPLEXITY complexity} will be set for the encoder.
+     *
+     * <p>The valid range of values depends on the encoder, and is exposed by {@link
+     * MediaCodecInfo.EncoderCapabilities#getComplexityRange()}.
+     *
+     * @param complexity The {@linkplain MediaFormat#KEY_COMPLEXITY encoding complexity}.
+     * @return This builder.
+     */
+    @CanIgnoreReturnValue
+    public Builder setComplexity(int complexity) {
+      this.complexity = complexity;
       return this;
     }
 
@@ -260,7 +287,8 @@ public final class VideoEncoderSettings {
           repeatPreviousFrameIntervalUs,
           maxBFrames,
           numNonBidirectionalTemporalLayers,
-          numBidirectionalTemporalLayers);
+          numBidirectionalTemporalLayers,
+          complexity);
     }
   }
 
@@ -303,6 +331,9 @@ public final class VideoEncoderSettings {
   /** The requested number of bidirectional temporal layers requested from the encoder. */
   public final int numBidirectionalTemporalLayers;
 
+  /** The {@linkplain MediaFormat#KEY_COMPLEXITY encoding complexity}. */
+  public final int complexity;
+
   private VideoEncoderSettings(
       int bitrate,
       int bitrateMode,
@@ -314,7 +345,8 @@ public final class VideoEncoderSettings {
       long repeatPreviousFrameIntervalUs,
       int maxBFrames,
       int numNonBidirectionalTemporalLayers,
-      int numBidirectionalTemporalLayers) {
+      int numBidirectionalTemporalLayers,
+      int complexity) {
     this.bitrate = bitrate;
     this.bitrateMode = bitrateMode;
     this.profile = profile;
@@ -326,6 +358,7 @@ public final class VideoEncoderSettings {
     this.maxBFrames = maxBFrames;
     this.numNonBidirectionalTemporalLayers = numNonBidirectionalTemporalLayers;
     this.numBidirectionalTemporalLayers = numBidirectionalTemporalLayers;
+    this.complexity = complexity;
   }
 
   /**
@@ -354,7 +387,8 @@ public final class VideoEncoderSettings {
         && repeatPreviousFrameIntervalUs == that.repeatPreviousFrameIntervalUs
         && maxBFrames == that.maxBFrames
         && numNonBidirectionalTemporalLayers == that.numNonBidirectionalTemporalLayers
-        && numBidirectionalTemporalLayers == that.numBidirectionalTemporalLayers;
+        && numBidirectionalTemporalLayers == that.numBidirectionalTemporalLayers
+        && complexity == that.complexity;
   }
 
   @Override
@@ -364,15 +398,14 @@ public final class VideoEncoderSettings {
     result = 31 * result + bitrateMode;
     result = 31 * result + profile;
     result = 31 * result + level;
-    result = 31 * result + Float.floatToIntBits(iFrameIntervalSeconds);
+    result = 31 * result + Float.hashCode(iFrameIntervalSeconds);
     result = 31 * result + operatingRate;
     result = 31 * result + priority;
-    result =
-        31 * result
-            + (int) (repeatPreviousFrameIntervalUs ^ (repeatPreviousFrameIntervalUs >>> 32));
+    result = 31 * result + Long.hashCode(repeatPreviousFrameIntervalUs);
     result = 31 * result + maxBFrames;
     result = 31 * result + numNonBidirectionalTemporalLayers;
     result = 31 * result + numBidirectionalTemporalLayers;
+    result = 31 * result + complexity;
     return result;
   }
 
@@ -401,6 +434,8 @@ public final class VideoEncoderSettings {
         + numNonBidirectionalTemporalLayers
         + ", numBidirectionalTemporalLayers="
         + numBidirectionalTemporalLayers
+        + ", complexity="
+        + complexity
         + '}';
   }
 }

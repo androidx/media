@@ -31,15 +31,21 @@ import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.media.Image;
 import android.opengl.GLES20;
 import android.opengl.GLES30;
 import android.os.Build;
-import androidx.annotation.Nullable;
+import android.text.TextPaint;
+import android.text.style.MetricAffectingSpan;
+import android.util.Half;
 import androidx.annotation.RequiresApi;
+import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -47,7 +53,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
+import org.jspecify.annotations.Nullable;
 
 /** Utilities for pixel tests. */
 // TODO(b/263395272): After the bug is fixed and dependent tests are moved back to media3.effect,
@@ -73,6 +81,10 @@ public class BitmapPixelTestUtil {
   }
 
   private static final String TAG = "BitmapPixelTestUtil";
+  private static final String ROBOTO_FONT_ASSET_PATH = "media/fonts/Roboto-Regular.ttf";
+  private static final Supplier<Typeface> ROBOTO_TYPEFACE =
+      Suppliers.memoize(() ->
+          Typeface.createFromAsset(getApplicationContext().getAssets(), ROBOTO_FONT_ASSET_PATH));
 
   /**
    * Maximum allowed average pixel difference between bitmaps generated using devices.
@@ -136,6 +148,25 @@ public class BitmapPixelTestUtil {
    * @see #MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE
    */
   public static final float MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_LUMA = 8.0f;
+
+  /**
+   * Returns a {@link MetricAffectingSpan} applying the bundled Roboto Regular typeface so text
+   * rendering in pixel tests is deterministic across OS versions and devices.
+   */
+  public static MetricAffectingSpan createRobotoTypefaceSpan() {
+    Typeface typeface = ROBOTO_TYPEFACE.get();
+    return new MetricAffectingSpan() {
+      @Override
+      public void updateDrawState(TextPaint textPaint) {
+        textPaint.setTypeface(typeface);
+      }
+
+      @Override
+      public void updateMeasureState(TextPaint textPaint) {
+        textPaint.setTypeface(typeface);
+      }
+    };
+  }
 
   /**
    * Reads a bitmap from the specified asset location.
@@ -282,6 +313,41 @@ public class BitmapPixelTestUtil {
     int[] colors = new int[width * height];
     Arrays.fill(colors, color);
     return Bitmap.createBitmap(colors, width, height, Bitmap.Config.ARGB_8888);
+  }
+
+  /**
+   * Returns a solid {@link Bitmap.Config#RGBA_F16} {@link Bitmap} with every pixel having the same
+   * color and an alpha value of {@code 1.0f}.
+   *
+   * @param width The width of image to create, in pixels.
+   * @param height The height of image to create, in pixels.
+   * @param r The red component.
+   * @param g The green component.
+   * @param b The blue component.
+   */
+  @RequiresApi(26)
+  @SuppressWarnings("HalfFloat")
+  public static Bitmap createFp16BitmapWithSolidColor(
+      int width, int height, float r, float g, float b) {
+    long rHalf = (long) Half.toHalf(r) & 0xFFFFL;
+    long gHalf = (long) Half.toHalf(g) & 0xFFFFL;
+    long bHalf = (long) Half.toHalf(b) & 0xFFFFL;
+    long aHalf = (long) Half.toHalf(1.0f) & 0xFFFFL;
+    long pixelColor;
+    if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) {
+      pixelColor = rHalf | (gHalf << 16) | (bHalf << 32) | (aHalf << 48);
+    } else {
+      pixelColor = (rHalf << 48) | (gHalf << 32) | (bHalf << 16) | aHalf;
+    }
+    int numPixels = width * height;
+    long[] pixels = new long[numPixels];
+    Arrays.fill(pixels, pixelColor);
+    ByteBuffer buffer = ByteBuffer.allocateDirect(numPixels * 8).order(ByteOrder.nativeOrder());
+    buffer.asLongBuffer().put(pixels);
+    buffer.rewind();
+    Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16);
+    bitmap.copyPixelsFromBuffer(buffer);
+    return bitmap;
   }
 
   /**
@@ -528,6 +594,42 @@ public class BitmapPixelTestUtil {
       throws GlUtil.GlException {
     return createBitmapFromFocusedGlFrameBuffer(
         width, height, /* pixelSize= */ 8, GLES30.GL_HALF_FLOAT, Bitmap.Config.RGBA_F16);
+  }
+
+  /**
+   * Creates a {@link Bitmap.Config#ARGB_8888} bitmap with the values of the specified {@link
+   * GlTextureInfo}.
+   *
+   * <p>Must be called with an active OpenGL context on the current thread.
+   */
+  public static Bitmap createArgb8888BitmapFromGlTexture(GlTextureInfo glTextureInfo)
+      throws GlUtil.GlException {
+    int fboId = GlUtil.createFboForTexture(glTextureInfo.texId);
+    try {
+      GlUtil.focusFramebufferUsingCurrentContext(fboId, glTextureInfo.width, glTextureInfo.height);
+      return createArgb8888BitmapFromFocusedGlFramebuffer(
+          glTextureInfo.width, glTextureInfo.height);
+    } finally {
+      GlUtil.deleteFbo(fboId);
+    }
+  }
+
+  /**
+   * Creates a {@link Bitmap.Config#RGBA_F16} bitmap with the values of the specified {@link
+   * GlTextureInfo}.
+   *
+   * <p>Must be called with an active OpenGL context on the current thread.
+   */
+  @RequiresApi(26)
+  public static Bitmap createFp16BitmapFromGlTexture(GlTextureInfo glTextureInfo)
+      throws GlUtil.GlException {
+    int fboId = GlUtil.createFboForTexture(glTextureInfo.texId);
+    try {
+      GlUtil.focusFramebufferUsingCurrentContext(fboId, glTextureInfo.width, glTextureInfo.height);
+      return createFp16BitmapFromFocusedGlFramebuffer(glTextureInfo.width, glTextureInfo.height);
+    } finally {
+      GlUtil.deleteFbo(fboId);
+    }
   }
 
   private static Bitmap createBitmapFromFocusedGlFrameBuffer(

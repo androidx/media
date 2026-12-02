@@ -15,14 +15,17 @@
  */
 package androidx.media3.exoplayer.audio;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.MetricsProvider;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
@@ -38,7 +41,8 @@ import java.nio.ByteBuffer;
  * PCM.
  */
 @UnstableApi
-public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
+public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor
+    implements MetricsProvider {
 
   /**
    * Default fraction of the original silence to keep. Between [0, 1]. 1 means keep all silence. 0
@@ -69,11 +73,6 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
    * silenceRetentionRatio}.
    */
   public static final long DEFAULT_MAX_SILENCE_TO_KEEP_DURATION_US = 2_000_000;
-
-  /**
-   * @deprecated Specify silence behaviour via {@code silenceRetentionRatio} instead.
-   */
-  @Deprecated public static final long DEFAULT_PADDING_SILENCE_US = 20_000;
 
   /** Trimming states. */
   @Documented
@@ -309,11 +308,16 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
       bytesPerFrame = inputAudioFormat.channelCount * 2;
       // Divide by 2 to allow the buffer to be split into two bytesPerFrame aligned parts.
       int maybeSilenceBufferSize =
-          alignToBytePerFrameBoundary(durationUsToFrames(minimumSilenceDurationUs) / 2) * 2;
+          alignToBytePerFrameBoundary(
+                  durationUsToFrames(minimumSilenceDurationUs) * bytesPerFrame / 2)
+              * 2;
       if (maybeSilenceBuffer.length != maybeSilenceBufferSize) {
         maybeSilenceBuffer = new byte[maybeSilenceBufferSize];
         contiguousOutputBuffer = new byte[maybeSilenceBufferSize];
       }
+    } else {
+      maybeSilenceBuffer = Util.EMPTY_BYTE_ARRAY;
+      contiguousOutputBuffer = Util.EMPTY_BYTE_ARRAY;
     }
     state = STATE_NOISY;
     skippedFrames = 0;
@@ -647,6 +651,7 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
       return;
     }
 
+    int lastFrameIdx = (size / bytesPerFrame) - 1;
     for (int idx = 0; idx < size; idx += 2) {
       byte mostSignificantByte = sampleBuffer[idx + 1];
       byte leastSignificantByte = sampleBuffer[idx];
@@ -655,10 +660,10 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
       int volumeModificationPercentage;
       if (volumeChangeType == FADE_OUT) {
         volumeModificationPercentage =
-            calculateFadeOutPercentage(/* value= */ idx, /* max= */ size - 1);
+            calculateFadeOutPercentage(/* value= */ idx / bytesPerFrame, /* max= */ lastFrameIdx);
       } else if (volumeChangeType == FADE_IN) {
         volumeModificationPercentage =
-            calculateFadeInPercentage(/* value= */ idx, /* max= */ size - 1);
+            calculateFadeInPercentage(/* value= */ idx / bytesPerFrame, /* max= */ lastFrameIdx);
       } else {
         volumeModificationPercentage = minVolumeToKeepPercentageWhenMuting;
       }
@@ -669,12 +674,18 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
   }
 
   private int calculateFadeOutPercentage(int value, int max) {
+    if (max == 0) {
+      return minVolumeToKeepPercentageWhenMuting;
+    }
     return ((minVolumeToKeepPercentageWhenMuting - 100) * ((AVOID_TRUNCATION_FACTOR * value) / max))
             / AVOID_TRUNCATION_FACTOR
         + 100;
   }
 
   private int calculateFadeInPercentage(int value, int max) {
+    if (max == 0) {
+      return 100;
+    }
     return (minVolumeToKeepPercentageWhenMuting
         + ((100 - minVolumeToKeepPercentageWhenMuting) * (AVOID_TRUNCATION_FACTOR * value) / max)
             / AVOID_TRUNCATION_FACTOR);
@@ -752,5 +763,11 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
   private boolean isNoise(byte mostSignificantByte, byte leastSignificantByte) {
     return Math.abs(twoByteSampleToInt(mostSignificantByte, leastSignificantByte))
         > silenceThresholdLevel;
+  }
+
+  @Override
+  @RestrictTo(LIBRARY_GROUP)
+  public void populateMetrics(MetricConsumer consumer) {
+    consumer.setCategory(MetricConsumer.CATEGORY_AUDIO_TEMPORAL_TRIM);
   }
 }

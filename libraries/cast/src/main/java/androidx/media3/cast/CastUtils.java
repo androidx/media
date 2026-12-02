@@ -15,18 +15,26 @@
  */
 package androidx.media3.cast;
 
+import static java.lang.Math.max;
+
 import android.os.Looper;
-import androidx.annotation.Nullable;
-import androidx.core.util.Preconditions;
 import androidx.media3.common.C;
 import androidx.media3.common.C.TrackType;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import com.google.android.gms.cast.CastStatusCodes;
 import com.google.android.gms.cast.MediaInfo;
+import com.google.android.gms.cast.MediaQueueItem;
+import com.google.android.gms.cast.MediaStatus;
 import com.google.android.gms.cast.MediaTrack;
+import com.google.android.gms.cast.framework.media.RemoteMediaClient;
+import com.google.android.gms.cast.framework.media.RemoteMediaClient.MediaChannelResult;
+import com.google.android.gms.common.api.Status;
+import com.google.common.base.Preconditions;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for Cast integration. */
 /* package */ final class CastUtils {
@@ -53,6 +61,101 @@ import com.google.android.gms.cast.MediaTrack;
     }
     long durationMs = mediaInfo.getStreamDuration();
     return durationMs != MediaInfo.UNKNOWN_DURATION ? Util.msToUs(durationMs) : C.TIME_UNSET;
+  }
+
+  /**
+   * Returns the approximate start time in milliseconds of the live seekable range for the active
+   * live stream in {@code remoteMediaClient}, or {@link C#TIME_UNSET} if no seekable live stream is
+   * active.
+   */
+  public static long getLiveSeekableRangeStartMs(RemoteMediaClient remoteMediaClient) {
+    @Nullable MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
+    if (mediaStatus == null
+        || mediaStatus.getLoadingItemId() != MediaQueueItem.INVALID_ITEM_ID
+        || mediaStatus.getLiveSeekableRange() == null) {
+      return C.TIME_UNSET;
+    }
+    @Nullable MediaInfo mediaInfo = mediaStatus.getMediaInfo();
+    if (mediaInfo == null || mediaInfo.getStreamType() != MediaInfo.STREAM_TYPE_LIVE) {
+      return C.TIME_UNSET;
+    }
+    return remoteMediaClient.getApproximateLiveSeekableRangeStart();
+  }
+
+  /**
+   * Converts a Cast stream position in milliseconds to a Media3 window-relative position in
+   * milliseconds for the active item in {@code remoteMediaClient}.
+   */
+  public static long toWindowPositionMs(
+      RemoteMediaClient remoteMediaClient, long streamPositionMs) {
+    long liveSeekableRangeStartMs = getLiveSeekableRangeStartMs(remoteMediaClient);
+    if (liveSeekableRangeStartMs == C.TIME_UNSET) {
+      return streamPositionMs;
+    }
+    // When a sliding live stream is paused or buffering, the Cast SDK stops advancing the stream
+    // position while getApproximateLiveSeekableRangeStart() continues advancing with wall-clock
+    // time, which can cause the live window start to overtake the paused stream position.
+    return max(0, streamPositionMs - liveSeekableRangeStartMs);
+  }
+
+  /**
+   * Returns the receiver queue item ID of the item currently loading or playing in {@code
+   * remoteMediaClient}, or {@link MediaQueueItem#INVALID_ITEM_ID} if none is active.
+   *
+   * <p>Prefers {@link MediaStatus#getLoadingItemId()} over {@link MediaStatus#getCurrentItemId()}
+   * because during an initial load or item transition on the receiver, {@code loadingItemId}
+   * identifies the target item being prepared while {@code currentItemId} may still reference the
+   * previous item or be {@link MediaQueueItem#INVALID_ITEM_ID}.
+   */
+  public static int getCurrentOrLoadingItemId(RemoteMediaClient remoteMediaClient) {
+    int itemId = MediaQueueItem.INVALID_ITEM_ID;
+    @Nullable MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
+    if (mediaStatus != null) {
+      itemId = mediaStatus.getLoadingItemId();
+      if (itemId == MediaQueueItem.INVALID_ITEM_ID) {
+        itemId = mediaStatus.getCurrentItemId();
+      }
+    }
+    if (itemId == MediaQueueItem.INVALID_ITEM_ID) {
+      @Nullable MediaQueueItem currentItem = remoteMediaClient.getCurrentItem();
+      if (currentItem != null) {
+        itemId = currentItem.getItemId();
+      }
+    }
+    return itemId;
+  }
+
+  /**
+   * Returns whether playback on {@code remoteMediaClient} has naturally reached the end of the
+   * queue without an active or loading item.
+   */
+  public static boolean hasQueueEnded(@Nullable RemoteMediaClient remoteMediaClient) {
+    if (remoteMediaClient == null) {
+      return false;
+    }
+    @Nullable MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
+    if (mediaStatus == null
+        || getCurrentOrLoadingItemId(remoteMediaClient) != MediaQueueItem.INVALID_ITEM_ID) {
+      return false;
+    }
+    return remoteMediaClient.getPlayerState() == MediaStatus.PLAYER_STATE_IDLE
+        && remoteMediaClient.getIdleReason() == MediaStatus.IDLE_REASON_FINISHED;
+  }
+
+  /**
+   * Logs an error if {@code result} has a non-null status that is neither {@link
+   * CastStatusCodes#SUCCESS} nor {@link CastStatusCodes#REPLACED}.
+   */
+  public static void logOperationFailedIfStatusError(
+      String tag, String operation, @Nullable MediaChannelResult result) {
+    @Nullable Status status = result != null ? result.getStatus() : null;
+    if (status != null) {
+      int statusCode = status.getStatusCode();
+      if (statusCode != CastStatusCodes.SUCCESS && statusCode != CastStatusCodes.REPLACED) {
+        Log.e(
+            tag, operation + " failed. Error code " + statusCode + ": " + getLogString(statusCode));
+      }
+    }
   }
 
   /**
@@ -159,8 +262,7 @@ import com.google.android.gms.cast.MediaTrack;
    * if the track type is not one of {@link C#TRACK_TYPE_AUDIO}, {@link C#TRACK_TYPE_TEXT}, or
    * {@link C#TRACK_TYPE_VIDEO}, which are the types supported by the Cast SDK.
    */
-  @Nullable
-  private static String getUnknownMimeTypeForTrackType(@TrackType int media3TrackType) {
+  private static @Nullable String getUnknownMimeTypeForTrackType(@TrackType int media3TrackType) {
     switch (media3TrackType) {
       case C.TRACK_TYPE_AUDIO:
         return MimeTypes.AUDIO_UNKNOWN;

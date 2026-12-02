@@ -16,7 +16,6 @@
 package androidx.media3.extractor;
 
 import android.net.Uri;
-import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.extractor.text.SubtitleParser;
 import java.util.List;
@@ -53,10 +52,8 @@ public class ForwardingExtractorsFactory implements ExtractorsFactory {
   }
 
   @Override
-  public ExtractorsFactory experimentalSetCodecsToParseWithinGopSampleDependencies(
-      @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-    return factory.experimentalSetCodecsToParseWithinGopSampleDependencies(
-        codecsToParseWithinGopSampleDependencies);
+  public ExtractorsFactory setParseHagcMetadata(boolean parseHagcMetadata) {
+    return factory.setParseHagcMetadata(parseHagcMetadata);
   }
 
   @Override

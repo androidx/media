@@ -91,7 +91,7 @@ import android.view.Display;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 import androidx.annotation.DrawableRes;
-import androidx.annotation.Nullable;
+import androidx.annotation.FloatRange;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -112,6 +112,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.io.BaseEncoding;
 import com.google.common.io.ByteStreams;
 import com.google.common.math.DoubleMath;
+import com.google.common.math.IntMath;
 import com.google.common.math.LongMath;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.UnsignedBytes;
@@ -162,9 +163,9 @@ import java.util.zip.Inflater;
 import org.checkerframework.checker.initialization.qual.UnknownInitialization;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
-import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.PolyNull;
 import org.checkerframework.dataflow.qual.Pure;
+import org.jspecify.annotations.Nullable;
 
 /** Miscellaneous utility methods. */
 public final class Util {
@@ -208,8 +209,8 @@ public final class Util {
               + "([Zz]|((\\+|\\-)(\\d?\\d):?(\\d\\d)?))?");
   private static final Pattern XS_DURATION_PATTERN =
       Pattern.compile(
-          "^(-)?P(([0-9]*)Y)?(([0-9]*)M)?(([0-9]*)D)?"
-              + "(T(([0-9]*)H)?(([0-9]*)M)?(([0-9.]*)S)?)?$");
+          "^(-)?P(?:([0-9]*)Y)?(?:([0-9]*)M)?(?:([0-9]*)D)?"
+              + "(?:T(?:([0-9]*)H)?(?:([0-9]*)M)?(?:([0-9.]*)S)?)?$");
   private static final Pattern ESCAPED_CHARACTER_PATTERN = Pattern.compile("%([A-Fa-f0-9]{2})");
 
   // https://docs.microsoft.com/en-us/azure/media-services/previous/media-services-deliver-content-overview#URLs
@@ -220,8 +221,10 @@ public final class Util {
 
   private static final int ZLIB_INFLATE_HEADER = 0x78;
 
+  private static final String ANDROID_ASSET_PATH_PREFIX = "/android_asset/";
+
   // Replacement map of ISO language codes used for normalization.
-  @Nullable private static HashMap<String, String> languageTagReplacementMap;
+  private static @Nullable HashMap<String, String> languageTagReplacementMap;
 
   private Util() {}
 
@@ -232,6 +235,12 @@ public final class Util {
   @Deprecated
   public static byte[] toByteArray(InputStream inputStream) throws IOException {
     return ByteStreams.toByteArray(inputStream);
+  }
+
+  /** Converts a single integer into an equivalent 4-byte array in big-endian order. */
+  @UnstableApi
+  public static byte[] toByteArray(int value) {
+    return Ints.toByteArray(value);
   }
 
   /**
@@ -275,8 +284,7 @@ public final class Util {
    * @return The first sticky intent found that matches {@code filter}, or null if there are none.
    */
   @UnstableApi
-  @Nullable
-  public static Intent registerReceiverNotExported(
+  public static @Nullable Intent registerReceiverNotExported(
       Context context, @Nullable BroadcastReceiver receiver, IntentFilter filter) {
     if (Build.VERSION.SDK_INT < 33) {
       return context.registerReceiver(receiver, filter);
@@ -294,8 +302,7 @@ public final class Util {
    * @return The result of the called method.
    */
   @UnstableApi
-  @Nullable
-  public static ComponentName startForegroundService(Context context, Intent intent) {
+  public static @Nullable ComponentName startForegroundService(Context context, Intent intent) {
     if (Build.VERSION.SDK_INT >= 26) {
       return context.startForegroundService(intent);
     } else {
@@ -334,19 +341,20 @@ public final class Util {
   }
 
   /**
-   * Takes the service off the foreground by safely calling the correct variant of {@code
-   * Service.stopForeground} on the given API level of the device.
-   *
-   * @param service The service to be taken off the foreground.
-   * @param removeNotification Whether to remove the notification that was attached to the service.
+   * @deprecated Use {@link Service#stopForeground(int)} instead.
    */
   @UnstableApi
+  @Deprecated
+  @InlineMe(
+      replacement =
+          "service.stopForeground(removeNotification ? STOP_FOREGROUND_REMOVE :"
+              + " STOP_FOREGROUND_DETACH)",
+      staticImports = {
+        "android.app.Service.STOP_FOREGROUND_DETACH",
+        "android.app.Service.STOP_FOREGROUND_REMOVE"
+      })
   public static void stopForeground(Service service, boolean removeNotification) {
-    if (Build.VERSION.SDK_INT >= 24) {
-      Api24.stopForeground(service, removeNotification);
-    } else {
-      service.stopForeground(removeNotification);
-    }
+    service.stopForeground(removeNotification ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_DETACH);
   }
 
   /**
@@ -448,8 +456,7 @@ public final class Util {
       String filePath = new File(uriPath).getCanonicalPath();
       String internalAppDirectoryPath = activity.getFilesDir().getCanonicalPath();
       @Nullable File externalAppDirectory = activity.getExternalFilesDir(/* type= */ null);
-      @Nullable
-      String externalAppDirectoryPath =
+      @Nullable String externalAppDirectoryPath =
           externalAppDirectory == null ? null : externalAppDirectory.getCanonicalPath();
       return filePath.startsWith(internalAppDirectoryPath)
           || (externalAppDirectoryPath != null && filePath.startsWith(externalAppDirectoryPath));
@@ -459,6 +466,7 @@ public final class Util {
     }
   }
 
+  @SuppressLint("InlinedApi")
   private static boolean isMediaStoreExternalContentUri(Uri uri) {
     if (!Objects.equals(uri.getScheme(), ContentResolver.SCHEME_CONTENT)
         || !Objects.equals(uri.getAuthority(), MediaStore.AUTHORITY)) {
@@ -481,10 +489,6 @@ public final class Util {
    * @return Whether it may be possible to load the URIs of the given media items.
    */
   public static boolean checkCleartextTrafficPermitted(MediaItem... mediaItems) {
-    if (Build.VERSION.SDK_INT < 24) {
-      // We assume cleartext traffic is permitted.
-      return true;
-    }
     for (MediaItem mediaItem : mediaItems) {
       if (mediaItem.localConfiguration == null) {
         continue;
@@ -512,6 +516,37 @@ public final class Util {
     return TextUtils.isEmpty(scheme) || Objects.equals(scheme, ContentResolver.SCHEME_FILE);
   }
 
+  /**
+   * Returns the path of the asset that {@code uri} refers to, or {@code null} if {@code uri} isn't
+   * an asset URI.
+   *
+   * <p>An asset URI is a hierarchical URI that either has the {@code asset} scheme (for example
+   * {@code asset:///path/to/asset}), or is a {@linkplain #isLocalFileUri(Uri) local file URI} with
+   * no authority whose path starts with {@code /android_asset/} (for example {@code
+   * file:///android_asset/path/to/asset}).
+   *
+   * @param uri The URI.
+   * @return The path relative to the assets directory, without the leading {@code /android_asset/}
+   *     or {@code /} (for example {@code path/to/asset}), or {@code null} if {@code uri} isn't an
+   *     asset URI.
+   */
+  @UnstableApi
+  public static @Nullable String getAssetPath(Uri uri) {
+    @Nullable String path = uri.getPath();
+    if (path == null) {
+      return null;
+    }
+    boolean isAssetScheme = Objects.equals(uri.getScheme(), C.ASSET_SCHEME);
+    if (path.startsWith(ANDROID_ASSET_PATH_PREFIX)
+        && (isAssetScheme || (isLocalFileUri(uri) && TextUtils.isEmpty(uri.getAuthority())))) {
+      return path.substring(ANDROID_ASSET_PATH_PREFIX.length());
+    } else if (isAssetScheme) {
+      return path.startsWith("/") ? path.substring(1) : path;
+    } else {
+      return null;
+    }
+  }
+
   /** Returns true if the code path is currently running on an emulator. */
   @UnstableApi
   public static boolean isRunningOnEmulator() {
@@ -519,7 +554,8 @@ public final class Util {
     return deviceName.contains("emulator")
         || deviceName.contains("emu64a")
         || deviceName.contains("emu64x")
-        || deviceName.contains("generic");
+        || deviceName.contains("generic")
+        || deviceName.contains("vsoc");
   }
 
   /**
@@ -603,7 +639,7 @@ public final class Util {
    * @return True if the array contains an object equal to the item being searched for.
    */
   @UnstableApi
-  public static boolean contains(@NullableType Object[] items, @Nullable Object item) {
+  public static boolean contains(@Nullable Object[] items, @Nullable Object item) {
     for (Object arrayItem : items) {
       if (Objects.equals(arrayItem, item)) {
         return true;
@@ -683,7 +719,7 @@ public final class Util {
   @UnstableApi
   @SuppressWarnings({"nullness:contracts.postcondition", "nullness:return"})
   @EnsuresNonNull("#1")
-  public static <T> T[] castNonNullTypeArray(@NullableType T[] value) {
+  public static <T> T[] castNonNullTypeArray(@Nullable T[] value) {
     return value;
   }
 
@@ -727,7 +763,7 @@ public final class Util {
    */
   @UnstableApi
   public static <T> T[] nullSafeArrayAppend(T[] original, T newElement) {
-    @NullableType T[] result = Arrays.copyOf(original, original.length + 1);
+    @Nullable T[] result = Arrays.copyOf(original, original.length + 1);
     result[original.length] = newElement;
     return castNonNullTypeArray(result);
   }
@@ -792,7 +828,7 @@ public final class Util {
    */
   @UnstableApi
   public static Handler createHandlerForCurrentLooper(
-      @Nullable Handler.@UnknownInitialization Callback callback) {
+      Handler.@Nullable @UnknownInitialization Callback callback) {
     return createHandler(checkNotNull(Looper.myLooper()), callback);
   }
 
@@ -823,7 +859,7 @@ public final class Util {
    */
   @UnstableApi
   public static Handler createHandlerForCurrentOrMainLooper(
-      @Nullable Handler.@UnknownInitialization Callback callback) {
+      Handler.@Nullable @UnknownInitialization Callback callback) {
     return createHandler(getCurrentOrMainLooper(), callback);
   }
 
@@ -842,7 +878,7 @@ public final class Util {
   @UnstableApi
   @SuppressWarnings({"nullness:argument", "nullness:return"})
   public static Handler createHandler(
-      Looper looper, @Nullable Handler.@UnknownInitialization Callback callback) {
+      Looper looper, Handler.@Nullable @UnknownInitialization Callback callback) {
     return new Handler(looper, callback);
   }
 
@@ -943,8 +979,9 @@ public final class Util {
    * @return A {@link ListenableFuture} for the transformed result.
    */
   @UnstableApi
-  public static <T, U> ListenableFuture<T> transformFutureAsync(
-      ListenableFuture<U> future, AsyncFunction<U, T> transformFunction) {
+  public static <T extends @Nullable Object, U extends @Nullable Object>
+      ListenableFuture<T> transformFutureAsync(
+          ListenableFuture<U> future, AsyncFunction<U, T> transformFunction) {
     // This is a simplified copy of Guava's Futures.transformAsync.
     SettableFuture<T> outputFuture = SettableFuture.create();
     outputFuture.addListener(
@@ -1054,14 +1091,11 @@ public final class Util {
   }
 
   /**
-   * Returns the language tag for a {@link Locale}.
-   *
-   * <p>This tag is IETF BCP 47 compliant.
-   *
-   * @param locale A {@link Locale}.
-   * @return The language tag.
+   * @deprecated Use {@link Locale#toLanguageTag()} instead.
    */
   @UnstableApi
+  @Deprecated
+  @InlineMe(replacement = "locale.toLanguageTag()")
   public static String getLocaleLanguageTag(Locale locale) {
     return locale.toLanguageTag();
   }
@@ -1244,7 +1278,7 @@ public final class Util {
    */
   @UnstableApi
   public static int ceilDivide(int numerator, int denominator) {
-    return (numerator + denominator - 1) / denominator;
+    return IntMath.divide(numerator, denominator, RoundingMode.CEILING);
   }
 
   /**
@@ -1256,7 +1290,7 @@ public final class Util {
    */
   @UnstableApi
   public static long ceilDivide(long numerator, long denominator) {
-    return (numerator + denominator - 1) / denominator;
+    return LongMath.divide(numerator, denominator, RoundingMode.CEILING);
   }
 
   /**
@@ -1752,14 +1786,17 @@ public final class Util {
 
   /**
    * Converts a time in milliseconds to the corresponding time in microseconds, preserving {@link
-   * C#TIME_UNSET} values and {@link C#TIME_END_OF_SOURCE} values.
+   * C#TIME_UNSET} values and {@link C#TIME_END_OF_SOURCE} values, and saturating at {@link
+   * Long#MIN_VALUE} or {@link Long#MAX_VALUE} if the conversion would overflow.
    *
    * @param timeMs The time in milliseconds.
    * @return The corresponding time in microseconds.
    */
   @UnstableApi
   public static long msToUs(long timeMs) {
-    return (timeMs == C.TIME_UNSET || timeMs == C.TIME_END_OF_SOURCE) ? timeMs : (timeMs * 1000);
+    return (timeMs == C.TIME_UNSET || timeMs == C.TIME_END_OF_SOURCE)
+        ? timeMs
+        : LongMath.saturatedMultiply(timeMs, 1000);
   }
 
   /**
@@ -1800,33 +1837,103 @@ public final class Util {
   /**
    * Parses an xs:duration attribute value, returning the parsed duration in milliseconds.
    *
+   * <p>Plain decimal numbers without a {@code P} prefix are interpreted as hours. Sub-millisecond
+   * precision is truncated toward zero, and values overflowing a signed 64-bit {@code long}
+   * saturate at {@link Long#MAX_VALUE} or {@link Long#MIN_VALUE}.
+   *
    * @param value The attribute value to decode.
    * @return The parsed duration in milliseconds.
+   * @throws NumberFormatException If {@code value} cannot be parsed.
    */
   @UnstableApi
   public static long parseXsDuration(String value) {
     Matcher matcher = XS_DURATION_PATTERN.matcher(value);
     if (matcher.matches()) {
-      boolean negated = !TextUtils.isEmpty(matcher.group(1));
+      long sign = matcher.start(1) != -1 ? -1 : 1;
       // Durations containing years and months aren't completely defined. We assume there are
       // 30.4368 days in a month, and 365.242 days in a year.
-      String years = matcher.group(3);
-      double durationSeconds = (years != null) ? Double.parseDouble(years) * 31556908 : 0;
-      String months = matcher.group(5);
-      durationSeconds += (months != null) ? Double.parseDouble(months) * 2629739 : 0;
-      String days = matcher.group(7);
-      durationSeconds += (days != null) ? Double.parseDouble(days) * 86400 : 0;
-      String hours = matcher.group(10);
-      durationSeconds += (hours != null) ? Double.parseDouble(hours) * 3600 : 0;
-      String minutes = matcher.group(12);
-      durationSeconds += (minutes != null) ? Double.parseDouble(minutes) * 60 : 0;
-      String seconds = matcher.group(14);
-      durationSeconds += (seconds != null) ? Double.parseDouble(seconds) : 0;
-      long durationMillis = (long) (durationSeconds * 1000);
-      return negated ? -durationMillis : durationMillis;
-    } else {
-      return (long) (Double.parseDouble(value) * 3600 * 1000);
+      long durationMs =
+          parseDurationGroupMs(value, matcher, /* group= */ 2, sign * 31_556_908_000L);
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs,
+              parseDurationGroupMs(value, matcher, /* group= */ 3, sign * 2_629_739_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 4, sign * 86_400_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 5, sign * 3_600_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 6, sign * 60_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 7, sign * 1_000L));
+      return durationMs;
     }
+    int start = 0;
+    int end = value.length();
+    while (start < end && value.charAt(start) <= ' ') {
+      start++;
+    }
+    while (end > start && value.charAt(end - 1) <= ' ') {
+      end--;
+    }
+    if (start == end) {
+      throw new NumberFormatException(value);
+    }
+    long signedHourMs = 3_600_000L;
+    char firstChar = value.charAt(start);
+    if (firstChar == '-') {
+      signedHourMs = -3_600_000L;
+      start++;
+    } else if (firstChar == '+') {
+      start++;
+    }
+    return parseDecimalDurationMs(value, start, end, signedHourMs);
+  }
+
+  private static long parseDurationGroupMs(
+      String value, Matcher matcher, int group, long signedUnitMs) {
+    int start = matcher.start(group);
+    return start == -1 ? 0 : parseDecimalDurationMs(value, start, matcher.end(group), signedUnitMs);
+  }
+
+  private static long parseDecimalDurationMs(String value, int start, int end, long signedUnitMs) {
+    long wholeUnits = 0;
+    int dotIndex = -1;
+    boolean hasDigits = false;
+    for (int i = start; i < end; i++) {
+      char c = value.charAt(i);
+      if (c == '.') {
+        if (dotIndex != -1) {
+          throw new NumberFormatException(value);
+        }
+        dotIndex = i;
+      } else if (c >= '0' && c <= '9') {
+        hasDigits = true;
+        if (dotIndex == -1) {
+          wholeUnits = LongMath.saturatedAdd(LongMath.saturatedMultiply(wholeUnits, 10), c - '0');
+        }
+      } else {
+        throw new NumberFormatException(value);
+      }
+    }
+    if (!hasDigits) {
+      throw new NumberFormatException(value);
+    }
+    long fractionalMs = 0;
+    if (dotIndex != -1) {
+      // Evaluate right-to-left: repeated / 10 preserves exact truncation toward zero because
+      // (digit * signedUnitMs) is an integer with the same sign as fractionalMs, and cannot
+      // overflow since |signedUnitMs| <= 31_556_908_000L.
+      for (int i = end - 1; i > dotIndex; i--) {
+        fractionalMs = ((value.charAt(i) - '0') * signedUnitMs + fractionalMs) / 10;
+      }
+    }
+    return LongMath.saturatedAdd(
+        LongMath.saturatedMultiply(wholeUnits, signedUnitMs), fractionalMs);
   }
 
   /**
@@ -2156,6 +2263,36 @@ public final class Util {
   }
 
   /**
+   * Calculates the playout duration in microseconds until {@code positionUs} reaches {@code
+   * targetPositionUs} at {@code playbackSpeed}, rounded up to the nearest millisecond.
+   *
+   * <p>Rounding up to whole milliseconds avoids {@code ExoPlayerImplInternal} truncating
+   * sub-millisecond durations to {@code 0 ms} (or waking up slightly before {@code
+   * targetPositionUs}) when converting microseconds to {@link Handler} message delays via {@link
+   * #usToMs(long)}.
+   *
+   * @param positionUs The current position, in microseconds.
+   * @param targetPositionUs The target position to reach, in microseconds.
+   * @param playbackSpeed The playback speed factor (must be greater than zero).
+   * @return The playout duration in microseconds, or {@code 0} if {@code positionUs >=
+   *     targetPositionUs}.
+   */
+  @UnstableApi
+  public static long calculateDurationToProgressUs(
+      long positionUs,
+      long targetPositionUs,
+      @FloatRange(from = 0, fromInclusive = false) float playbackSpeed) {
+    checkArgument(playbackSpeed > 0);
+    if (positionUs >= targetPositionUs) {
+      return 0;
+    }
+    long playoutDurationUs =
+        getPlayoutDurationForMediaDuration(targetPositionUs - positionUs, playbackSpeed);
+    long playoutDurationMs = max(1L, ceilDivide(playoutDurationUs, 1_000L));
+    return msToUs(playoutDurationMs);
+  }
+
+  /**
    * Returns the integer equal to the big-endian concatenation of the characters in {@code string}
    * as bytes. The string must be no more than four characters long.
    *
@@ -2233,7 +2370,21 @@ public final class Util {
    */
   @UnstableApi
   public static String toHexString(byte[] bytes) {
-    return BaseEncoding.base16().lowerCase().encode(bytes);
+    return toHexString(bytes, 0, bytes.length);
+  }
+
+  /**
+   * Returns a string containing a lower-case hex representation of the bytes provided.
+   *
+   * @param bytes The byte data to convert to hex.
+   * @param offset The offset into data to read from.
+   * @param length The number of bytes to read from data.
+   * @return A String containing the hex representation of {@code bytes} (considering {@code offset}
+   *     and {@code length}).
+   */
+  @UnstableApi
+  public static String toHexString(byte[] bytes, int offset, int length) {
+    return BaseEncoding.base16().lowerCase().encode(bytes, offset, length);
   }
 
   @UnstableApi
@@ -2289,8 +2440,8 @@ public final class Util {
    *     trackType}. If this ends up empty, or {@code codecs} is null, returns null.
    */
   @UnstableApi
-  @Nullable
-  public static String getCodecsOfType(@Nullable String codecs, @C.TrackType int trackType) {
+  public static @Nullable String getCodecsOfType(
+      @Nullable String codecs, @C.TrackType int trackType) {
     String[] codecArray = splitCodecs(codecs);
     if (codecArray.length == 0) {
       return null;
@@ -2324,8 +2475,7 @@ public final class Util {
    * @return The {@link ColorInfo} for specific Dolby Vision codecs and profiles and otherwise null.
    */
   @UnstableApi
-  @Nullable
-  public static ColorInfo getColorInfoForDolbyVision(
+  public static @Nullable ColorInfo getColorInfoForDolbyVision(
       @Nullable String codecs,
       @Nullable String supplementalCodecs,
       @Nullable String supplementalProfiles) {
@@ -2380,8 +2530,8 @@ public final class Util {
    *     If this ends up empty, or {@code codecs} is null, returns null.
    */
   @UnstableApi
-  @Nullable
-  public static String getCodecsWithoutType(@Nullable String codecs, @C.TrackType int trackType) {
+  public static @Nullable String getCodecsWithoutType(
+      @Nullable String codecs, @C.TrackType int trackType) {
     String[] codecArray = splitCodecs(codecs);
     if (codecArray.length == 0) {
       return null;
@@ -2396,6 +2546,25 @@ public final class Util {
       }
     }
     return builder.length() > 0 ? builder.toString() : null;
+  }
+
+  /**
+   * Returns the {@link C.VideoCodecFlags} corresponding to the provided MIME type.
+   *
+   * @throws IllegalArgumentException If {@code mimeType} is not a recognized video codec.
+   */
+  @UnstableApi
+  public static @C.VideoCodecFlags int getVideoCodecFlagForMime(String mimeType) {
+    switch (Ascii.toLowerCase(mimeType)) {
+      case MimeTypes.VIDEO_H264:
+        return C.VIDEO_CODEC_FLAG_H264;
+      case MimeTypes.VIDEO_H265:
+        return C.VIDEO_CODEC_FLAG_H265;
+      case MimeTypes.VIDEO_AV1:
+        return C.VIDEO_CODEC_FLAG_AV1;
+      default:
+        throw new IllegalArgumentException("Unsupported video codec MIME type: " + mimeType);
+    }
   }
 
   /**
@@ -2629,6 +2798,25 @@ public final class Util {
         || encoding == C.ENCODING_PCM_FLOAT
         || encoding == C.ENCODING_PCM_FLOAT_BIG_ENDIAN
         || encoding == C.ENCODING_PCM_DOUBLE
+        || encoding == C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
+  }
+
+  /** Returns whether {@code encoding} is a floating-point PCM encoding. */
+  @UnstableApi
+  public static boolean isFloatPcmEncoding(@C.PcmEncoding int encoding) {
+    return encoding == C.ENCODING_PCM_FLOAT
+        || encoding == C.ENCODING_PCM_FLOAT_BIG_ENDIAN
+        || encoding == C.ENCODING_PCM_DOUBLE
+        || encoding == C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
+  }
+
+  /** Returns whether {@code encoding} is a big-endian PCM encoding. */
+  @UnstableApi
+  public static boolean isPcmEncodingBigEndian(@C.PcmEncoding int encoding) {
+    return encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN
+        || encoding == C.ENCODING_PCM_24BIT_BIG_ENDIAN
+        || encoding == C.ENCODING_PCM_32BIT_BIG_ENDIAN
+        || encoding == C.ENCODING_PCM_FLOAT_BIG_ENDIAN
         || encoding == C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
   }
 
@@ -2931,9 +3119,21 @@ public final class Util {
    * @see AudioManager#generateAudioSessionId()
    */
   @UnstableApi
-  public static int generateAudioSessionIdV21(Context context) {
+  public static int generateAudioSessionId(Context context) {
     int audioSessionId = AudioManagerCompat.getAudioManager(context).generateAudioSessionId();
     return audioSessionId != AudioManager.ERROR ? audioSessionId : C.AUDIO_SESSION_ID_UNSET;
+  }
+
+  /**
+   * @deprecated Use {@link #generateAudioSessionId(Context)} instead.
+   */
+  @UnstableApi
+  @Deprecated
+  @InlineMe(
+      replacement = "Util.generateAudioSessionId(context)",
+      imports = "androidx.media3.common.util.Util")
+  public static int generateAudioSessionIdV21(Context context) {
+    return generateAudioSessionId(context);
   }
 
   /**
@@ -2943,8 +3143,7 @@ public final class Util {
    *     "clearkey"}.
    * @return The derived {@link UUID}, or {@code null} if one could not be derived.
    */
-  @Nullable
-  public static UUID getDrmUuid(String drmScheme) {
+  public static @Nullable UUID getDrmUuid(String drmScheme) {
     switch (Ascii.toLowerCase(drmScheme)) {
       case "widevine":
         return C.WIDEVINE_UUID;
@@ -3116,8 +3315,7 @@ public final class Util {
    * Returns the MIME type corresponding to the given adaptive {@link ContentType}, or {@code null}
    * if the content type is not adaptive.
    */
-  @Nullable
-  public static String getAdaptiveMimeTypeForContentType(@ContentType int contentType) {
+  public static @Nullable String getAdaptiveMimeTypeForContentType(@ContentType int contentType) {
     switch (contentType) {
       case C.CONTENT_TYPE_DASH:
         return MimeTypes.APPLICATION_MPD;
@@ -3262,8 +3460,7 @@ public final class Util {
    *     fileName seems invalid.
    */
   @UnstableApi
-  @Nullable
-  public static String unescapeFileName(String fileName) {
+  public static @Nullable String unescapeFileName(String fileName) {
     int length = fileName.length();
     int percentCharacterCount = 0;
     for (int i = 0; i < length; i++) {
@@ -3358,6 +3555,32 @@ public final class Util {
       initialValue =
           (initialValue << 8)
               ^ CRC32_BYTES_MSBF[((initialValue >>> 24) ^ (bytes[i] & 0xFF)) & 0xFF];
+    }
+    return initialValue;
+  }
+
+  /**
+   * Returns the result of updating a CRC-32 with the specified bytes in a "most significant bit
+   * first" order.
+   *
+   * <p>The buffer's position and limit are not modified.
+   *
+   * @param buffer Buffer containing the bytes to update the crc value with.
+   * @param start The index of the first byte in the byte range to update the crc with.
+   * @param end The index after the last byte in the byte range to update the crc with.
+   * @param initialValue The initial value for the crc calculation.
+   * @return The result of updating the initial value with the specified bytes.
+   */
+  @UnstableApi
+  public static int crc32(ByteBuffer buffer, int start, int end, int initialValue) {
+    if (buffer.hasArray() && start >= 0 && end <= buffer.limit()) {
+      int arrayOffset = buffer.arrayOffset();
+      return crc32(buffer.array(), arrayOffset + start, arrayOffset + end, initialValue);
+    }
+    for (int i = start; i < end; i++) {
+      initialValue =
+          (initialValue << 8)
+              ^ CRC32_BYTES_MSBF[((initialValue >>> 24) ^ (buffer.get(i) & 0xFF)) & 0xFF];
     }
     return initialValue;
   }
@@ -3475,8 +3698,7 @@ public final class Util {
   @UnstableApi
   public static String getCountryCode(@Nullable Context context) {
     if (context != null) {
-      @Nullable
-      TelephonyManager telephonyManager =
+      @Nullable TelephonyManager telephonyManager =
           (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
       if (telephonyManager != null) {
         String countryCode = telephonyManager.getNetworkCountryIso();
@@ -3494,19 +3716,25 @@ public final class Util {
    */
   @UnstableApi
   public static String[] getSystemLanguageCodes() {
-    String[] systemLocales = getSystemLocales();
+    Configuration config = Resources.getSystem().getConfiguration();
+    String[] systemLocales = split(config.getLocales().toLanguageTags(), ",");
     for (int i = 0; i < systemLocales.length; i++) {
       systemLocales[i] = normalizeLanguageCode(systemLocales[i]);
     }
     return systemLocales;
   }
 
-  /** Returns the default {@link Locale.Category#DISPLAY DISPLAY} {@link Locale}. */
+  /**
+   * @deprecated Use {@link Locale#getDefault(Locale.Category)} with {@link Locale.Category#DISPLAY}
+   *     instead.
+   */
   @UnstableApi
+  @Deprecated
+  @InlineMe(
+      replacement = "Locale.getDefault(Locale.Category.DISPLAY)",
+      imports = {"java.util.Locale"})
   public static Locale getDefaultDisplayLocale() {
-    return Build.VERSION.SDK_INT >= 24
-        ? Locale.getDefault(Locale.Category.DISPLAY)
-        : Locale.getDefault();
+    return Locale.getDefault(Locale.Category.DISPLAY);
   }
 
   /**
@@ -3586,8 +3814,7 @@ public final class Util {
   @UnstableApi
   public static boolean isTv(Context context) {
     // See https://developer.android.com/training/tv/start/hardware.html#runtime-check.
-    @Nullable
-    UiModeManager uiModeManager =
+    @Nullable UiModeManager uiModeManager =
         (UiModeManager) context.getApplicationContext().getSystemService(UI_MODE_SERVICE);
     return uiModeManager != null
         && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
@@ -3630,8 +3857,7 @@ public final class Util {
   @UnstableApi
   public static Point getCurrentDisplayModeSize(Context context) {
     @Nullable Display defaultDisplay = null;
-    @Nullable
-    DisplayManager displayManager =
+    @Nullable DisplayManager displayManager =
         (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
     // We don't expect displayManager to ever be null, so this check is just precautionary.
     if (displayManager != null) {
@@ -3674,8 +3900,7 @@ public final class Util {
       //
       // From API level 28, Treble may prevent the system from writing sys.display-size, so we check
       // vendor.display-size instead.
-      @Nullable
-      String displaySize =
+      @Nullable String displaySize =
           Build.VERSION.SDK_INT < 28
               ? getSystemProperty("sys.display-size")
               : getSystemProperty("vendor.display-size");
@@ -3933,8 +4158,7 @@ public final class Util {
    * @param newFromIndex The new from index.
    */
   @UnstableApi
-  public static <T extends @NonNull Object> void moveItems(
-      List<T> items, int fromIndex, int toIndex, int newFromIndex) {
+  public static <T> void moveItems(List<T> items, int fromIndex, int toIndex, int newFromIndex) {
     ArrayDeque<T> removedItems = new ArrayDeque<>();
     int removedItemsLength = toIndex - fromIndex;
     for (int i = removedItemsLength - 1; i >= 0; i--) {
@@ -4006,7 +4230,9 @@ public final class Util {
         || context.getApplicationInfo().targetSdkVersion < 29
         || ((Build.VERSION.SDK_INT == 30
                 && (Ascii.equalsIgnoreCase(Build.MODEL, "moto g(20)")
+                    || Ascii.equalsIgnoreCase(Build.MODEL, "moto e20")
                     || Ascii.equalsIgnoreCase(Build.MODEL, "rmx3231")))
+            || (Ascii.equalsIgnoreCase(Build.MODEL, "sm-a032f"))
             || (Build.VERSION.SDK_INT == 34 && Ascii.equalsIgnoreCase(Build.MODEL, "sm-x200")));
   }
 
@@ -4295,10 +4521,9 @@ public final class Util {
    * @param bundle The {@link Bundle} to verify, or null.
    * @return The same {@link Bundle}, or null if the verification failed or the parameter is null.
    */
-  @Nullable
   @CheckReturnValue
   @UnstableApi
-  public static Bundle convertToNullIfInvalid(@Nullable Bundle bundle) {
+  public static @Nullable Bundle convertToNullIfInvalid(@Nullable Bundle bundle) {
     if (bundle == null) {
       return null;
     }
@@ -4314,8 +4539,14 @@ public final class Util {
     }
   }
 
-  @Nullable
-  private static String getSystemProperty(String name) {
+  /**
+   * Returns the value of the given system property, or {@code null} if the property cannot be read
+   * or is not set.
+   *
+   * @param name The name of the system property.
+   */
+  @UnstableApi
+  public static @Nullable String getSystemProperty(String name) {
     try {
       @SuppressLint("PrivateApi")
       Class<?> systemProperties = Class.forName("android.os.SystemProperties");
@@ -4331,18 +4562,6 @@ public final class Util {
     Display.Mode mode = display.getMode();
     outSize.x = mode.getPhysicalWidth();
     outSize.y = mode.getPhysicalHeight();
-  }
-
-  private static String[] getSystemLocales() {
-    Configuration config = Resources.getSystem().getConfiguration();
-    return Build.VERSION.SDK_INT >= 24
-        ? getSystemLocalesV24(config)
-        : new String[] {getLocaleLanguageTag(config.locale)};
-  }
-
-  @RequiresApi(24)
-  private static String[] getSystemLocalesV24(Configuration config) {
-    return split(config.getLocales().toLanguageTags(), ",");
   }
 
   private static HashMap<String, String> createIsoLanguageReplacementMap() {
@@ -4397,7 +4616,6 @@ public final class Util {
     return false;
   }
 
-  @RequiresApi(api = 24)
   private static boolean isTrafficRestricted(Uri uri) {
     return "http".equals(uri.getScheme())
         && !NetworkSecurityPolicy.getInstance()
@@ -4568,16 +4786,6 @@ public final class Util {
     0xDE, 0xD9, 0xD0, 0xD7, 0xC2, 0xC5, 0xCC, 0xCB, 0xE6, 0xE1, 0xE8, 0xEF, 0xFA, 0xFD, 0xF4,
     0xF3
   };
-
-  @RequiresApi(24)
-  private static class Api24 {
-
-    private static void stopForeground(Service service, boolean removeNotification) {
-      service.stopForeground(removeNotification ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_DETACH);
-    }
-
-    private Api24() {}
-  }
 
   @RequiresApi(26)
   private static class Api26 {

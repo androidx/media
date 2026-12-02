@@ -28,7 +28,6 @@ import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Timeline;
@@ -48,6 +47,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Holds a {@link Renderer renderer}. */
 /* package */ class RendererHolder {
@@ -56,10 +56,14 @@ import java.util.Objects;
   private final Renderer primaryRenderer;
   // Index of renderer in renderer list held by the {@link Player}.
   private final int index;
-  @Nullable private final Renderer secondaryRenderer;
+  private final @Nullable Renderer secondaryRenderer;
   private @RendererPrewarmingState int prewarmingState;
   private boolean primaryRequiresReset;
   private boolean secondaryRequiresReset;
+  private boolean primaryMayRenderStartOfStream;
+  private boolean secondaryMayRenderStartOfStream;
+  private @Nullable SampleStream primaryEnabledSampleStream;
+  private @Nullable SampleStream secondaryEnabledSampleStream;
 
   public RendererHolder(Renderer renderer, @Nullable Renderer secondaryRenderer, int index) {
     this.primaryRenderer = renderer;
@@ -68,6 +72,8 @@ import java.util.Objects;
     prewarmingState = RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY;
     primaryRequiresReset = false;
     secondaryRequiresReset = false;
+    primaryMayRenderStartOfStream = false;
+    secondaryMayRenderStartOfStream = false;
   }
 
   public boolean hasSecondary() {
@@ -76,12 +82,15 @@ import java.util.Objects;
 
   public void startPrewarming() {
     checkState(!isPrewarming());
-    prewarmingState =
-        isRendererEnabled(primaryRenderer)
-            ? RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY
-            : secondaryRenderer != null && isRendererEnabled(secondaryRenderer)
-                ? RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
-                : RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY;
+    if (isRendererEnabled(primaryRenderer)) {
+      prewarmingState = RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY;
+    } else if (secondaryRenderer != null && isRendererEnabled(secondaryRenderer)) {
+      prewarmingState = RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY;
+    } else if (prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY) {
+      prewarmingState = RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY;
+    } else {
+      prewarmingState = RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY;
+    }
   }
 
   public boolean isPrewarming() {
@@ -94,7 +103,8 @@ import java.util.Objects;
   }
 
   private boolean isSecondaryRendererPrewarming() {
-    return prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY;
+    return prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY
+        || prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY;
   }
 
   public int getEnabledRendererCount() {
@@ -165,6 +175,7 @@ import java.util.Objects;
     boolean isPrimaryRenderer =
         secondaryRenderer == null
             || prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY
+            || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY
             || prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY;
     Renderer renderer = isPrimaryRenderer ? primaryRenderer : checkNotNull(secondaryRenderer);
     setCurrentStreamFinalInternal(renderer, streamEndPositionUs);
@@ -190,6 +201,7 @@ import java.util.Objects;
     boolean isPrimaryOldRenderer =
         secondaryRenderer == null
             || prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY
+            || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY
             || (prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY
                 && isRendererEnabled(primaryRenderer));
     Renderer oldRenderer = isPrimaryOldRenderer ? primaryRenderer : checkNotNull(secondaryRenderer);
@@ -226,7 +238,8 @@ import java.util.Objects;
     }
     if (secondaryRenderer != null
         && isRendererEnabled(secondaryRenderer)
-        && prewarmingState != RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY) {
+        && prewarmingState != RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY
+        && prewarmingState != RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY) {
       setCurrentStreamFinalInternal(secondaryRenderer, streamEndPositionUs);
     }
   }
@@ -272,14 +285,52 @@ import java.util.Objects;
   /**
    * Calls {@link Renderer#enableMayRenderStartOfStream} on enabled {@link Renderer renderers}.
    *
+   * @param playingPeriodHolder The currently playing {@link MediaPeriodHolder}.
    * @see Renderer#enableMayRenderStartOfStream
    */
-  public void enableMayRenderStartOfStream() {
-    if (isRendererEnabled(primaryRenderer)) {
+  public void enableMayRenderStartOfStream(MediaPeriodHolder playingPeriodHolder) {
+    // Only allow rendering the start of the stream if the renderer was not enabled early for a
+    // period following the playing period.
+    if (isRendererEnabled(primaryRenderer)
+        && !isPrimaryRendererPrewarming()
+        && !isSampleStreamInFollowingPeriod(playingPeriodHolder, primaryEnabledSampleStream)) {
+      primaryMayRenderStartOfStream = true;
+      primaryEnabledSampleStream = null;
       primaryRenderer.enableMayRenderStartOfStream();
-    } else if (secondaryRenderer != null && isRendererEnabled(secondaryRenderer)) {
+    }
+    if (secondaryRenderer != null
+        && isRendererEnabled(secondaryRenderer)
+        && !isSecondaryRendererPrewarming()
+        && !isSampleStreamInFollowingPeriod(playingPeriodHolder, secondaryEnabledSampleStream)) {
+      secondaryMayRenderStartOfStream = true;
+      secondaryEnabledSampleStream = null;
       secondaryRenderer.enableMayRenderStartOfStream();
     }
+  }
+
+  /**
+   * Returns whether {@code sampleStream} belongs to a {@link MediaPeriodHolder} in the queue after
+   * {@code periodHolder}.
+   *
+   * @param periodHolder The {@link MediaPeriodHolder} to start searching after.
+   * @param sampleStream The {@link SampleStream} to check, or {@code null}.
+   * @return {@code true} if {@code sampleStream} belongs to a period following {@code
+   *     periodHolder}; {@code false} if {@code sampleStream} is {@code null}, belongs to {@code
+   *     periodHolder} itself, or is not in a following period.
+   */
+  private boolean isSampleStreamInFollowingPeriod(
+      MediaPeriodHolder periodHolder, @Nullable SampleStream sampleStream) {
+    if (sampleStream == null || Objects.equals(periodHolder.sampleStreams[index], sampleStream)) {
+      return false;
+    }
+    MediaPeriodHolder followingPeriod = periodHolder.getNext();
+    while (followingPeriod != null) {
+      if (Objects.equals(followingPeriod.sampleStreams[index], sampleStream)) {
+        return true;
+      }
+      followingPeriod = followingPeriod.getNext();
+    }
+    return false;
   }
 
   /**
@@ -350,13 +401,16 @@ import java.util.Objects;
   }
 
   /**
-   * Returns whether the {@link Renderer renderers} are still reading a {@link MediaPeriodHolder
-   * media period}.
+   * Returns whether the {@link Renderer renderers} have finished reading from a {@link
+   * MediaPeriodHolder media period}.
    *
    * @param periodHolder The {@link MediaPeriodHolder media period} to check.
-   * @return true if {@link Renderer renderers} are reading the current reading period.
+   * @return True if the {@link Renderer renderers} have finished reading from {@code periodHolder}.
    */
   public boolean hasFinishedReadingFromPeriod(MediaPeriodHolder periodHolder) {
+    if (!isRendererEnabled()) {
+      return periodHolder.isRendererInCorrectState(index);
+    }
     return hasFinishedReadingFromPeriodInternal(periodHolder, primaryRenderer)
         && hasFinishedReadingFromPeriodInternal(periodHolder, secondaryRenderer);
   }
@@ -372,17 +426,9 @@ import java.util.Objects;
             || (sampleStream != null
                 && !renderer.hasReadStreamToEnd()
                 && !hasReachedServerSideInsertedAdsTransition(renderer, readingPeriodHolder)))) {
-      // The current reading period is still being read by at least one renderer.
-      MediaPeriodHolder followingPeriod = readingPeriodHolder.getNext();
-      while (followingPeriod != null) {
-        // If renderer is reading ahead as it was enabled early, then it is not 'reading' the
-        // current reading period.
-        if (Objects.equals(followingPeriod.sampleStreams[index], renderer.getStream())) {
-          return true;
-        }
-        followingPeriod = followingPeriod.getNext();
-      }
-      return false;
+      // The current reading period is still being read by at least one renderer, unless the
+      // renderer is reading ahead from a following period because it was enabled early.
+      return isSampleStreamInFollowingPeriod(readingPeriodHolder, renderer.getStream());
     }
     return true;
   }
@@ -453,17 +499,21 @@ import java.util.Objects;
   }
 
   /**
-   * Calls {@link Renderer#start()} on all enabled {@link Renderer renderers}.
+   * Calls {@link Renderer#start()} on enabled {@link Renderer renderers} that are allowed to render
+   * the start of their stream and are not prewarming.
    *
    * @throws ExoPlaybackException If an error occurs.
    */
   public void start() throws ExoPlaybackException {
     if (primaryRenderer.getState() == STATE_ENABLED
-        && (prewarmingState != RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY)) {
+        && primaryMayRenderStartOfStream
+        && !isPrimaryRendererPrewarming()) {
       primaryRenderer.start();
-    } else if (secondaryRenderer != null
+    }
+    if (secondaryRenderer != null
         && secondaryRenderer.getState() == STATE_ENABLED
-        && prewarmingState != RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY) {
+        && secondaryMayRenderStartOfStream
+        && !isSecondaryRendererPrewarming()) {
       secondaryRenderer.start();
     }
   }
@@ -523,6 +573,8 @@ import java.util.Objects;
             || prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY;
     if (enablePrimary) {
       primaryRequiresReset = true;
+      primaryMayRenderStartOfStream = mayRenderStartOfStream;
+      primaryEnabledSampleStream = mayRenderStartOfStream ? null : stream;
       primaryRenderer.enable(
           configuration,
           formats,
@@ -536,6 +588,8 @@ import java.util.Objects;
       mediaClock.onRendererEnabled(primaryRenderer);
     } else {
       secondaryRequiresReset = true;
+      secondaryMayRenderStartOfStream = mayRenderStartOfStream;
+      secondaryEnabledSampleStream = mayRenderStartOfStream ? null : stream;
       checkNotNull(secondaryRenderer)
           .enable(
               configuration,
@@ -594,8 +648,9 @@ import java.util.Objects;
     disableRenderer(primaryRenderer, mediaClock);
     if (secondaryRenderer != null) {
       boolean shouldTransferResources =
-          isRendererEnabled(secondaryRenderer)
-              && prewarmingState != RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY;
+          prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
+              || prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY
+              || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY;
       disableRenderer(secondaryRenderer, mediaClock);
       maybeResetRenderer(/* resetPrimary= */ false);
       if (shouldTransferResources) {
@@ -618,6 +673,8 @@ import java.util.Objects;
               : RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY;
     } else if (prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY) {
       prewarmingState = RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY;
+    } else if (prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY) {
+      prewarmingState = RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY;
     }
   }
 
@@ -637,7 +694,8 @@ import java.util.Objects;
         prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
             || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY;
     boolean isSecondaryActiveRenderer =
-        prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY;
+        prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
+            || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY;
     try {
       disableRenderer(
           isPrewarmingPrimary ? primaryRenderer : checkNotNull(secondaryRenderer), mediaClock);
@@ -707,6 +765,13 @@ import java.util.Objects;
     }
     mediaClock.onRendererDisabled(renderer);
     ensureStopped(renderer);
+    if (renderer == primaryRenderer) {
+      primaryMayRenderStartOfStream = false;
+      primaryEnabledSampleStream = null;
+    } else {
+      secondaryMayRenderStartOfStream = false;
+      secondaryEnabledSampleStream = null;
+    }
     renderer.disable();
   }
 
@@ -847,6 +912,7 @@ import java.util.Objects;
       return;
     }
     if (prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
+        || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY
         || prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY) {
       checkNotNull(secondaryRenderer).handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, videoOutput);
     } else {
@@ -927,8 +993,7 @@ import java.util.Objects;
    * @return {@link Renderer} enabled on the {@link MediaPeriodHolder period} or {@code null} if the
    *     renderer is not enabled on the provided period.
    */
-  @Nullable
-  private Renderer getRendererReadingFromPeriod(@Nullable MediaPeriodHolder period) {
+  private @Nullable Renderer getRendererReadingFromPeriod(@Nullable MediaPeriodHolder period) {
     if (period == null || period.sampleStreams[index] == null) {
       return null;
     }
@@ -949,6 +1014,7 @@ import java.util.Objects;
     RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY,
     RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY,
     RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY,
+    RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY,
     RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY,
     RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
   })
@@ -973,16 +1039,22 @@ import java.util.Objects;
   /* package */ static final int RENDERER_PREWARMING_STATE_PREWARMING_PRIMARY = 2;
 
   /**
+   * ExoPlayer is currently pre-warming the secondary renderer that is not being used for the
+   * current media item for a subsequent media item.
+   */
+  /* package */ static final int RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY = 3;
+
+  /**
    * Both a primary and secondary renderer are enabled and ExoPlayer is transitioning to a media
    * item using the secondary renderer.
    */
-  /* package */ static final int RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY = 3;
+  /* package */ static final int RENDERER_PREWARMING_STATE_TRANSITIONING_TO_SECONDARY = 4;
 
   /**
    * Both a primary and secondary renderer are enabled and ExoPlayer is transitioning to a media
    * item using the primary renderer.
    */
-  /* package */ static final int RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY = 4;
+  /* package */ static final int RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY = 5;
 
   /** Results for calls to {@link #replaceStreamsOrDisableRendererForTransition}. */
   @Documented

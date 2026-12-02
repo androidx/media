@@ -87,6 +87,17 @@ import java.io.IOException;
         : 0;
   }
 
+  @Override
+  public @Flags int getFlags() {
+    return sampleStreamWrapper.getStreamFlags(trackGroupIndex);
+  }
+
+  @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return hasValidSampleQueueIndex()
+        && sampleStreamWrapper.requestSampleAvailableNotification(sampleQueueIndex, listener);
+  }
+
   // Internal methods.
 
   private boolean hasValidSampleQueueIndex() {

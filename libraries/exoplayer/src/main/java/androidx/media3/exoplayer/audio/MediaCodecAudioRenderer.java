@@ -30,17 +30,15 @@ import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaCrypto;
 import android.media.MediaFormat;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Pair;
 import androidx.annotation.CallSuper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
-import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
@@ -48,8 +46,10 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.OpusUtil;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.CodecParameters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
@@ -63,6 +63,8 @@ import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener.EventDispatcher;
 import androidx.media3.exoplayer.audio.AudioSink.InitializationException;
 import androidx.media3.exoplayer.audio.AudioSink.WriteException;
+import androidx.media3.exoplayer.mediacodec.ExtensionCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.ExtensionCodecInfo;
 import androidx.media3.exoplayer.mediacodec.LoudnessCodecController;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
@@ -73,10 +75,15 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
 import androidx.media3.extractor.VorbisUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.ImmutableIntArray;
+import com.google.common.primitives.Ints;
+import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Decodes and renders audio using {@link MediaCodec} and an {@link AudioSink}.
@@ -131,19 +138,26 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   private final Context context;
   private final EventDispatcher eventDispatcher;
   private final AudioSink audioSink;
-  @Nullable private final LoudnessCodecController loudnessCodecController;
+  private final @Nullable LoudnessCodecController loudnessCodecController;
+  private final AtomicBoolean processOutputBufferResultHolder;
+
+  // Values (Integer) are only retrieved by key and never compared by reference identity.
+  @SuppressWarnings("ValueClassIdentity")
+  private final IdentityHashMap<Format, Integer> pendingEncoderPaddingByFormat =
+      new IdentityHashMap<>();
 
   private int codecMaxInputSize;
-  private boolean codecNeedsDiscardChannelsWorkaround;
   private boolean codecNeedsVorbisToAndroidChannelMappingWorkaround;
-  @Nullable private Format inputFormat;
+  private @Nullable Format inputFormat;
 
   /** Codec used for DRM decryption only in passthrough and offload. */
-  @Nullable private Format decryptOnlyCodecFormat;
+  private @Nullable Format decryptOnlyCodecFormat;
 
   private long currentPositionUs;
   private boolean allowPositionDiscontinuity;
   private boolean audioSinkNeedsReset;
+  // TODO(b/470373575): Remove when FLAG_PROCESSED_STREAM_CHANGED_AT_START is removed.
+  private boolean pendingInitialStreamDiscontinuityForExtensionCodec;
   private boolean hasPendingReportedSkippedSilence;
   private boolean hasReportedAudioPositionAdvancing;
   private int rendererPriority;
@@ -151,6 +165,8 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   private long nextBufferToWritePresentationTimeUs;
   private long firstNotReadyTimeMs;
   private boolean hasBeenReady;
+  private @Nullable Format currentOutputFormat;
+  private int currentOutputEncoderPadding;
 
   /**
    * @param context A context.
@@ -330,6 +346,8 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     this.loudnessCodecController = loudnessCodecController;
     rendererPriority = C.PRIORITY_PLAYBACK;
     eventDispatcher = new EventDispatcher(eventHandler, eventListener);
+    processOutputBufferResultHolder = new AtomicBoolean();
+    currentOutputEncoderPadding = Format.NO_VALUE;
     nextBufferToWritePresentationTimeUs = C.TIME_UNSET;
     firstNotReadyTimeMs = C.TIME_UNSET;
     hasBeenReady = false;
@@ -362,17 +380,37 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     }
     // If the input is PCM then it will be passed directly to the sink. Hence the sink must support
     // the input format directly.
-    if (MimeTypes.AUDIO_RAW.equals(format.sampleMimeType) && !audioSink.supportsFormat(format)) {
+    if (isPcm(format) && !audioSink.supportsFormat(format)) {
       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
     }
     // For all other input formats, we expect the decoder to output 16-bit PCM.
-    if (!audioSink.supportsFormat(
-        Util.getPcmFormat(C.ENCODING_PCM_16BIT, format.channelCount, format.sampleRate))) {
+    Format decoderOutputPcmFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_16BIT, format.channelCount, format.sampleRate);
+    if (!audioSink.supportsFormat(decoderOutputPcmFormat)) {
       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
     }
     List<MediaCodecInfo> decoderInfos =
         getDecoderInfos(mediaCodecSelector, format, /* requiresSecureDecoder= */ false, audioSink);
     if (decoderInfos.isEmpty()) {
+      if (Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)
+          && (formatHasDrm || format.drmInitData != null)) {
+        Format unencryptedFormat =
+            format.buildUpon().setCryptoType(C.CRYPTO_TYPE_NONE).setDrmInitData(null).build();
+        List<MediaCodecInfo> unencryptedDecoderInfos =
+            getDecoderInfos(
+                mediaCodecSelector,
+                unencryptedFormat,
+                /* requiresSecureDecoder= */ false,
+                audioSink);
+        if (!unencryptedDecoderInfos.isEmpty()) {
+          for (int i = 0; i < unencryptedDecoderInfos.size(); i++) {
+            if (unencryptedDecoderInfos.get(i).isFormatSupported(context, unencryptedFormat)) {
+              return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_DRM);
+            }
+          }
+          return RendererCapabilities.create(C.FORMAT_EXCEEDS_CAPABILITIES);
+        }
+      }
       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
     }
     if (!supportsFormatDrm) {
@@ -409,6 +447,9 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
             : HARDWARE_ACCELERATION_NOT_SUPPORTED;
     @DecoderSupport
     int decoderSupport = isPreferredDecoder ? DECODER_SUPPORT_PRIMARY : DECODER_SUPPORT_FALLBACK;
+    if (Flags.isEnabled(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)) {
+      audioOffloadSupport |= getAudioOffloadSupport(decoderOutputPcmFormat);
+    }
     return RendererCapabilities.create(
         formatSupport,
         adaptiveSupport,
@@ -419,19 +460,29 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   }
 
   private @AudioOffloadSupport int getAudioOffloadSupport(Format format) {
+    if (isPcm(format) && !Flags.isEnabled(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)) {
+      return AUDIO_OFFLOAD_NOT_SUPPORTED;
+    }
     androidx.media3.exoplayer.audio.AudioOffloadSupport audioSinkOffloadSupport =
         audioSink.getFormatOffloadSupport(format);
     if (!audioSinkOffloadSupport.isFormatSupported) {
       return AUDIO_OFFLOAD_NOT_SUPPORTED;
     }
-    @AudioOffloadSupport int audioOffloadSupport = AUDIO_OFFLOAD_SUPPORTED;
+    if (isPcm(format)) {
+      return AUDIO_OFFLOAD_PCM_SUPPORTED;
+    }
+    @AudioOffloadSupport int audioOffloadSupport = AUDIO_OFFLOAD_ENCODED_SUPPORTED;
     if (audioSinkOffloadSupport.isGaplessSupported) {
-      audioOffloadSupport |= AUDIO_OFFLOAD_GAPLESS_SUPPORTED;
+      audioOffloadSupport |= AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED;
     }
     if (audioSinkOffloadSupport.isSpeedChangeSupported) {
-      audioOffloadSupport |= AUDIO_OFFLOAD_SPEED_CHANGE_SUPPORTED;
+      audioOffloadSupport |= AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED;
     }
     return audioOffloadSupport;
+  }
+
+  private static boolean isPcm(Format format) {
+    return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW);
   }
 
   @Override
@@ -482,12 +533,15 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
 
   @Override
   protected boolean shouldUseBypass(Format format) {
-    if (getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED) {
+    if (!isPcm(format)
+        && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED) {
       @AudioOffloadSupport int audioOffloadSupport = getAudioOffloadSupport(format);
-      if ((audioOffloadSupport & RendererCapabilities.AUDIO_OFFLOAD_SUPPORTED) != 0
+      if ((audioOffloadSupport & RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SUPPORTED) != 0
           && (getConfiguration().offloadModePreferred
                   == AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED
-              || (audioOffloadSupport & RendererCapabilities.AUDIO_OFFLOAD_GAPLESS_SUPPORTED) != 0
+              || (audioOffloadSupport
+                      & RendererCapabilities.AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED)
+                  != 0
               || (format.encoderDelay == 0 && format.encoderPadding == 0))) {
         return true;
       }
@@ -502,7 +556,6 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
       @Nullable MediaCrypto crypto,
       float codecOperatingRate) {
     codecMaxInputSize = getCodecMaxInputSize(codecInfo, format, getStreamFormats());
-    codecNeedsDiscardChannelsWorkaround = codecNeedsDiscardChannelsWorkaround(codecInfo.name);
     codecNeedsVorbisToAndroidChannelMappingWorkaround =
         codecNeedsVorbisToAndroidChannelMappingWorkaround(codecInfo.name);
     MediaFormat mediaFormat =
@@ -530,7 +583,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
       // to stereo.
       discardReasons |= DecoderReuseEvaluation.DISCARD_REASON_AUDIO_BYPASS_POSSIBLE;
     }
-    if (getCodecMaxInputSize(codecInfo, newFormat) > codecMaxInputSize) {
+    if (!(codecInfo instanceof ExtensionCodecInfo) && newFormat.maxInputSize > codecMaxInputSize) {
       discardReasons |= DISCARD_REASON_MAX_INPUT_SIZE_EXCEEDED;
     }
 
@@ -543,8 +596,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   }
 
   @Override
-  @Nullable
-  public MediaClock getMediaClock() {
+  public @Nullable MediaClock getMediaClock() {
     return this;
   }
 
@@ -625,10 +677,14 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   }
 
   @Override
-  @Nullable
-  protected DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
+  protected @Nullable DecoderReuseEvaluation onInputFormatChanged(FormatHolder formatHolder)
       throws ExoPlaybackException {
-    Format inputFormat = checkNotNull(formatHolder.format);
+    // Create a fresh Format instance and write it back to formatHolder so that super queues it in
+    // formatQueue and attaches it to DecoderInputBuffer.format. This ensures
+    // pendingEncoderPaddingByFormat and currentOutputFormat can distinguish format changes by
+    // reference identity even if upstream re-emits the same Format instance.
+    Format inputFormat = checkNotNull(formatHolder.format).buildUpon().build();
+    formatHolder.format = inputFormat;
     this.inputFormat = inputFormat;
     @Nullable DecoderReuseEvaluation evaluation = super.onInputFormatChanged(formatHolder);
     eventDispatcher.inputFormatChanged(inputFormat, evaluation);
@@ -636,6 +692,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   }
 
   @Override
+  @SuppressWarnings("ReferenceEquality")
   protected void onOutputFormatChanged(Format format, @Nullable MediaFormat mediaFormat)
       throws ExoPlaybackException {
     Format audioSinkInputFormat;
@@ -650,7 +707,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
       if (MimeTypes.AUDIO_RAW.equals(format.sampleMimeType)) {
         // For PCM streams, the encoder passes through int samples despite set to float mode.
         pcmEncoding = format.pcmEncoding;
-      } else if (SDK_INT >= 24 && mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+      } else if (mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
         pcmEncoding = mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING);
       } else if (mediaFormat.containsKey(VIVO_BITS_PER_SAMPLE_KEY)) {
         pcmEncoding = Util.getPcmEncoding(mediaFormat.getInteger(VIVO_BITS_PER_SAMPLE_KEY));
@@ -690,16 +747,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
               .setChannelMask(channelMask)
               .setSampleRate(mediaFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
               .build();
-      if (codecNeedsDiscardChannelsWorkaround
-          && audioSinkInputFormat.channelCount == 6
-          && format.channelCount < 6) {
-        ImmutableIntArray.Builder channelMapBuilder =
-            ImmutableIntArray.builder(format.channelCount);
-        for (int i = 0; i < format.channelCount; i++) {
-          channelMapBuilder.add(i);
-        }
-        channelMap = channelMapBuilder.build();
-      } else if (codecNeedsVorbisToAndroidChannelMappingWorkaround) {
+      if (codecNeedsVorbisToAndroidChannelMappingWorkaround) {
         channelMap =
             VorbisUtil.getVorbisToAndroidChannelLayoutMapping(audioSinkInputFormat.channelCount);
       }
@@ -715,12 +763,34 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           audioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
         }
       }
+      @Nullable String originalMimeType =
+          !Objects.equals(format.sampleMimeType, audioSinkInputFormat.sampleMimeType)
+              ? format.sampleMimeType
+              : null;
+      if (pendingInitialStreamDiscontinuityForExtensionCodec) {
+        pendingInitialStreamDiscontinuityForExtensionCodec = false;
+        if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
+          audioSink.handleDiscontinuity();
+        }
+      }
       audioSink.configure(
           new AudioSink.AudioSinkConfig.Builder(audioSinkInputFormat)
+              .setOriginalMimeType(originalMimeType)
               .setOutputChannelMapping(channelMap)
               .setTimeline(getTimeline())
               .setMediaPeriodId(getMediaPeriodId())
               .build());
+      if (getCodec() != null && decryptOnlyCodecFormat == null) {
+        if (format != currentOutputFormat) {
+          currentOutputFormat = format;
+          @Nullable Integer pendingEncoderPadding = pendingEncoderPaddingByFormat.remove(format);
+          currentOutputEncoderPadding =
+              pendingEncoderPadding != null ? pendingEncoderPadding : Format.NO_VALUE;
+        }
+        if (currentOutputEncoderPadding != Format.NO_VALUE) {
+          audioSink.setEncoderPadding(currentOutputEncoderPadding);
+        }
+      }
     } catch (AudioSink.ConfigurationException e) {
       throw createRendererException(
           e, e.format, PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED);
@@ -739,6 +809,8 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   protected void onEnabled(boolean joining, boolean mayRenderStartOfStream)
       throws ExoPlaybackException {
     super.onEnabled(joining, mayRenderStartOfStream);
+    pendingInitialStreamDiscontinuityForExtensionCodec =
+        !Flags.isEnabled(Flags.FLAG_PROCESSED_STREAM_CHANGED_AT_START);
     eventDispatcher.enabled(decoderCounters);
     if (getConfiguration().tunneling) {
       audioSink.enableTunnelingV21();
@@ -754,8 +826,12 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   protected void onPositionReset(
       long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
       throws ExoPlaybackException {
+    boolean wasPendingInitialStreamDiscontinuity =
+        pendingInitialStreamDiscontinuityForExtensionCodec;
     super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+    clearPendingEncoderPadding();
     audioSink.flush();
+    pendingInitialStreamDiscontinuityForExtensionCodec = wasPendingInitialStreamDiscontinuity;
 
     currentPositionUs = positionUs;
     nextBufferToWritePresentationTimeUs = C.TIME_UNSET;
@@ -787,7 +863,10 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   @Override
   protected void onDisabled() {
     audioSinkNeedsReset = true;
+    pendingInitialStreamDiscontinuityForExtensionCodec = false;
     inputFormat = null;
+    currentOutputFormat = null;
+    clearPendingEncoderPadding();
     nextBufferToWritePresentationTimeUs = C.TIME_UNSET;
     hasReportedAudioPositionAdvancing = false;
     try {
@@ -806,6 +885,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     hasPendingReportedSkippedSilence = false;
     hasReportedAudioPositionAdvancing = false;
     nextBufferToWritePresentationTimeUs = C.TIME_UNSET;
+    inputFormat = null;
     try {
       super.onReset();
     } finally {
@@ -814,6 +894,19 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         audioSink.reset();
       }
     }
+  }
+
+  @Override
+  protected void resetCodecStateForFlush() {
+    super.resetCodecStateForFlush();
+    clearPendingEncoderPadding();
+  }
+
+  @Override
+  protected void resetCodecStateForRelease() {
+    super.resetCodecStateForRelease();
+    currentOutputFormat = null;
+    clearPendingEncoderPadding();
   }
 
   @Override
@@ -880,7 +973,20 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   @Override
   protected void onProcessedStreamChange() {
     super.onProcessedStreamChange();
+    pendingInitialStreamDiscontinuityForExtensionCodec = false;
+    currentOutputFormat = null;
+    currentOutputEncoderPadding = Format.NO_VALUE;
     audioSink.handleDiscontinuity();
+  }
+
+  @CallSuper
+  @Override
+  protected void onSkippedOutputBuffers(int skippedBufferCount) {
+    super.onSkippedOutputBuffers(skippedBufferCount);
+    if (getState() != STATE_DISABLED) {
+      pendingInitialStreamDiscontinuityForExtensionCodec = false;
+      audioSink.handleDiscontinuity();
+    }
   }
 
   @Override
@@ -923,13 +1029,21 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         codec.releaseOutputBuffer(bufferIndex, false);
       }
       decoderCounters.skippedOutputBufferCount += sampleCount;
+      pendingInitialStreamDiscontinuityForExtensionCodec = false;
       audioSink.handleDiscontinuity();
       return true;
     }
 
-    boolean fullyConsumed;
     try {
-      fullyConsumed = audioSink.handleBuffer(buffer, bufferPresentationTimeUs, sampleCount);
+      ThrowingRunnable<Exception> handleBufferOperation =
+          () ->
+              processOutputBufferResultHolder.set(
+                  audioSink.handleBuffer(buffer, bufferPresentationTimeUs, sampleCount));
+      if (codec != null) {
+        codec.useBuffer(handleBufferOperation);
+      } else {
+        handleBufferOperation.run();
+      }
     } catch (InitializationException e) {
       throw createRendererException(
           e,
@@ -948,7 +1062,13 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
                   && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED
               ? PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
               : PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
     }
+
+    boolean fullyConsumed = processOutputBufferResultHolder.get();
 
     if (fullyConsumed) {
       if (codec != null) {
@@ -1043,19 +1163,46 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   }
 
   @Override
+  @SuppressWarnings("ReferenceEquality")
   protected void handleInputBufferSupplementalData(DecoderInputBuffer buffer) {
-    if (SDK_INT >= 29
-        && buffer.format != null
-        && Objects.equals(buffer.format.sampleMimeType, MimeTypes.AUDIO_OPUS)
-        && isBypassEnabled()) {
+    if (ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
+      // Extension decoders (such as OpusDecoder) handle inputBuffer.supplementalData directly.
+      return;
+    }
+    @Nullable Format format = buffer.format;
+    if (format != null && Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_OPUS)) {
       ByteBuffer data = checkNotNull(buffer.supplementalData);
-      int preSkip = checkNotNull(buffer.format).encoderDelay;
       if (data.remaining() == 8) {
-        int discardSamples =
-            (int) ((data.order(ByteOrder.LITTLE_ENDIAN).getLong() * 48_000L) / C.NANOS_PER_SECOND);
-        audioSink.setOffloadDelayPadding(preSkip, discardSamples);
+        long discardPaddingNs = data.order(ByteOrder.LITTLE_ENDIAN).getLong(data.position());
+        if (discardPaddingNs > 0) {
+          int discardSamples =
+              Ints.saturatedCast(
+                  Util.scaleLargeValue(
+                      discardPaddingNs,
+                      OpusUtil.SAMPLE_RATE,
+                      C.NANOS_PER_SECOND,
+                      RoundingMode.HALF_UP));
+          if (discardSamples > 0) {
+            if (isBypassEnabled()) {
+              if (SDK_INT >= 29) {
+                int preSkip = format.encoderDelay;
+                audioSink.setOffloadDelayPadding(preSkip, discardSamples);
+              }
+            } else if (format == currentOutputFormat) {
+              currentOutputEncoderPadding = discardSamples;
+              audioSink.setEncoderPadding(discardSamples);
+            } else if (decryptOnlyCodecFormat == null) {
+              pendingEncoderPaddingByFormat.put(format, discardSamples);
+            }
+          }
+        }
       }
     }
+  }
+
+  private void clearPendingEncoderPadding() {
+    currentOutputEncoderPadding = Format.NO_VALUE;
+    pendingEncoderPaddingByFormat.clear();
   }
 
   /**
@@ -1069,7 +1216,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
    */
   protected int getCodecMaxInputSize(
       MediaCodecInfo codecInfo, Format format, Format[] streamFormats) {
-    int maxInputSize = getCodecMaxInputSize(codecInfo, format);
+    int maxInputSize = format.maxInputSize;
     if (streamFormats.length == 1) {
       // The single entry in streamFormats must correspond to the format for which the codec is
       // being configured.
@@ -1077,31 +1224,10 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     }
     for (Format streamFormat : streamFormats) {
       if (codecInfo.canReuseCodec(format, streamFormat).result != REUSE_RESULT_NO) {
-        maxInputSize = max(maxInputSize, getCodecMaxInputSize(codecInfo, streamFormat));
+        maxInputSize = max(maxInputSize, streamFormat.maxInputSize);
       }
     }
     return maxInputSize;
-  }
-
-  /**
-   * Returns a maximum input buffer size for a given {@link Format}.
-   *
-   * @param codecInfo A {@link MediaCodecInfo} describing the decoder.
-   * @param format The {@link Format}.
-   * @return A maximum input buffer size in bytes, or {@link Format#NO_VALUE} if a maximum could not
-   *     be determined.
-   */
-  private int getCodecMaxInputSize(MediaCodecInfo codecInfo, Format format) {
-    if ("OMX.google.raw.decoder".equals(codecInfo.name)) {
-      // OMX.google.raw.decoder didn't resize its output buffers correctly prior to N, except on
-      // Android TV running M, so there's no point requesting a non-default input size. Doing so may
-      // cause a native crash, whereas not doing so will cause a more controlled failure when
-      // attempting to fill an input buffer. See: https://github.com/google/ExoPlayer/issues/4057.
-      if (SDK_INT == 23 && !Util.isTv(context)) {
-        return Format.NO_VALUE;
-      }
-    }
-    return format.maxInputSize;
   }
 
   /**
@@ -1127,8 +1253,8 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     // Set codec max values.
     MediaFormatUtil.maybeSetInteger(mediaFormat, MediaFormat.KEY_MAX_INPUT_SIZE, codecMaxInputSize);
     // Set codec configuration values.
-    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, 0 /* realtime priority */);
-    if (codecOperatingRate != CODEC_OPERATING_RATE_UNSET && !deviceDoesntSupportOperatingRate()) {
+    mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, C.MEDIA_CODEC_PRIORITY_REALTIME);
+    if (codecOperatingRate != CODEC_OPERATING_RATE_UNSET) {
       mediaFormat.setFloat(MediaFormat.KEY_OPERATING_RATE, codecOperatingRate);
     }
     if (MimeTypes.AUDIO_AC4.equals(format.sampleMimeType)) {
@@ -1143,10 +1269,9 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         mediaFormat.setInteger("ac4-is-sync", 1);
       }
     }
-    if (SDK_INT >= 24
-        && audioSink.getFormatSupport(
-                Util.getPcmFormat(C.ENCODING_PCM_FLOAT, format.channelCount, format.sampleRate))
-            == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY) {
+    if (audioSink.getFormatSupport(
+            Util.getPcmFormat(C.ENCODING_PCM_FLOAT, format.channelCount, format.sampleRate))
+        == AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY) {
       mediaFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT);
     }
     if (SDK_INT >= 32) {
@@ -1208,37 +1333,6 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
               : max(currentPositionUs, newCurrentPositionUs);
       allowPositionDiscontinuity = false;
     }
-  }
-
-  /**
-   * Returns whether the device's decoders are known to not support setting the codec operating
-   * rate.
-   *
-   * <p>See <a href="https://github.com/google/ExoPlayer/issues/5821">GitHub issue #5821</a>.
-   */
-  private static boolean deviceDoesntSupportOperatingRate() {
-    return MediaLibraryInfo.enableWorkarounds()
-        && SDK_INT == 23
-        && ("ZTE B2017G".equals(Build.MODEL) || "AXON 7 mini".equals(Build.MODEL));
-  }
-
-  /**
-   * Returns whether the decoder is known to output six audio channels when provided with input with
-   * fewer than six channels.
-   *
-   * <p>See [Internal: b/35655036].
-   */
-  private static boolean codecNeedsDiscardChannelsWorkaround(String codecName) {
-    if (!MediaLibraryInfo.enableWorkarounds()) {
-      return false;
-    }
-    // The workaround applies to Samsung Galaxy S6 and Samsung Galaxy S7.
-    return SDK_INT < 24
-        && "OMX.SEC.aac.dec".equals(codecName)
-        && "samsung".equals(Build.MANUFACTURER)
-        && (Build.DEVICE.startsWith("zeroflte")
-            || Build.DEVICE.startsWith("herolte")
-            || Build.DEVICE.startsWith("heroqlte"));
   }
 
   /**

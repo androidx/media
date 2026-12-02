@@ -56,7 +56,6 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
@@ -65,6 +64,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.C.TrackType;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.IllegalSeekPositionException;
 import androidx.media3.common.MediaItem;
@@ -90,7 +90,6 @@ import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.ListenerSet;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.StuckPlayerDetector;
 import androidx.media3.common.util.StuckPlayerException;
@@ -139,6 +138,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.function.IntConsumer;
+import org.jspecify.annotations.Nullable;
 
 /** The default implementation of {@link ExoPlayer}. */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -163,12 +163,10 @@ import java.util.function.IntConsumer;
 
   private final ConditionVariable constructorFinished;
   private final Context applicationContext;
-  private final Player wrappingPlayer;
   private final Renderer[] renderers;
-  private final @NullableType Renderer[] secondaryRenderers;
+  private final @Nullable Renderer[] secondaryRenderers;
   private final TrackSelector trackSelector;
   private final HandlerWrapper playbackInfoUpdateHandler;
-  private final ExoPlayerImplInternal.PlaybackInfoUpdateListener playbackInfoUpdateListener;
   private final ExoPlayerImplInternal internalPlayer;
 
   private final ListenerSet<Listener> listeners;
@@ -184,14 +182,14 @@ import java.util.function.IntConsumer;
   private final ComponentListener componentListener;
   private final FrameMetadataListener frameMetadataListener;
   private final AudioBecomingNoisyManager audioBecomingNoisyManager;
-  @Nullable private final StreamVolumeManager streamVolumeManager;
+  private final @Nullable StreamVolumeManager streamVolumeManager;
   private final WakeLockManager wakeLockManager;
   private final WifiLockManager wifiLockManager;
   private final long detachSurfaceTimeoutMs;
-  @Nullable private final SuitableOutputChecker suitableOutputChecker;
+  private final @Nullable SuitableOutputChecker suitableOutputChecker;
   private final BackgroundThreadStateHandler<Integer> audioSessionIdState;
   private final StuckPlayerDetector stuckPlayerDetector;
-  @Nullable private final VirtualDeviceIdChangeListener virtualDeviceIdChangeListener;
+  private final @Nullable VirtualDeviceIdChangeListener virtualDeviceIdChangeListener;
   private final CodecParameterListenerManager audioListenerManager;
   private final CodecParameterListenerManager videoListenerManager;
 
@@ -202,7 +200,7 @@ import java.util.function.IntConsumer;
   private boolean pendingDiscontinuity;
   private boolean foregroundMode;
   private boolean scrubbingModeEnabled;
-  @Nullable private ImmutableSet<@TrackType Integer> disabledTrackTypesWithoutScrubbingMode;
+  private @Nullable ImmutableSet<@TrackType Integer> disabledTrackTypesWithoutScrubbingMode;
   private ScrubbingModeParameters scrubbingModeParameters;
   private SeekParameters seekParameters;
   private ShuffleOrder shuffleOrder;
@@ -212,30 +210,32 @@ import java.util.function.IntConsumer;
   private Commands availableCommands;
   private MediaMetadata mediaMetadata;
   private MediaMetadata playlistMetadata;
-  @Nullable private Format videoFormat;
-  @Nullable private Format audioFormat;
-  @Nullable private Object videoOutput;
-  @Nullable private Surface ownedSurface;
-  @Nullable private SurfaceHolder surfaceHolder;
-  @Nullable private SphericalGLSurfaceView sphericalGLSurfaceView;
+  private @Nullable Format videoFormat;
+  private @Nullable Format audioFormat;
+  private @Nullable Object videoOutput;
+  private @Nullable Surface ownedSurface;
+  private @Nullable SurfaceHolder surfaceHolder;
+  private @Nullable SphericalGLSurfaceView sphericalGLSurfaceView;
   private boolean surfaceHolderSurfaceIsVideoOutput;
-  @Nullable private TextureView textureView;
+  private @Nullable TextureView textureView;
   private @C.VideoScalingMode int videoScalingMode;
   private @C.VideoChangeFrameRateStrategy int videoChangeFrameRateStrategy;
   private Size surfaceSize;
-  @Nullable private DecoderCounters videoDecoderCounters;
-  @Nullable private DecoderCounters audioDecoderCounters;
+  private @Nullable DecoderCounters videoDecoderCounters;
+  private @Nullable DecoderCounters audioDecoderCounters;
   private AudioAttributes audioAttributes;
   private float volume;
   private float unmuteVolume;
   private boolean skipSilenceEnabled;
   private CueGroup currentCueGroup;
-  @Nullable private VideoFrameMetadataListener videoFrameMetadataListener;
-  @Nullable private CameraMotionListener cameraMotionListener;
+  // TODO(b/552972009): Remove when deprecated set/clearVideoFrameMetadataListener methods are
+  // removed.
+  private @Nullable VideoFrameMetadataListener videoFrameMetadataListener;
+  private @Nullable CameraMotionListener cameraMotionListener;
   private boolean throwsWhenUsingWrongThread;
   private boolean hasNotifiedFullWrongThreadWarning;
   private @C.Priority int priority;
-  @Nullable private PriorityTaskManager priorityTaskManager;
+  private @Nullable PriorityTaskManager priorityTaskManager;
   private boolean isPriorityTaskManagerRegistered;
   private boolean playerReleased;
   private DeviceInfo deviceInfo;
@@ -254,10 +254,11 @@ import java.util.function.IntConsumer;
   // Playback information when there is a pending seek/set source operation.
   private int maskingWindowIndex;
   private long maskingWindowPositionMs;
+  private long lastReturnedPositionUs;
 
   @SuppressLint("HandlerLeak")
   @SuppressWarnings("deprecation") // Control flow for old volume commands
-  public ExoPlayerImpl(ExoPlayer.Builder builder, @Nullable Player wrappingPlayer) {
+  public ExoPlayerImpl(ExoPlayer.Builder builder) {
     constructorFinished = new ConditionVariable();
     try {
       Log.i(
@@ -268,7 +269,8 @@ import java.util.function.IntConsumer;
               + MediaLibraryInfo.VERSION_SLASHY
               + "] ["
               + Util.DEVICE_DEBUG_INFO
-              + "]");
+              + "] "
+              + Flags.getLogString());
       applicationContext = builder.context.getApplicationContext();
       analyticsCollector = builder.analyticsCollectorFunction.apply(builder.clock);
       priority = builder.priority;
@@ -315,12 +317,12 @@ import java.util.function.IntConsumer;
       this.enforceAdPlaybackOnTimelineRefresh = builder.enforceAdPlaybackOnTimelineRefresh;
       this.applicationLooper = builder.looper;
       this.clock = builder.clock;
-      this.wrappingPlayer = wrappingPlayer == null ? this : wrappingPlayer;
+      this.lastReturnedPositionUs = C.TIME_UNSET;
       listeners =
           new ListenerSet<>(
               applicationLooper,
               clock,
-              (listener, flags) -> listener.onEvents(this.wrappingPlayer, new Events(flags)));
+              (listener, flags) -> listener.onEvents(/* player= */ this, new Events(flags)));
       audioOffloadListeners = new CopyOnWriteArraySet<>();
       mediaSourceHolderSnapshots = new ArrayList<>();
       shuffleOrder = new ShuffleOrder.DefaultShuffleOrder(/* length= */ 0);
@@ -370,11 +372,11 @@ import java.util.function.IntConsumer;
               .add(COMMAND_SEEK_TO_MEDIA_ITEM)
               .build();
       playbackInfoUpdateHandler = clock.createHandler(applicationLooper, /* callback= */ null);
-      playbackInfoUpdateListener =
+      ExoPlayerImplInternal.PlaybackInfoUpdateListener playbackInfoUpdateListener =
           playbackInfoUpdate ->
               playbackInfoUpdateHandler.post(() -> handlePlaybackInfo(playbackInfoUpdate));
       playbackInfo = PlaybackInfo.createDummy(emptyTrackSelectorResult);
-      analyticsCollector.setPlayer(this.wrappingPlayer, applicationLooper);
+      analyticsCollector.setPlayer(/* player= */ this, applicationLooper);
       PlayerId playerId = new PlayerId(builder.playerName);
       internalPlayer =
           new ExoPlayerImplInternal(
@@ -392,8 +394,6 @@ import java.util.function.IntConsumer;
               builder.livePlaybackSpeedControl,
               builder.releaseTimeoutMs,
               pauseAtEndOfMediaItems,
-              builder.dynamicSchedulingEnabled,
-              builder.perStreamMediaProgressionEnabled,
               applicationLooper,
               clock,
               playbackInfoUpdateListener,
@@ -431,17 +431,15 @@ import java.util.function.IntConsumer;
               /* foregroundLooper= */ applicationLooper,
               clock,
               /* onStateChanged= */ this::onAudioSessionIdChanged);
-      audioSessionIdState.runInBackground(
-          () -> {
-            int newAudioSessionId = Util.generateAudioSessionIdV21(applicationContext);
-            if (audioSessionIdState.get() != newAudioSessionId) {
-              audioSessionIdState.setStateInBackground(newAudioSessionId);
-              // Provide the audio session ID to the renderers on playback thread to prevent race
-              // condition with player preparation.
-              internalPlayer.setAudioSessionId(
-                  newAudioSessionId, /* isInitialAudioSessionId= */ true);
-            }
-          });
+      audioSessionIdState.runInBackground(() -> {
+        int newAudioSessionId = Util.generateAudioSessionId(applicationContext);
+        if (audioSessionIdState.get() != newAudioSessionId) {
+          audioSessionIdState.setStateInBackground(newAudioSessionId);
+          // Provide the audio session ID to the renderers on playback thread to prevent race
+          // condition with player preparation.
+          internalPlayer.setAudioSessionId(newAudioSessionId, /* isInitialAudioSessionId= */ true);
+        }
+      });
       audioBecomingNoisyManager =
           new AudioBecomingNoisyManager(
               builder.context, playbackLooper, builder.looper, componentListener, clock);
@@ -578,8 +576,7 @@ import java.util.function.IntConsumer;
   }
 
   @Override
-  @Nullable
-  public ExoPlaybackException getPlayerError() {
+  public @Nullable ExoPlaybackException getPlayerError() {
     verifyApplicationThread();
     return playbackInfo.playbackError;
   }
@@ -965,19 +962,15 @@ import java.util.function.IntConsumer;
     if (!timeline.isEmpty() && mediaItemIndex >= timeline.getWindowCount()) {
       return;
     }
-    analyticsCollector.notifySeekStarted();
-    pendingOperationAcks++;
     if (isPlayingAd()) {
       // TODO: Investigate adding support for seeking during ads. This is complicated to do in
       // general because the midroll ad preceding the seek destination must be played before the
       // content position can be played, if a different ad is playing at the moment.
       Log.w(TAG, "seekTo ignored because an ad is playing");
-      ExoPlayerImplInternal.PlaybackInfoUpdate playbackInfoUpdate =
-          new ExoPlayerImplInternal.PlaybackInfoUpdate(this.playbackInfo);
-      playbackInfoUpdate.incrementPendingOperationAcks(1);
-      playbackInfoUpdateListener.onPlaybackInfoUpdate(playbackInfoUpdate);
       return;
     }
+    analyticsCollector.notifySeekStarted();
+    pendingOperationAcks++;
     PlaybackInfo newPlaybackInfo = playbackInfo;
     if (playbackInfo.playbackState == Player.STATE_READY
         || (playbackInfo.playbackState == Player.STATE_ENDED && !timeline.isEmpty())) {
@@ -1027,7 +1020,9 @@ import java.util.function.IntConsumer;
     if (playbackInfo.playbackParameters.equals(playbackParameters)) {
       return;
     }
-    PlaybackInfo newPlaybackInfo = playbackInfo.copyWithPlaybackParameters(playbackParameters);
+    PlaybackInfo newPlaybackInfo =
+        maybeMaskPositionWithEstimate(playbackInfo, clock.elapsedRealtime());
+    newPlaybackInfo = newPlaybackInfo.copyWithPlaybackParameters(playbackParameters);
     pendingOperationAcks++;
     internalPlayer.setPlaybackParameters(playbackParameters);
     updatePlaybackInfo(
@@ -1165,9 +1160,7 @@ import java.util.function.IntConsumer;
     listeners.release();
     playbackInfoUpdateHandler.removeCallbacksAndMessages(null);
     bandwidthMeter.removeEventListener(analyticsCollector);
-    if (playbackInfo.sleepingForOffload) {
-      playbackInfo = playbackInfo.copyWithEstimatedPosition();
-    }
+    playbackInfo = maybeMaskPositionWithEstimate(playbackInfo, clock.elapsedRealtime());
     playbackInfo = maskPlaybackState(playbackInfo, Player.STATE_IDLE);
     playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(playbackInfo.periodId);
     playbackInfo.bufferedPositionUs = playbackInfo.positionUs;
@@ -1329,8 +1322,7 @@ import java.util.function.IntConsumer;
   }
 
   @Override
-  @Nullable
-  public Renderer getSecondaryRenderer(int index) {
+  public @Nullable Renderer getSecondaryRenderer(int index) {
     verifyApplicationThread();
     return secondaryRenderers[index];
   }
@@ -1580,8 +1572,7 @@ import java.util.function.IntConsumer;
         Log.w(TAG, "Replacing existing SurfaceTextureListener.");
       }
       textureView.setSurfaceTextureListener(componentListener);
-      @Nullable
-      SurfaceTexture surfaceTexture =
+      @Nullable SurfaceTexture surfaceTexture =
           textureView.isAvailable() ? textureView.getSurfaceTexture() : null;
       if (surfaceTexture == null) {
         setVideoOutputInternal(/* videoOutput= */ null);
@@ -1642,7 +1633,7 @@ import java.util.function.IntConsumer;
         /* backgroundStateUpdate= */ previousId ->
             audioSessionId != AUDIO_SESSION_ID_UNSET
                 ? audioSessionId
-                : Util.generateAudioSessionIdV21(applicationContext));
+                : Util.generateAudioSessionId(applicationContext));
   }
 
   @Override
@@ -1863,53 +1854,67 @@ import java.util.function.IntConsumer;
   }
 
   @Override
-  @Nullable
-  public Format getVideoFormat() {
+  public @Nullable Format getVideoFormat() {
     verifyApplicationThread();
     return videoFormat;
   }
 
   @Override
-  @Nullable
-  public Format getAudioFormat() {
+  public @Nullable Format getAudioFormat() {
     verifyApplicationThread();
     return audioFormat;
   }
 
   @Override
-  @Nullable
-  public DecoderCounters getVideoDecoderCounters() {
+  public @Nullable DecoderCounters getVideoDecoderCounters() {
     verifyApplicationThread();
     return videoDecoderCounters;
   }
 
   @Override
-  @Nullable
-  public DecoderCounters getAudioDecoderCounters() {
+  public @Nullable DecoderCounters getAudioDecoderCounters() {
     verifyApplicationThread();
     return audioDecoderCounters;
   }
 
   @Override
-  public void setVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
+  public void addVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
     verifyApplicationThread();
-    videoFrameMetadataListener = listener;
     createMessageInternal(frameMetadataListener)
-        .setType(FrameMetadataListener.MSG_SET_VIDEO_FRAME_METADATA_LISTENER)
+        .setType(FrameMetadataListener.MSG_ADD_VIDEO_FRAME_METADATA_LISTENER)
+        .setPayload(checkNotNull(listener))
+        .send();
+  }
+
+  @Override
+  public void removeVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
+    verifyApplicationThread();
+    if (Objects.equals(videoFrameMetadataListener, checkNotNull(listener))) {
+      videoFrameMetadataListener = null;
+    }
+    createMessageInternal(frameMetadataListener)
+        .setType(FrameMetadataListener.MSG_REMOVE_VIDEO_FRAME_METADATA_LISTENER)
         .setPayload(listener)
         .send();
   }
 
   @Override
-  public void clearVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
+  @Deprecated
+  public void setVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
     verifyApplicationThread();
-    if (videoFrameMetadataListener != listener) {
-      return;
+    if (videoFrameMetadataListener != null) {
+      removeVideoFrameMetadataListener(videoFrameMetadataListener);
     }
-    createMessageInternal(frameMetadataListener)
-        .setType(FrameMetadataListener.MSG_SET_VIDEO_FRAME_METADATA_LISTENER)
-        .setPayload(null)
-        .send();
+    videoFrameMetadataListener = listener;
+    if (listener != null) {
+      addVideoFrameMetadataListener(listener);
+    }
+  }
+
+  @Override
+  @Deprecated
+  public void clearVideoFrameMetadataListener(VideoFrameMetadataListener listener) {
+    removeVideoFrameMetadataListener(listener);
   }
 
   @Override
@@ -2082,8 +2087,8 @@ import java.util.function.IntConsumer;
   @Override
   public boolean isTunnelingEnabled() {
     verifyApplicationThread();
-    for (@Nullable
-    RendererConfiguration config : playbackInfo.trackSelectorResult.rendererConfigurations) {
+    for (@Nullable RendererConfiguration config :
+        playbackInfo.trackSelectorResult.rendererConfigurations) {
       if (config != null && config.tunneling) {
         return true;
       }
@@ -2161,6 +2166,7 @@ import java.util.function.IntConsumer;
   private void stopInternal(@Nullable ExoPlaybackException error) {
     PlaybackInfo playbackInfo =
         this.playbackInfo.copyWithLoadingMediaPeriodId(this.playbackInfo.periodId);
+    playbackInfo = maybeMaskPositionWithEstimate(playbackInfo, clock.elapsedRealtime());
     playbackInfo.bufferedPositionUs = playbackInfo.positionUs;
     playbackInfo.totalBufferedDurationUs = 0;
     playbackInfo = maskPlaybackState(playbackInfo, Player.STATE_IDLE);
@@ -2206,9 +2212,17 @@ import java.util.function.IntConsumer;
     }
 
     long positionUs =
-        playbackInfo.sleepingForOffload
-            ? playbackInfo.getEstimatedPositionUs()
+        playbackInfo.useEstimatedPosition
+            ? playbackInfo.getEstimatedPositionUs(clock.elapsedRealtime())
             : playbackInfo.positionUs;
+
+    if (playbackInfo == this.playbackInfo) {
+      if (lastReturnedPositionUs != C.TIME_UNSET && positionUs < lastReturnedPositionUs) {
+        positionUs = lastReturnedPositionUs;
+      } else {
+        lastReturnedPositionUs = positionUs;
+      }
+    }
 
     if (playbackInfo.periodId.isAd()) {
       return positionUs;
@@ -2297,6 +2311,11 @@ import java.util.function.IntConsumer;
     PlaybackInfo previousPlaybackInfo = this.playbackInfo;
     PlaybackInfo newPlaybackInfo = playbackInfo;
     this.playbackInfo = playbackInfo;
+
+    if (positionDiscontinuity || hasPeriodChanged(newPlaybackInfo, previousPlaybackInfo)) {
+      lastReturnedPositionUs = C.TIME_UNSET;
+    }
+
     // TODO (b/494325148): Remove assertion.
     if (!playbackInfo.timeline.isEmpty()) {
       checkState(
@@ -2372,7 +2391,7 @@ import java.util.function.IntConsumer;
           });
     }
     if (mediaItemTransitioned) {
-      @Nullable final MediaItem finalMediaItem = mediaItem;
+      final @Nullable MediaItem finalMediaItem = mediaItem;
       listeners.queueEvent(
           Player.EVENT_MEDIA_ITEM_TRANSITION,
           listener -> listener.onMediaItemTransition(finalMediaItem, mediaItemTransitionReason));
@@ -2454,6 +2473,25 @@ import java.util.function.IntConsumer;
         listener.onSleepingForOffloadChanged(newPlaybackInfo.sleepingForOffload);
       }
     }
+  }
+
+  private boolean hasPeriodChanged(
+      PlaybackInfo newPlaybackInfo, PlaybackInfo previousPlaybackInfo) {
+    if (!previousPlaybackInfo.periodId.equals(newPlaybackInfo.periodId)) {
+      return true;
+    }
+    // Detect if we are transitioning from a placeholder period to a real period.
+    if (!previousPlaybackInfo.timeline.isEmpty() && !newPlaybackInfo.timeline.isEmpty()) {
+      boolean wasPlaceholder =
+          previousPlaybackInfo.timeline.getPeriodByUid(
+                  previousPlaybackInfo.periodId.periodUid, period)
+              .isPlaceholder;
+      boolean isPlaceholder =
+          newPlaybackInfo.timeline.getPeriodByUid(newPlaybackInfo.periodId.periodUid, period)
+              .isPlaceholder;
+      return wasPlaceholder && !isPlaceholder;
+    }
+    return false;
   }
 
   private PositionInfo getPreviousPositionInfo(
@@ -2607,7 +2645,7 @@ import java.util.function.IntConsumer;
 
   private void updateAvailableCommands() {
     Commands previousAvailableCommands = availableCommands;
-    availableCommands = Util.getAvailableCommands(wrappingPlayer, permanentAvailableCommands);
+    availableCommands = Util.getAvailableCommands(/* player= */ this, permanentAvailableCommands);
     if (!availableCommands.equals(previousAvailableCommands)) {
       listeners.queueEvent(
           Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
@@ -2783,6 +2821,7 @@ import java.util.function.IntConsumer;
               /* requestedContentPositionUs= */ positionUs,
               /* discontinuityStartPositionUs= */ positionUs,
               /* totalBufferedDurationUs= */ 0,
+              clock.elapsedRealtime(),
               TrackGroupArray.EMPTY,
               emptyTrackSelectorResult,
               /* staticMetadata= */ ImmutableList.of());
@@ -2820,6 +2859,7 @@ import java.util.function.IntConsumer;
               /* requestedContentPositionUs= */ newContentPositionUs,
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               /* totalBufferedDurationUs= */ 0,
+              clock.elapsedRealtime(),
               playingPeriodChanged ? TrackGroupArray.EMPTY : playbackInfo.trackGroups,
               playingPeriodChanged ? emptyTrackSelectorResult : playbackInfo.trackSelectorResult,
               playingPeriodChanged ? ImmutableList.of() : playbackInfo.staticMetadata);
@@ -2846,6 +2886,7 @@ import java.util.function.IntConsumer;
                 /* requestedContentPositionUs= */ playbackInfo.positionUs,
                 playbackInfo.discontinuityStartPositionUs,
                 /* totalBufferedDurationUs= */ maskedBufferedPositionUs - playbackInfo.positionUs,
+                clock.elapsedRealtime(),
                 playbackInfo.trackGroups,
                 playbackInfo.trackSelectorResult,
                 playbackInfo.staticMetadata);
@@ -2870,10 +2911,19 @@ import java.util.function.IntConsumer;
               /* requestedContentPositionUs= */ newContentPositionUs,
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               maskedTotalBufferedDurationUs,
+              clock.elapsedRealtime(),
               playbackInfo.trackGroups,
               playbackInfo.trackSelectorResult,
               playbackInfo.staticMetadata);
       playbackInfo.bufferedPositionUs = maskedBufferedPositionUs;
+    }
+    return playbackInfo;
+  }
+
+  private static PlaybackInfo maybeMaskPositionWithEstimate(
+      PlaybackInfo playbackInfo, long currentElapsedTimeMs) {
+    if (playbackInfo.useEstimatedPosition) {
+      playbackInfo = playbackInfo.copyWithEstimatedPosition(currentElapsedTimeMs);
     }
     return playbackInfo;
   }
@@ -2886,8 +2936,7 @@ import java.util.function.IntConsumer;
     return playbackInfo;
   }
 
-  @Nullable
-  private Pair<Object, Long> getPeriodPositionUsAfterTimelineChanged(
+  private @Nullable Pair<Object, Long> getPeriodPositionUsAfterTimelineChanged(
       Timeline oldTimeline,
       Timeline newTimeline,
       int currentWindowIndexInternal,
@@ -2899,8 +2948,7 @@ import java.util.function.IntConsumer;
           isCleared ? C.INDEX_UNSET : currentWindowIndexInternal,
           isCleared ? C.TIME_UNSET : contentPositionMs);
     }
-    @Nullable
-    Pair<Object, Long> oldPeriodPositionUs =
+    @Nullable Pair<Object, Long> oldPeriodPositionUs =
         oldTimeline.getPeriodPositionUs(
             window, period, currentWindowIndexInternal, Util.msToUs(contentPositionMs));
     Object periodUid = castNonNull(oldPeriodPositionUs).first;
@@ -2925,8 +2973,7 @@ import java.util.function.IntConsumer;
     }
   }
 
-  @Nullable
-  private Pair<Object, Long> maskWindowPositionMsOrGetPeriodPositionUs(
+  private @Nullable Pair<Object, Long> maskWindowPositionMsOrGetPeriodPositionUs(
       Timeline timeline, int windowIndex, long windowPositionMs) {
     if (timeline.isEmpty()) {
       // If empty we store the initial seek in the masking variables.
@@ -3077,11 +3124,8 @@ import java.util.function.IntConsumer;
       return;
     }
     pendingOperationAcks++;
-    // Position estimation and copy must occur before changing/masking playback state.
     PlaybackInfo newPlaybackInfo =
-        this.playbackInfo.sleepingForOffload
-            ? this.playbackInfo.copyWithEstimatedPosition()
-            : this.playbackInfo;
+        maybeMaskPositionWithEstimate(this.playbackInfo, clock.elapsedRealtime());
     newPlaybackInfo =
         newPlaybackInfo.copyWithPlayWhenReady(
             playWhenReady, playWhenReadyChangeReason, playbackSuppressionReason);
@@ -3660,24 +3704,32 @@ import java.util.function.IntConsumer;
   private static final class FrameMetadataListener
       implements VideoFrameMetadataListener, CameraMotionListener, PlayerMessage.Target {
 
-    public static final @MessageType int MSG_SET_VIDEO_FRAME_METADATA_LISTENER =
-        Renderer.MSG_SET_VIDEO_FRAME_METADATA_LISTENER;
-
     public static final @MessageType int MSG_SET_CAMERA_MOTION_LISTENER =
         Renderer.MSG_SET_CAMERA_MOTION_LISTENER;
 
     public static final @MessageType int MSG_SET_SPHERICAL_SURFACE_VIEW = Renderer.MSG_CUSTOM_BASE;
+    private static final @MessageType int MSG_ADD_VIDEO_FRAME_METADATA_LISTENER =
+        Renderer.MSG_CUSTOM_BASE + 1;
+    private static final @MessageType int MSG_REMOVE_VIDEO_FRAME_METADATA_LISTENER =
+        Renderer.MSG_CUSTOM_BASE + 2;
 
-    @Nullable private VideoFrameMetadataListener videoFrameMetadataListener;
-    @Nullable private CameraMotionListener cameraMotionListener;
-    @Nullable private VideoFrameMetadataListener internalVideoFrameMetadataListener;
-    @Nullable private CameraMotionListener internalCameraMotionListener;
+    private final CopyOnWriteArraySet<VideoFrameMetadataListener> videoFrameMetadataListeners;
+    private @Nullable CameraMotionListener cameraMotionListener;
+    private @Nullable VideoFrameMetadataListener internalVideoFrameMetadataListener;
+    private @Nullable CameraMotionListener internalCameraMotionListener;
+
+    private FrameMetadataListener() {
+      videoFrameMetadataListeners = new CopyOnWriteArraySet<>();
+    }
 
     @Override
     public void handleMessage(@MessageType int messageType, @Nullable Object message) {
       switch (messageType) {
-        case MSG_SET_VIDEO_FRAME_METADATA_LISTENER:
-          videoFrameMetadataListener = (VideoFrameMetadataListener) message;
+        case MSG_ADD_VIDEO_FRAME_METADATA_LISTENER:
+          videoFrameMetadataListeners.add((VideoFrameMetadataListener) checkNotNull(message));
+          break;
+        case MSG_REMOVE_VIDEO_FRAME_METADATA_LISTENER:
+          videoFrameMetadataListeners.remove(message);
           break;
         case MSG_SET_CAMERA_MOTION_LISTENER:
           cameraMotionListener = (CameraMotionListener) message;
@@ -3718,8 +3770,8 @@ import java.util.function.IntConsumer;
         internalVideoFrameMetadataListener.onVideoFrameAboutToBeRendered(
             presentationTimeUs, releaseTimeNs, format, mediaFormat);
       }
-      if (videoFrameMetadataListener != null) {
-        videoFrameMetadataListener.onVideoFrameAboutToBeRendered(
+      for (VideoFrameMetadataListener listener : videoFrameMetadataListeners) {
+        listener.onVideoFrameAboutToBeRendered(
             presentationTimeUs, releaseTimeNs, format, mediaFormat);
       }
     }
@@ -3755,18 +3807,17 @@ import java.util.function.IntConsumer;
         Context context, ExoPlayerImpl player, boolean usePlatformDiagnostics, PlayerId playerId) {
       HandlerWrapper playbackThreadHandler =
           player.getClock().createHandler(player.getPlaybackLooper(), /* callback= */ null);
-      playbackThreadHandler.post(
-          () -> {
-            @Nullable MediaMetricsListener listener = MediaMetricsListener.create(context);
-            if (listener == null) {
-              Log.w(TAG, "MediaMetricsService unavailable.");
-              return;
-            }
-            if (usePlatformDiagnostics) {
-              player.addAnalyticsListener(listener);
-            }
-            playerId.setLogSessionId(listener.getLogSessionId());
-          });
+      playbackThreadHandler.post(() -> {
+        @Nullable MediaMetricsListener listener = MediaMetricsListener.create(context);
+        if (listener == null) {
+          Log.w(TAG, "MediaMetricsService unavailable.");
+          return;
+        }
+        if (usePlatformDiagnostics) {
+          player.addAnalyticsListener(listener);
+        }
+        playerId.setLogSessionId(listener.getLogSessionId());
+      });
     }
   }
 

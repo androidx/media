@@ -29,11 +29,13 @@ import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
 import androidx.media3.transformer.ExportTestResult;
+import androidx.media3.transformer.GlFrameProcessorTestRule;
 import androidx.media3.transformer.Transformer;
 import androidx.media3.transformer.TransformerAndroidTestRunner;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Rule;
@@ -46,10 +48,16 @@ import org.junit.runner.RunWith;
  * Composition#HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL HDR to SDR tone mapping edit}.
  */
 @Ignore("Only intended to run on internal infra: b/396671260")
-@RunWith(AndroidJUnit4.class)
+@RunWith(TestParameterInjector.class)
 public class ToneMapHdrToSdrUsingOpenGlTest {
   @Rule public final TestName testName = new TestName();
+
+  @Rule
+  public final GlFrameProcessorTestRule glFrameProcessorTestRule = new GlFrameProcessorTestRule();
+
   private final Context context = ApplicationProvider.getApplicationContext();
+
+  @TestParameter private boolean useDefaultGlFrameProcessor;
 
   private String testId;
 
@@ -83,7 +91,10 @@ public class ToneMapHdrToSdrUsingOpenGlTest {
   }
 
   private void runTransformerWithOpenGlToneMapping(String testId, String fileUri) throws Exception {
-    Transformer transformer = new Transformer.Builder(context).build();
+    Transformer transformer =
+        useDefaultGlFrameProcessor
+            ? glFrameProcessorTestRule.createTransformerBuilder(context).build()
+            : new Transformer.Builder(context).build();
     Composition composition =
         new Composition.Builder(
                 EditedMediaItemSequence.withAudioAndVideoFrom(

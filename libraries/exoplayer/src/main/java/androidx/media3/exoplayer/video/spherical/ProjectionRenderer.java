@@ -19,13 +19,13 @@ import static androidx.media3.common.util.GlUtil.checkGlError;
 
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.util.GlProgram;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Log;
 import java.nio.FloatBuffer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Utility class to render spherical meshes for video or images. Call {@link #init()} on the GL
@@ -89,8 +89,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   };
 
   private int stereoMode;
-  @Nullable private MeshData leftMeshData;
-  @Nullable private MeshData rightMeshData;
+  private @Nullable MeshData leftMeshData;
+  private @Nullable MeshData rightMeshData;
   private @MonotonicNonNull GlProgram program;
 
   // Program related GL items. These are only valid if Program is valid.
@@ -173,7 +173,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         Projection.POSITION_COORDS_PER_VERTEX,
         GLES20.GL_FLOAT,
         false,
-        Projection.POSITION_COORDS_PER_VERTEX * C.BYTES_PER_FLOAT,
+        Projection.POSITION_COORDS_PER_VERTEX * Float.BYTES,
         meshData.vertexBuffer);
     try {
       checkGlError();
@@ -187,7 +187,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         Projection.TEXTURE_COORDS_PER_VERTEX,
         GLES20.GL_FLOAT,
         false,
-        Projection.TEXTURE_COORDS_PER_VERTEX * C.BYTES_PER_FLOAT,
+        Projection.TEXTURE_COORDS_PER_VERTEX * Float.BYTES,
         meshData.textureBuffer);
     try {
       checkGlError();

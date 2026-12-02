@@ -38,7 +38,6 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioProfile;
 import android.media.MediaCodec;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -63,6 +62,7 @@ import com.google.common.collect.Iterables;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -82,7 +82,7 @@ public class AudioCapabilitiesEndToEndTest {
   private Context applicationContext;
   private AudioManager audioManager;
   private Parameters defaultParameters;
-  @Nullable private AudioDeviceInfo directPlaybackDevice;
+  private @Nullable AudioDeviceInfo directPlaybackDevice;
   private List<Tracks> selectedTracks;
   private List<String> analyticsListenerReceivedCallbacks;
 
@@ -254,15 +254,14 @@ public class AudioCapabilitiesEndToEndTest {
     shadowMediaCodecConfig.addDecoders(CODEC_INFO_AAC);
     setUiModeToTv();
     RenderersFactory renderersFactory =
-        createRenderersFactory(
-            /* onProcessedOutputBufferRunnable= */ () -> {
-              // Right after we write the first buffer to audio sink, direct playback support
-              // is added, and AudioTrack begins to support the audio format directly.
-              if (!directPlaybackSupportAddedReference.get()) {
-                addDirectPlaybackSupportForAC3();
-                directPlaybackSupportAddedReference.set(true);
-              }
-            });
+        createRenderersFactory(/* onProcessedOutputBufferRunnable= */ () -> {
+          // Right after we write the first buffer to audio sink, direct playback support
+          // is added, and AudioTrack begins to support the audio format directly.
+          if (!directPlaybackSupportAddedReference.get()) {
+            addDirectPlaybackSupportForAC3();
+            directPlaybackSupportAddedReference.set(true);
+          }
+        });
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
@@ -328,15 +327,14 @@ public class AudioCapabilitiesEndToEndTest {
     shadowMediaCodecConfig.addDecoders(CODEC_INFO_AAC, CODEC_INFO_AC3);
     setUiModeToTv();
     RenderersFactory renderersFactory =
-        createRenderersFactory(
-            /* onProcessedOutputBufferRunnable= */ () -> {
-              // Right after we write the first buffer to audio sink, direct playback support
-              // is added, and AudioTrack begins to support the audio format directly.
-              if (!directPlaybackSupportAddedReference.get()) {
-                addDirectPlaybackSupportForAC3();
-                directPlaybackSupportAddedReference.set(true);
-              }
-            });
+        createRenderersFactory(/* onProcessedOutputBufferRunnable= */ () -> {
+          // Right after we write the first buffer to audio sink, direct playback support
+          // is added, and AudioTrack begins to support the audio format directly.
+          if (!directPlaybackSupportAddedReference.get()) {
+            addDirectPlaybackSupportForAC3();
+            directPlaybackSupportAddedReference.set(true);
+          }
+        });
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))
@@ -402,15 +400,14 @@ public class AudioCapabilitiesEndToEndTest {
     setupDefaultPcmSupport();
     setUiModeToTv();
     RenderersFactory renderersFactory =
-        createRenderersFactory(
-            /* onProcessedOutputBufferRunnable= */ () -> {
-              // Right after we write the first buffer to audio sink, direct playback support
-              // is added, and AudioTrack begins to support the audio format directly.
-              if (!directPlaybackSupportAddedReference.get()) {
-                addDirectPlaybackSupportForAC3();
-                directPlaybackSupportAddedReference.set(true);
-              }
-            });
+        createRenderersFactory(/* onProcessedOutputBufferRunnable= */ () -> {
+          // Right after we write the first buffer to audio sink, direct playback support
+          // is added, and AudioTrack begins to support the audio format directly.
+          if (!directPlaybackSupportAddedReference.get()) {
+            addDirectPlaybackSupportForAC3();
+            directPlaybackSupportAddedReference.set(true);
+          }
+        });
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory)
             .setClock(new FakeClock(/* isAutoAdvancing= */ true))

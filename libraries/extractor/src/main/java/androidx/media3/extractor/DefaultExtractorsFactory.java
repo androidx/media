@@ -17,11 +17,10 @@ package androidx.media3.extractor;
 
 import static androidx.media3.common.FileTypes.inferFileTypeFromResponseHeaders;
 import static androidx.media3.common.FileTypes.inferFileTypeFromUri;
+import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.net.Uri;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
-import androidx.media3.common.C;
 import androidx.media3.common.FileTypes;
 import androidx.media3.common.Format;
 import androidx.media3.common.PlaybackException;
@@ -62,6 +61,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An {@link ExtractorsFactory} that provides an array of extractors for the following formats:
@@ -103,8 +103,8 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
 
   // Extractors order is optimized according to
   // https://docs.google.com/document/d/1w2mKaWMxfz2Ei8-LdxqbPs1VLe_oudB-eryXXw9OvQQ.
-  // The JPEG extractor appears after audio/video extractors because we expect audio/video input to
-  // be more common.
+  // Image extractors appear after audio/video extractors because we expect audio/video input to
+  // be more common. MP3 is an exception and is sniffed last (see below).
   private static final int[] DEFAULT_EXTRACTOR_ORDER =
       new int[] {
         FileTypes.FLV,
@@ -119,7 +119,6 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
         FileTypes.ADTS,
         FileTypes.AC3,
         FileTypes.AC4,
-        FileTypes.MP3,
         // The following extractors are not part of the optimized ordering, and were appended
         // without further analysis.
         FileTypes.AVI,
@@ -129,7 +128,11 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
         FileTypes.WEBP,
         FileTypes.BMP,
         FileTypes.HEIF,
-        FileTypes.AVIF
+        FileTypes.AVIF,
+        // MP3 is last (as in the optimized ordering doc) because Mp3Extractor.sniff() scans up to
+        // 128 KB for frame headers and can falsely match other formats (e.g. JPEG). New extractors
+        // should be added before MP3.
+        FileTypes.MP3
       };
 
   private static final ExtensionLoader FLAC_EXTENSION_LOADER =
@@ -150,20 +153,34 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
   private @TsExtractor.Mode int tsMode;
   private @DefaultTsPayloadReaderFactory.Flags int tsFlags;
   // TODO (b/261183220): Initialize tsSubtitleFormats in constructor once shrinking bug is fixed.
-  @Nullable private ImmutableList<Format> tsSubtitleFormats;
+  private @Nullable ImmutableList<Format> tsSubtitleFormats;
   private int tsTimestampSearchBytes;
   private boolean textTrackTranscodingEnabled;
   private SubtitleParser.Factory subtitleParserFactory;
-  private @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies;
   private @JpegExtractor.Flags int jpegFlags;
   private @HeifExtractor.Flags int heifFlags;
+  private boolean parseHagcMetadata;
 
+  /** Creates a new instance. */
   public DefaultExtractorsFactory() {
+    this(new DefaultSubtitleParserFactory());
+  }
+
+  /**
+   * Creates a new instance.
+   *
+   * <p>Note that this constructor is only useful to try and ensure that {@link
+   * DefaultSubtitleParserFactory} can be removed by ProGuard or R8.
+   *
+   * @param subtitleParserFactory A {@link SubtitleParser.Factory} to create {@link SubtitleParser}
+   *     instances used to parse subtitles.
+   */
+  public DefaultExtractorsFactory(SubtitleParser.Factory subtitleParserFactory) {
     tsMode = TsExtractor.MODE_SINGLE_PMT;
     tsTimestampSearchBytes = TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES;
-    subtitleParserFactory = new DefaultSubtitleParserFactory();
+    this.subtitleParserFactory = checkNotNull(subtitleParserFactory);
     textTrackTranscodingEnabled = true;
-    codecsToParseWithinGopSampleDependencies = C.VIDEO_CODEC_FLAG_H264 | C.VIDEO_CODEC_FLAG_H265;
+    parseHagcMetadata = true;
   }
 
   /**
@@ -339,7 +356,7 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
    * Sets flags for {@link DefaultTsPayloadReaderFactory}s used by {@link TsExtractor} instances
    * created by the factory.
    *
-   * @see TsExtractor#TsExtractor(int)
+   * @see DefaultTsPayloadReaderFactory#DefaultTsPayloadReaderFactory(int)
    * @param flags The flags to use.
    * @return The factory, for convenience.
    */
@@ -406,15 +423,6 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
     return this;
   }
 
-  @CanIgnoreReturnValue
-  @Override
-  public synchronized DefaultExtractorsFactory
-      experimentalSetCodecsToParseWithinGopSampleDependencies(
-          @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-    this.codecsToParseWithinGopSampleDependencies = codecsToParseWithinGopSampleDependencies;
-    return this;
-  }
-
   /**
    * Sets flags for {@link JpegExtractor} instances created by the factory.
    *
@@ -440,6 +448,13 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
   public synchronized DefaultExtractorsFactory setHeifExtractorFlags(
       @HeifExtractor.Flags int flags) {
     this.heifFlags = flags;
+    return this;
+  }
+
+  @CanIgnoreReturnValue
+  @Override
+  public synchronized DefaultExtractorsFactory setParseHagcMetadata(boolean parseHagcMetadata) {
+    this.parseHagcMetadata = parseHagcMetadata;
     return this;
   }
 
@@ -524,7 +539,8 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
                 matroskaFlags
                     | (textTrackTranscodingEnabled
                         ? 0
-                        : MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA)));
+                        : MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA)
+                    | (parseHagcMetadata ? 0 : MatroskaExtractor.FLAG_DISABLE_HAGC_METADATA)));
         break;
       case FileTypes.MP3:
         extractors.add(
@@ -544,22 +560,20 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
                 subtitleParserFactory,
                 fragmentedMp4Flags
                     | FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP
-                    | FragmentedMp4Extractor.codecsToParseWithinGopSampleDependenciesAsFlags(
-                        codecsToParseWithinGopSampleDependencies)
                     | (textTrackTranscodingEnabled
                         ? 0
                         : FragmentedMp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA)
                     | (disableArtworkMetadata
                         ? FragmentedMp4Extractor.FLAG_DISABLE_ARTWORK_METADATA
-                        : 0)));
+                        : 0)
+                    | (parseHagcMetadata ? 0 : FragmentedMp4Extractor.FLAG_DISABLE_HAGC_METADATA)));
         extractors.add(
             new Mp4Extractor(
                 subtitleParserFactory,
                 mp4Flags
-                    | Mp4Extractor.codecsToParseWithinGopSampleDependenciesAsFlags(
-                        codecsToParseWithinGopSampleDependencies)
                     | (textTrackTranscodingEnabled ? 0 : Mp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA)
-                    | (disableArtworkMetadata ? Mp4Extractor.FLAG_DISABLE_ARTWORK_METADATA : 0)));
+                    | (disableArtworkMetadata ? Mp4Extractor.FLAG_DISABLE_ARTWORK_METADATA : 0)
+                    | (parseHagcMetadata ? 0 : Mp4Extractor.FLAG_DISABLE_HAGC_METADATA)));
         break;
       case FileTypes.OGG:
         extractors.add(new OggExtractor());
@@ -629,8 +643,7 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
     // LINT.ThenChange(../../../../../../proguard-rules.txt)
   }
 
-  @Nullable
-  private static Constructor<? extends Extractor> getFlacExtractorConstructor()
+  private static @Nullable Constructor<? extends Extractor> getFlacExtractorConstructor()
       throws ClassNotFoundException,
           NoSuchMethodException,
           InvocationTargetException,
@@ -654,8 +667,7 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
   private static final class ExtensionLoader {
 
     public interface ConstructorSupplier {
-      @Nullable
-      Constructor<? extends Extractor> getConstructor()
+      @Nullable Constructor<? extends Extractor> getConstructor()
           throws InvocationTargetException,
               IllegalAccessException,
               NoSuchMethodException,
@@ -666,18 +678,16 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
     private final AtomicBoolean extensionLoaded;
 
     @GuardedBy("extensionLoaded")
-    @Nullable
-    private Constructor<? extends Extractor> extractorConstructor;
+    private @Nullable Constructor<? extends Extractor> extractorConstructor;
 
     public ExtensionLoader(ConstructorSupplier constructorSupplier) {
       this.constructorSupplier = constructorSupplier;
       extensionLoaded = new AtomicBoolean(false);
     }
 
-    @Nullable
-    public Extractor getExtractor(Object... constructorParams) {
-      @Nullable
-      Constructor<? extends Extractor> extractorConstructor = maybeLoadExtractorConstructor();
+    public @Nullable Extractor getExtractor(Object... constructorParams) {
+      @Nullable Constructor<? extends Extractor> extractorConstructor =
+          maybeLoadExtractorConstructor();
       if (extractorConstructor == null) {
         return null;
       }
@@ -688,8 +698,7 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
       }
     }
 
-    @Nullable
-    private Constructor<? extends Extractor> maybeLoadExtractorConstructor() {
+    private @Nullable Constructor<? extends Extractor> maybeLoadExtractorConstructor() {
       synchronized (extensionLoaded) {
         if (extensionLoaded.get()) {
           return extractorConstructor;

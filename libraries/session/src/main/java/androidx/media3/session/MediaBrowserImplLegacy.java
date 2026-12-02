@@ -26,7 +26,6 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Looper;
 import android.text.TextUtils;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.BitmapLoader;
@@ -44,6 +43,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import org.checkerframework.checker.initialization.qual.UnderInitialization;
+import org.jspecify.annotations.Nullable;
 
 /** Implementation of MediaBrowser with the {@link MediaBrowserCompat} for legacy support. */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -227,8 +227,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     return future;
   }
 
-  @Nullable
-  private List<MediaBrowserCompat.MediaItem> getChildrenFromSubscription(
+  private @Nullable List<MediaBrowserCompat.MediaItem> getChildrenFromSubscription(
       String parentId, int page) {
     List<SubscribeCallback> callbacks = subscribeCallbacks.get(parentId);
     if (callbacks == null) {
@@ -306,28 +305,26 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
           public void onSearchResult(
               String query, @Nullable Bundle extras, List<MediaBrowserCompat.MediaItem> items) {
             getInstance()
-                .notifyBrowserListener(
-                    listener -> {
-                      // Set extra null here, because 'extra' have different meanings between old
-                      // API and new API as follows.
-                      // - Old API: Extra/Option specified with search().
-                      // - New API: Extra from MediaLibraryService to MediaBrowser
-                      // TODO(b/193193565): Cache search result for later getSearchResult() calls.
-                      listener.onSearchResultChanged(getInstance(), query, items.size(), null);
-                    });
+                .notifyBrowserListener(listener -> {
+                  // Set extra null here, because 'extra' have different meanings between old
+                  // API and new API as follows.
+                  // - Old API: Extra/Option specified with search().
+                  // - New API: Extra from MediaLibraryService to MediaBrowser
+                  // TODO(b/193193565): Cache search result for later getSearchResult() calls.
+                  listener.onSearchResultChanged(getInstance(), query, items.size(), null);
+                });
           }
 
           @Override
           public void onError(String query, @Nullable Bundle extras) {
             getInstance()
-                .notifyBrowserListener(
-                    listener -> {
-                      // Set extra null here, because 'extra' have different meanings between old
-                      // API and new API as follows.
-                      // - Old API: Extra/Option specified with search().
-                      // - New API: Extra from MediaLibraryService to MediaBrowser
-                      listener.onSearchResultChanged(getInstance(), query, 0, null);
-                    });
+                .notifyBrowserListener(listener -> {
+                  // Set extra null here, because 'extra' have different meanings between old
+                  // API and new API as follows.
+                  // - Old API: Extra/Option specified with search().
+                  // - New API: Extra from MediaLibraryService to MediaBrowser
+                  listener.onSearchResultChanged(getInstance(), query, 0, null);
+                });
           }
         });
     // No way to get result. Just return success.
@@ -380,7 +377,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   public ListenableFuture<SessionResult> sendCustomCommand(
       SessionCommand command,
       Bundle args,
-      @Nullable MediaController.ProgressListener progressListener) {
+      MediaController.@Nullable ProgressListener progressListener) {
     MediaBrowserCompat browserCompat = getBrowserCompat();
     if (getAvailableSessionCommands().contains(command)) {
       // All commands that are declared as custom commands in the legacy playback state are sent to
@@ -402,15 +399,19 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             @Override
             public void onResult(
                 String action, @Nullable Bundle extras, @Nullable Bundle resultData) {
-              Bundle mergedBundles = new Bundle(extras);
-              mergedBundles.putAll(resultData);
+              Bundle mergedBundles = extras == null ? new Bundle() : new Bundle(extras);
+              if (resultData != null) {
+                mergedBundles.putAll(resultData);
+              }
               settable.set(new SessionResult(SessionResult.RESULT_SUCCESS, mergedBundles));
             }
 
             @Override
             public void onError(String action, @Nullable Bundle extras, @Nullable Bundle data) {
-              Bundle mergedBundles = new Bundle(extras);
-              mergedBundles.putAll(data);
+              Bundle mergedBundles = extras == null ? new Bundle() : new Bundle(extras);
+              if (data != null) {
+                mergedBundles.putAll(data);
+              }
               settable.set(new SessionResult(SessionResult.RESULT_ERROR_UNKNOWN, mergedBundles));
             }
           });
@@ -435,8 +436,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     return options;
   }
 
-  @Nullable
-  private static Bundle getExtras(@Nullable LibraryParams params) {
+  private static @Nullable Bundle getExtras(@Nullable LibraryParams params) {
     return params != null ? params.extras : null;
   }
 
@@ -482,8 +482,8 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             Log.w(TAG, "Failed to get custom browser action root list", e);
           }
           if (parcelableArrayList != null) {
-            @Nullable
-            ImmutableMap.Builder<String, CommandButton> commandButtonsForMediaItemsBuilder = null;
+            ImmutableMap.@Nullable Builder<String, CommandButton>
+                commandButtonsForMediaItemsBuilder = null;
             // Converting custom browser action bundles to media item command buttons.
             for (int i = 0; i < parcelableArrayList.size(); i++) {
               CommandButton commandButton =
@@ -532,7 +532,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     private final Bundle subscriptionOptions;
     private final SettableFuture<LibraryResult<Void>> future;
 
-    @Nullable private List<MediaBrowserCompat.MediaItem> receivedChildren;
+    private @Nullable List<MediaBrowserCompat.MediaItem> receivedChildren;
 
     public SubscribeCallback(
         String subscriptionParentId,
@@ -574,13 +574,12 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         // redundant call to `subscribe` that can be expected to be not expensive as it just returns
         // an exception.
         getInstance()
-            .notifyBrowserListener(
-                listener ->
-                    listener.onChildrenChanged(
-                        getInstance(),
-                        parentId,
-                        Integer.MAX_VALUE,
-                        new LibraryParams.Builder().setExtras(options).build()));
+            .notifyBrowserListener(listener ->
+                listener.onChildrenChanged(
+                    getInstance(),
+                    parentId,
+                    Integer.MAX_VALUE,
+                    new LibraryParams.Builder().setExtras(options).build()));
       }
       // Don't need to unsubscribe here, because MediaBrowserServiceCompat can notify children
       // changed after the initial failure and MediaBrowserCompat could receive the changes.
@@ -613,10 +612,9 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
               context, browserCompat.getNotifyChildrenChangedOptions());
       receivedChildren = children;
       getInstance()
-          .notifyBrowserListener(
-              listener -> {
-                listener.onChildrenChanged(getInstance(), parentId, children.size(), params);
-              });
+          .notifyBrowserListener(listener -> {
+            listener.onChildrenChanged(getInstance(), parentId, children.size(), params);
+          });
       future.set(LibraryResult.ofVoid());
     }
 

@@ -32,7 +32,6 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
@@ -46,6 +45,7 @@ import com.google.common.collect.ImmutableList;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * {@link GlShaderProgram} that renders to a {@link SurfaceView} provided by {@link
@@ -57,9 +57,9 @@ public final class DebugViewShaderProgram implements GlShaderProgram {
 
   private final Context context;
   private final DebugViewProvider debugViewProvider;
-  @Nullable private SurfaceView debugSurfaceView;
-  @Nullable private DefaultShaderProgram defaultShaderProgram;
-  @Nullable private SurfaceViewWrapper debugSurfaceViewWrapper;
+  private @Nullable SurfaceView debugSurfaceView;
+  private @Nullable DefaultShaderProgram defaultShaderProgram;
+  private @Nullable SurfaceViewWrapper debugSurfaceViewWrapper;
 
   private final ColorInfo outputColorInfo;
   private InputListener inputListener;
@@ -81,7 +81,7 @@ public final class DebugViewShaderProgram implements GlShaderProgram {
     inputListener = new InputListener() {};
     outputListener = new OutputListener() {};
     errorListener =
-        (frameProcessingException) ->
+        frameProcessingException ->
             Log.e(TAG, "Exception caught by errorListener.", frameProcessingException);
     errorListenerExecutor = directExecutor();
   }
@@ -162,8 +162,7 @@ public final class DebugViewShaderProgram implements GlShaderProgram {
       outputWidth = inputWidth;
       outputHeight = inputHeight;
     }
-    @Nullable
-    SurfaceView debugSurfaceView =
+    @Nullable SurfaceView debugSurfaceView =
         debugViewProvider.getDebugPreviewSurfaceView(outputWidth, outputHeight);
     if (debugSurfaceView != null && !Objects.equals(this.debugSurfaceView, debugSurfaceView)) {
       debugSurfaceViewWrapper =
@@ -195,22 +194,20 @@ public final class DebugViewShaderProgram implements GlShaderProgram {
    * and makes rendering a no-op if not.
    */
   private static final class SurfaceViewWrapper implements SurfaceHolder.Callback {
-    public final @C.ColorTransfer int outputColorTransfer;
+    final @C.ColorTransfer int outputColorTransfer;
     private final EGLDisplay eglDisplay;
     private final EGLContext eglContext;
 
     @GuardedBy("this")
-    @Nullable
-    private Surface surface;
+    private @Nullable Surface surface;
 
     @GuardedBy("this")
-    @Nullable
-    private EGLSurface eglSurface;
+    private @Nullable EGLSurface eglSurface;
 
     private int width;
     private int height;
 
-    public SurfaceViewWrapper(
+    SurfaceViewWrapper(
         EGLDisplay eglDisplay,
         EGLContext eglContext,
         SurfaceView surfaceView,
@@ -260,10 +257,10 @@ public final class DebugViewShaderProgram implements GlShaderProgram {
      *
      * <p>Must be called on the GL thread.
      */
-    public synchronized void maybeRenderToSurfaceView(
+    synchronized void maybeRenderToSurfaceView(
         VideoFrameProcessingTaskExecutor.Task renderingTask, GlObjectsProvider glObjectsProvider)
         throws GlUtil.GlException, VideoFrameProcessingException {
-      if (surface == null) {
+      if (surface == null || !surface.isValid()) {
         return;
       }
 

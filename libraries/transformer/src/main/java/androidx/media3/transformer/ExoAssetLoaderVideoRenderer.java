@@ -18,39 +18,60 @@ package androidx.media3.transformer;
 import static androidx.media3.transformer.TransformerUtil.getDecoderOutputColor;
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import android.graphics.ImageFormat;
 import android.media.MediaCodec;
 import android.media.metrics.LogSessionId;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
+import androidx.media3.common.video.Frame;
 import androidx.media3.decoder.DecoderInputBuffer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.source.SampleStream;
+import com.google.common.collect.ImmutableMap;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /* package */ final class ExoAssetLoaderVideoRenderer extends ExoAssetLoaderBaseRenderer {
 
   private static final String TAG = "ExoAssetLoaderVideoRenderer";
 
+  /**
+   * Duration to progress, in microseconds, when {@link #sampleConsumer} supports {@linkplain
+   * SampleConsumer#setWakeupListener wakeup notifications}.
+   *
+   * <p>Wakeup notifications only signal downstream consumer capacity, so periodic {@link #render}
+   * calls are still needed to poll the synchronous {@link #decoder}.
+   */
+  private static final long WAKEUP_SUPPORTED_DURATION_TO_PROGRESS_US = 2_000L;
+
   private final boolean flattenForSlowMotion;
   private final Codec.DecoderFactory decoderFactory;
   private final @Composition.HdrMode int hdrMode;
+  private final boolean decodeVideoToYuv420;
   private final List<Long> decodeOnlyPresentationTimestamps;
+
+  /** The metadata of the frames queued to the decoder. */
+  private final FrameMetadataQueue pendingFrameMetadata;
+
   private final long expectedTimestampDeltaUs;
-  @Nullable private final LogSessionId logSessionId;
+  private final @Nullable LogSessionId logSessionId;
 
   private @MonotonicNonNull SefSlowMotionFlattener sefVideoSlowMotionFlattener;
   private int maxDecoderPendingFrameCount;
   private long nextDecoderOutputExpectedTimestampUs;
+  private volatile @Nullable WakeupListener wakeupListener;
+  private boolean sampleConsumerSupportsWakeup;
 
   public ExoAssetLoaderVideoRenderer(
       boolean flattenForSlowMotion,
       Codec.DecoderFactory decoderFactory,
       @Composition.HdrMode int hdrMode,
+      boolean decodeVideoToYuv420,
       TransformerMediaClock mediaClock,
       AssetLoader.Listener assetLoaderListener,
       @Nullable LogSessionId logSessionId,
@@ -59,8 +80,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     this.flattenForSlowMotion = flattenForSlowMotion;
     this.decoderFactory = decoderFactory;
     this.hdrMode = hdrMode;
+    this.decodeVideoToYuv420 = decodeVideoToYuv420;
     this.logSessionId = logSessionId;
     decodeOnlyPresentationTimestamps = new ArrayList<>();
+    pendingFrameMetadata = new FrameMetadataQueue();
     maxDecoderPendingFrameCount = C.INDEX_UNSET;
     nextDecoderOutputExpectedTimestampUs = C.TIME_UNSET;
     expectedTimestampDeltaUs =
@@ -72,16 +95,31 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     return TAG;
   }
 
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      wakeupListener = (WakeupListener) message;
+    } else {
+      super.handleMessage(messageType, message);
+    }
+  }
+
   /**
    * {@inheritDoc}
    *
-   * <p>The duration is calculated based on the number of {@linkplain #maxDecoderPendingFrameCount
-   * allowed pending frames}.
+   * <p>When {@link #sampleConsumer} supports {@linkplain SampleConsumer#setWakeupListener wakeup
+   * notifications}, returns {@link #WAKEUP_SUPPORTED_DURATION_TO_PROGRESS_US}; otherwise, the
+   * duration is calculated based on the number of {@linkplain #maxDecoderPendingFrameCount allowed
+   * pending frames}.
    */
   @Override
   public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
-    if (getState() == STATE_ENABLED) {
+    if (getState() == STATE_ENABLED || isEnded()) {
       return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+    }
+    if (sampleConsumerSupportsWakeup) {
+      return WAKEUP_SUPPORTED_DURATION_TO_PROGRESS_US;
     }
     if (maxDecoderPendingFrameCount == C.INDEX_UNSET) {
       return DEFAULT_DURATION_TO_PROGRESS_US;
@@ -89,6 +127,16 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     // TODO: b/258809496 - Consider using async API and dynamic scheduling when decoder input
     //  slots are available.
     return maxDecoderPendingFrameCount * 2_000L;
+  }
+
+  @Override
+  protected void onReset() {
+    if (sampleConsumer != null) {
+      sampleConsumer.setWakeupListener(null);
+    }
+    sampleConsumerSupportsWakeup = false;
+    wakeupListener = null;
+    super.onReset();
   }
 
   @Override
@@ -120,6 +168,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   }
 
   @Override
+  protected void onSampleConsumerInitialized(SampleConsumer sampleConsumer) {
+    sampleConsumerSupportsWakeup = sampleConsumer.setWakeupListener(this::maybeWakeup);
+  }
+
+  @Override
   protected void initDecoder(Format inputFormat) throws ExportException {
     // TODO: b/278259383 - Move surface creation out of sampleConsumer. Init decoder before
     //  sampleConsumer.
@@ -127,9 +180,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     boolean isDecoderToneMappingRequired =
         ColorInfo.isTransferHdr(inputFormat.colorInfo)
             && hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC;
+    Format decoderInputFormat =
+        decodeVideoToYuv420
+            ? inputFormat.buildUpon().setPixelFormat(ImageFormat.YUV_420_888).build()
+            : inputFormat;
     decoder =
         decoderFactory.createForVideoDecoding(
-            inputFormat,
+            decoderInputFormat,
             checkNotNull(sampleConsumer.getInputSurface()),
             isDecoderToneMappingRequired,
             logSessionId);
@@ -172,6 +229,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     if (inputBuffer.timeUs < getLastResetPositionUs() || exceedsStrictDuration) {
       decodeOnlyPresentationTimestamps.add(inputBuffer.timeUs);
     }
+    byte @Nullable [] hagcPayload = TransformerUtil.getHagcPayload(inputBuffer);
+    if (hagcPayload != null) {
+      pendingFrameMetadata.add(
+          inputBuffer.timeUs, ImmutableMap.of(Frame.KEY_HDR_ST2094_50_INFO, hagcPayload));
+    }
   }
 
   @Override
@@ -183,7 +245,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       return false;
     }
 
-    @Nullable MediaCodec.BufferInfo decoderOutputBufferInfo = decoder.getOutputBufferInfo();
+    MediaCodec.@Nullable BufferInfo decoderOutputBufferInfo = decoder.getOutputBufferInfo();
     if (decoderOutputBufferInfo == null) {
       return false;
     }
@@ -205,7 +267,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       return false;
     }
 
-    if (!sampleConsumer.registerVideoFrame(presentationTimeUs)) {
+    if (!sampleConsumer.registerVideoFrame(
+        presentationTimeUs,
+        pendingFrameMetadata.getMetadata(decoderOutputBufferInfo.presentationTimeUs))) {
       return false;
     }
 
@@ -248,5 +312,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       }
     }
     return false;
+  }
+
+  private void maybeWakeup() {
+    @Nullable WakeupListener listener = wakeupListener;
+    if (listener != null) {
+      listener.onWakeup();
+    }
   }
 }

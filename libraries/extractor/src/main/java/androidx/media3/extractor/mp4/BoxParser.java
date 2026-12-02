@@ -19,12 +19,13 @@ import static androidx.media3.common.MimeTypes.getMimeTypeFromMp4ObjectType;
 import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static java.lang.Math.abs;
 import static java.lang.Math.max;
 import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 import android.util.Pair;
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
@@ -35,7 +36,6 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
@@ -46,6 +46,7 @@ import androidx.media3.container.Mp4Box;
 import androidx.media3.container.Mp4Box.LeafBox;
 import androidx.media3.container.Mp4LocationData;
 import androidx.media3.container.Mp4TimestampData;
+import androidx.media3.container.Mp4TrackReferenceData;
 import androidx.media3.container.NalUnitUtil;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.AacUtil;
@@ -60,7 +61,6 @@ import androidx.media3.extractor.VorbisUtil;
 import androidx.media3.extractor.VvcConfig;
 import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.text.vobsub.VobsubParser;
-import com.google.common.base.Function;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.ImmutableLongArray;
@@ -72,6 +72,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods for parsing MP4 format box payloads according to ISO/IEC 14496-12. */
 @SuppressWarnings("ConstantField")
@@ -85,6 +89,9 @@ public final class BoxParser {
 
   @SuppressWarnings("ConstantCaseForConstants")
   private static final int TYPE_mdta = 0x6d647461;
+
+  @SuppressWarnings({"ConstantCaseForConstants", "IdentifierName"})
+  private static final int TYPE_me4c = 0x6d653463;
 
   @SuppressWarnings("ConstantCaseForConstants")
   private static final int TYPE_meta = 0x6d657461;
@@ -165,7 +172,7 @@ public final class BoxParser {
       @Nullable DrmInitData drmInitData,
       boolean ignoreEditLists,
       boolean isQuickTime,
-      Function<@NullableType Track, @NullableType Track> modifyTrackFunction,
+      Function<@Nullable Track, @Nullable Track> modifyTrackFunction,
       boolean omitTrackSampleTable)
       throws ParserException {
     List<TrackSampleTable> trackSampleTables = new ArrayList<>();
@@ -174,8 +181,7 @@ public final class BoxParser {
       if (atom.type != Mp4Box.TYPE_trak) {
         continue;
       }
-      @Nullable
-      Track track =
+      @Nullable Track track =
           modifyTrackFunction.apply(
               parseTrak(
                   atom,
@@ -265,8 +271,7 @@ public final class BoxParser {
    * @param meta The metadata box to decode.
    * @return Parsed metadata, or null.
    */
-  @Nullable
-  public static Metadata parseMdtaFromMeta(Mp4Box.ContainerBox meta) {
+  public static @Nullable Metadata parseMdtaFromMeta(Mp4Box.ContainerBox meta) {
     @Nullable LeafBox hdlrAtom = meta.getLeafBoxOfType(Mp4Box.TYPE_hdlr);
     @Nullable LeafBox keysAtom = meta.getLeafBoxOfType(Mp4Box.TYPE_keys);
     @Nullable LeafBox ilstAtom = meta.getLeafBoxOfType(Mp4Box.TYPE_ilst);
@@ -300,8 +305,7 @@ public final class BoxParser {
       int keyIndex = ilst.readInt() - 1;
       if (keyIndex >= 0 && keyIndex < keyNames.length) {
         String key = keyNames[keyIndex];
-        @Nullable
-        Metadata.Entry entry =
+        Metadata.@Nullable Entry entry =
             MetadataUtil.parseMdtaMetadataEntryFromIlst(ilst, atomPosition + atomSize, key);
         if (entry != null) {
           entries.add(entry);
@@ -351,8 +355,7 @@ public final class BoxParser {
    * @return A {@link Track} instance, or {@code null} if the track's type isn't supported.
    * @throws ParserException Thrown if the trak box can't be parsed.
    */
-  @Nullable
-  public static Track parseTrak(
+  public static @Nullable Track parseTrak(
       Mp4Box.ContainerBox trak,
       LeafBox mvhd,
       long duration,
@@ -395,9 +398,11 @@ public final class BoxParser {
     StsdData stsdData = parseStsd(stsd.data, tkhdData, mdhdData.language, drmInitData, isQuickTime);
 
     int chapterTrackId = C.INDEX_UNSET;
-    @Nullable Mp4Box.ContainerBox tref = trak.getContainerBoxOfType(Mp4Box.TYPE_tref);
+    @Nullable Mp4TrackReferenceData cdscTrackReference = null;
+    @Nullable Mp4TrackReferenceData rndrTrackReference = null;
+    Mp4Box.@Nullable ContainerBox tref = trak.getContainerBoxOfType(Mp4Box.TYPE_tref);
     if (tref != null) {
-      @Nullable Mp4Box.LeafBox chap = tref.getLeafBoxOfType(Mp4Box.TYPE_chap);
+      Mp4Box.@Nullable LeafBox chap = tref.getLeafBoxOfType(Mp4Box.TYPE_chap);
       if (chap != null) {
         ParsableByteArray chapData = chap.data;
         chapData.setPosition(Mp4Box.HEADER_SIZE);
@@ -405,12 +410,20 @@ public final class BoxParser {
           chapterTrackId = chapData.readInt();
         }
       }
+      Mp4Box.@Nullable LeafBox cdsc = tref.getLeafBoxOfType(Mp4Box.TYPE_cdsc);
+      if (cdsc != null) {
+        cdscTrackReference = parseTrackReference(cdsc);
+      }
+      Mp4Box.@Nullable LeafBox rndr = tref.getLeafBoxOfType(Mp4Box.TYPE_rndr);
+      if (rndr != null) {
+        rndrTrackReference = parseTrackReference(rndr);
+      }
     }
 
     @Nullable ImmutableLongArray editListDurations = null;
     @Nullable ImmutableLongArray editListMediaTimes = null;
     if (!ignoreEditLists) {
-      @Nullable Mp4Box.ContainerBox edtsAtom = trak.getContainerBoxOfType(Mp4Box.TYPE_edts);
+      Mp4Box.@Nullable ContainerBox edtsAtom = trak.getContainerBoxOfType(Mp4Box.TYPE_edts);
       if (edtsAtom != null) {
         @Nullable Pair<ImmutableLongArray, ImmutableLongArray> edtsData = parseEdts(edtsAtom);
         if (edtsData != null) {
@@ -422,21 +435,30 @@ public final class BoxParser {
     if (stsdData.format == null) {
       return null;
     }
-    Format format;
+    Format stsdFormat = stsdData.format;
+    List<Metadata.Entry> additionalMetadataEntries = new ArrayList<>();
     if (tkhdData.alternateGroup != 0) {
-      Mp4AlternateGroupData alternateGroupEntry =
-          new Mp4AlternateGroupData(tkhdData.alternateGroup);
+      additionalMetadataEntries.add(new Mp4AlternateGroupData(tkhdData.alternateGroup));
+    }
+    if (cdscTrackReference != null) {
+      additionalMetadataEntries.add(cdscTrackReference);
+    }
+    if (rndrTrackReference != null) {
+      additionalMetadataEntries.add(rndrTrackReference);
+    }
+    Format format;
+    if (!additionalMetadataEntries.isEmpty()) {
+      Metadata additionalMetadata = new Metadata(additionalMetadataEntries);
       format =
-          stsdData
-              .format
+          stsdFormat
               .buildUpon()
               .setMetadata(
-                  stsdData.format.metadata != null
-                      ? stsdData.format.metadata.copyWithAppendedEntries(alternateGroupEntry)
-                      : new Metadata(alternateGroupEntry))
+                  stsdFormat.metadata != null
+                      ? stsdFormat.metadata.copyWithAppendedEntriesFrom(additionalMetadata)
+                      : additionalMetadata)
               .build();
     } else {
-      format = stsdData.format;
+      format = stsdFormat;
     }
     boolean shouldBeExposed = !Objects.equals(format.sampleMimeType, MimeTypes.TEXT_UNKNOWN);
     return new Track.Builder()
@@ -758,18 +780,15 @@ public final class BoxParser {
 
     if (omitTrackSampleTable) {
       long editedDurationUs;
-      ImmutableLongArray editListMediaTimes = checkNotNull(track.editListMediaTimes);
       if (track.editListDurations.length() == 1 && track.editListDurations.get(0) == 0) {
-        long editStartTime = editListMediaTimes.get(0);
+        long editStartTime = checkNotNull(track.editListMediaTimes).get(0);
         editedDurationUs =
             Util.scaleLargeTimestamp(
                 duration - editStartTime, C.MICROS_PER_SECOND, track.timescale);
       } else {
         long pts = 0;
         for (int i = 0; i < track.editListDurations.length(); i++) {
-          if (editListMediaTimes.get(i) != -1) {
-            pts += track.editListDurations.get(i);
-          }
+          pts += track.editListDurations.get(i);
         }
         editedDurationUs = Util.scaleLargeTimestamp(pts, C.MICROS_PER_SECOND, track.movieTimescale);
       }
@@ -801,10 +820,37 @@ public final class BoxParser {
           editStartTime
               + Util.scaleLargeTimestamp(
                   track.editListDurations.get(0), track.timescale, track.movieTimescale);
-      if (canApplyEditWithGaplessInfo(timestamps, duration, editStartTime, editEndTime)) {
-        // Clamp padding to 0 to account for rounding errors where editEndTime is slightly
-        // greater than duration.
-        long paddingTimeUnits = max(0, duration - editEndTime);
+      long lastSampleDuration = duration - timestamps[timestamps.length - 1];
+      long previousSampleDuration =
+          timestamps[timestamps.length - 1] - timestamps[timestamps.length - 2];
+      // Some muxers (e.g. FFmpeg) shorten the last stts entry for AAC to exclude trailing encoder
+      // padding, even though the AAC decoder still outputs a full frame. Require the two preceding
+      // sample durations to match so that a timestamp gap is not mistaken for a shortened sample.
+      boolean isLastAacSampleShortened =
+          Objects.equals(sampleMimeType, MimeTypes.AUDIO_AAC)
+              && track.timescale == track.format.sampleRate
+              && timestamps.length >= 3
+              && timestamps[timestamps.length - 2] - timestamps[timestamps.length - 3]
+                  == previousSampleDuration
+              && lastSampleDuration > 0
+              && lastSampleDuration < previousSampleDuration;
+      long decodedDuration =
+          isLastAacSampleShortened
+              ? timestamps[timestamps.length - 1] + previousSampleDuration
+              : duration;
+      if (canApplyEditWithGaplessInfo(timestamps, decodedDuration, editStartTime, editEndTime)) {
+        long paddingTimeUnits;
+        long movieTimescaleUnit =
+            Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
+        if (isLastAacSampleShortened && abs(editEndTime - duration) <= max(1, movieTimescaleUnit)) {
+          // The edit ends at the shortened stts duration to within the precision of the movie
+          // timescale, so the shortened stts entry gives the padding exactly.
+          paddingTimeUnits = decodedDuration - duration;
+        } else {
+          // Clamp padding to 0 to account for rounding errors where editEndTime is slightly
+          // greater than decodedDuration.
+          paddingTimeUnits = max(0, decodedDuration - editEndTime);
+        }
         long encoderDelay =
             Util.scaleLargeTimestamp(
                 editStartTime - timestamps[0], track.format.sampleRate, track.timescale);
@@ -953,7 +999,6 @@ public final class BoxParser {
     long[] editedTimestamps = new long[editedSampleCount];
     long pts = 0;
     int sampleIndex = 0;
-    boolean hasPrerollSamples = false;
     for (int i = 0; i < track.editListDurations.length(); i++) {
       long editMediaTime = track.editListMediaTimes.get(i);
       int startIndex = startIndices[i];
@@ -969,9 +1014,6 @@ public final class BoxParser {
         long timeInSegmentUs =
             Util.scaleLargeTimestamp(
                 timestamps[j] - editMediaTime, C.MICROS_PER_SECOND, track.timescale);
-        if (timeInSegmentUs < 0) {
-          hasPrerollSamples = true;
-        }
         editedTimestamps[sampleIndex] = ptsUs + timeInSegmentUs;
         if (copyMetadata && editedSizes[sampleIndex] > editedMaximumSize) {
           editedMaximumSize = sizes[j];
@@ -987,10 +1029,6 @@ public final class BoxParser {
     }
     long editedDurationUs =
         Util.scaleLargeTimestamp(pts, C.MICROS_PER_SECOND, track.movieTimescale);
-    if (hasPrerollSamples) {
-      Format format = track.format.buildUpon().setHasPrerollSamples(true).build();
-      track = track.buildUpon().setFormat(format).build();
-    }
     return new TrackSampleTable(
         track,
         editedOffsets,
@@ -1004,8 +1042,8 @@ public final class BoxParser {
         editedOffsets.length);
   }
 
-  @Nullable
-  private static Metadata parseUdtaMeta(ParsableByteArray meta, int limit, boolean ignoreArtwork) {
+  private static @Nullable Metadata parseUdtaMeta(
+      ParsableByteArray meta, int limit, boolean ignoreArtwork) {
     meta.skipBytes(Mp4Box.HEADER_SIZE);
     maybeSkipRemainingMetaBoxHeaderBytes(meta);
     while (meta.getPosition() < limit) {
@@ -1021,12 +1059,12 @@ public final class BoxParser {
     return null;
   }
 
-  @Nullable
-  private static Metadata parseIlst(ParsableByteArray ilst, int limit, boolean ignoreArtwork) {
+  private static @Nullable Metadata parseIlst(
+      ParsableByteArray ilst, int limit, boolean ignoreArtwork) {
     ilst.skipBytes(Mp4Box.HEADER_SIZE);
     ArrayList<Metadata.Entry> entries = new ArrayList<>();
     while (ilst.getPosition() < limit) {
-      @Nullable Metadata.Entry entry = MetadataUtil.parseIlstElement(ilst, ignoreArtwork);
+      Metadata.@Nullable Entry entry = MetadataUtil.parseIlstElement(ilst, ignoreArtwork);
       if (entry != null) {
         entries.add(entry);
       }
@@ -1034,30 +1072,39 @@ public final class BoxParser {
     return entries.isEmpty() ? null : new Metadata(entries);
   }
 
+  private static final Pattern XYZ_PATTERN =
+      Pattern.compile("([+-][0-9.]+)([+-][0-9.]+)(?:([+-][0-9.]+))?(?:CRS[^/]*)?/.*");
+
   /** Parses the location metadata from the xyz atom. */
-  @Nullable
-  private static Metadata parseXyz(ParsableByteArray xyzBox) {
+  @VisibleForTesting
+  /* package */ static @Nullable Metadata parseXyz(ParsableByteArray xyzBox) {
     int length = xyzBox.readShort();
     xyzBox.skipBytes(2); // language code.
     String location = xyzBox.readString(length);
-    // The location string looks like "+35.1345-15.1020/".
-    int plusSignIndex = location.lastIndexOf('+');
-    int minusSignIndex = location.lastIndexOf('-');
-    int latitudeEndIndex = max(plusSignIndex, minusSignIndex);
+    // The location string looks like "+35.1345-15.1020/" or "+37.7749-122.4194+15.0000/".
+    Matcher matcher = XYZ_PATTERN.matcher(location);
+    if (!matcher.matches()) {
+      return null;
+    }
+    String latitudeString = castNonNull(matcher.group(1));
+    String longitudeString = castNonNull(matcher.group(2));
     try {
-      float latitude = Float.parseFloat(location.substring(0, latitudeEndIndex));
-      float longitude =
-          Float.parseFloat(location.substring(latitudeEndIndex, location.length() - 1));
+      float latitude = Float.parseFloat(latitudeString);
+      float longitude = Float.parseFloat(longitudeString);
+      @Nullable String altitudeString = matcher.group(3);
+      if (altitudeString != null) {
+        float altitude = Float.parseFloat(altitudeString);
+        return new Metadata(new Mp4LocationData(latitude, longitude, altitude));
+      }
       return new Metadata(new Mp4LocationData(latitude, longitude));
-    } catch (IndexOutOfBoundsException | NumberFormatException exception) {
-      // Invalid input.
+    } catch (IllegalArgumentException exception) {
+      // Invalid input (e.g. NumberFormatException or invalid latitude/longitude range).
       return null;
     }
   }
 
   /** Parses the Nero chapters from the chpl atom. */
-  @Nullable
-  /* package */ static Metadata parseChpl(ParsableByteArray chplData) {
+  /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData) {
     try {
       chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
       int chapterCount = chplData.readInt();
@@ -1156,6 +1203,29 @@ public final class BoxParser {
   }
 
   /**
+   * Parses a {@code TrackReferenceTypeBox} child of a {@code tref} box (defined in ISO/IEC 14496-12
+   * section 8.3.3).
+   *
+   * @param trefTypeBox The leaf box containing the track reference type and referenced track IDs.
+   * @return The parsed {@link Mp4TrackReferenceData}, or {@code null} if the box contains no track
+   *     IDs.
+   */
+  @VisibleForTesting
+  /* package */ static @Nullable Mp4TrackReferenceData parseTrackReference(LeafBox trefTypeBox) {
+    ParsableByteArray data = trefTypeBox.data;
+    data.setPosition(Mp4Box.HEADER_SIZE);
+    ImmutableList.Builder<Integer> trackIds = new ImmutableList.Builder<>();
+    while (data.bytesLeft() >= 4) {
+      trackIds.add(data.readInt());
+    }
+    ImmutableList<Integer> referencedTrackIds = trackIds.build();
+    if (referencedTrackIds.isEmpty()) {
+      return null;
+    }
+    return new Mp4TrackReferenceData(trefTypeBox.type, referencedTrackIds);
+  }
+
+  /**
    * Parses an hdlr atom.
    *
    * @param hdlr The hdlr atom to decode.
@@ -1225,8 +1295,7 @@ public final class BoxParser {
     return new MdhdData(timescale, mediaDurationUs, language);
   }
 
-  @Nullable
-  private static String getLanguageFromCode(int languageCode) {
+  private static @Nullable String getLanguageFromCode(int languageCode) {
     char[] chars = {
       (char) (((languageCode >> 10) & 0x1F) + 0x60),
       (char) (((languageCode >> 5) & 0x1F) + 0x60),
@@ -1345,8 +1414,11 @@ public final class BoxParser {
           || childAtomType == TYPE_text) {
         parseTextSampleEntry(
             stsd, childAtomType, childStartPosition, childAtomSize, tkhdData, language, out);
-      } else if (childAtomType == Mp4Box.TYPE_mett || childAtomType == Mp4Box.TYPE_it35) {
-        parseMetaDataSampleEntry(stsd, childAtomType, childStartPosition, tkhdData.id, out);
+      } else if (childAtomType == Mp4Box.TYPE_mett
+          || childAtomType == Mp4Box.TYPE_it35
+          || childAtomType == Mp4Box.TYPE_mebx) {
+        parseMetaDataSampleEntry(
+            stsd, childAtomType, childStartPosition, childAtomSize, tkhdData.id, out);
       } else if (childAtomType == Mp4Box.TYPE_camm) {
         out.format =
             new Format.Builder()
@@ -1487,8 +1559,7 @@ public final class BoxParser {
 
     int childPosition = parent.getPosition();
     if (atomType == Mp4Box.TYPE_encv) {
-      @Nullable
-      Pair<Integer, TrackEncryptionBox> sampleEntryEncryptionData =
+      @Nullable Pair<Integer, TrackEncryptionBox> sampleEntryEncryptionData =
           parseSampleEntryEncryptionData(parent, position, size);
       if (sampleEntryEncryptionData != null) {
         atomType = sampleEntryEncryptionData.first;
@@ -1514,13 +1585,13 @@ public final class BoxParser {
 
     @Nullable List<byte[]> initializationData = null;
     @Nullable String codecs = null;
-    @Nullable byte[] projectionData = null;
+    byte @Nullable [] projectionData = null;
     @C.StereoMode int stereoMode = Format.NO_VALUE;
     @Nullable EsdsData esdsData = null;
     @Nullable BtrtData btrtData = null;
     int maxNumReorderSamples = Format.NO_VALUE;
     int maxSubLayers = Format.NO_VALUE;
-    @Nullable NalUnitUtil.H265VpsData vpsData = null;
+    NalUnitUtil.@Nullable H265VpsData vpsData = null;
     int decodedWidth = Format.NO_VALUE;
     int decodedHeight = Format.NO_VALUE;
 
@@ -1675,8 +1746,8 @@ public final class BoxParser {
         mimeType = (atomType == Mp4Box.TYPE_vp08) ? MimeTypes.VIDEO_VP8 : MimeTypes.VIDEO_VP9;
         parent.setPosition(childStartPosition + Mp4Box.FULL_HEADER_SIZE);
         // See vpcC atom syntax: https://www.webmproject.org/vp9/mp4/#syntax_1
-        byte profile = (byte) parent.readUnsignedByte();
-        byte level = (byte) parent.readUnsignedByte();
+        byte profile = parent.readByte();
+        byte level = parent.readByte();
         int byte3 = parent.readUnsignedByte();
         bitdepthLuma = byte3 >> 4;
         bitdepthChroma = bitdepthLuma;
@@ -1755,7 +1826,7 @@ public final class BoxParser {
         ExtractorUtil.checkContainerInput(mimeType == null, /* message= */ null);
         esdsData = parseEsdsFromParent(parent, childStartPosition);
         mimeType = esdsData.mimeType;
-        @Nullable byte[] initializationDataBytes = esdsData.initializationData;
+        byte @Nullable [] initializationDataBytes = esdsData.initializationData;
         if (initializationDataBytes != null) {
           initializationData = ImmutableList.of(initializationDataBytes);
         }
@@ -1952,7 +2023,8 @@ public final class BoxParser {
   }
 
   private static void parseMetaDataSampleEntry(
-      ParsableByteArray parent, int atomType, int position, int trackId, StsdData out) {
+      ParsableByteArray parent, int atomType, int position, int size, int trackId, StsdData out)
+      throws ParserException {
     parent.setPosition(position + Mp4Box.HEADER_SIZE + StsdData.STSD_HEADER_SIZE);
     if (atomType == Mp4Box.TYPE_mett) {
       parent.readNullTerminatedString(); // Skip optional content_encoding
@@ -1970,7 +2042,154 @@ public final class BoxParser {
               .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
               .setInitializationData(ImmutableList.of(identifier))
               .build();
+    } else if (atomType == Mp4Box.TYPE_mebx) {
+      int childStartPosition = parent.getPosition();
+      int keysPosition = findBoxPosition(parent, Mp4Box.TYPE_keys, position, size);
+      if (keysPosition != C.INDEX_UNSET) {
+        parent.setPosition(keysPosition);
+        int keysAtomSize = parent.readInt();
+        int keysAtomBodySize = keysAtomSize - Mp4Box.HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            keysAtomBodySize >= 0 && keysPosition + keysAtomSize <= position + size,
+            /* message= */ null);
+        parent.skipBytes(4); // Skip "keys" box type.
+        if (keysAtomBodySize > 0) {
+          byte[] keysPayload = new byte[keysAtomBodySize];
+          parent.readBytes(keysPayload, /* offset= */ 0, keysAtomBodySize);
+          Format.Builder formatBuilder =
+              new Format.Builder()
+                  .setId(trackId)
+                  .setSampleMimeType(MimeTypes.APPLICATION_MEBX)
+                  .setInitializationData(ImmutableList.of(keysPayload));
+          parent.setPosition(childStartPosition);
+          int btrtPosition = findBoxPosition(parent, Mp4Box.TYPE_btrt, position, size);
+          if (btrtPosition != C.INDEX_UNSET) {
+            BtrtData btrtData = parseBtrtFromParent(parent, btrtPosition);
+            formatBuilder
+                .setAverageBitrate(Ints.saturatedCast(btrtData.avgBitrate))
+                .setPeakBitrate(Ints.saturatedCast(btrtData.maxBitrate));
+          }
+          out.format = formatBuilder.build();
+        }
+      }
     }
+  }
+
+  /**
+   * Converts an {@link MimeTypes#APPLICATION_MEBX} track to an {@link
+   * MimeTypes#APPLICATION_ITUT_T35} track with {@link Track#TRANSFORMATION_MEBX_UNBOX} if its
+   * {@code keys} box contains an {@code it35} key entry ({@code key_namespace == 'me4c'} and {@code
+   * key_value == 'it35'} with a {@code setu} setup box), or returns {@code null} to drop the {@code
+   * mebx} track if no valid {@code it35} key entry with setup configuration is present.
+   *
+   * <p>See ISO/IEC 14496-12:2024 section 12.8.4.
+   *
+   * <p>Non-{@code mebx} tracks are returned unchanged.
+   */
+  /* package */ static @Nullable Track maybeConvertMebxTrackToIt35(Track track) {
+    if (!Objects.equals(track.format.sampleMimeType, MimeTypes.APPLICATION_MEBX)) {
+      return track;
+    }
+    if (track.format.initializationData.isEmpty()) {
+      return null;
+    }
+    ParsableByteArray data = new ParsableByteArray(track.format.initializationData.get(0));
+    int matchedKeyId = C.INDEX_UNSET;
+    byte @Nullable [] matchedIdentifier = null;
+    // Each entry in 'keys' is a MetadataKeyBox: [size (4B)][local_key_id (4B)][child boxes...].
+    while (data.bytesLeft() >= Mp4Box.HEADER_SIZE) {
+      int keyBoxStart = data.getPosition();
+      int keyBoxSize = data.readInt();
+      int localKeyId = data.readInt();
+      if (keyBoxSize < Mp4Box.HEADER_SIZE || keyBoxSize - Mp4Box.HEADER_SIZE > data.bytesLeft()) {
+        break;
+      }
+      int keyBoxEnd = keyBoxStart + keyBoxSize;
+      boolean hasIt35Keyd = false;
+      byte @Nullable [] setuIdentifier = null;
+      while (data.getPosition() + Mp4Box.HEADER_SIZE <= keyBoxEnd) {
+        int childStart = data.getPosition();
+        int childSize = data.readInt();
+        int childType = data.readInt();
+        if (childSize < Mp4Box.HEADER_SIZE || childSize > keyBoxEnd - childStart) {
+          break;
+        }
+        if (childType == Mp4Box.TYPE_keyd && childSize >= Mp4Box.HEADER_SIZE + 4) {
+          int keyNamespace = data.readInt();
+          // For the 'me4c' namespace (Metadata sample entry four-character-code), key_value is a
+          // 4-byte sample entry fourCC.
+          if (keyNamespace == TYPE_me4c
+              && childSize == Mp4Box.HEADER_SIZE + 8
+              && data.readInt() == Mp4Box.TYPE_it35) {
+            hasIt35Keyd = true;
+          }
+        } else if (childType == Mp4Box.TYPE_setu && childSize >= Mp4Box.HEADER_SIZE + 1) {
+          // For an 'it35' key, the 'setu' box begins with the same [identifier_length (1B)]
+          // [identifier] payload as an 'it35' sample entry (and may be followed by trailing boxes
+          // such as 'hrsd').
+          int identifierLength = data.readUnsignedByte();
+          if (childSize - (Mp4Box.HEADER_SIZE + 1) >= identifierLength) {
+            setuIdentifier = new byte[identifierLength];
+            data.readBytes(setuIdentifier, /* offset= */ 0, identifierLength);
+          }
+        }
+        data.setPosition(childStart + childSize);
+      }
+      if (hasIt35Keyd && setuIdentifier != null) {
+        boolean isHagc =
+            CodecSpecificDataUtil.isHagcMetadata(setuIdentifier, setuIdentifier.length);
+        if (matchedIdentifier == null || isHagc) {
+          matchedKeyId = localKeyId;
+          matchedIdentifier = setuIdentifier;
+          if (isHagc) {
+            break;
+          }
+        }
+      }
+      data.setPosition(keyBoxEnd);
+    }
+    if (matchedIdentifier == null) {
+      return null;
+    }
+    Format it35Format =
+        track
+            .format
+            .buildUpon()
+            .setSampleMimeType(MimeTypes.APPLICATION_ITUT_T35)
+            .setInitializationData(ImmutableList.of(matchedIdentifier))
+            .build();
+    return track
+        .buildUpon()
+        .setFormat(it35Format)
+        .setSampleTransformation(Track.TRANSFORMATION_MEBX_UNBOX)
+        .setMebxKeyId(matchedKeyId)
+        .build();
+  }
+
+  /**
+   * Positions {@code sampleData} at the payload of the first box whose 4-byte type equals {@code
+   * targetKeyId} and sets its limit to the end of that box payload, or returns {@code false} if no
+   * matching box is present or a box header is malformed.
+   *
+   * <p>See ISO/IEC 14496-12:2024 section 12.8.4.
+   */
+  /* package */ static boolean positionAtMebxBoxPayload(
+      ParsableByteArray sampleData, int targetKeyId) {
+    while (sampleData.bytesLeft() >= Mp4Box.HEADER_SIZE) {
+      int boxStart = sampleData.getPosition();
+      int boxSize = sampleData.readInt();
+      int boxType = sampleData.readInt();
+      int payloadSize = boxSize - Mp4Box.HEADER_SIZE;
+      if (payloadSize < 0 || payloadSize > sampleData.bytesLeft()) {
+        return false;
+      }
+      if (boxType == targetKeyId) {
+        sampleData.setLimit(boxStart + boxSize);
+        return true;
+      }
+      sampleData.skipBytes(payloadSize);
+    }
+    return false;
   }
 
   /**
@@ -1980,8 +2199,7 @@ public final class BoxParser {
    * @return Pair of edit list durations and edit list media times, or {@code null} if they are not
    *     present.
    */
-  @Nullable
-  private static Pair<ImmutableLongArray, ImmutableLongArray> parseEdts(
+  private static @Nullable Pair<ImmutableLongArray, ImmutableLongArray> parseEdts(
       Mp4Box.ContainerBox edtsAtom) {
     @Nullable LeafBox elstAtom = edtsAtom.getLeafBoxOfType(Mp4Box.TYPE_elst);
     if (elstAtom == null) {
@@ -2099,8 +2317,7 @@ public final class BoxParser {
 
     int childPosition = parent.getPosition();
     if (atomType == Mp4Box.TYPE_enca) {
-      @Nullable
-      Pair<Integer, TrackEncryptionBox> sampleEntryEncryptionData =
+      @Nullable Pair<Integer, TrackEncryptionBox> sampleEntryEncryptionData =
           parseSampleEntryEncryptionData(parent, position, size);
       if (sampleEntryEncryptionData != null) {
         atomType = sampleEntryEncryptionData.first;
@@ -2225,7 +2442,7 @@ public final class BoxParser {
         if (esdsAtomPosition != C.INDEX_UNSET) {
           esdsData = parseEsdsFromParent(parent, esdsAtomPosition);
           mimeType = esdsData.mimeType;
-          @Nullable byte[] initializationDataBytes = esdsData.initializationData;
+          byte @Nullable [] initializationDataBytes = esdsData.initializationData;
           if (initializationDataBytes != null) {
             if (MimeTypes.AUDIO_VORBIS.equals(mimeType)) {
               initializationData =
@@ -2251,9 +2468,15 @@ public final class BoxParser {
         out.format =
             Ac3Util.parseAc3AnnexFFormat(parent, Integer.toString(trackId), language, drmInitData);
       } else if (childAtomType == Mp4Box.TYPE_dec3) {
-        parent.setPosition(Mp4Box.HEADER_SIZE + childPosition);
-        out.format =
+        int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
+        byte[] dec3Payload = new byte[childAtomBodySize];
+        parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
+        parent.readBytes(dec3Payload, 0, childAtomBodySize);
+        parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
+        Format parsedFormat =
             Ac3Util.parseEAc3AnnexFFormat(parent, Integer.toString(trackId), language, drmInitData);
+        out.format =
+            parsedFormat.buildUpon().setInitializationData(ImmutableList.of(dec3Payload)).build();
       } else if (childAtomType == Mp4Box.TYPE_dac4) {
         parent.setPosition(Mp4Box.HEADER_SIZE + childPosition);
         out.format =
@@ -2280,13 +2503,27 @@ public final class BoxParser {
                 .setLanguage(language)
                 .build();
       } else if (childAtomType == Mp4Box.TYPE_dOps) {
-        // Build an Opus Identification Header (defined in RFC-7845) by concatenating the Opus Magic
-        // Signature and the body of the dOps atom.
+        // Build an Opus Identification Header (defined in RFC-7845 Section 5.1) from the dOps atom
+        // (defined in https://opus-codec.org/docs/opus_in_isobmff.html Section 4.3.2).
         int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
-        byte[] headerBytes = Arrays.copyOf(opusMagic, opusMagic.length + childAtomBodySize);
-        parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
-        parent.readBytes(headerBytes, opusMagic.length, childAtomBodySize);
-        initializationData = OpusUtil.buildInitializationData(headerBytes);
+        ExtractorUtil.checkContainerInput(
+            childAtomBodySize >= 11, "dOps box body is too short: " + childAtomBodySize);
+        // RFC-7845 OpusHead uses little-endian byte order, whereas the MP4 dOps atom uses
+        // big-endian.
+        ByteBuffer headerBytes =
+            ByteBuffer.allocate(opusMagic.length + childAtomBodySize).order(LITTLE_ENDIAN);
+        headerBytes.put(opusMagic);
+        headerBytes.put((byte) 1); // RFC-7845 OpusHead Version is 1.
+        // Skip dOps Version (1 byte) to read OutputChannelCount, PreSkip, InputSampleRate, and
+        // OutputGain.
+        parent.setPosition(childPosition + Mp4Box.HEADER_SIZE + 1);
+        headerBytes.put(parent.readByte()); // OutputChannelCount
+        headerBytes.putShort(parent.readShort()); // PreSkip
+        headerBytes.putInt(parent.readInt()); // InputSampleRate
+        headerBytes.putShort(parent.readShort()); // OutputGain
+        // Copy remaining bytes (ChannelMappingFamily and optional ChannelMappingTable).
+        parent.readBytes(headerBytes, childPosition + childAtomSize - parent.getPosition());
+        initializationData = OpusUtil.buildInitializationData(headerBytes.array());
       } else if (childAtomType == Mp4Box.TYPE_dfLa) {
         int childAtomBodySize = childAtomSize - Mp4Box.FULL_HEADER_SIZE;
         byte[] initializationDataBytes = new byte[4 + childAtomBodySize];
@@ -2473,8 +2710,7 @@ public final class BoxParser {
    * Returns stereo video playback related meta data from the vexu box. See
    * https://developer.apple.com/av-foundation/Stereo-Video-ISOBMFF-Extensions.pdf for ref.
    */
-  @Nullable
-  /* package */ static VexuData parseVideoExtendedUsageBox(
+  /* package */ static @Nullable VexuData parseVideoExtendedUsageBox(
       ParsableByteArray parent, int position, int size) throws ParserException {
     parent.setPosition(position + Mp4Box.HEADER_SIZE);
     int childPosition = parent.getPosition();
@@ -2492,9 +2728,8 @@ public final class BoxParser {
     return eyesData == null ? null : new VexuData(eyesData);
   }
 
-  @Nullable
-  private static EyesData parseStereoViewBox(ParsableByteArray parent, int position, int size)
-      throws ParserException {
+  private static @Nullable EyesData parseStereoViewBox(
+      ParsableByteArray parent, int position, int size) throws ParserException {
     parent.setPosition(position + Mp4Box.HEADER_SIZE);
     int childPosition = parent.getPosition();
     while (childPosition - position < size) {
@@ -2521,8 +2756,7 @@ public final class BoxParser {
    * unencrypted atom type and a {@link TrackEncryptionBox}. Null is returned if no common
    * encryption sinf atom was present.
    */
-  @Nullable
-  private static Pair<Integer, TrackEncryptionBox> parseSampleEntryEncryptionData(
+  private static @Nullable Pair<Integer, TrackEncryptionBox> parseSampleEntryEncryptionData(
       ParsableByteArray parent, int position, int size) throws ParserException {
     int childPosition = parent.getPosition();
     while (childPosition - position < size) {
@@ -2531,8 +2765,7 @@ public final class BoxParser {
       ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_sinf) {
-        @Nullable
-        Pair<Integer, TrackEncryptionBox> result =
+        @Nullable Pair<Integer, TrackEncryptionBox> result =
             parseCommonEncryptionSinfFromParent(parent, childPosition, childAtomSize);
         if (result != null) {
           return result;
@@ -2543,9 +2776,9 @@ public final class BoxParser {
     return null;
   }
 
-  @Nullable
-  /* package */ static Pair<Integer, TrackEncryptionBox> parseCommonEncryptionSinfFromParent(
-      ParsableByteArray parent, int position, int size) throws ParserException {
+  /* package */ static @Nullable Pair<Integer, TrackEncryptionBox>
+      parseCommonEncryptionSinfFromParent(ParsableByteArray parent, int position, int size)
+          throws ParserException {
     int childPosition = position + Mp4Box.HEADER_SIZE;
     int schemeInformationBoxPosition = C.INDEX_UNSET;
     int schemeInformationBoxSize = 0;
@@ -2575,8 +2808,7 @@ public final class BoxParser {
       ExtractorUtil.checkContainerInput(dataFormat != null, "frma atom is mandatory");
       ExtractorUtil.checkContainerInput(
           schemeInformationBoxPosition != C.INDEX_UNSET, "schi atom is mandatory");
-      @Nullable
-      TrackEncryptionBox encryptionBox =
+      @Nullable TrackEncryptionBox encryptionBox =
           parseSchiFromParent(
               parent, schemeInformationBoxPosition, schemeInformationBoxSize, schemeType);
       ExtractorUtil.checkContainerInput(encryptionBox != null, "tenc atom is mandatory");
@@ -2586,8 +2818,7 @@ public final class BoxParser {
     }
   }
 
-  @Nullable
-  private static TrackEncryptionBox parseSchiFromParent(
+  private static @Nullable TrackEncryptionBox parseSchiFromParent(
       ParsableByteArray parent, int position, int size, String schemeType) {
     int childPosition = position + Mp4Box.HEADER_SIZE;
     while (childPosition - position < size) {
@@ -2632,8 +2863,8 @@ public final class BoxParser {
   }
 
   /** Parses the proj box from sv3d box, as specified by https://github.com/google/spatial-media. */
-  @Nullable
-  private static byte[] parseProjFromParent(ParsableByteArray parent, int position, int size) {
+  private static byte @Nullable [] parseProjFromParent(
+      ParsableByteArray parent, int position, int size) {
     int childPosition = position + Mp4Box.HEADER_SIZE;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
@@ -2760,7 +2991,7 @@ public final class BoxParser {
 
     public final TrackEncryptionBox[] trackEncryptionBoxes;
 
-    @Nullable public Format format;
+    public @Nullable Format format;
     public int nalUnitLengthFieldLength;
     public @Track.Transformation int requiredSampleTransformation;
 
@@ -2772,14 +3003,14 @@ public final class BoxParser {
 
   /** Data parsed from an esds box. */
   private static final class EsdsData {
-    private final @NullableType String mimeType;
-    private final byte @NullableType [] initializationData;
+    private final @Nullable String mimeType;
+    private final byte @Nullable [] initializationData;
     private final long bitrate;
     private final long peakBitrate;
 
     public EsdsData(
-        @NullableType String mimeType,
-        byte @NullableType [] initializationData,
+        @Nullable String mimeType,
+        byte @Nullable [] initializationData,
         long bitrate,
         long peakBitrate) {
       this.mimeType = mimeType;
@@ -2826,7 +3057,7 @@ public final class BoxParser {
   private static final class MdhdData {
     private final long timescale;
     private final long mediaDurationUs;
-    @Nullable private final String language;
+    private final @Nullable String language;
 
     public MdhdData(long timescale, long mediaDurationUs, @Nullable String language) {
       this.timescale = timescale;
@@ -2837,7 +3068,7 @@ public final class BoxParser {
 
   /** Data parsed from vexu box. */
   /* package */ static final class VexuData {
-    @Nullable private final EyesData eyesData;
+    private final @Nullable EyesData eyesData;
 
     public VexuData(EyesData eyesData) {
       this.eyesData = eyesData;

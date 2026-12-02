@@ -16,6 +16,7 @@
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
   xmlns:app="http://schemas.android.com/apk/res-auto"
   xmlns:tools="http://schemas.android.com/tools"
+  android:id="@+id/root"
   android:layout_width="match_parent"
   android:layout_height="match_parent"
   tools:context=".ConfigurationActivity">
@@ -277,10 +278,91 @@
           android:layout_weight="1">
         <TextView
             android:layout_gravity="center_vertical"
-            android:text="@string/enable_packet_processor" />
+            android:text="@string/enable_frame_processor" />
         <CheckBox
-            android:id="@+id/enable_packet_processor"
+            android:id="@+id/enable_frame_processor"
             android:layout_gravity="end"/>
+      </TableRow>
+      <TableRow
+          android:id="@+id/frame_aggregation_fps_row"
+          android:layout_weight="1"
+          android:gravity="center_vertical"
+          android:visibility="gone">
+        <TextView
+            android:id="@+id/frame_aggregation_fps_text_view"
+            android:text="@string/frame_aggregation_fps" />
+        <EditText
+            android:id="@+id/frame_aggregation_fps_edit_text"
+            android:layout_width="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:gravity="end"
+            android:hint="@string/frame_aggregation_fps_hint"
+            android:inputType="numberDecimal" />
+      </TableRow>
+      <TableRow
+          android:id="@+id/gms_video_enhancement_row"
+          android:layout_weight="1"
+          android:visibility="gone">
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_gravity="center_vertical">
+          <TextView
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:text="@string/enable_gms_video_enhancement" />
+          <TextView
+              android:id="@+id/enable_gms_video_enhancement_hint"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:text="@string/api_33_required_gms_video_enhancement"
+              android:textSize="10sp"
+              android:textColor="?android:attr/textColorSecondary"
+              android:visibility="gone" />
+        </LinearLayout>
+        <CheckBox
+            android:id="@+id/enable_gms_video_enhancement"
+            android:layout_gravity="end"/>
+      </TableRow>
+      <TableRow
+          android:id="@+id/gms_tonemapping_row"
+          android:layout_weight="1"
+          android:visibility="gone">
+        <TextView
+            android:layout_gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:text="@string/enable_gms_tonemapping" />
+        <CheckBox
+            android:id="@+id/enable_gms_tonemapping"
+            android:layout_gravity="end"
+            android:checked="true"/>
+      </TableRow>
+      <TableRow
+          android:id="@+id/gms_deblur_denoise_row"
+          android:layout_weight="1"
+          android:visibility="gone">
+        <TextView
+            android:layout_gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:text="@string/enable_gms_deblur_denoise" />
+        <CheckBox
+            android:id="@+id/enable_gms_deblur_denoise"
+            android:layout_gravity="end"
+            android:checked="false"/>
+      </TableRow>
+      <TableRow
+          android:id="@+id/gms_upscale_row"
+          android:layout_weight="1"
+          android:visibility="gone">
+        <TextView
+            android:layout_gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:text="@string/enable_gms_upscale" />
+        <CheckBox
+            android:id="@+id/enable_gms_upscale"
+            android:layout_gravity="end"
+            android:checked="false"/>
       </TableRow>
       <TableRow
           android:layout_weight="1">

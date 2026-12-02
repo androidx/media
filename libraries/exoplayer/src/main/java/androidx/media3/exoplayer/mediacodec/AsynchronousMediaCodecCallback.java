@@ -24,11 +24,12 @@ import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.CircularIntArray;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.Util;
 import java.util.ArrayDeque;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link MediaCodec.Callback} that routes callbacks on a separate thread. */
 /* package */ final class AsynchronousMediaCodecCallback extends MediaCodec.Callback {
@@ -50,20 +51,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final ArrayDeque<MediaFormat> formats;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaFormat currentFormat;
+  private @Nullable MediaFormat currentFormat;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaFormat pendingOutputFormat;
+  private @Nullable MediaFormat pendingOutputFormat;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaCodec.CodecException mediaCodecException;
+  private MediaCodec.@Nullable CodecException mediaCodecException;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaCodec.CryptoException mediaCodecCryptoException;
+  private MediaCodec.@Nullable CryptoException mediaCodecCryptoException;
 
   @GuardedBy("lock")
   private long pendingFlushCount;
@@ -72,12 +69,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private boolean shutDown;
 
   @GuardedBy("lock")
-  @Nullable
-  private IllegalStateException internalException;
+  private @Nullable IllegalStateException internalException;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaCodecAdapter.OnBufferAvailableListener onBufferAvailableListener;
+  private MediaCodecAdapter.@Nullable OnBufferAvailableListener onBufferAvailableListener;
 
   /**
    * Creates a new instance.
@@ -128,14 +123,27 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   /**
-   * Uses an acquired input buffer (e.g. to write data to it).
-   *
-   * <p>This can be used for error handling, e.g. to guarantee no operation can invalidate the
-   * buffer while it's being used.
-   *
-   * @param runnable The {@link Runnable} using an acquired input buffer.
+   * Throws any pending unhandled exception from the underlying {@link MediaCodec} or callback
+   * state.
    */
-  public void useInputBuffer(Runnable runnable) {
+  public void maybeThrowError() {
+    synchronized (lock) {
+      maybeThrowException();
+    }
+  }
+
+  /**
+   * Uses an acquired input or output buffer (e.g. to populate, drain, or write data to it).
+   *
+   * <p>This runs the provided {@link ThrowingRunnable} under the internal codec/callback monitor,
+   * ensuring that concurrent asynchronous framework callbacks (e.g., error reporting or pipeline
+   * invalidation) cannot pre-empt or interleave with active {@code ByteBuffer} memory traversals.
+   *
+   * @param runnable The {@link ThrowingRunnable} utilizing an acquired buffer.
+   * @param <E> The type of exception thrown by {@code runnable}.
+   * @throws E If {@code runnable} throws an exception.
+   */
+  public <E extends Exception> void useBuffer(ThrowingRunnable<E> runnable) throws E {
     synchronized (lock) {
       // Run the Runnable under the buffer lock to ensure no new error callback can be handled
       // while the buffer is used (under the assumption that error callbacks invalidate the buffer).
@@ -254,6 +262,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   public void onError(MediaCodec codec, MediaCodec.CodecException e) {
     synchronized (lock) {
       mediaCodecException = e;
+      if (onBufferAvailableListener != null) {
+        onBufferAvailableListener.onCodecError();
+      }
     }
   }
 
@@ -261,6 +272,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   public void onCryptoError(MediaCodec codec, MediaCodec.CryptoException e) {
     synchronized (lock) {
       mediaCodecCryptoException = e;
+      if (onBufferAvailableListener != null) {
+        onBufferAvailableListener.onCodecError();
+      }
     }
   }
 
@@ -274,10 +288,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   /**
    * Sets the {@link MediaCodecAdapter.OnBufferAvailableListener} that will be notified when {@link
-   * #onInputBufferAvailable} and {@link #onOutputBufferAvailable} are called.
+   * #onInputBufferAvailable}, {@link #onOutputBufferAvailable}, {@link #onError}, or {@link
+   * #onCryptoError} is called.
    *
    * @param onBufferAvailableListener The listener that will be notified when {@link
-   *     #onInputBufferAvailable} and {@link #onOutputBufferAvailable} are called.
+   *     #onInputBufferAvailable}, {@link #onOutputBufferAvailable}, {@link #onError}, or {@link
+   *     #onCryptoError} is called.
    */
   public void setOnBufferAvailableListener(
       MediaCodecAdapter.OnBufferAvailableListener onBufferAvailableListener) {
@@ -370,6 +386,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private void setInternalException(IllegalStateException e) {
     synchronized (lock) {
       internalException = e;
+      if (onBufferAvailableListener != null) {
+        onBufferAvailableListener.onCodecError();
+      }
     }
   }
 }

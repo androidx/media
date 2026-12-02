@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.GlUtil;
 import java.util.ArrayDeque;
@@ -31,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Wrapper around a single thread {@link ExecutorService} for executing {@link Task} instances.
@@ -148,14 +148,13 @@ import java.util.concurrent.TimeoutException;
     // Not running on the executor service thread. Block until task.run() returns.
     try {
       Future<?> taskFuture =
-          singleThreadExecutorService.submit(
-              () -> {
-                try {
-                  task.run();
-                } catch (Exception e) {
-                  handleException(e);
-                }
-              });
+          singleThreadExecutorService.submit(() -> {
+            try {
+              task.run();
+            } catch (Exception e) {
+              handleException(e);
+            }
+          });
       taskFuture.get(EXECUTOR_SERVICE_TIMEOUT_MS, MILLISECONDS);
     } catch (RuntimeException | ExecutionException | TimeoutException e) {
       handleException(e);
@@ -268,31 +267,30 @@ import java.util.concurrent.TimeoutException;
 
   private Future<?> wrapTaskAndSubmitToExecutorService(
       Task defaultPriorityTask, boolean isCancellable) {
-    return singleThreadExecutorService.submit(
-        () -> {
-          try {
-            synchronized (lock) {
-              if (shouldCancelTasks && isCancellable) {
-                return;
-              }
-            }
-
-            @Nullable Task nextHighPriorityTask;
-            while (true) {
-              synchronized (lock) {
-                // Lock only polling to prevent blocking the public method calls.
-                nextHighPriorityTask = highPriorityTasks.poll();
-              }
-              if (nextHighPriorityTask == null) {
-                break;
-              }
-              nextHighPriorityTask.run();
-            }
-            defaultPriorityTask.run();
-          } catch (Exception e) {
-            handleException(e);
+    return singleThreadExecutorService.submit(() -> {
+      try {
+        synchronized (lock) {
+          if (shouldCancelTasks && isCancellable) {
+            return;
           }
-        });
+        }
+
+        @Nullable Task nextHighPriorityTask;
+        while (true) {
+          synchronized (lock) {
+            // Lock only polling to prevent blocking the public method calls.
+            nextHighPriorityTask = highPriorityTasks.poll();
+          }
+          if (nextHighPriorityTask == null) {
+            break;
+          }
+          nextHighPriorityTask.run();
+        }
+        defaultPriorityTask.run();
+      } catch (Exception e) {
+        handleException(e);
+      }
+    });
   }
 
   private void handleException(Exception exception) {

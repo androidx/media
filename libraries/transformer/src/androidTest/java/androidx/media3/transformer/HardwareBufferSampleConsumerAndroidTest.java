@@ -17,26 +17,33 @@ package androidx.media3.transformer;
 
 import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
+import static androidx.media3.transformer.SequenceFrameReader.CAPACITY;
+import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import android.os.HandlerThread;
 import android.os.Looper;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.ConstantRateTimestampIterator;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.SystemClock;
-import androidx.media3.effect.HardwareBufferFrame;
+import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.DefaultHardwareBufferFrame;
+import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.SdkSuppress;
 import com.google.common.collect.ImmutableList;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -47,11 +54,12 @@ import org.junit.runner.RunWith;
  * hardware buffers seems unsupported on robolectric.
  */
 @RunWith(AndroidJUnit4.class)
+@SdkSuppress(minSdkVersion = 28)
 public class HardwareBufferSampleConsumerAndroidTest {
 
   private static final long TEST_TIMEOUT_MS = 500L;
   private HardwareBufferSampleConsumer sampleConsumer;
-  private List<HardwareBufferFrame> receivedFrames;
+  private BlockingQueue<AsyncFrame> receivedFrames;
   private HandlerThread handlerThread;
   private AtomicReference<ExportException> errorRef;
 
@@ -60,7 +68,7 @@ public class HardwareBufferSampleConsumerAndroidTest {
     handlerThread = new HandlerThread("HardwareBufferSampleConsumerTest");
     handlerThread.start();
     errorRef = new AtomicReference<>();
-    receivedFrames = new ArrayList<>();
+    receivedFrames = new LinkedBlockingQueue<>();
   }
 
   @After
@@ -72,13 +80,12 @@ public class HardwareBufferSampleConsumerAndroidTest {
   @Test
   public void queueInputARGB888Bitmap_outputsHardwareBufferFrameWithBitmap()
       throws InterruptedException {
-    CountDownLatch framesReceivedLatch = new CountDownLatch(2);
+    CountDownLatch framesReceivedLatch = new CountDownLatch(CAPACITY);
     sampleConsumer =
-        createSampleConsumer(
-            /* onFrame= */ (frame) -> {
-              receivedFrames.add(frame);
-              framesReceivedLatch.countDown();
-            });
+        createSampleConsumer(/* onFrame= */ frame -> {
+          receivedFrames.add(frame);
+          framesReceivedLatch.countDown();
+        });
     Format format = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
     sampleConsumer.onMediaItemChanged(
         /* editedMediaItem= */ null,
@@ -96,14 +103,18 @@ public class HardwareBufferSampleConsumerAndroidTest {
         .isEqualTo(GraphInput.INPUT_RESULT_SUCCESS);
 
     assertThat(framesReceivedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    assertThat(receivedFrames).hasSize(2);
-    assertThat(receivedFrames.get(0).hardwareBuffer).isNull();
-    assertThat(receivedFrames.get(0).internalFrame).isSameInstanceAs(bitmap);
-    assertThat(receivedFrames.get(1).hardwareBuffer).isNull();
-    assertThat(receivedFrames.get(1).internalFrame).isSameInstanceAs(bitmap);
+    assertThat(receivedFrames).hasSize(CAPACITY);
+    for (int i = 0; i < 3; i++) {
+      AsyncFrame frame = receivedFrames.poll(TEST_TIMEOUT_MS, MILLISECONDS);
+      assertThat(frame).isNotNull();
+      assertThat(getHardwareBuffer(frame)).isNotNull();
+      assertThat(getInternalImage(frame)).isSameInstanceAs(bitmap);
+      releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
+    assertThat(receivedFrames).isEmpty();
   }
 
-  private HardwareBufferSampleConsumer createSampleConsumer(Consumer<HardwareBufferFrame> onFrame) {
+  private HardwareBufferSampleConsumer createSampleConsumer(Consumer<AsyncFrame> onFrame) {
     EditedMediaItem editedMediaItem =
         new EditedMediaItem.Builder(MediaItem.fromUri(MP4_ADVANCED_ASSET.uri)).build();
     EditedMediaItemSequence sequence = withAudioFrom(ImmutableList.of(editedMediaItem));
@@ -115,9 +126,19 @@ public class HardwareBufferSampleConsumerAndroidTest {
     return new HardwareBufferSampleConsumer(
         composition,
         /* sequenceIndex= */ 0,
+        /* initialTimestampOffsetUs= */ 0,
         looper,
         handlerWrapper,
         onFrame,
-        error -> errorRef.set(error));
+        error -> errorRef.set(error),
+        HardwareBufferJni.INSTANCE);
+  }
+
+  private static HardwareBuffer getHardwareBuffer(AsyncFrame asyncFrame) {
+    return ((HardwareBufferFrame) asyncFrame.frame).getHardwareBuffer();
+  }
+
+  private static Object getInternalImage(AsyncFrame asyncFrame) {
+    return ((DefaultHardwareBufferFrame) asyncFrame.frame).getInternalImage();
   }
 }

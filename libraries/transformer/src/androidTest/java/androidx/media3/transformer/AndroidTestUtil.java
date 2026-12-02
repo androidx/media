@@ -19,6 +19,7 @@ import static androidx.media3.test.utils.TestUtil.extractAllSamplesFromFilePath;
 import static androidx.media3.test.utils.TestUtil.retrieveTrackFormat;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -31,7 +32,7 @@ import android.media.metrics.LogSessionId;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.os.Handler;
-import androidx.annotation.Nullable;
+import android.util.Rational;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
@@ -44,8 +45,9 @@ import androidx.media3.common.VideoGraph;
 import androidx.media3.common.VideoGraph.Listener;
 import androidx.media3.common.util.GlRect;
 import androidx.media3.common.util.GlUtil;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Size;
+import androidx.media3.common.util.ThrowingRunnable;
+import androidx.media3.common.util.Util;
 import androidx.media3.effect.ByteBufferGlEffect;
 import androidx.media3.effect.DefaultGlObjectsProvider;
 import androidx.media3.effect.GlEffect;
@@ -65,6 +67,7 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.muxer.BufferInfo;
 import androidx.media3.muxer.Muxer;
 import androidx.media3.muxer.MuxerException;
+import androidx.media3.test.utils.AssetInfo;
 import androidx.media3.test.utils.BitmapPixelTestUtil;
 import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.FakeTrackOutput;
@@ -73,7 +76,9 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.ListenableFuture;
+import java.io.File;
 import java.io.IOException;
+import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -83,6 +88,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.AssumptionViolatedException;
 
 /** Utilities for instrumentation tests. */
@@ -107,6 +113,14 @@ public final class AndroidTestUtil {
   }
 
   private static final String TAG = "AndroidTestUtil";
+
+  /**
+   * The minimum SDK version required for the hardware buffer frame processor pipeline.
+   *
+   * <p>API 28 is required for Java {@link android.hardware.HardwareBuffer} operations such as
+   * {@link Image#getHardwareBuffer()} and {@link Bitmap#getHardwareBuffer()}.
+   */
+  public static final int HARDWARE_BUFFER_FRAME_PROCESSOR_MIN_SDK = 28;
 
   /** An {@link Effects} instance that forces video transcoding. */
   public static final Effects FORCE_TRANSCODE_VIDEO_EFFECTS =
@@ -149,7 +163,7 @@ public final class AndroidTestUtil {
 
     private final VideoGraph.Factory singleInputVideoGraphFactory;
 
-    @Nullable private ColorInfo outputColorInfo;
+    private @Nullable ColorInfo outputColorInfo;
 
     public TestVideoGraphFactory() {
       singleInputVideoGraphFactory = new SingleInputVideoGraph.Factory();
@@ -176,24 +190,22 @@ public final class AndroidTestUtil {
     }
 
     /** Runs the given task and blocks until it completes, or timeoutSeconds has elapsed. */
-    public static void runAsyncTaskAndWait(ThrowingRunnable task, int timeoutSeconds)
+    public static void runAsyncTaskAndWait(ThrowingRunnable<?> task, int timeoutSeconds)
         throws TimeoutException, InterruptedException {
       CountDownLatch countDownLatch = new CountDownLatch(1);
-      AtomicReference<@NullableType Exception> unexpectedExceptionReference =
-          new AtomicReference<>();
+      AtomicReference<@Nullable Exception> unexpectedExceptionReference = new AtomicReference<>();
       InstrumentationRegistry.getInstrumentation()
-          .runOnMainSync(
-              () -> {
-                try {
-                  task.run();
-                  // Catch all exceptions to report. Exceptions thrown here and not caught will NOT
-                  // propagate.
-                } catch (Exception e) {
-                  unexpectedExceptionReference.set(e);
-                } finally {
-                  countDownLatch.countDown();
-                }
-              });
+          .runOnMainSync(() -> {
+            try {
+              task.run();
+              // Catch all exceptions to report. Exceptions thrown here and not caught will NOT
+              // propagate.
+            } catch (Exception e) {
+              unexpectedExceptionReference.set(e);
+            } finally {
+              countDownLatch.countDown();
+            }
+          });
 
       // Block here until timeout reached or latch is counted down.
       if (!countDownLatch.await(timeoutSeconds, SECONDS)) {
@@ -210,8 +222,7 @@ public final class AndroidTestUtil {
       return singleInputVideoGraphFactory.supportsMultipleInputs();
     }
 
-    @Nullable
-    public ColorInfo getOutputColorInfo() {
+    public @Nullable ColorInfo getOutputColorInfo() {
       return outputColorInfo;
     }
   }
@@ -258,11 +269,6 @@ public final class AndroidTestUtil {
         long earlyUs, long elapsedRealtimeUs, boolean isLastBuffer) {
       return false;
     }
-  }
-
-  /** A type that can be used to succinctly wrap throwing {@link Runnable} objects. */
-  public interface ThrowingRunnable {
-    void run() throws Exception;
   }
 
   /**
@@ -375,6 +381,11 @@ public final class AndroidTestUtil {
     public Codec createForVideoEncoding(Format format, @Nullable LogSessionId logSessionId)
         throws ExportException {
       return encoderFactory.createForVideoEncoding(format, logSessionId);
+    }
+
+    @Override
+    public boolean isVideoFormatSupported(Format format) {
+      return encoderFactory.isVideoFormatSupported(format);
     }
 
     @Override
@@ -613,6 +624,48 @@ public final class AndroidTestUtil {
         extractAllSamplesFromFilePath(mp4Extractor, checkNotNull(filePath));
     return Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_VIDEO))
         .getSampleTimesUs();
+  }
+
+  /**
+   * Asserts that the exported video frames are paced at a constant frame rate.
+   *
+   * @param filePath The {@link String filepath} of the exported video.
+   * @param expectedFps The expected {@link Rational frame rate}.
+   */
+  public static void assertExportedVideoFrameRateIsConstant(String filePath, Rational expectedFps)
+      throws IOException {
+    ImmutableList<Long> sampleTimesUs = getVideoSampleTimesUs(filePath);
+    long expectedDeltaUs =
+        Util.scaleLargeValue(
+            1_000_000L,
+            expectedFps.getDenominator(),
+            expectedFps.getNumerator(),
+            RoundingMode.HALF_UP);
+    for (int i = 1; i < sampleTimesUs.size(); i++) {
+      long deltaUs = sampleTimesUs.get(i) - sampleTimesUs.get(i - 1);
+      // Absolute timestamps rounded to the nearest microsecond can cause
+      // deltas to fluctuate by 1us from the exact mathematical duration.
+      assertWithMessage(
+              "Time between frames %s (%s) and %s (%s) does not match expected %s fps",
+              i - 1, sampleTimesUs.get(i - 1), i, sampleTimesUs.get(i), expectedFps)
+          .that(deltaUs)
+          .isWithin(1L)
+          .of(expectedDeltaUs);
+    }
+  }
+
+  /**
+   * Asserts that the exported video matches the original video's frame count and timestamps.
+   *
+   * @param result The {@link ExportTestResult} from the transformer.
+   * @param assetInfo The original {@link AssetInfo} to compare against.
+   */
+  public static void assertExportResultHasOriginalVideoTimestamps(
+      ExportTestResult result, AssetInfo assetInfo) throws IOException {
+    assertThat(new File(checkNotNull(result.filePath)).length()).isGreaterThan(0);
+    assertThat(getVideoSampleTimesUs(result.filePath))
+        .containsExactlyElementsIn(assetInfo.videoTimestampsUs)
+        .inOrder();
   }
 
   private AndroidTestUtil() {}

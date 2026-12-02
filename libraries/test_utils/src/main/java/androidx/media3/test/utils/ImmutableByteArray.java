@@ -18,9 +18,7 @@ package androidx.media3.test.utils;
 import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.base.Preconditions.checkPositionIndexes;
-import static com.google.common.math.IntMath.checkedAdd;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.io.BaseEncoding;
@@ -29,6 +27,7 @@ import com.google.common.primitives.UnsignedBytes;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Arrays;
 import java.util.Collection;
+import org.jspecify.annotations.Nullable;
 
 /**
  * {@code byte} version of {@link com.google.common.primitives.ImmutableIntArray}.
@@ -211,7 +210,7 @@ public final class ImmutableByteArray {
   public static byte[] concatToArray(ImmutableByteArray... arrays) {
     int resultLength = 0;
     for (ImmutableByteArray array : arrays) {
-      resultLength = checkedAdd(resultLength, array.length());
+      resultLength = Math.addExact(resultLength, array.length());
     }
     int resultOffset = 0;
     byte[] result = new byte[resultLength];

@@ -19,17 +19,20 @@ package androidx.media3.ui.compose.state
 import androidx.annotation.IntRange
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import com.google.common.base.Preconditions.checkState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Remember the value of [ProgressStateWithTickCount] created based on the passed [Player] and
@@ -90,13 +93,31 @@ fun rememberProgressStateWithTickCount(
  *   represented by [Player.getCurrentPosition]. The values range from 0.0 (represents no progress)
  *   and 1.0 (represents full progress and reaching [Player.getDuration]). Values outside of this
  *   range are coerced into the range. Values are rounded to the nearest multiple of
- *   1/totalTickCount.
+ *   1/totalTickCount. For live streams with a sliding window, the position is relative to a
+ *   smoothly advancing window start, so that it does not jump whenever the live window is updated.
  * @property[bufferedPositionProgress] An estimate of the progress in the current content or ad up
  *   to which data is buffered as represented by [Player.getBufferedPosition]. The values range from
  *   0.0 (represents no progress) and 1.0 (represents full progress and reaching
  *   [Player.getDuration]). Values outside of this range are coerced into the range. Values are
- *   rounded to the nearest multiple of 1/totalTickCount.
+ *   rounded to the nearest multiple of 1/totalTickCount. Smoothed for live streams in the same way
+ *   as [currentPositionProgress].
+ * @property[durationMs] The duration of the current content or ad in milliseconds, matches
+ *   [Player.getDuration].
+ * @property[originalDurationMs] The duration of the current media item in milliseconds before any
+ *   clipping of its start or end. Equal to [durationMs] if the media item isn't clipped, its
+ *   original duration isn't known, it has multiple periods, or an ad is playing.
+ * @property[isLive] Whether the currently playing item is a live stream. Always `false` while an ad
+ *   is playing.
+ * @property[liveOffsetMs] The offset of the current playback position from the live edge in
+ *   milliseconds, or [C.TIME_UNSET] if the current media item isn't live or the offset is unknown.
+ * @property[targetLiveOffsetMs] The target live offset in milliseconds if configured. Otherwise,
+ *   the offset of the default position, measured in the same way as [liveOffsetMs] if the window
+ *   start time is known, or from the end of the window if not. [C.TIME_UNSET] if unknown or not a
+ *   live stream.
+ * @property[seekToDefaultPositionEnabled] Whether seeking to the default position is enabled, i.e.,
+ *   [Player.COMMAND_SEEK_TO_DEFAULT_POSITION] is available.
  */
+@Stable
 @UnstableApi
 class ProgressStateWithTickCount(
   private val player: Player?,
@@ -109,30 +130,50 @@ class ProgressStateWithTickCount(
   var bufferedPositionProgress by mutableFloatStateOf(0f)
     private set
 
+  var durationMs by mutableLongStateOf(C.TIME_UNSET)
+    private set
+
+  var originalDurationMs by mutableLongStateOf(C.TIME_UNSET)
+    private set
+
+  var isLive: Boolean by mutableStateOf(false)
+    private set
+
+  var liveOffsetMs by mutableLongStateOf(C.TIME_UNSET)
+    private set
+
+  var targetLiveOffsetMs by mutableLongStateOf(C.TIME_UNSET)
+    private set
+
   /**
    * Whether the user is allowed to change the progress of the player, for example by dragging or
-   * tapping a slider ob the UI side or programmatically calling [updateCurrentPositionProgress].
+   * tapping a slider on the UI side or programmatically calling [updateCurrentPositionProgress].
    *
    * This value is derived from the underlying [Player] state. It will be `true` only if
    * [Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM] is available and the duration of the current media
-   * item is known (i.e., not [C.TIME_UNSET]).
+   * item is known and strictly positive.
    */
   var changingProgressEnabled by mutableStateOf(false)
     private set
 
-  private val updateJob =
-    player?.let {
-      ProgressStateJob(
-        player = it,
-        scope = scope,
-        nextMediaTickMsSupplier = { nextMediaWakeUpPositionMs(player = it) },
-        shouldScheduleTask = {
-          isReadyOrBuffering(player = it) &&
-            canCalculateTicks(totalTickCount, getDurationMsOrDefault(player = it))
-        },
-        scheduledTask = { updateProgress(player = it) },
-      )
-    }
+  var seekToDefaultPositionEnabled: Boolean by mutableStateOf(false)
+    private set
+
+  private val window = Timeline.Window()
+  private val period = Timeline.Period()
+
+  private val updateJob = player?.let {
+    ProgressStateJob(
+      player = it,
+      scope = scope,
+      nextMediaTickMsSupplier = { nextMediaWakeUpPositionMs(player = it) },
+      shouldScheduleTask = {
+        isReadyOrBuffering(player = it) &&
+          canCalculateTicks(totalTickCount, getDurationMsOrDefault(player = it))
+      },
+      scheduledTask = { updateProgress(player = it) },
+    )
+  }
 
   /**
    * Dynamically set [totalTickCount] to another value with the change taking effect immediately,
@@ -154,40 +195,45 @@ class ProgressStateWithTickCount(
    */
   fun updateCurrentPositionProgress(progress: Float) {
     val player = player ?: return
-    val durationMs = getDurationMsOrDefault(player)
-    if (
-      durationMs != C.TIME_UNSET &&
-        durationMs > 0L &&
-        player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-    ) {
+    if (durationMs > 0L && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
       player.seekTo((progress * durationMs).toLong())
     }
   }
 
   /** Converts a progress value (0.0 to 1.0) to a position in the current media in milliseconds. */
-  fun progressToPosition(progress: Float): Long {
-    val player = player ?: return 0
-    val durationMs = getDurationMsOrDefault(player)
-    if (durationMs == C.TIME_UNSET || durationMs <= 0) {
-      return 0
+  fun progressToPosition(progress: Float): Long =
+    if (durationMs > 0) (progress * durationMs).toLong() else 0L
+
+  /**
+   * Seeks to the default position associated with the current media item. For live streams, this
+   * will typically be the live edge.
+   *
+   * This method does nothing if [Player.COMMAND_SEEK_TO_DEFAULT_POSITION] is not available.
+   */
+  fun seekToDefaultPosition() {
+    val player = player ?: return
+    if (player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)) {
+      player.seekToDefaultPosition()
     }
-    return (progress * durationMs).toLong()
   }
 
   init {
     require(totalTickCount >= 0)
+    player?.let { updateProgress(it) }
   }
 
   /**
    * Subscribes to updates from [Player.Events] to track changes of progress-related information in
    * an asynchronous way.
+   *
+   * @return Nothing This function never returns normally. It will either continue indefinitely or
+   *   terminate due to an exception or cancellation, also when the player is `null`.
    */
-  suspend fun observe() = updateJob?.observeProgress()
+  suspend fun observe(): Nothing = (updateJob ?: awaitCancellation()).observeProgress()
 
   private fun nextMediaWakeUpPositionMs(player: Player): Long {
-    checkState(totalTickCount != 0)
-    val durationMs = getDurationMsOrDefault(player)
-    checkState(durationMs != C.TIME_UNSET)
+    check(totalTickCount != 0)
+    check(durationMs > 0)
     val currentPositionTick =
       getPositionTick(getCurrentPositionMsOrDefault(player), durationMs, totalTickCount)
     val nextTickIndex = currentPositionTick + 1
@@ -196,14 +242,43 @@ class ProgressStateWithTickCount(
   }
 
   private fun updateProgress(player: Player) {
-    val duration = getDurationMsOrDefault(player)
-    currentPositionProgress =
-      positionToProgress(getCurrentPositionMsOrDefault(player), duration, totalTickCount)
+    // Only use locals in the calculations and never read the state back, because the first update
+    // runs during composition (from remember) where state reads would subscribe the caller to
+    // unnecessary recompositions.
+    val currentIsLive =
+      player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
+        player.isCurrentMediaItemLive &&
+        !player.isPlayingAd
+    val currentDurationMs = getDurationMsOrDefault(player)
+    val newPositionMs: Long
+    val newBufferedPositionMs: Long
+    if (currentIsLive) {
+      val currentWindow = getWindowOrNull(player, window)
+      newPositionMs =
+        updateJob?.getSmoothedLivePositionMs(currentWindow, currentDurationMs)
+          ?: getCurrentPositionMsOrDefault(player)
+      newBufferedPositionMs =
+        updateJob?.getSmoothedLiveBufferedPositionMs(currentWindow, currentDurationMs)
+          ?: getBufferedPositionMsOrDefault(player)
+      liveOffsetMs = player.currentLiveOffset
+      targetLiveOffsetMs = getTargetLiveOffsetMsOrDefault(currentWindow)
+    } else {
+      newPositionMs = getCurrentPositionMsOrDefault(player)
+      newBufferedPositionMs = getBufferedPositionMsOrDefault(player)
+      liveOffsetMs = C.TIME_UNSET
+      targetLiveOffsetMs = C.TIME_UNSET
+    }
+
+    isLive = currentIsLive
+    currentPositionProgress = positionToProgress(newPositionMs, currentDurationMs, totalTickCount)
     bufferedPositionProgress =
-      positionToProgress(getBufferedPositionMsOrDefault(player), duration, totalTickCount)
+      positionToProgress(newBufferedPositionMs, currentDurationMs, totalTickCount)
     changingProgressEnabled =
-      player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
-        getDurationMsOrDefault(player) != C.TIME_UNSET
+      player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) && currentDurationMs > 0
+    seekToDefaultPositionEnabled =
+      player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+    durationMs = currentDurationMs
+    originalDurationMs = getOriginalDurationMsOrDefault(player, window, period)
   }
 
   private fun getPositionTick(position: Long, duration: Long, totalTickCount: Int): Int {
@@ -225,7 +300,7 @@ class ProgressStateWithTickCount(
   }
 
   private fun canCalculateTicks(totalTickCount: Int, durationMs: Long): Boolean =
-    totalTickCount != 0 && durationMs != C.TIME_UNSET && durationMs > 0L
+    totalTickCount != 0 && durationMs > 0L
 }
 
 private const val POSITION_CORRECTION_OFFSET_MS = 10

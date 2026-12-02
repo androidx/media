@@ -22,92 +22,49 @@ import static androidx.media3.common.C.COLOR_RANGE_FULL;
 import static androidx.media3.common.C.COLOR_SPACE_BT2020;
 import static androidx.media3.common.C.COLOR_TRANSFER_ST2084;
 import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.createCodecProfileLevel;
+import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AAC;
 import static androidx.media3.transformer.ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
-import android.media.MediaCodecInfo;
-import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaCodecInfo.CodecCapabilities;
 import android.media.MediaFormat;
+import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
+import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CodecInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
-import org.junit.After;
-import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowBuild;
-import org.robolectric.shadows.ShadowMediaCodec;
 import org.robolectric.shadows.ShadowMediaCodecList;
 
 /** Unit test for {@link DefaultEncoderFactory}. */
 @RunWith(AndroidJUnit4.class)
 public class DefaultEncoderFactoryTest {
+
+  private static final CodecInfo CODEC_INFO_AVC_LEVEL4 =
+      new CodecInfo(
+          /* codecName= */ "test.transformer.avc.encoder",
+          MediaFormat.MIMETYPE_VIDEO_AVC,
+          // Using Level4 gives us 8192 16x16 blocks. If using width 1920 uses 120 blocks, 8192 /
+          // 120 = 68
+          // blocks will be left for encoding height 1088.
+          ImmutableList.of(createCodecProfileLevel(AVCProfileHigh, AVCLevel4)),
+          ImmutableList.of(CodecCapabilities.COLOR_FormatYUV420Flexible));
   private final Context context = getApplicationContext();
 
-  @Before
-  public void setUp() {
-    createShadowH264Encoder();
-    createShadowAacEncoder();
-  }
-
-  @After
-  public void tearDown() {
-    ShadowMediaCodec.clearCodecs();
-    ShadowMediaCodecList.reset();
-    EncoderUtil.clearCachedEncoders();
-  }
-
-  private static void createShadowH264Encoder() {
-    MediaFormat avcFormat = new MediaFormat();
-    avcFormat.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_AVC);
-    // Using Level4 gives us 8192 16x16 blocks. If using width 1920 uses 120 blocks, 8192 / 120 = 68
-    // blocks will be left for encoding height 1088.
-    CodecProfileLevel profileLevel = createCodecProfileLevel(AVCProfileHigh, AVCLevel4);
-
-    createShadowVideoEncoder(avcFormat, profileLevel, "test.transformer.avc.encoder");
-  }
-
-  private static void createShadowAacEncoder() {
-    MediaFormat format = new MediaFormat();
-    format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_AUDIO_AAC);
-    MediaCodecInfo.CodecCapabilities capabilities =
-        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-            .setMediaFormat(format)
-            .setIsEncoder(true)
-            .build();
-    createShadowEncoder("test.transformer.aac.encoder", capabilities);
-  }
-
-  private static void createShadowVideoEncoder(
-      MediaFormat supportedFormat, CodecProfileLevel supportedProfileLevel, String name) {
-    MediaCodecInfo.CodecCapabilities capabilities =
-        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-            .setMediaFormat(supportedFormat)
-            .setIsEncoder(true)
-            .setColorFormats(
-                new int[] {MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible})
-            .setProfileLevels(new CodecProfileLevel[] {supportedProfileLevel})
-            .build();
-    createShadowEncoder(name, capabilities);
-  }
-
-  private static void createShadowEncoder(
-      String name, MediaCodecInfo.CodecCapabilities... capabilities) {
-    // ShadowMediaCodecList is static. The added encoders will be visible for every test.
-    ShadowMediaCodecList.addCodec(
-        MediaCodecInfoBuilder.newBuilder()
-            .setName(name)
-            .setIsEncoder(true)
-            .setCapabilities(capabilities)
-            .build());
-  }
+  @Rule
+  public ShadowMediaCodecConfig shadowMediaCodecConfig =
+      ShadowMediaCodecConfig.withCodecs(
+          ImmutableList.of(), ImmutableList.of(CODEC_INFO_AVC_LEVEL4, CODEC_INFO_AAC));
 
   @Test
   public void createForVideoEncoding_withFallbackOnAndSupportedInputFormat_configuresEncoder()
@@ -152,6 +109,59 @@ public class DefaultEncoderFactoryTest {
 
     assertThat(actualVideoFormat.width).isEqualTo(1920);
     assertThat(actualVideoFormat.height).isEqualTo(1080);
+  }
+
+  @Test
+  public void
+      createForVideoEncoding_withUnalignedRangeEncoder_skipsUnsupportedAndSelectsCompatibleEncoder()
+          throws Exception {
+    ShadowMediaCodecList.reset();
+    ShadowMediaCodecList.addCodec(
+        TestUtil.createVideoEncoderInfo(
+            "encoder.unaligned.range",
+            MimeTypes.VIDEO_H264,
+            /* minWidth= */ 17,
+            /* maxWidth= */ 17,
+            /* minHeight= */ 16,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4)));
+    shadowMediaCodecConfig.addEncoders(CODEC_INFO_AVC_LEVEL4);
+    Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
+
+    Format actualVideoFormat =
+        new DefaultEncoderFactory.Builder(context)
+            .build()
+            .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null)
+            .getConfigurationFormat();
+
+    assertThat(actualVideoFormat.width).isEqualTo(1920);
+    assertThat(actualVideoFormat.height).isEqualTo(1080);
+  }
+
+  @Test
+  public void createForVideoEncoding_withOnlyUnalignedRangeEncoder_throwsExportException() {
+    ShadowMediaCodecList.reset();
+    ShadowMediaCodecList.addCodec(
+        TestUtil.createVideoEncoderInfo(
+            "encoder.unaligned.range",
+            MimeTypes.VIDEO_H264,
+            /* minWidth= */ 17,
+            /* maxWidth= */ 17,
+            /* minHeight= */ 16,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4)));
+    EncoderUtil.clearCachedEncoders();
+    Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
+
+    ExportException exception =
+        assertThrows(
+            ExportException.class,
+            () ->
+                new DefaultEncoderFactory.Builder(context)
+                    .build()
+                    .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null));
+
+    assertThat(exception.errorCode).isEqualTo(ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED);
   }
 
   @Test
@@ -220,16 +230,16 @@ public class DefaultEncoderFactoryTest {
       createForVideoEncoding_withH264EncodingOnApi31_configuresEncoderWithCorrectPerformanceSettings()
           throws Exception {
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-    Codec videoEncoder =
+    DefaultCodec videoEncoder =
         new DefaultEncoderFactory.Builder(context)
             .build()
             .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
 
     assertThat(videoEncoder).isInstanceOf(DefaultCodec.class);
-    MediaFormat configurationMediaFormat =
-        ((DefaultCodec) videoEncoder).getConfigurationMediaFormat();
+    MediaFormat configurationMediaFormat = videoEncoder.getConfigurationMediaFormat();
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_PRIORITY)).isTrue();
-    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY)).isEqualTo(1);
+    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY))
+        .isEqualTo(C.MEDIA_CODEC_PRIORITY_NON_REALTIME);
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_OPERATING_RATE)).isTrue();
     assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_OPERATING_RATE))
         .isEqualTo(Integer.MAX_VALUE);
@@ -241,7 +251,7 @@ public class DefaultEncoderFactoryTest {
       createForVideoEncoding_withH264EncodingOnApi29AndConservativeDefault_configuresEncoderWithCorrectPerformanceSettings()
           throws Exception {
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-    Codec videoEncoder =
+    DefaultCodec videoEncoder =
         new DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(
                 new VideoEncoderSettings.Builder()
@@ -251,10 +261,10 @@ public class DefaultEncoderFactoryTest {
             .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
 
     assertThat(videoEncoder).isInstanceOf(DefaultCodec.class);
-    MediaFormat configurationMediaFormat =
-        ((DefaultCodec) videoEncoder).getConfigurationMediaFormat();
+    MediaFormat configurationMediaFormat = videoEncoder.getConfigurationMediaFormat();
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_PRIORITY)).isTrue();
-    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY)).isEqualTo(1);
+    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY))
+        .isEqualTo(C.MEDIA_CODEC_PRIORITY_NON_REALTIME);
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_OPERATING_RATE)).isTrue();
     assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_OPERATING_RATE)).isEqualTo(-1);
   }
@@ -265,7 +275,7 @@ public class DefaultEncoderFactoryTest {
       createForVideoEncoding_withOperatingRateUnset_configuresEncoderWithCorrectPerformanceSettings()
           throws Exception {
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-    Codec videoEncoder =
+    DefaultCodec videoEncoder =
         new DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(
                 new VideoEncoderSettings.Builder()
@@ -276,10 +286,10 @@ public class DefaultEncoderFactoryTest {
             .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
 
     assertThat(videoEncoder).isInstanceOf(DefaultCodec.class);
-    MediaFormat configurationMediaFormat =
-        ((DefaultCodec) videoEncoder).getConfigurationMediaFormat();
+    MediaFormat configurationMediaFormat = videoEncoder.getConfigurationMediaFormat();
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_PRIORITY)).isTrue();
-    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY)).isEqualTo(1);
+    assertThat(configurationMediaFormat.getInteger(MediaFormat.KEY_PRIORITY))
+        .isEqualTo(C.MEDIA_CODEC_PRIORITY_NON_REALTIME);
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_OPERATING_RATE)).isFalse();
   }
 
@@ -289,7 +299,7 @@ public class DefaultEncoderFactoryTest {
       createForVideoEncoding_withOperatingRatePriorityUnset_configuresEncoderWithCorrectPerformanceSettings()
           throws Exception {
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-    Codec videoEncoder =
+    DefaultCodec videoEncoder =
         new DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(
                 new VideoEncoderSettings.Builder()
@@ -300,8 +310,7 @@ public class DefaultEncoderFactoryTest {
             .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
 
     assertThat(videoEncoder).isInstanceOf(DefaultCodec.class);
-    MediaFormat configurationMediaFormat =
-        ((DefaultCodec) videoEncoder).getConfigurationMediaFormat();
+    MediaFormat configurationMediaFormat = videoEncoder.getConfigurationMediaFormat();
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_PRIORITY)).isFalse();
     assertThat(configurationMediaFormat.containsKey(MediaFormat.KEY_OPERATING_RATE)).isFalse();
   }
@@ -357,23 +366,6 @@ public class DefaultEncoderFactoryTest {
 
     assertThat(videoEncoder.getConfigurationMediaFormat().getInteger(MediaFormat.KEY_MAX_B_FRAMES))
         .isEqualTo(3);
-  }
-
-  @Test
-  @Config(sdk = 23)
-  public void createForVideoEncoding_withMaxBFramesOnApi23_doesNotConfigureMaxBFrames()
-      throws Exception {
-    Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-
-    DefaultCodec videoEncoder =
-        new DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(
-                new VideoEncoderSettings.Builder().setMaxBFrames(3).build())
-            .build()
-            .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
-
-    assertThat(videoEncoder.getConfigurationMediaFormat().containsKey(MediaFormat.KEY_MAX_B_FRAMES))
-        .isFalse();
   }
 
   @Test
@@ -457,30 +449,6 @@ public class DefaultEncoderFactoryTest {
         .isEqualTo("android.generic.1+2");
   }
 
-  @Config(sdk = 23)
-  @Test
-  public void
-      createForVideoEncoding_withTemporalLayeringSchemaOnApi23_doesNotConfigureTemporalLayeringSchema()
-          throws Exception {
-    Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
-
-    DefaultCodec videoEncoder =
-        new DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(
-                new VideoEncoderSettings.Builder()
-                    .setTemporalLayers(
-                        /* numNonBidirectionalLayers= */ 1, /* numBidirectionalLayers= */ 2)
-                    .build())
-            .build()
-            .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
-
-    assertThat(
-            videoEncoder
-                .getConfigurationMediaFormat()
-                .containsKey(MediaFormat.KEY_TEMPORAL_LAYERING))
-        .isFalse();
-  }
-
   @Config(sdk = 29)
   @Test
   public void
@@ -507,7 +475,7 @@ public class DefaultEncoderFactoryTest {
         ExportException.class,
         () ->
             new DefaultEncoderFactory.Builder(context)
-                .setVideoEncoderSelector((mimeType) -> ImmutableList.of())
+                .setVideoEncoderSelector(mimeType -> ImmutableList.of())
                 .build()
                 .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null));
   }
@@ -592,8 +560,10 @@ public class DefaultEncoderFactoryTest {
   public void
       createForVideoEncoding_withCodecDbLiteBitrateEnabled_configuresEncoderWithRecommendedBitrate()
           throws Exception {
-    ShadowBuild.setSystemOnChipManufacturer("QTI");
-    ShadowBuild.setSystemOnChipModel("SM8550");
+    // Samsung Exynos 850 opts in to the non-linear rate model at 1080p, so CodecDB Lite returns a
+    // recommendation rather than deferring to Kush Gauge.
+    ShadowBuild.setSystemOnChipManufacturer("Samsung");
+    ShadowBuild.setSystemOnChipModel("Exynos 850");
 
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
 
@@ -604,6 +574,28 @@ public class DefaultEncoderFactoryTest {
             .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
 
     assertThat(videoEncoder.getConfigurationFormat().averageBitrate).isEqualTo(15_502_805);
+  }
+
+  @Test
+  @Config(sdk = 31)
+  public void
+      createForVideoEncoding_withCodecDbLiteBitrateEnabledAndCodecDbReturnsNoValue_fallsBackToKushGauge()
+          throws Exception {
+    // MediaTek MT6761 is in the dataset but does not opt in to the non-linear rate model, so
+    // CodecDB Lite returns no bitrate recommendation.
+    ShadowBuild.setSystemOnChipManufacturer("Mediatek");
+    ShadowBuild.setSystemOnChipModel("MT6761");
+
+    Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
+
+    DefaultCodec videoEncoder =
+        new DefaultEncoderFactory.Builder(context)
+            .setEnableCodecDbLiteBitrate(true)
+            .build()
+            .createForVideoEncoding(requestedVideoFormat, /* logSessionId= */ null);
+
+    // Kush Gauge suggested bitrate is 8_709_120.
+    assertThat(videoEncoder.getConfigurationFormat().averageBitrate).isEqualTo(8_709_120);
   }
 
   @Test
@@ -669,6 +661,11 @@ public class DefaultEncoderFactoryTest {
   public void
       createForVideoEncoding_withCodecDbLiteBitrateEnabledAndNoFallback_configuresEncoderWithRecommendedBitrate()
           throws Exception {
+    // Samsung Exynos 850 opts in to the non-linear rate model at 1080p, so CodecDB Lite returns a
+    // recommendation rather than deferring to Kush Gauge.
+    ShadowBuild.setSystemOnChipManufacturer("Samsung");
+    ShadowBuild.setSystemOnChipModel("Exynos 850");
+
     Format requestedVideoFormat = createVideoFormat(MimeTypes.VIDEO_H264, 1920, 1080, 30);
 
     DefaultCodec videoEncoder =

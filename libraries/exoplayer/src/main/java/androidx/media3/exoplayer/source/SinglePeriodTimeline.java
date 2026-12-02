@@ -19,12 +19,12 @@ import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.UnstableApi;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link Timeline} consisting of a single period and static window. */
 @UnstableApi
@@ -44,35 +44,9 @@ public final class SinglePeriodTimeline extends Timeline {
   private final boolean isSeekable;
   private final boolean isDynamic;
   private final boolean suppressPositionProjection;
-  @Nullable private final Object manifest;
-  @Nullable private final MediaItem mediaItem;
-  @Nullable private final MediaItem.LiveConfiguration liveConfiguration;
-
-  /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, boolean, boolean, boolean, Object,
-   *     MediaItem)} instead.
-   */
-  // Provide backwards compatibility.
-  @SuppressWarnings("deprecation")
-  @Deprecated
-  public SinglePeriodTimeline(
-      long durationUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        durationUs,
-        durationUs,
-        /* windowPositionInPeriodUs= */ 0,
-        /* windowDefaultStartPositionUs= */ 0,
-        isSeekable,
-        isDynamic,
-        isLive,
-        manifest,
-        tag);
-  }
+  private final @Nullable Object manifest;
+  private final @Nullable MediaItem mediaItem;
+  private final MediaItem.@Nullable LiveConfiguration liveConfiguration;
 
   /**
    * Creates a timeline containing a single period and a window that spans it.
@@ -230,7 +204,7 @@ public final class SinglePeriodTimeline extends Timeline {
       boolean isDynamic,
       @Nullable Object manifest,
       MediaItem mediaItem,
-      @Nullable MediaItem.LiveConfiguration liveConfiguration) {
+      MediaItem.@Nullable LiveConfiguration liveConfiguration) {
     this(
         presentationStartTimeMs,
         windowStartTimeMs,
@@ -287,7 +261,7 @@ public final class SinglePeriodTimeline extends Timeline {
       boolean suppressPositionProjection,
       @Nullable Object manifest,
       MediaItem mediaItem,
-      @Nullable MediaItem.LiveConfiguration liveConfiguration) {
+      MediaItem.@Nullable LiveConfiguration liveConfiguration) {
     this.presentationStartTimeMs = presentationStartTimeMs;
     this.windowStartTimeMs = windowStartTimeMs;
     this.elapsedRealtimeEpochOffsetMs = elapsedRealtimeEpochOffsetMs;

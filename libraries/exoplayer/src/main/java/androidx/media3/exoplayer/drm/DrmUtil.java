@@ -29,7 +29,6 @@ import android.media.NotProvisionedException;
 import android.media.ResourceBusyException;
 import android.os.SystemClock;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -46,6 +45,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /** DRM-related utility methods. */
 @UnstableApi
@@ -88,8 +88,8 @@ public final class DrmUtil {
   public static @PlaybackException.ErrorCode int getErrorCodeForMediaDrmException(
       Throwable exception, @ErrorSource int errorSource) {
     if (exception instanceof MediaDrm.MediaDrmStateException) {
-      @Nullable
-      String diagnosticsInfo = ((MediaDrm.MediaDrmStateException) exception).getDiagnosticInfo();
+      @Nullable String diagnosticsInfo =
+          ((MediaDrm.MediaDrmStateException) exception).getDiagnosticInfo();
       int drmErrorCode = Util.getErrorCodeFromPlatformDiagnosticsInfo(diagnosticsInfo);
       return Util.getErrorCodeForMediaDrmErrorCode(drmErrorCode);
     } else if (exception instanceof MediaDrmResetException) {
@@ -167,7 +167,7 @@ public final class DrmUtil {
   public static MediaDrmCallback.Response executePost(
       DataSource dataSource,
       String url,
-      @Nullable byte[] httpBody,
+      byte @Nullable [] httpBody,
       Map<String, String> requestProperties)
       throws MediaDrmCallbackException {
     StatsDataSource statsDataSource = new StatsDataSource(dataSource);
@@ -187,14 +187,14 @@ public final class DrmUtil {
         try {
           byte[] response = ByteStreams.toByteArray(inputStream);
           LoadEventInfo loadEventInfo =
-              new LoadEventInfo(
-                  -1, // This will be replaced with the actual taskId from the request.
-                  originalDataSpec,
-                  statsDataSource.getLastOpenedUri(),
-                  statsDataSource.getLastResponseHeaders(),
-                  SystemClock.elapsedRealtime(),
-                  /* loadDurationMs= */ 0,
-                  response.length);
+              new LoadEventInfo.Builder(
+                      -1, // This will be replaced with the actual taskId from the request.
+                      originalDataSpec,
+                      SystemClock.elapsedRealtime())
+                  .setUri(statsDataSource.getLastOpenedUri())
+                  .setResponseHeaders(statsDataSource.getLastResponseHeaders())
+                  .setBytesLoaded(response.length)
+                  .build();
           return new MediaDrmCallback.Response.Builder(response)
               .setLoadEventInfo(loadEventInfo)
               .build();
@@ -219,8 +219,7 @@ public final class DrmUtil {
     }
   }
 
-  @Nullable
-  private static String getRedirectUrl(
+  private static @Nullable String getRedirectUrl(
       HttpDataSource.InvalidResponseCodeException exception, int manualRedirectCount) {
     // For POST requests, the underlying network stack will not normally follow 307 or 308
     // redirects automatically. Do so manually here.

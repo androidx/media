@@ -26,7 +26,6 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -62,7 +61,9 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.List;
 import java.util.concurrent.Executor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A preload manager that preloads with the {@link PreloadMediaSource} to load the media data into
@@ -76,14 +77,15 @@ public final class DefaultPreloadManager
   public static final class Builder extends BuilderBase<Integer, PreloadStatus> {
 
     private final Context context;
-    @Nullable private DataSource.Factory dataSourceFactory;
+    private DataSource.@Nullable Factory dataSourceFactory;
     private PlaybackLooperProvider preloadLooperProvider;
     private TrackSelector.Factory trackSelectorFactory;
     private Supplier<BandwidthMeter> bandwidthMeterSupplier;
     private Supplier<RenderersFactory> renderersFactorySupplier;
     private Supplier<LoadControl> loadControlSupplier;
-    @Nullable private Cache cache;
+    private @Nullable Cache cache;
     private Executor cachingExecutor;
+    private boolean removeCachedContentOnSourceRelease;
     private Clock clock;
     private boolean buildCalled;
     private boolean buildExoPlayerCalled;
@@ -122,6 +124,7 @@ public final class DefaultPreloadManager
       this.renderersFactorySupplier = Suppliers.memoize(() -> new DefaultRenderersFactory(context));
       this.loadControlSupplier = Suppliers.memoize(DefaultLoadControl::new);
       this.cachingExecutor = Runnable::run;
+      this.removeCachedContentOnSourceRelease = true;
       this.clock = Clock.DEFAULT;
     }
 
@@ -146,7 +149,7 @@ public final class DefaultPreloadManager
             @Override
             @CanIgnoreReturnValue
             public MediaSourceFactorySupplier setDataSourceFactory(
-                @Nullable DataSource.Factory dataSourceFactory) {
+                DataSource.@Nullable Factory dataSourceFactory) {
               return this;
             }
 
@@ -345,6 +348,33 @@ public final class DefaultPreloadManager
     public Builder setCachingExecutor(Executor executor) {
       checkState(!buildCalled && !buildExoPlayerCalled);
       this.cachingExecutor = executor;
+      return this;
+    }
+
+    /**
+     * Sets whether cached content should be removed when a managed source is released from the
+     * {@link DefaultPreloadManager} (via {@link DefaultPreloadManager#remove(MediaItem)}, {@link
+     * DefaultPreloadManager#remove(MediaSource)}, {@link
+     * DefaultPreloadManager#removeMediaItems(List)}, {@link
+     * DefaultPreloadManager#removeMediaSources(List)}, {@link DefaultPreloadManager#reset()}, or
+     * {@link DefaultPreloadManager#release()}).
+     *
+     * <p>The default is {@code true}. Set this to {@code false} when the cached content should be
+     * retained across source releases and the cached content eviction will be managed by the {@link
+     * Cache} itself. Any in-progress pre-caching is still canceled when a source is released even
+     * when set to {@code false}; only already-cached content is retained.
+     *
+     * @param removeCachedContentOnSourceRelease Whether cached content should be removed when a
+     *     source is released.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()}, {@link #buildExoPlayer()} or {@link
+     *     #buildExoPlayer(ExoPlayer.Builder)} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setRemoveCachedContentOnSourceRelease(
+        boolean removeCachedContentOnSourceRelease) {
+      checkState(!buildCalled && !buildExoPlayerCalled);
+      this.removeCachedContentOnSourceRelease = removeCachedContentOnSourceRelease;
       return this;
     }
 
@@ -579,7 +609,7 @@ public final class DefaultPreloadManager
   public static class SimpleRankingDataComparator implements RankingDataComparator<Integer> {
 
     private int currentPlayingIndex;
-    @Nullable private InvalidationListener invalidationListener;
+    private @Nullable InvalidationListener invalidationListener;
 
     /** Creates a {@link SimpleRankingDataComparator}. */
     public SimpleRankingDataComparator() {
@@ -632,8 +662,9 @@ public final class DefaultPreloadManager
   private final TrackSelector trackSelector;
   private final PlaybackLooperProvider preloadLooperProvider;
   private final PreloadMediaSource.Factory preloadMediaSourceFactory;
-  @Nullable private final HandlerThread preCacheThread;
-  @Nullable private final PreCacheHelper.Factory preCacheHelperFactory;
+  private final @Nullable HandlerThread preCacheThread;
+  private final PreCacheHelper.@Nullable Factory preCacheHelperFactory;
+  private final boolean removeCachedContentOnSourceRelease;
   private final HandlerWrapper preloadHandler;
   private boolean releaseCalled;
 
@@ -648,7 +679,7 @@ public final class DefaultPreloadManager
     preloadLooperProvider = builder.preloadLooperProvider;
     trackSelector = builder.trackSelectorFactory.createTrackSelector(builder.context);
     BandwidthMeter bandwidthMeter = builder.bandwidthMeterSupplier.get();
-    trackSelector.init(() -> {}, bandwidthMeter);
+    trackSelector.init(trackSelector::onParametersActivated, bandwidthMeter);
     Looper preloadLooper = preloadLooperProvider.obtainLooper();
     preloadMediaSourceFactory =
         new PreloadMediaSource.Factory(
@@ -677,6 +708,7 @@ public final class DefaultPreloadManager
       preCacheThread = null;
       preCacheHelperFactory = null;
     }
+    removeCachedContentOnSourceRelease = builder.removeCachedContentOnSourceRelease;
     preloadHandler = builder.clock.createHandler(preloadLooper, /* callback= */ null);
   }
 
@@ -739,9 +771,19 @@ public final class DefaultPreloadManager
       // For simplicity, we only attempt to clear the in-memory sample data when the apps
       // temporarily don't require the current media to be loaded, which means that the cached
       // content on disk may still persist. All data will be removed only when this media is
-      // removed from DefaultPreloadManager.
+      // removed from DefaultPreloadManager (unless setRemoveCachedContentOnSourceRelease(false)
+      // is set).
       preloadMediaSource.clear();
     }
+  }
+
+  @Override
+  protected void releaseSourceInternal(MediaSource mediaSource) {
+    if (releaseCalled) {
+      return;
+    }
+    checkArgument(mediaSource instanceof PreloadMediaSource);
+    ((PreloadMediaSource) mediaSource).releasePreloadMediaSource();
   }
 
   @Override
@@ -753,9 +795,8 @@ public final class DefaultPreloadManager
     checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
     PreloadMediaSourceHolder preloadMediaSourceHolder =
         (PreloadMediaSourceHolder) mediaSourceHolder;
-    preloadMediaSourceHolder.getMediaSource().releasePreloadMediaSource();
     if (preloadMediaSourceHolder.preCacheHelper != null) {
-      preloadMediaSourceHolder.preCacheHelper.release(/* removeCachedContent= */ true);
+      preloadMediaSourceHolder.preCacheHelper.release(removeCachedContentOnSourceRelease);
       preloadMediaSourceHolder.preCacheHelper = null;
     }
   }
@@ -768,18 +809,22 @@ public final class DefaultPreloadManager
   }
 
   private void releasePreloadUtils() {
-    preloadHandler.post(
-        () -> {
-          rendererCapabilitiesList.release();
-          trackSelector.release();
-          preloadLooperProvider.releaseLooper();
-        });
+    preloadHandler.post(() -> {
+      rendererCapabilitiesList.release();
+      trackSelector.release();
+      preloadLooperProvider.releaseLooper();
+    });
   }
 
   private void releasePreCacheUtils() {
     if (preCacheThread != null) {
-      preCacheThread.quit();
+      preCacheThread.quitSafely();
     }
+  }
+
+  @VisibleForTesting
+  /* package */ @Nullable Looper getPreCacheLooper() {
+    return preCacheThread != null ? preCacheThread.getLooper() : null;
   }
 
   private final class PreCacheHelperListener implements PreCacheHelper.Listener {
@@ -893,8 +938,8 @@ public final class DefaultPreloadManager
 
     @Override
     public void onPreloadError(PreloadException error, PreloadMediaSource mediaSource) {
-      @Nullable
-      PreloadStatus targetPreloadStatus = getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
+      @Nullable PreloadStatus targetPreloadStatus =
+          getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
       if (targetPreloadStatus == null || !targetPreloadStatus.isPreloadingCategory()) {
         // If the mediaSource is not the currently loading, skip silently as invalidate() must have
         // been called, and a new sequence of preloading must have started.
@@ -937,8 +982,8 @@ public final class DefaultPreloadManager
 
     private final Context context;
     private final Supplier<DefaultMediaSourceFactory> defaultMediaSourceFactorySupplier;
-    @Nullable private Cache cache;
-    @Nullable private DataSource.Factory dataSourceFactory;
+    private @Nullable Cache cache;
+    private DataSource.@Nullable Factory dataSourceFactory;
 
     private DefaultMediaSourceFactorySupplier(Context context) {
       this.context = context;
@@ -956,7 +1001,7 @@ public final class DefaultPreloadManager
     @Override
     @CanIgnoreReturnValue
     public DefaultMediaSourceFactorySupplier setDataSourceFactory(
-        @Nullable DataSource.Factory dataSourceFactory) {
+        DataSource.@Nullable Factory dataSourceFactory) {
       this.dataSourceFactory = dataSourceFactory;
       return this;
     }
@@ -985,7 +1030,7 @@ public final class DefaultPreloadManager
 
   private final class PreloadMediaSourceHolder extends MediaSourceHolder {
 
-    @Nullable public PreCacheHelper preCacheHelper;
+    public @Nullable PreCacheHelper preCacheHelper;
 
     public PreloadMediaSourceHolder(
         MediaItem mediaItem, PreloadMediaSource mediaSource, Integer rankingData) {
@@ -995,12 +1040,6 @@ public final class DefaultPreloadManager
     @Override
     public synchronized PreloadMediaSource getMediaSource() {
       return (PreloadMediaSource) super.getMediaSource();
-    }
-
-    @Override
-    public synchronized void setMediaSource(MediaSource mediaSource) {
-      getMediaSource().releasePreloadMediaSource();
-      super.setMediaSource(mediaSource);
     }
   }
 }

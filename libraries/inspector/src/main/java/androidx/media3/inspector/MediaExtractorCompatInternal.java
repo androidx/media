@@ -16,11 +16,13 @@
 package androidx.media3.inspector;
 
 import static android.os.Build.VERSION.SDK_INT;
+import static androidx.media3.exoplayer.source.SampleStream.FLAG_OMIT_SAMPLE_DATA;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_PEEK;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_REQUIRE_FORMAT;
 import static androidx.media3.inspector.MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC;
 import static androidx.media3.inspector.MediaExtractorCompat.SEEK_TO_NEXT_SYNC;
 import static androidx.media3.inspector.MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
@@ -35,13 +37,15 @@ import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.net.Uri;
 import android.os.PersistableBundle;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Pair;
 import android.util.SparseArray;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
@@ -52,6 +56,7 @@ import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.FileDescriptorDataSource;
 import androidx.media3.datasource.MediaDataSourceAdapter;
+import androidx.media3.decoder.CryptoInfo;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
@@ -78,12 +83,14 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
+import org.jspecify.annotations.Nullable;
 
 /** Implements the internal behavior of {@code MediaExtractorCompat}. */
 /* package */ final class MediaExtractorCompatInternal {
@@ -107,19 +114,21 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
   private final SampleMetadataQueue sampleMetadataQueue;
   private final FormatHolder formatHolder;
   private final DecoderInputBuffer sampleHolderWithBufferReplacementDisabled;
-  private final DecoderInputBuffer sampleHolderWithBufferReplacementEnabled;
   private final Set<Integer> selectedTrackIndices;
 
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
-  @Nullable private DataSource currentDataSource;
-  @Nullable private SeekPoint pendingSeek;
+  private @Nullable DataSource currentDataSource;
+  private @Nullable MediaDataSource currentMediaDataSource;
+  private @Nullable FileDescriptor duplicatedFileDescriptor;
+  private @Nullable SeekPoint pendingSeek;
+  private boolean hasReachedEndOfInput;
 
-  @Nullable private SeekMap seekMap;
+  private @Nullable SeekMap seekMap;
   private boolean tracksEnded;
   private int upstreamFormatsCount;
-  @Nullable private Map<String, String> httpRequestHeaders;
-  @Nullable private LogSessionId logSessionId;
+  private @Nullable Map<String, String> httpRequestHeaders;
+  private @Nullable LogSessionId logSessionId;
 
   /**
    * Creates a new instance using the given {@link ProgressiveMediaExtractor} to obtain media
@@ -149,8 +158,6 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     sampleMetadataQueue = new SampleMetadataQueue();
     formatHolder = new FormatHolder();
     sampleHolderWithBufferReplacementDisabled = DecoderInputBuffer.newNoDataInstance();
-    sampleHolderWithBufferReplacementEnabled =
-        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DIRECT);
     selectedTrackIndices = new HashSet<>();
   }
 
@@ -201,6 +208,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
   /**
    * Sets the data source using the media stream obtained from the provided {@link FileDescriptor}.
    *
+   * <p>Note: The caller is responsible for closing the {@link FileDescriptor}. It is safe to do so
+   * immediately after this method returns.
+   *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
@@ -215,6 +225,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * Sets the data source using the media stream obtained from the provided {@link FileDescriptor},
    * with a specified {@code offset} and {@code length}.
    *
+   * <p>Note: The caller is responsible for closing the {@link FileDescriptor}. It is safe to do so
+   * immediately after this method returns.
+   *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
    * @param length The length of the data to be extracted, in bytes, or {@link C#LENGTH_UNSET} if it
@@ -226,8 +239,14 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    */
   /* package */ void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
+    checkState(!hasBeenPrepared);
+    try {
+      duplicatedFileDescriptor = Os.dup(fileDescriptor);
+    } catch (ErrnoException e) {
+      throw new IOException("Failed to duplicate FileDescriptor.", e);
+    }
     FileDescriptorDataSource fileDescriptorDataSource =
-        new FileDescriptorDataSource(fileDescriptor, offset, length);
+        new FileDescriptorDataSource(duplicatedFileDescriptor, offset, length);
     prepareDataSource(fileDescriptorDataSource, buildDataSpec(Uri.EMPTY, /* position= */ 0));
   }
 
@@ -301,6 +320,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
   /**
    * Sets the data source using the media stream obtained from the given {@link MediaDataSource}.
    *
+   * <p>Note: This extractor is responsible for closing the {@link MediaDataSource} when {@link
+   * #release()} is called, or if setting the data source fails.
+   *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
@@ -308,6 +330,8 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
+    checkState(!hasBeenPrepared);
+    currentMediaDataSource = mediaDataSource;
     // MediaDataSourceAdapter is created privately here, so TransferListeners cannot be registered.
     // Therefore, the isNetwork parameter is hardcoded to false as it has no effect.
     MediaDataSourceAdapter mediaDataSourceAdapter =
@@ -322,38 +346,44 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     offsetInCurrentFile = dataSpec.position;
     currentDataSource = dataSource;
 
-    long length = currentDataSource.open(dataSpec);
-    progressiveMediaExtractor.init(
-        currentDataSource,
-        checkNotNull(currentDataSource.getUri()),
-        currentDataSource.getResponseHeaders(),
-        /* position= */ 0,
-        length,
-        new ExtractorOutputImpl());
+    try {
+      long length = currentDataSource.open(dataSpec);
+      progressiveMediaExtractor.init(
+          currentDataSource,
+          checkNotNull(currentDataSource.getUri()),
+          currentDataSource.getResponseHeaders(),
+          /* position= */ 0,
+          length,
+          new ExtractorOutputImpl());
 
-    boolean preparing = true;
-    Throwable error = null;
-    while (preparing) {
-      int result;
-      try {
-        result = progressiveMediaExtractor.read(positionHolder);
-      } catch (Exception | OutOfMemoryError e) {
-        // This value is ignored but initializes result to avoid static analysis errors.
-        result = Extractor.RESULT_END_OF_INPUT;
-        error = e;
+      boolean preparing = true;
+      Throwable error = null;
+      while (preparing) {
+        int result;
+        try {
+          result = progressiveMediaExtractor.read(positionHolder);
+        } catch (Exception | OutOfMemoryError e) {
+          // This value is ignored but initializes result to avoid static analysis errors.
+          result = Extractor.RESULT_END_OF_INPUT;
+          error = e;
+        }
+        preparing = !tracksEnded || upstreamFormatsCount < sampleQueues.size() || seekMap == null;
+        if (error != null || (preparing && result == Extractor.RESULT_END_OF_INPUT)) {
+          // TODO(b/178501820): Support files with incomplete track information.
+          String message =
+              error != null
+                  ? "Exception encountered while parsing input media."
+                  : "Reached end of input before preparation completed.";
+          throw ParserException.createForMalformedContainer(message, /* cause= */ error);
+        } else if (result == Extractor.RESULT_SEEK) {
+          reopenCurrentDataSource(positionHolder.position);
+        } else if (result == Extractor.RESULT_END_OF_INPUT) {
+          hasReachedEndOfInput = true;
+        }
       }
-      preparing = !tracksEnded || upstreamFormatsCount < sampleQueues.size() || seekMap == null;
-      if (error != null || (preparing && result == Extractor.RESULT_END_OF_INPUT)) {
-        // TODO(b/178501820): Support files with incomplete track information.
-        release(); // Release resources as soon as possible, in case we are low on memory.
-        String message =
-            error != null
-                ? "Exception encountered while parsing input media."
-                : "Reached end of input before preparation completed.";
-        throw ParserException.createForMalformedContainer(message, /* cause= */ error);
-      } else if (result == Extractor.RESULT_SEEK) {
-        reopenCurrentDataSource(positionHolder.position);
-      }
+    } catch (Exception | OutOfMemoryError e) {
+      release(); // Release resources as soon as possible, in case we are low on memory.
+      throw e;
     }
     // At this point, we know how many tracks we have, and their format.
   }
@@ -369,10 +399,29 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
       sampleQueues.valueAt(i).release();
     }
     sampleQueues.clear();
+    tracks.clear();
+    sampleMetadataQueue.release();
+    selectedTrackIndices.clear();
+    formatHolder.clear();
+    sampleHolderWithBufferReplacementDisabled.clear();
+    sampleHolderWithBufferReplacementDisabled.data = null;
+    sampleHolderWithBufferReplacementDisabled.supplementalData = null;
     progressiveMediaExtractor.release();
+    seekMap = null;
     pendingSeek = null;
+    httpRequestHeaders = null;
     DataSourceUtil.closeQuietly(currentDataSource);
     currentDataSource = null;
+    Util.closeQuietly(currentMediaDataSource);
+    currentMediaDataSource = null;
+    if (duplicatedFileDescriptor != null) {
+      try {
+        Os.close(duplicatedFileDescriptor);
+      } catch (ErrnoException e) {
+        Log.e(TAG, "Failed to close duplicated file descriptor.", e);
+      }
+      duplicatedFileDescriptor = null;
+    }
   }
 
   /** Returns the number of tracks found in the data source. */
@@ -382,6 +431,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 
   /** Returns the track {@link MediaFormat} at the specified {@code trackIndex}. */
   /* package */ MediaFormat getTrackFormat(int trackIndex) {
+    checkTrackIndex(trackIndex);
     MediaExtractorTrack track = tracks.get(trackIndex);
     MediaFormat mediaFormat =
         track.createDownstreamMediaFormat(formatHolder, sampleHolderWithBufferReplacementDisabled);
@@ -404,6 +454,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * once.
    */
   /* package */ void selectTrack(int trackIndex) {
+    checkTrackIndex(trackIndex);
     selectedTrackIndices.add(trackIndex);
   }
 
@@ -414,7 +465,12 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * #getSampleTime} only retrieve information for the subset of tracks selected.
    */
   /* package */ void unselectTrack(int trackIndex) {
+    checkTrackIndex(trackIndex);
     selectedTrackIndices.remove(trackIndex);
+  }
+
+  private void checkTrackIndex(int trackIndex) {
+    checkArgument(trackIndex >= 0 && trackIndex < tracks.size(), "Invalid track index");
   }
 
   /**
@@ -422,7 +478,11 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * mode}.
    */
   /* package */ void seekTo(long timeUs, @MediaExtractorCompat.SeekMode int mode) {
-    if (seekMap == null) {
+    checkArgument(
+        mode == SEEK_TO_PREVIOUS_SYNC || mode == SEEK_TO_NEXT_SYNC || mode == SEEK_TO_CLOSEST_SYNC,
+        "Invalid seek mode: %s",
+        mode);
+    if (seekMap == null || selectedTrackIndices.isEmpty()) {
       return;
     }
 
@@ -442,7 +502,8 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     switch (mode) {
       case SEEK_TO_CLOSEST_SYNC:
         seekPoint =
-            Math.abs(timeUs - seekPoints.second.timeUs) < Math.abs(timeUs - seekPoints.first.timeUs)
+            Math.abs(timeUs - seekPoints.second.timeUs)
+                    <= Math.abs(timeUs - seekPoints.first.timeUs)
                 ? seekPoints.second
                 : seekPoints.first;
         break;
@@ -461,6 +522,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
       sampleQueues.valueAt(i).reset();
     }
     pendingSeek = seekPoint;
+    hasReachedEndOfInput = false;
   }
 
   /**
@@ -497,13 +559,17 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
       return -1;
     }
     // The platform media extractor implementation ignores the buffer's input position and limit.
-    buffer.position(offset);
     buffer.limit(buffer.capacity());
+    buffer.position(offset);
     sampleHolderWithBufferReplacementDisabled.data = buffer;
-    peekNextSelectedTrackSample(sampleHolderWithBufferReplacementDisabled);
+    try {
+      peekNextSelectedTrackSample(
+          sampleHolderWithBufferReplacementDisabled, /* omitSampleData= */ false);
+    } finally {
+      sampleHolderWithBufferReplacementDisabled.data = null;
+    }
     buffer.flip();
     buffer.position(offset);
-    sampleHolderWithBufferReplacementDisabled.data = null;
     return buffer.remaining();
   }
 
@@ -523,11 +589,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     if (!advanceToSampleOrEndOfInput()) {
       return -1;
     }
-    peekNextSelectedTrackSample(sampleHolderWithBufferReplacementEnabled);
-    ByteBuffer buffer = checkNotNull(sampleHolderWithBufferReplacementEnabled.data);
-    int sampleSize = buffer.position();
-    buffer.position(0);
-    return sampleSize;
+    MediaExtractorTrack trackOfSample =
+        tracks.get(checkNotNull(sampleMetadataQueue.peekFirst()).trackIndex);
+    return trackOfSample.sampleQueue.peekNextSampleSize();
   }
 
   /**
@@ -565,28 +629,34 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     if (!isEncrypted) {
       return false;
     }
-    peekNextSelectedTrackSample(sampleHolderWithBufferReplacementEnabled);
-    populatePlatformCryptoInfoParameters(info);
+    try {
+      peekNextSelectedTrackSample(
+          sampleHolderWithBufferReplacementDisabled, /* omitSampleData= */ true);
+      populatePlatformCryptoInfoParameters(info);
+    } finally {
+      sampleHolderWithBufferReplacementDisabled.clear();
+    }
     return true;
   }
 
   private void populatePlatformCryptoInfoParameters(MediaCodec.CryptoInfo info) {
-    MediaCodec.CryptoInfo platformCryptoInfo =
-        checkNotNull(sampleHolderWithBufferReplacementEnabled.cryptoInfo).getFrameworkCryptoInfo();
-    info.numSubSamples = platformCryptoInfo.numSubSamples;
-    info.numBytesOfClearData = platformCryptoInfo.numBytesOfClearData;
-    info.numBytesOfEncryptedData = platformCryptoInfo.numBytesOfEncryptedData;
-    info.key = platformCryptoInfo.key;
-    info.iv = platformCryptoInfo.iv;
-    info.mode = platformCryptoInfo.mode;
+    CryptoInfo cryptoInfo = checkNotNull(sampleHolderWithBufferReplacementDisabled.cryptoInfo);
+    int numSubSamples = cryptoInfo.numSubSamples;
+    info.set(
+        numSubSamples,
+        Arrays.copyOf(checkNotNull(cryptoInfo.numBytesOfClearData), numSubSamples),
+        Arrays.copyOf(checkNotNull(cryptoInfo.numBytesOfEncryptedData), numSubSamples),
+        checkNotNull(cryptoInfo.key).clone(),
+        checkNotNull(cryptoInfo.iv).clone(),
+        cryptoInfo.mode);
+    info.setPattern(
+        new MediaCodec.CryptoInfo.Pattern(cryptoInfo.encryptedBlocks, cryptoInfo.clearBlocks));
   }
 
   /** Sets the {@link LogSessionId} for MediaExtractorCompat. */
   @RequiresApi(31)
   /* package */ void setLogSessionId(LogSessionId logSessionId) {
-    if (!logSessionId.equals(LogSessionId.LOG_SESSION_ID_NONE)) {
-      this.logSessionId = logSessionId;
-    }
+    this.logSessionId = checkNotNull(logSessionId);
   }
 
   /** Returns the {@link LogSessionId} for MediaExtractorCompat. */
@@ -601,8 +671,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * @return The {@link DrmInitData} in the content, or {@code null} if no recognizable DRM format
    *     is found.
    */
-  /* package */ @Nullable
-  DrmInitData getDrmInitData() {
+  /* package */ @Nullable DrmInitData getDrmInitData() {
     for (int i = 0; i < tracks.size(); i++) {
       Format format =
           tracks.get(i).getFormat(formatHolder, sampleHolderWithBufferReplacementDisabled);
@@ -686,8 +755,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    *     scheme, and the byte array contains the scheme-specific data. Returns {@code null} if no
    *     PSSH data exists.
    */
-  /* package */ @Nullable
-  Map<UUID, byte[]> getPsshInfo() {
+  /* package */ @Nullable Map<UUID, byte[]> getPsshInfo() {
     @Nullable DrmInitData drmInitData = getDrmInitData();
     if (drmInitData == null) {
       return null;
@@ -700,7 +768,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
         continue;
       }
 
-      @Nullable PsshAtomUtil.PsshAtom parsedPsshAtom = PsshAtomUtil.parsePsshAtom(schemeData.data);
+      PsshAtomUtil.@Nullable PsshAtom parsedPsshAtom = PsshAtomUtil.parsePsshAtom(schemeData.data);
       if (parsedPsshAtom != null) {
         psshDataMap.put(parsedPsshAtom.uuid, parsedPsshAtom.schemeData);
       }
@@ -720,18 +788,26 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    * @param decoderInputBuffer The buffer to populate.
    * @throws IllegalStateException If a sample is not peeked as a result of calling this method.
    */
-  private void peekNextSelectedTrackSample(DecoderInputBuffer decoderInputBuffer) {
+  private void peekNextSelectedTrackSample(
+      DecoderInputBuffer decoderInputBuffer, boolean omitSampleData) {
     MediaExtractorTrack trackOfSample =
         tracks.get(checkNotNull(sampleMetadataQueue.peekFirst()).trackIndex);
     SampleQueue sampleQueue = trackOfSample.sampleQueue;
     @ReadDataResult
     int result =
-        sampleQueue.read(formatHolder, decoderInputBuffer, FLAG_PEEK, /* loadingFinished= */ false);
+        sampleQueue.read(
+            formatHolder,
+            decoderInputBuffer,
+            FLAG_PEEK | (omitSampleData ? FLAG_OMIT_SAMPLE_DATA : 0),
+            /* loadingFinished= */ false);
     if (result == C.RESULT_FORMAT_READ) {
       // We've consumed a downstream format. Now consume the actual sample.
       result =
           sampleQueue.read(
-              formatHolder, decoderInputBuffer, FLAG_PEEK, /* loadingFinished= */ false);
+              formatHolder,
+              decoderInputBuffer,
+              FLAG_PEEK | (omitSampleData ? FLAG_OMIT_SAMPLE_DATA : 0),
+              /* loadingFinished= */ false);
     }
     formatHolder.clear();
     // This method must only be called when there is a sample available for reading.
@@ -749,6 +825,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
    */
   @EnsuresNonNullIf(expression = "sampleMetadataQueue.peekFirst()", result = true)
   private boolean advanceToSampleOrEndOfInput() {
+    if (selectedTrackIndices.isEmpty()) {
+      return false;
+    }
     try {
       maybeResolvePendingSeek();
     } catch (IOException e) {
@@ -756,7 +835,6 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
       return false;
     }
 
-    boolean seenEndOfInput = false;
     while (true) {
       if (!sampleMetadataQueue.isEmpty()) {
         // By default, tracks are unselected.
@@ -767,19 +845,19 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
           // There is a queued sample, but its track is unselected. We skip the sample.
           skipOneSample();
         }
-      } else if (!seenEndOfInput) {
+      } else if (!hasReachedEndOfInput) {
         // There are no queued samples for the selected tracks, but we can feed more data to the
         // extractor and see if more samples are produced.
         try {
           @ReadResult int result = progressiveMediaExtractor.read(positionHolder);
           if (result == Extractor.RESULT_END_OF_INPUT) {
-            seenEndOfInput = true;
+            hasReachedEndOfInput = true;
           } else if (result == Extractor.RESULT_SEEK) {
             reopenCurrentDataSource(positionHolder.position);
           }
         } catch (Exception | OutOfMemoryError e) {
           Log.w(TAG, "Treating exception as the end of input.", e);
-          seenEndOfInput = true;
+          hasReachedEndOfInput = true;
         }
       } else {
         // No queued samples for selected tracks, and we've parsed all the file. Nothing else to do.
@@ -825,8 +903,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
             mediaExtractorSampleQueue,
             /* isCompatibilityTrack= */ false,
             /* compatibilityTrackMimeType= */ null));
-    @Nullable
-    String compatibilityTrackMimeType =
+    @Nullable String compatibilityTrackMimeType =
         MediaCodecUtil.getAlternativeCodecMimeType(newUpstreamFormat);
     if (compatibilityTrackMimeType != null) {
       mediaExtractorSampleQueue.setCompatibilityTrackIndex(tracks.size());
@@ -903,7 +980,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 
     private final MediaExtractorSampleQueue sampleQueue;
     private final boolean isCompatibilityTrack;
-    @Nullable private final String compatibilityTrackMimeType;
+    private final @Nullable String compatibilityTrackMimeType;
 
     private MediaExtractorTrack(
         MediaExtractorSampleQueue sampleQueue,
@@ -918,7 +995,16 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     private MediaFormat createDownstreamMediaFormat(
         FormatHolder scratchFormatHolder, DecoderInputBuffer scratchNoDataDecoderInputBuffer) {
       Format format = getFormat(scratchFormatHolder, scratchNoDataDecoderInputBuffer);
+      // MediaExtractor exposes the frame rate as an integer, and omits it if it rounds to zero.
+      int frameRate = Math.round(format.frameRate);
+      if (frameRate <= 0 && format.frameRate != Format.NO_VALUE) {
+        // MediaFormat.removeKey requires API 29, so prevent the key from being set instead.
+        format = format.buildUpon().setFrameRate(Format.NO_VALUE).build();
+      }
       MediaFormat mediaFormatResult = MediaFormatUtil.createMediaFormatFromFormat(format);
+      if (frameRate > 0) {
+        mediaFormatResult.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
+      }
       if (compatibilityTrackMimeType != null) {
         if (SDK_INT >= 29) {
           mediaFormatResult.removeKey(MediaFormat.KEY_CODECS_STRING);
@@ -929,7 +1015,12 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
       if (profileAndLevel != null) {
         mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profileAndLevel.first);
-        mediaFormatResult.setInteger(MediaFormat.KEY_LEVEL, profileAndLevel.second);
+        if (profileAndLevel.second > 0) {
+          mediaFormatResult.setInteger(MediaFormat.KEY_LEVEL, profileAndLevel.second);
+        }
+        if (MimeTypes.AUDIO_AAC.equals(format.sampleMimeType)) {
+          mediaFormatResult.setInteger(MediaFormat.KEY_AAC_PROFILE, profileAndLevel.first);
+        }
       }
       return mediaFormatResult;
     }
@@ -1089,8 +1180,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
      *
      * @return The first {@link SampleMetadata} in the queue, or {@code null} if empty.
      */
-    @Nullable
-    private SampleMetadata peekFirst() {
+    private @Nullable SampleMetadata peekFirst() {
       return sampleMetadataQueue.peekFirst();
     }
 
@@ -1100,6 +1190,12 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
         sampleMetadataPool.push(metadata);
       }
       sampleMetadataQueue.clear();
+    }
+
+    /** Clears both the queue and the internal recycling pool. */
+    private void release() {
+      sampleMetadataQueue.clear();
+      sampleMetadataPool.clear();
     }
 
     /** Returns whether the queue is empty. */

@@ -29,17 +29,19 @@ import android.os.SystemClock;
 import android.view.Surface;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.ExoPlaybackException;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.jspecify.annotations.Nullable;
 
 /** Controls the releasing of video frames. */
 @UnstableApi
@@ -47,7 +49,8 @@ public final class VideoFrameReleaseControl {
 
   /**
    * The frame release action returned by {@link #getFrameReleaseAction(long, long, long, long,
-   * boolean, boolean, long, long, FrameReleaseInfo)}.
+   * boolean, boolean, long, long, FrameReleaseInfo)} or {@link #probeFrameReleaseAction(long, long,
+   * long, long, long, long, FrameReleaseInfo)}.
    *
    * <p>One of {@link #FRAME_RELEASE_IMMEDIATELY}, {@link #FRAME_RELEASE_SCHEDULED}, {@link
    * #FRAME_RELEASE_DROP}, {@link #FRAME_RELEASE_IGNORE}, {@link #FRAME_RELEASE_SKIP} or {@link
@@ -87,6 +90,17 @@ public final class VideoFrameReleaseControl {
 
   /** Signals that a frame should not be released and the caller should try again later. */
   public static final int FRAME_RELEASE_TRY_AGAIN_LATER = 5;
+
+  /**
+   * The fractional threshold of a vsync duration allowed when detecting frame starvation.
+   *
+   * <p>When checking if starvation caused a frame to miss its intended vsync, the gap between frame
+   * releases is expected to exceed the intended presentation gap by at least one vsync duration.
+   * Applying this threshold reduces the required gap to {@code STARVATION_TOLERANCE *
+   * vsyncDurationNs} to account for minor timing fluctuations in vsync arrival or release
+   * execution.
+   */
+  private static final float STARVATION_TOLERANCE = 0.85f;
 
   /** Per {@link FrameReleaseAction} metadata. */
   public static class FrameReleaseInfo {
@@ -173,6 +187,7 @@ public final class VideoFrameReleaseControl {
   private final FrameTimingEvaluator frameTimingEvaluator;
   private final VideoFrameReleaseHelper frameReleaseHelper;
   private final long allowedJoiningTimeMs;
+  private final boolean skipBuffersWithIdenticalReleaseTime;
 
   private boolean started;
   private @C.FirstFrameState int firstFrameState;
@@ -183,9 +198,14 @@ public final class VideoFrameReleaseControl {
   private float playbackSpeed;
   private Clock clock;
   private boolean hasOutputSurface;
+  private boolean hasOutputBufferRenderer;
   private boolean frameReadyWithoutSurface;
   private boolean disableAdvancingTimestampChecks;
   private boolean requiresOutputSurface;
+  private long lastFrameReleaseTimeNs;
+  private long prevFrameReleaseTimeNs;
+  private long lastFramePresentationTimeUs;
+  private long prevFramePresentationTimeUs;
 
   /**
    * Creates an instance.
@@ -196,13 +216,17 @@ public final class VideoFrameReleaseControl {
    *     FrameReleaseInfo) frame release actions}.
    * @param allowedJoiningTimeMs The maximum duration in milliseconds for which the caller can
    *     attempt to seamlessly join an ongoing playback.
+   * @param skipBuffersWithIdenticalReleaseTime Whether to skip buffers that have an identical
+   *     release time as the previous released buffer.
    */
   public VideoFrameReleaseControl(
       Context applicationContext,
       FrameTimingEvaluator frameTimingEvaluator,
-      long allowedJoiningTimeMs) {
+      long allowedJoiningTimeMs,
+      boolean skipBuffersWithIdenticalReleaseTime) {
     this.frameTimingEvaluator = frameTimingEvaluator;
     this.allowedJoiningTimeMs = allowedJoiningTimeMs;
+    this.skipBuffersWithIdenticalReleaseTime = skipBuffersWithIdenticalReleaseTime;
     frameReleaseHelper = new VideoFrameReleaseHelper(applicationContext);
     firstFrameState = C.FIRST_FRAME_NOT_RENDERED_ONLY_ALLOWED_IF_STARTED;
     initialPositionUs = C.TIME_UNSET;
@@ -211,6 +235,7 @@ public final class VideoFrameReleaseControl {
     clock = Clock.DEFAULT;
     requiresOutputSurface = true;
     earlySchedulingThresholdUs = DEFAULT_EARLY_SCHEDULING_THRESHOLD_US;
+    resetReleasedFrameState();
   }
 
   /**
@@ -266,6 +291,7 @@ public final class VideoFrameReleaseControl {
     started = false;
     joiningDeadlineMs = C.TIME_UNSET;
     frameReleaseHelper.onStopped();
+    resetReleasedFrameState();
   }
 
   /** Called when the display surface changed. */
@@ -324,9 +350,7 @@ public final class VideoFrameReleaseControl {
    * @return Whether the release control is ready.
    */
   public boolean isReady(boolean otherwiseReady) {
-    if (otherwiseReady
-        && (firstFrameState == C.FIRST_FRAME_RENDERED
-            || (frameReadyWithoutSurface && (!hasOutputSurface || !requiresOutputSurface)))) {
+    if (otherwiseReady && hasReadyFrame()) {
       // Ready. If we were joining then we've now joined, so clear the joining deadline.
       joiningDeadlineMs = C.TIME_UNSET;
       return true;
@@ -396,67 +420,60 @@ public final class VideoFrameReleaseControl {
       long frameIndex,
       FrameReleaseInfo frameReleaseInfo)
       throws ExoPlaybackException {
-    frameReleaseInfo.reset();
+    return getFrameReleaseActionInternal(
+        presentationTimeUs,
+        positionUs,
+        elapsedRealtimeUs,
+        outputStreamStartPositionUs,
+        isDecodeOnlyFrame,
+        isLastFrame,
+        frameDurationNs,
+        frameIndex,
+        /* onlyProbe= */ false,
+        frameReleaseInfo);
+  }
 
-    if (started && initialPositionUs == C.TIME_UNSET) {
-      initialPositionUs = positionUs;
-    }
-
-    frameReleaseInfo.earlyUs =
-        calculateEarlyTimeUs(positionUs, elapsedRealtimeUs, presentationTimeUs);
-
-    if (isDecodeOnlyFrame && !isLastFrame) {
-      return FRAME_RELEASE_SKIP;
-    }
-    if (!hasOutputSurface && requiresOutputSurface) {
-      // Skip frames in sync with playback, so we'll be at the right frame if a surface is set.
-      if (frameTimingEvaluator.shouldIgnoreFrame(
-          frameReleaseInfo.earlyUs,
+  /**
+   * Probes the expected {@link FrameReleaseAction} and populates {@code frameReleaseInfo} for a
+   * pending video frame without mutating release state or invoking {@link
+   * FrameTimingEvaluator#shouldIgnoreFrame}.
+   *
+   * @param presentationTimeUs The presentation time of the video frame, in microseconds.
+   * @param positionUs The current playback position, in microseconds.
+   * @param elapsedRealtimeUs {@link android.os.SystemClock#elapsedRealtime()} in microseconds,
+   *     taken approximately at the time the playback position was {@code positionUs}.
+   * @param outputStreamStartPositionUs The stream's start position, in microseconds.
+   * @param frameDurationNs The estimated fixed frame duration in nanoseconds, or {@link
+   *     C#TIME_UNSET} if unknown.
+   * @param frameIndex A monotonically increasing index for the frame, or {@link C#INDEX_UNSET} if
+   *     unknown.
+   * @param frameReleaseInfo A {@link FrameReleaseInfo} that will be filled with timing details.
+   * @return The expected {@link FrameReleaseAction} for the frame.
+   */
+  public @FrameReleaseAction int probeFrameReleaseAction(
+      long presentationTimeUs,
+      long positionUs,
+      long elapsedRealtimeUs,
+      long outputStreamStartPositionUs,
+      long frameDurationNs,
+      long frameIndex,
+      FrameReleaseInfo frameReleaseInfo) {
+    try {
+      return getFrameReleaseActionInternal(
+          presentationTimeUs,
           positionUs,
           elapsedRealtimeUs,
-          isLastFrame,
-          /* treatDroppedBuffersAsSkipped= */ true)) {
-        return FRAME_RELEASE_IGNORE;
-      }
-      if (started && frameReleaseInfo.earlyUs < 30_000) {
-        return FRAME_RELEASE_SKIP;
-      }
-      frameReadyWithoutSurface = true;
-      return FRAME_RELEASE_TRY_AGAIN_LATER;
+          outputStreamStartPositionUs,
+          /* isDecodeOnlyFrame= */ false,
+          /* isLastFrame= */ false,
+          frameDurationNs,
+          frameIndex,
+          /* onlyProbe= */ true,
+          frameReleaseInfo);
+    } catch (ExoPlaybackException e) {
+      // Never thrown when onlyProbe is true because shouldIgnoreFrame is not called.
+      throw new IllegalStateException(e);
     }
-    if (!requiresOutputSurface) {
-      frameReadyWithoutSurface = true;
-    }
-    if (shouldForceRelease(positionUs, frameReleaseInfo.earlyUs, outputStreamStartPositionUs)) {
-      return FRAME_RELEASE_IMMEDIATELY;
-    }
-    if (!started || positionUs == initialPositionUs) {
-      return FRAME_RELEASE_TRY_AGAIN_LATER;
-    }
-
-    // Calculate release time and adjust earlyUs to screen vsync.
-    long systemTimeNs = clock.nanoTime();
-    frameReleaseInfo.releaseTimeNs =
-        frameReleaseHelper.adjustReleaseTime(
-            systemTimeNs + (frameReleaseInfo.earlyUs * 1_000),
-            presentationTimeUs,
-            frameDurationNs,
-            frameIndex);
-    frameReleaseInfo.earlyUs = (frameReleaseInfo.releaseTimeNs - systemTimeNs) / 1_000;
-    // While joining, late frames are skipped while we catch up with the playback position.
-    boolean treatDropAsSkip =
-        joiningDeadlineMs != C.TIME_UNSET && !joiningRenderNextFrameImmediately;
-    if (frameTimingEvaluator.shouldIgnoreFrame(
-        frameReleaseInfo.earlyUs, positionUs, elapsedRealtimeUs, isLastFrame, treatDropAsSkip)) {
-      return FRAME_RELEASE_IGNORE;
-    } else if (frameTimingEvaluator.shouldDropFrame(
-        frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame)) {
-      // While joining, dropped buffers are considered skipped.
-      return treatDropAsSkip ? FRAME_RELEASE_SKIP : FRAME_RELEASE_DROP;
-    } else if (frameReleaseInfo.earlyUs > earlySchedulingThresholdUs) {
-      return FRAME_RELEASE_TRY_AGAIN_LATER;
-    }
-    return FRAME_RELEASE_SCHEDULED;
   }
 
   /** Resets the release control. */
@@ -466,6 +483,18 @@ public final class VideoFrameReleaseControl {
     lowerFirstFrameState(C.FIRST_FRAME_NOT_RENDERED);
     joiningDeadlineMs = C.TIME_UNSET;
     frameReadyWithoutSurface = false;
+    resetReleasedFrameState();
+  }
+
+  /**
+   * Sets the vsync timing data.
+   *
+   * @param vsyncSampleTimeNs The vsync sample time in nanoseconds.
+   * @param vsyncDurationNs The vsync duration in nanoseconds.
+   */
+  @VisibleForTesting
+  public void setVsyncData(long vsyncSampleTimeNs, long vsyncDurationNs) {
+    frameReleaseHelper.setVsyncData(vsyncSampleTimeNs, vsyncDurationNs);
   }
 
   /**
@@ -487,6 +516,39 @@ public final class VideoFrameReleaseControl {
     }
     this.playbackSpeed = speed;
     frameReleaseHelper.onPlaybackSpeed(speed);
+  }
+
+  /**
+   * Sets whether a non-surface output buffer renderer is attached and usable by the active codec.
+   *
+   * <p>Must not be {@code true} while an output surface is set. When the state changes, only lowers
+   * {@link C#FIRST_FRAME_RENDERED} to {@link C#FIRST_FRAME_NOT_RENDERED}, preserving {@link
+   * C#FIRST_FRAME_NOT_RENDERED_AFTER_STREAM_CHANGE} and {@link
+   * C#FIRST_FRAME_NOT_RENDERED_ONLY_ALLOWED_IF_STARTED}.
+   *
+   * @return Whether the state changed.
+   */
+  @CanIgnoreReturnValue
+  /* package */ boolean setHasOutputBufferRenderer(boolean hasOutputBufferRenderer) {
+    if (this.hasOutputBufferRenderer == hasOutputBufferRenderer) {
+      return false;
+    }
+    this.hasOutputBufferRenderer = hasOutputBufferRenderer;
+    frameReadyWithoutSurface = false;
+    if (firstFrameState == C.FIRST_FRAME_RENDERED) {
+      firstFrameState = C.FIRST_FRAME_NOT_RENDERED;
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether a first frame has been rendered or a frame is ready while no output is
+   * attached, without mutating joining state.
+   */
+  /* package */ boolean hasReadyFrame() {
+    boolean hasOutput = hasOutputSurface || hasOutputBufferRenderer;
+    return firstFrameState == C.FIRST_FRAME_RENDERED
+        || (frameReadyWithoutSurface && (!hasOutput || !requiresOutputSurface));
   }
 
   /**
@@ -551,5 +613,150 @@ public final class VideoFrameReleaseControl {
       default:
         throw new IllegalStateException();
     }
+  }
+
+  /**
+   * Returns a {@link FrameReleaseAction} for a video frame which instructs the caller what to do
+   * with the frame.
+   *
+   * <p>When {@code onlyProbe} is {@code true}, this method evaluates the release action and
+   * populates {@code frameReleaseInfo} without mutating release state or calling {@link
+   * FrameTimingEvaluator#shouldIgnoreFrame}.
+   */
+  private @FrameReleaseAction int getFrameReleaseActionInternal(
+      long presentationTimeUs,
+      long positionUs,
+      long elapsedRealtimeUs,
+      long outputStreamStartPositionUs,
+      boolean isDecodeOnlyFrame,
+      boolean isLastFrame,
+      long frameDurationNs,
+      long frameIndex,
+      boolean onlyProbe,
+      FrameReleaseInfo frameReleaseInfo)
+      throws ExoPlaybackException {
+    frameReleaseInfo.reset();
+
+    if (!onlyProbe && started && initialPositionUs == C.TIME_UNSET) {
+      initialPositionUs = positionUs;
+    }
+
+    frameReleaseInfo.earlyUs =
+        calculateEarlyTimeUs(positionUs, elapsedRealtimeUs, presentationTimeUs);
+
+    if (isDecodeOnlyFrame && !isLastFrame) {
+      return FRAME_RELEASE_SKIP;
+    }
+    boolean hasOutput = hasOutputSurface || hasOutputBufferRenderer;
+    if (!hasOutput && requiresOutputSurface) {
+      // Skip frames in sync with playback, so we'll be at the right frame if an output is set.
+      if (!onlyProbe
+          && frameTimingEvaluator.shouldIgnoreFrame(
+              frameReleaseInfo.earlyUs,
+              positionUs,
+              elapsedRealtimeUs,
+              isLastFrame,
+              /* treatDroppedBuffersAsSkipped= */ true)) {
+        return FRAME_RELEASE_IGNORE;
+      }
+      if (started && frameReleaseInfo.earlyUs < 30_000) {
+        return FRAME_RELEASE_SKIP;
+      }
+      if (!onlyProbe) {
+        frameReadyWithoutSurface = true;
+      }
+      return FRAME_RELEASE_TRY_AGAIN_LATER;
+    }
+    if (!onlyProbe && !requiresOutputSurface) {
+      frameReadyWithoutSurface = true;
+    }
+    if (shouldForceRelease(positionUs, frameReleaseInfo.earlyUs, outputStreamStartPositionUs)) {
+      if (!onlyProbe) {
+        updateReleasedFrameState(clock.nanoTime(), presentationTimeUs);
+      }
+      return FRAME_RELEASE_IMMEDIATELY;
+    }
+    if (!started || initialPositionUs == C.TIME_UNSET || positionUs == initialPositionUs) {
+      return FRAME_RELEASE_TRY_AGAIN_LATER;
+    }
+
+    long systemTimeNs = clock.nanoTime();
+    long unadjustedReleaseTimeNs = systemTimeNs + (frameReleaseInfo.earlyUs * 1_000);
+    frameReleaseInfo.releaseTimeNs =
+        onlyProbe
+            ? frameReleaseHelper.probeAdjustedReleaseTime(
+                unadjustedReleaseTimeNs, presentationTimeUs, frameDurationNs, frameIndex)
+            : frameReleaseHelper.adjustReleaseTime(
+                unadjustedReleaseTimeNs, presentationTimeUs, frameDurationNs, frameIndex);
+    frameReleaseInfo.earlyUs = (frameReleaseInfo.releaseTimeNs - systemTimeNs) / 1_000;
+
+    // While joining, late frames are skipped while we catch up with the playback position.
+    boolean treatDropAsSkip =
+        joiningDeadlineMs != C.TIME_UNSET && !joiningRenderNextFrameImmediately;
+    if (!onlyProbe
+        && frameTimingEvaluator.shouldIgnoreFrame(
+            frameReleaseInfo.earlyUs,
+            positionUs,
+            elapsedRealtimeUs,
+            isLastFrame,
+            treatDropAsSkip)) {
+      return FRAME_RELEASE_IGNORE;
+    }
+    if (frameTimingEvaluator.shouldDropFrame(
+        frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame)) {
+      // While joining, dropped buffers are considered skipped.
+      return treatDropAsSkip ? FRAME_RELEASE_SKIP : FRAME_RELEASE_DROP;
+    } else if (frameReleaseInfo.earlyUs > earlySchedulingThresholdUs) {
+      return FRAME_RELEASE_TRY_AGAIN_LATER;
+    } else if (skipBuffersWithIdenticalReleaseTime
+        && frameReleaseInfo.releaseTimeNs == lastFrameReleaseTimeNs) {
+      return treatSameReleaseTimeAsDropped() ? FRAME_RELEASE_DROP : FRAME_RELEASE_SKIP;
+    }
+    if (!onlyProbe) {
+      updateReleasedFrameState(frameReleaseInfo.releaseTimeNs, presentationTimeUs);
+    }
+    return FRAME_RELEASE_SCHEDULED;
+  }
+
+  private void resetReleasedFrameState() {
+    lastFrameReleaseTimeNs = C.TIME_UNSET;
+    prevFrameReleaseTimeNs = C.TIME_UNSET;
+    lastFramePresentationTimeUs = C.TIME_UNSET;
+    prevFramePresentationTimeUs = C.TIME_UNSET;
+  }
+
+  private void updateReleasedFrameState(long releaseTimeNs, long presentationTimeUs) {
+    prevFrameReleaseTimeNs = lastFrameReleaseTimeNs;
+    lastFrameReleaseTimeNs = releaseTimeNs;
+    prevFramePresentationTimeUs = lastFramePresentationTimeUs;
+    lastFramePresentationTimeUs = presentationTimeUs;
+  }
+
+  /**
+   * Evaluates whether two buffers scheduled for identical release times collided because of slow
+   * decoding starvation (DROP) or intentional high-FPS subsampling (SKIP).
+   *
+   * <p>If the actual release timestamp gap between the previous two rendered frames exceeds the
+   * intended presentation timestamp gap by roughly a vsync duration, the renderer fell behind due
+   * to slow decoding and missed a vsync (return {@code true} -> DROP). Otherwise, the renderer is
+   * keeping up with playback speed and duplicate vsync assignments occur due to high content frame
+   * rate exceeding display refresh rate (return {@code false} -> SKIP).
+   */
+  private boolean treatSameReleaseTimeAsDropped() {
+    long vsyncDurationNs = frameReleaseHelper.getVsyncDurationNs();
+    if (lastFrameReleaseTimeNs == C.TIME_UNSET
+        || prevFrameReleaseTimeNs == C.TIME_UNSET
+        || lastFramePresentationTimeUs == C.TIME_UNSET
+        || prevFramePresentationTimeUs == C.TIME_UNSET
+        || vsyncDurationNs == C.TIME_UNSET) {
+      return true;
+    }
+
+    long actualReleaseGapNs = lastFrameReleaseTimeNs - prevFrameReleaseTimeNs;
+    long presentationTimeGapUs = lastFramePresentationTimeUs - prevFramePresentationTimeUs;
+    long intendedReleaseGapNs = (long) ((presentationTimeGapUs * 1000) / (double) playbackSpeed);
+    long toleranceNs = (long) (vsyncDurationNs * STARVATION_TOLERANCE);
+
+    return actualReleaseGapNs >= intendedReleaseGapNs + toleranceNs;
   }
 }

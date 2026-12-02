@@ -27,13 +27,11 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresPermission;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.SystemClock;
 import androidx.media3.effect.DebugTraceUtil;
 import androidx.media3.test.utils.SsimHelper;
@@ -53,22 +51,22 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
+import org.jspecify.annotations.Nullable;
 
 /** An android instrumentation test runner for {@link Transformer}. */
-public class TransformerAndroidTestRunner {
+public final class TransformerAndroidTestRunner {
   private static final String TAG = "TransformerAndroidTest";
 
   /** The default export timeout value. */
   public static final int DEFAULT_TIMEOUT_SECONDS = 120;
 
   /** A {@link Builder} for {@link TransformerAndroidTestRunner} instances. */
-  public static class Builder {
+  public static final class Builder {
     private final Context context;
     private final Transformer transformer;
     private boolean requestCalculateSsim;
     private int timeoutSeconds;
-    private boolean suppressAnalysisExceptions;
-    @Nullable private Map<String, Object> inputValues;
+    private @Nullable Map<String, Object> inputValues;
 
     /**
      * Creates a {@link Builder}.
@@ -117,26 +115,6 @@ public class TransformerAndroidTestRunner {
     }
 
     /**
-     * Sets whether to suppress failures that occurs as a result of post-export analysis, such as
-     * SSIM calculation.
-     *
-     * <p>Regardless of this value, analysis exceptions are attached to the analysis file.
-     *
-     * <p>It's recommended to add a comment explaining why this suppression is needed, ideally with
-     * a bug number.
-     *
-     * <p>The default value is {@code false}.
-     *
-     * @param suppressAnalysisExceptions Whether to suppress analysis exceptions.
-     * @return This {@link Builder}.
-     */
-    @CanIgnoreReturnValue
-    public Builder setSuppressAnalysisExceptions(boolean suppressAnalysisExceptions) {
-      this.suppressAnalysisExceptions = suppressAnalysisExceptions;
-      return this;
-    }
-
-    /**
      * Sets a {@link Map} of transformer input values, which are propagated to the export summary
      * JSON file.
      *
@@ -155,12 +133,7 @@ public class TransformerAndroidTestRunner {
     /** Builds the {@link TransformerAndroidTestRunner}. */
     public TransformerAndroidTestRunner build() {
       return new TransformerAndroidTestRunner(
-          context,
-          transformer,
-          timeoutSeconds,
-          requestCalculateSsim,
-          suppressAnalysisExceptions,
-          inputValues);
+          context, transformer, timeoutSeconds, requestCalculateSsim, inputValues);
     }
   }
 
@@ -168,21 +141,18 @@ public class TransformerAndroidTestRunner {
   private final Transformer transformer;
   private final int timeoutSeconds;
   private final boolean requestCalculateSsim;
-  private final boolean suppressAnalysisExceptions;
-  @Nullable private final Map<String, Object> inputValues;
+  private final @Nullable Map<String, Object> inputValues;
 
   private TransformerAndroidTestRunner(
       Context context,
       Transformer transformer,
       int timeoutSeconds,
       boolean requestCalculateSsim,
-      boolean suppressAnalysisExceptions,
       @Nullable Map<String, Object> inputValues) {
     this.context = context;
     this.transformer = transformer;
     this.timeoutSeconds = timeoutSeconds;
     this.requestCalculateSsim = requestCalculateSsim;
-    this.suppressAnalysisExceptions = suppressAnalysisExceptions;
     this.inputValues = inputValues;
   }
 
@@ -192,28 +162,27 @@ public class TransformerAndroidTestRunner {
     SettableFuture<ExportTestResult> completionFuture = SettableFuture.create();
     String outputFilePath = createOutputFile(testId).getAbsolutePath();
     InstrumentationRegistry.getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              transformer.addListener(
-                  new Transformer.Listener() {
-                    @Override
-                    public void onCompleted(Composition composition, ExportResult exportResult) {
-                      completionFuture.set(
-                          new ExportTestResult.Builder(exportResult)
-                              .setFilePath(outputFilePath)
-                              .build());
-                    }
+        .runOnMainSync(() -> {
+          transformer.addListener(
+              new Transformer.Listener() {
+                @Override
+                public void onCompleted(Composition composition, ExportResult exportResult) {
+                  completionFuture.set(
+                      new ExportTestResult.Builder(exportResult)
+                          .setFilePath(outputFilePath)
+                          .build());
+                }
 
-                    @Override
-                    public void onError(
-                        Composition composition,
-                        ExportResult exportResult,
-                        ExportException exportException) {
-                      completionFuture.setException(exportException);
-                    }
-                  });
-              transformer.start(editedMediaItem, outputFilePath);
-            });
+                @Override
+                public void onError(
+                    Composition composition,
+                    ExportResult exportResult,
+                    ExportException exportException) {
+                  completionFuture.setException(exportException);
+                }
+              });
+          transformer.start(editedMediaItem, outputFilePath);
+        });
 
     return completionFuture;
   }
@@ -279,8 +248,7 @@ public class TransformerAndroidTestRunner {
    * @param oldFilePath The old output file path to resume the export from. Passing {@code null}
    *     will restart the export from the beginning.
    * @return The {@link ExportTestResult}.
-   * @throws Exception The cause of the export not completing, or an analysis exception if {@code
-   *     suppressAnalysisExceptions} is {@code false}.
+   * @throws Exception The cause of the export not completing.
    */
   private ExportTestResult runAndLog(String testId, Object mediaInput, @Nullable String oldFilePath)
       throws Exception {
@@ -297,7 +265,7 @@ public class TransformerAndroidTestRunner {
       if (exportTestResult.exportResult.exportException != null) {
         throw exportTestResult.exportResult.exportException;
       }
-      if (!suppressAnalysisExceptions && exportTestResult.analysisException != null) {
+      if (exportTestResult.analysisException != null) {
         throw exportTestResult.analysisException;
       }
       return exportTestResult;
@@ -343,10 +311,9 @@ public class TransformerAndroidTestRunner {
     }
     checkNetworkAccessForMediaInput(context, mediaInput);
 
-    AtomicReference<@NullableType FallbackDetails> fallbackDetailsReference =
-        new AtomicReference<>();
-    AtomicReference<@NullableType Exception> unexpectedExceptionReference = new AtomicReference<>();
-    AtomicReference<@NullableType ExportResult> exportResultReference = new AtomicReference<>();
+    AtomicReference<@Nullable FallbackDetails> fallbackDetailsReference = new AtomicReference<>();
+    AtomicReference<@Nullable Exception> unexpectedExceptionReference = new AtomicReference<>();
+    AtomicReference<@Nullable ExportResult> exportResultReference = new AtomicReference<>();
     CountDownLatch countDownLatch = new CountDownLatch(1);
     long startTimeMs = SystemClock.DEFAULT.elapsedRealtime();
 
@@ -358,29 +325,28 @@ public class TransformerAndroidTestRunner {
 
     File outputVideoFile = createOutputFile(testId);
     InstrumentationRegistry.getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              try {
-                String outputFilePath = outputVideoFile.getAbsolutePath();
-                if (oldFilePath != null) {
-                  testTransformer.resume((Composition) mediaInput, outputFilePath, oldFilePath);
-                } else if (mediaInput instanceof Composition) {
-                  testTransformer.start((Composition) mediaInput, outputFilePath);
-                } else if (mediaInput instanceof EditedMediaItem) {
-                  testTransformer.start((EditedMediaItem) mediaInput, outputFilePath);
-                } else if (mediaInput instanceof MediaItem) {
-                  testTransformer.start((MediaItem) mediaInput, outputFilePath);
-                } else {
-                  throw new IllegalArgumentException(
-                      "Unsupported mediaInput type: " + mediaInput.getClass().getName());
-                }
-                // Catch all exceptions to report. Exceptions thrown here and not caught will NOT
-                // propagate.
-              } catch (Exception e) {
-                unexpectedExceptionReference.set(e);
-                countDownLatch.countDown();
-              }
-            });
+        .runOnMainSync(() -> {
+          try {
+            String outputFilePath = outputVideoFile.getAbsolutePath();
+            if (oldFilePath != null) {
+              testTransformer.resume((Composition) mediaInput, outputFilePath, oldFilePath);
+            } else if (mediaInput instanceof Composition) {
+              testTransformer.start((Composition) mediaInput, outputFilePath);
+            } else if (mediaInput instanceof EditedMediaItem) {
+              testTransformer.start((EditedMediaItem) mediaInput, outputFilePath);
+            } else if (mediaInput instanceof MediaItem) {
+              testTransformer.start((MediaItem) mediaInput, outputFilePath);
+            } else {
+              throw new IllegalArgumentException(
+                  "Unsupported mediaInput type: " + mediaInput.getClass().getName());
+            }
+            // Catch all exceptions to report. Exceptions thrown here and not caught will NOT
+            // propagate.
+          } catch (Exception e) {
+            unexpectedExceptionReference.set(e);
+            countDownLatch.countDown();
+          }
+        });
 
     awaitTransformerCompletion(countDownLatch, unexpectedExceptionReference);
 
@@ -398,7 +364,7 @@ public class TransformerAndroidTestRunner {
    */
   private void awaitTransformerCompletion(
       CountDownLatch countDownLatch,
-      AtomicReference<@NullableType Exception> unexpectedExceptionReference)
+      AtomicReference<@Nullable Exception> unexpectedExceptionReference)
       throws InterruptedException, TimeoutException {
 
     // Block here until timeout reached or latch is counted down.
@@ -495,8 +461,8 @@ public class TransformerAndroidTestRunner {
    * signal the latch upon completion or error.
    */
   private static Listener createTransformerListener(
-      AtomicReference<@NullableType ExportResult> exportResultReference,
-      AtomicReference<@NullableType FallbackDetails> fallbackDetailsReference,
+      AtomicReference<@Nullable ExportResult> exportResultReference,
+      AtomicReference<@Nullable FallbackDetails> fallbackDetailsReference,
       CountDownLatch countDownLatch) {
     return new Listener() {
       @Override

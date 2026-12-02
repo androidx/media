@@ -25,7 +25,6 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.content.Context;
 import android.os.Bundle;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
@@ -48,6 +47,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.ClassRule;
 import org.junit.Rule;
@@ -422,7 +422,7 @@ public class MediaLibrarySessionCallbackTest {
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(recentItem.resultCode).isEqualTo(LibraryResult.RESULT_SUCCESS);
-    assertThat(Lists.transform(recentItem.value, (item) -> item.mediaId))
+    assertThat(Lists.transform(recentItem.value, item -> item.mediaId))
         .containsExactly("mediaItem_2");
     assertThat(children.value).isEqualTo(mediaItems);
     assertThat(isForPlaybackParameter.get()).isFalse();
@@ -504,7 +504,7 @@ public class MediaLibrarySessionCallbackTest {
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(recentItem.resultCode).isEqualTo(LibraryResult.RESULT_SUCCESS);
-    assertThat(Lists.transform(recentItem.value, (item) -> item.mediaId))
+    assertThat(Lists.transform(recentItem.value, item -> item.mediaId))
         .containsExactly("mediaItem_3");
   }
 
@@ -545,7 +545,7 @@ public class MediaLibrarySessionCallbackTest {
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(recentItem.resultCode).isEqualTo(LibraryResult.RESULT_SUCCESS);
-    assertThat(Lists.transform(recentItem.value, (item) -> item.mediaId))
+    assertThat(Lists.transform(recentItem.value, item -> item.mediaId))
         .containsExactly("mediaItem_1");
   }
 
@@ -594,7 +594,7 @@ public class MediaLibrarySessionCallbackTest {
 
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
     assertThat(recentItem.resultCode).isEqualTo(LibraryResult.RESULT_SUCCESS);
-    assertThat(Lists.transform(recentItem.value, (item) -> item.mediaId))
+    assertThat(Lists.transform(recentItem.value, item -> item.mediaId))
         .containsExactly("androidx.media3.session.recent.item");
     assertThat(children.value).isEqualTo(mediaItems);
   }

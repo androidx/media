@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.Log;
@@ -50,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link SampleStream} that loads media in {@link Chunk}s, obtained from a {@link ChunkSource}.
@@ -89,13 +89,13 @@ public class ChunkSampleStream<T extends ChunkSource>
   private final SampleQueue[] embeddedSampleQueues;
   private final BaseMediaChunkOutput chunkOutput;
 
-  @Nullable private Chunk loadingChunk;
+  private @Nullable Chunk loadingChunk;
   private @MonotonicNonNull Format primaryDownstreamTrackFormat;
-  @Nullable private ReleaseCallback<T> releaseCallback;
+  private @Nullable ReleaseCallback<T> releaseCallback;
   private long pendingResetPositionUs;
   private long lastSeekPositionUs;
   private int nextNotifyPrimaryFormatMediaChunkIndex;
-  @Nullable private BaseMediaChunk canceledMediaChunk;
+  private @Nullable BaseMediaChunk canceledMediaChunk;
   private boolean needToEvaluateInitialDiscontinuity;
   private boolean hasInitialDiscontinuity;
   // TODO: b/510217604 - Remove this field.
@@ -129,8 +129,8 @@ public class ChunkSampleStream<T extends ChunkSource>
    */
   public ChunkSampleStream(
       @C.TrackType int primaryTrackType,
-      @Nullable int[] embeddedTrackTypes,
-      @Nullable Format[] embeddedTrackFormats,
+      int @Nullable [] embeddedTrackTypes,
+      Format @Nullable [] embeddedTrackFormats,
       T chunkSource,
       Callback<ChunkSampleStream<T>> callback,
       Allocator allocator,
@@ -219,9 +219,30 @@ public class ChunkSampleStream<T extends ChunkSource>
    * @param trackType The type of the embedded track to enable.
    * @return The {@link EmbeddedSampleStream} for the embedded track.
    */
-  public EmbeddedSampleStream selectEmbeddedTrack(long positionUs, int trackType) {
+  public EmbeddedSampleStream selectEmbeddedTrack(long positionUs, @C.TrackType int trackType) {
+    return selectEmbeddedTrack(positionUs, trackType, /* indexAmongTracksOfType= */ 0);
+  }
+
+  /**
+   * Selects the embedded track, returning a new {@link EmbeddedSampleStream} from which the track's
+   * samples can be consumed. {@link EmbeddedSampleStream#release()} must be called on the returned
+   * stream when the track is no longer required, and before calling this method again to obtain
+   * another stream for the same track.
+   *
+   * @param positionUs The current playback position in microseconds.
+   * @param trackType The type of the embedded track to enable.
+   * @param indexAmongTracksOfType The index of the track to enable among the embedded tracks of the
+   *     given {@code trackType}, in the order the embedded tracks were passed to the constructor.
+   * @return The {@link EmbeddedSampleStream} for the embedded track.
+   */
+  public EmbeddedSampleStream selectEmbeddedTrack(
+      long positionUs, @C.TrackType int trackType, int indexAmongTracksOfType) {
+    int tracksOfTypeSeen = 0;
     for (int i = 0; i < embeddedSampleQueues.length; i++) {
       if (embeddedTrackTypes[i] == trackType) {
+        if (tracksOfTypeSeen++ != indexAmongTracksOfType) {
+          continue;
+        }
         checkState(!embeddedTracksSelected[i]);
         embeddedTracksSelected[i] = true;
         embeddedSampleQueues[i].seekTo(positionUs, /* allowTimeBeyondBuffer= */ true);
@@ -425,6 +446,11 @@ public class ChunkSampleStream<T extends ChunkSource>
   // SampleStream implementation.
 
   @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return primarySampleQueue.requestSampleAvailableNotification(listener, loadingFinished);
+  }
+
+  @Override
   public boolean isReady() {
     return !isPendingReset() && primarySampleQueue.isReady(loadingFinished);
   }
@@ -484,19 +510,17 @@ public class ChunkSampleStream<T extends ChunkSource>
   @Override
   public void onLoadStarted(
       Chunk loadable, long elapsedRealtimeMs, long loadDurationMs, int retryCount) {
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                loadable.getUri(),
-                loadable.getResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                loadable.bytesLoaded());
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(loadable.getUri())
+          .setResponseHeaders(loadable.getResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(loadable.bytesLoaded());
+    }
     mediaSourceEventDispatcher.loadStarted(
-        loadEventInfo,
+        loadEventInfo.build(),
         loadable.type,
         primaryTrackType,
         loadable.trackFormat,
@@ -512,14 +536,12 @@ public class ChunkSampleStream<T extends ChunkSource>
     loadingChunk = null;
     chunkSource.onChunkLoadCompleted(loadable);
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCompleted(
         loadEventInfo,
@@ -539,14 +561,12 @@ public class ChunkSampleStream<T extends ChunkSource>
     loadingChunk = null;
     canceledMediaChunk = null;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCanceled(
         loadEventInfo,
@@ -584,14 +604,12 @@ public class ChunkSampleStream<T extends ChunkSource>
     boolean cancelable =
         bytesLoaded == 0 || !isMediaChunk || !haveReadFromMediaChunk(lastChunkIndex);
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            bytesLoaded);
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(bytesLoaded)
+            .build();
     MediaLoadData mediaLoadData =
         new MediaLoadData(
             loadable.type,
@@ -623,7 +641,10 @@ public class ChunkSampleStream<T extends ChunkSource>
 
     if (loadErrorAction == null) {
       // The load was not cancelled. Either the load must be retried or the error propagated.
-      long retryDelayMs = loadErrorHandlingPolicy.getRetryDelayMsFor(loadErrorInfo);
+      long retryDelayMs =
+          errorCount > loadErrorHandlingPolicy.getMinimumLoadableRetryCount(loadable.type)
+              ? C.TIME_UNSET
+              : loadErrorHandlingPolicy.getRetryDelayMsFor(loadErrorInfo);
       loadErrorAction =
           retryDelayMs != C.TIME_UNSET
               ? Loader.createRetryAction(/* resetErrorCount= */ false, retryDelayMs)
@@ -700,7 +721,9 @@ public class ChunkSampleStream<T extends ChunkSource>
           for (SampleQueue embeddedSampleQueue : embeddedSampleQueues) {
             embeddedSampleQueue.setStartTimeUs(pendingResetPositionUs);
           }
-          hasInitialDiscontinuity = needToEvaluateInitialDiscontinuity;
+          if (needToEvaluateInitialDiscontinuity) {
+            hasInitialDiscontinuity = true;
+          }
         }
         // Once we started loading the first media chunk, no more initial discontinuities can be
         // reported.
@@ -780,7 +803,7 @@ public class ChunkSampleStream<T extends ChunkSource>
   public boolean mayHaveInitialDiscontinuity() {
     return (needToEvaluateInitialDiscontinuity || hasInitialDiscontinuity)
         && !loadingFinished
-        && !loader.hasFatalError();
+        && !hasFatalError();
   }
 
   /**
@@ -808,7 +831,7 @@ public class ChunkSampleStream<T extends ChunkSource>
 
   @Override
   public @Flags int getFlags() {
-    if (needToEvaluateInitialDiscontinuity) {
+    if (needToEvaluateInitialDiscontinuity && !loadingFinished && !hasFatalError()) {
       return FLAG_MAYBE_HAS_PREROLL;
     }
     return hasInitialDiscontinuity ? FLAG_HAS_PREROLL : 0;
@@ -858,6 +881,15 @@ public class ChunkSampleStream<T extends ChunkSource>
     }
     mediaSourceEventDispatcher.upstreamDiscarded(
         primaryTrackType, clippedDurationUs, largestQueuedTimestampUs);
+  }
+
+  private boolean hasFatalError() {
+    try {
+      maybeThrowError();
+      return false;
+    } catch (IOException e) {
+      return true;
+    }
   }
 
   private void discardUpstream(int preferredQueueSize) {
@@ -1010,6 +1042,11 @@ public class ChunkSampleStream<T extends ChunkSource>
       this.parent = parent;
       this.sampleQueue = sampleQueue;
       this.index = index;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return sampleQueue.requestSampleAvailableNotification(listener, loadingFinished);
     }
 
     @Override

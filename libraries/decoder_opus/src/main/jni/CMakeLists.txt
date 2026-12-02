@@ -28,6 +28,9 @@ set(libopus_jni_root "${CMAKE_CURRENT_SOURCE_DIR}")
 add_subdirectory("${libopus_jni_root}/libopus"
                  EXCLUDE_FROM_ALL)
 
+set_target_properties(opus PROPERTIES
+                      C_VISIBILITY_PRESET hidden)
+
 # Add the include directory from libopus.
 include_directories ("${libopus_jni_root}/libopus/include")
 
@@ -35,6 +38,10 @@ include_directories ("${libopus_jni_root}/libopus/include")
 add_library(opusV2JNI
             SHARED
             opus_jni.cc)
+
+set_target_properties(opusV2JNI PROPERTIES
+                      CXX_VISIBILITY_PRESET hidden
+                      VISIBILITY_INLINES_HIDDEN ON)
 
 # Locate NDK log library.
 find_library(android_log_lib log)

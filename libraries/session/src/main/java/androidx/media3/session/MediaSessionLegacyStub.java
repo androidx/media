@@ -69,7 +69,6 @@ import android.os.ResultReceiver;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyEvent;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.collection.ArrayMap;
 import androidx.core.util.ObjectsCompat;
@@ -88,7 +87,6 @@ import androidx.media3.common.Player.RepeatMode;
 import androidx.media3.common.Rating;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.MediaSession.ControllerCb;
 import androidx.media3.session.MediaSession.ControllerInfo;
@@ -109,6 +107,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -116,6 +115,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.initialization.qual.Initialized;
+import org.jspecify.annotations.Nullable;
 
 // Getting the commands from MediaControllerCompat
 /* package */ class MediaSessionLegacyStub extends MediaSessionCompat.Callback {
@@ -140,24 +140,23 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   private final ControllerLegacyCbForBroadcast controllerLegacyCbForBroadcast;
   private final ConnectionTimeoutHandler connectionTimeoutHandler;
   private final boolean mayNeedButtonReservationWorkaroundForSeekbar;
-  @Nullable private final AndroidAutoConnectionStateObserver androidAutoObserver;
+  private final @Nullable AndroidAutoConnectionStateObserver androidAutoObserver;
   private final MediaSessionCompat sessionCompat;
-  @Nullable private final MediaButtonReceiver runtimeBroadcastReceiver;
-  @Nullable private final ComponentName broadcastReceiverComponentName;
-  @Nullable private VolumeProviderCompat volumeProviderCompat;
+  private final @Nullable MediaButtonReceiver runtimeBroadcastReceiver;
+  private final @Nullable ComponentName broadcastReceiverComponentName;
+  private @Nullable VolumeProviderCompat volumeProviderCompat;
   private final boolean playIfSuppressed;
 
   private volatile long connectionTimeoutMs;
-  @Nullable private FutureCallback<Bitmap> pendingBitmapLoadCallback;
   private int sessionFlags;
-  @Nullable private LegacyError legacyError;
+  private @Nullable LegacyError legacyError;
   private Bundle legacyExtras;
   private ImmutableList<CommandButton> customLayout;
   private ImmutableList<CommandButton> mediaButtonPreferences;
   private SessionCommands availableSessionCommands;
   private Player.Commands availablePlayerCommands;
-  @Nullable private PlaybackException customPlaybackException;
-  @Nullable private Player.Commands playerCommandsForErrorState;
+  private @Nullable PlaybackException customPlaybackException;
+  private Player.@Nullable Commands playerCommandsForErrorState;
 
   @SuppressWarnings({
     "PendingIntentMutability", // We can't use SaferPendingIntent
@@ -200,73 +199,24 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       updateCustomLayoutAndLegacyExtrasForMediaButtonPreferences();
     }
 
-    // Assume an app that intentionally puts a `MediaButtonReceiver` into the manifest has
-    // implemented some kind of resumption of the last recently played media item.
-    broadcastReceiverComponentName = queryPackageManagerForMediaButtonReceiver(context);
-    @Nullable ComponentName receiverComponentName = broadcastReceiverComponentName;
-    boolean isReceiverComponentAService = false;
-    if (receiverComponentName == null || SDK_INT < 31) {
-      // Below API 26, media button events are sent to the receiver at runtime also. We always want
-      // these to arrive at the service at runtime. release() then set the receiver for restart if
-      // available.
-      receiverComponentName =
-          getServiceComponentByAction(context, MediaLibraryService.SERVICE_INTERFACE);
-      if (receiverComponentName == null) {
-        receiverComponentName =
-            getServiceComponentByAction(context, MediaSessionService.SERVICE_INTERFACE);
-      }
-      isReceiverComponentAService =
-          receiverComponentName != null
-              && !Objects.equals(receiverComponentName, broadcastReceiverComponentName);
-    }
-    Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON, sessionUri);
-    PendingIntent mediaButtonIntent;
-    if (receiverComponentName == null) {
-      // Neither a media button receiver from the app manifest nor a service available that could
-      // handle media button events. Create a runtime receiver and a pending intent for it.
-      runtimeBroadcastReceiver = new MediaButtonReceiver();
-      IntentFilter filter = new IntentFilter(Intent.ACTION_MEDIA_BUTTON);
-      filter.addDataScheme(castNonNull(sessionUri.getScheme()));
-      Util.registerReceiverNotExported(context, runtimeBroadcastReceiver, filter);
-      // Create a pending intent to be broadcast to the receiver.
-      intent.setPackage(context.getPackageName());
-      mediaButtonIntent =
-          PendingIntent.getBroadcast(
-              context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE);
-      // Creates a fake ComponentName for MediaSessionCompat in pre-L or without a service.
-      receiverComponentName = new ComponentName(context, context.getClass());
-    } else {
-      intent.setComponent(receiverComponentName);
-      mediaButtonIntent =
-          isReceiverComponentAService
-              ? (SDK_INT >= 26
-                  ? PendingIntent.getForegroundService(
-                      context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE)
-                  : PendingIntent.getService(
-                      context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE))
-              : PendingIntent.getBroadcast(
-                  context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE);
-      runtimeBroadcastReceiver = null;
-    }
-
     String sessionCompatId =
         TextUtils.join(
             DEFAULT_MEDIA_SESSION_TAG_DELIM,
             new String[] {DEFAULT_MEDIA_SESSION_TAG_PREFIX, session.getId()});
     sessionCompat =
         new MediaSessionCompat(
-            context,
-            sessionCompatId,
-            SDK_INT < 31 ? receiverComponentName : null,
-            SDK_INT < 31 ? mediaButtonIntent : null,
-            /* sessionInfo= */ tokenExtras,
-            packageNameOverride);
-    if (SDK_INT >= 31 && broadcastReceiverComponentName != null) {
-      Api31.setMediaButtonBroadcastReceiver(sessionCompat, broadcastReceiverComponentName);
-    }
+            context, sessionCompatId, /* sessionInfo= */ tokenExtras, packageNameOverride);
+
+    // Assume an app that intentionally puts a `MediaButtonReceiver` into the manifest has
+    // implemented some kind of resumption of the last recently played media item.
+    broadcastReceiverComponentName = queryPackageManagerForMediaButtonReceiver(context);
+    runtimeBroadcastReceiver = initializeMediaButtonReceiver(context, sessionUri);
 
     if (sessionActivity != null) {
       sessionCompat.setSessionActivity(sessionActivity);
+    }
+    if (!this.legacyExtras.isEmpty()) {
+      sessionCompat.setExtras(this.legacyExtras);
     }
 
     @SuppressWarnings("nullness:assignment")
@@ -314,6 +264,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * Returns the {@link MediaSession.ConnectionResult} using the available commands and settings of
    * the platform session.
    */
+  @SuppressWarnings("deprecation") // Calling deprecated setCustomLayout.
   public MediaSession.ConnectionResult getPlatformConnectionResult(MediaSession mediaSession) {
     MediaSession.ConnectionResult.AcceptedResultBuilder result =
         new MediaSession.ConnectionResult.AcceptedResultBuilder()
@@ -348,6 +299,16 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     updateCustomLayoutAndLegacyExtrasForMediaButtonPreferencesAndInformExtrasChanged();
   }
 
+  /** Returns the available player commands of the platform session. */
+  public Player.Commands getAvailablePlayerCommands() {
+    return availablePlayerCommands;
+  }
+
+  /** Returns the legacy extras of the platform session. */
+  public Bundle getLegacyExtras() {
+    return new Bundle(legacyExtras);
+  }
+
   /**
    * Sets or clears a playback exception override for the platform session.
    *
@@ -357,7 +318,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    */
   public void setPlaybackException(
       @Nullable PlaybackException playbackException,
-      @Nullable Player.Commands playerCommandsForErrorState) {
+      Player.@Nullable Commands playerCommandsForErrorState) {
     checkArgument(
         (playbackException == null && playerCommandsForErrorState == null)
             || (playbackException != null && playerCommandsForErrorState != null));
@@ -420,9 +381,9 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
   }
 
-  @Nullable
   @SuppressWarnings("QueryPermissionsNeeded") // Needs to be provided in the app manifest.
-  private static ComponentName queryPackageManagerForMediaButtonReceiver(Context context) {
+  private static @Nullable ComponentName queryPackageManagerForMediaButtonReceiver(
+      Context context) {
     PackageManager pm = context.getPackageManager();
     Intent queryIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
     queryIntent.setPackage(context.getPackageName());
@@ -441,6 +402,62 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
   }
 
+  @SuppressWarnings("PendingIntentMutability") // We can't use SaferPendingIntent
+  private @Nullable MediaButtonReceiver initializeMediaButtonReceiver(
+      Context context, Uri sessionUri) {
+    if (SDK_INT >= 31) {
+      if (broadcastReceiverComponentName != null) {
+        Api31.setMediaButtonBroadcastReceiver(sessionCompat, broadcastReceiverComponentName);
+      }
+      return null;
+    }
+    // Below API 26, media button events are sent to the receiver at runtime also. We always want
+    // these to arrive at the service at runtime. release() then set the receiver for restart if
+    // available.
+    @Nullable ComponentName serviceComponentName =
+        getServiceComponentByAction(context, MediaLibraryService.SERVICE_INTERFACE);
+    if (serviceComponentName == null) {
+      serviceComponentName =
+          getServiceComponentByAction(context, MediaSessionService.SERVICE_INTERFACE);
+    }
+    Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON, sessionUri);
+    try {
+      PendingIntent mediaButtonIntent;
+      if (serviceComponentName == null) {
+        // Neither a media button receiver from the app manifest nor a service available that could
+        // handle media button events. Create a runtime receiver and a pending intent for it.
+        intent.setPackage(context.getPackageName());
+        mediaButtonIntent =
+            PendingIntent.getBroadcast(
+                context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE);
+      } else {
+        intent.setComponent(serviceComponentName);
+        mediaButtonIntent =
+            SDK_INT >= 26
+                ? PendingIntent.getForegroundService(
+                    context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE)
+                : PendingIntent.getService(
+                    context, /* requestCode= */ 0, intent, PENDING_INTENT_FLAG_MUTABLE);
+      }
+      sessionCompat.setMediaButtonReceiver(mediaButtonIntent);
+      if (serviceComponentName == null) {
+        MediaButtonReceiver runtimeReceiver = new MediaButtonReceiver();
+        IntentFilter filter = new IntentFilter(Intent.ACTION_MEDIA_BUTTON);
+        filter.addDataScheme(castNonNull(sessionUri.getScheme()));
+        Util.registerReceiverNotExported(context, runtimeReceiver, filter);
+        return runtimeReceiver;
+      }
+      return null;
+    } catch (SecurityException e) {
+      Log.w(
+          TAG,
+          "Failed to set media button receiver PendingIntent; media button events may not be"
+              + " delivered after releasing the session.",
+          e);
+      return null;
+    }
+  }
+
   /** Starts to receive commands. */
   public void start() {
     sessionCompat.setActive(true);
@@ -451,18 +468,23 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     if (SDK_INT < 31) {
       if (broadcastReceiverComponentName == null) {
         // No broadcast receiver available. Playback resumption not supported.
-        setMediaButtonReceiver(sessionCompat, /* mediaButtonReceiverIntent= */ null);
+        sessionCompat.setMediaButtonReceiver(/* mbr= */ null);
       } else {
-        // Override the runtime receiver with the broadcast receiver for playback resumption.
-        Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON, sessionImpl.getUri());
-        intent.setComponent(broadcastReceiverComponentName);
-        PendingIntent mediaButtonReceiverIntent =
-            PendingIntent.getBroadcast(
-                sessionImpl.getContext(),
-                /* requestCode= */ 0,
-                intent,
-                PENDING_INTENT_FLAG_MUTABLE);
-        setMediaButtonReceiver(sessionCompat, mediaButtonReceiverIntent);
+        try {
+          // Override the runtime receiver with the broadcast receiver for playback resumption.
+          Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON, sessionImpl.getUri());
+          intent.setComponent(broadcastReceiverComponentName);
+          PendingIntent mediaButtonReceiverIntent =
+              PendingIntent.getBroadcast(
+                  sessionImpl.getContext(),
+                  /* requestCode= */ 0,
+                  intent,
+                  PENDING_INTENT_FLAG_MUTABLE);
+          sessionCompat.setMediaButtonReceiver(mediaButtonReceiverIntent);
+        } catch (SecurityException e) {
+          Log.w(
+              TAG, "Failed to set media button receiver PendingIntent for playback resumption.", e);
+        }
       }
     }
     if (runtimeBroadcastReceiver != null) {
@@ -472,6 +494,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       androidAutoObserver.release();
     }
     // No check for COMMAND_RELEASE needed as MediaControllers can always be released.
+    controllerLegacyCbForBroadcast.onDisconnected(/* seq= */ 0);
     sessionCompat.release();
     connectedControllersManager.release();
   }
@@ -495,6 +518,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     SessionCommand command = new SessionCommand(commandName, /* extras= */ Bundle.EMPTY);
     dispatchSessionTaskWithSessionCommand(
         command,
+        /* isPackageNameEnforcedByPlatform= */ false,
         controller -> {
           ListenableFuture<SessionResult> future =
               sessionImpl.onCustomCommandOnHandler(
@@ -524,6 +548,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
     dispatchSessionTaskWithSessionCommand(
         command,
+        /* isPackageNameEnforcedByPlatform= */ true,
         controller ->
             ignoreFuture(
                 sessionImpl.onCustomCommandOnHandler(
@@ -532,16 +557,22 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
   @Override
   public boolean onMediaButtonEvent(Intent intent) {
+    RemoteUserInfo remoteUserInfo = checkNotNull(sessionCompat.getCurrentControllerInfo());
+    @Nullable KeyEvent keyEvent = DefaultActionFactory.getKeyEvent(intent);
+    boolean isPackageNameEnforcedByPlatform =
+        SDK_INT >= 33 && keyEvent != null && KeyEvent.isMediaSessionKey(keyEvent.getKeyCode());
+    boolean isPackageNameVerified =
+        isPackageNameVerified(remoteUserInfo, isPackageNameEnforcedByPlatform);
     return sessionImpl.onMediaButtonEvent(
         new ControllerInfo(
-            checkNotNull(sessionCompat.getCurrentControllerInfo()),
+            remoteUserInfo,
             ControllerInfo.LEGACY_CONTROLLER_VERSION,
             ControllerInfo.LEGACY_CONTROLLER_INTERFACE_VERSION,
-            /* trusted= */ false,
+            sessionManager.isTrustedForMediaControl(remoteUserInfo, isPackageNameVerified),
             /* cb= */ null,
             /* connectionHints= */ Bundle.EMPTY,
             /* maxCommandsForMediaItems= */ 0,
-            /* isPackageNameVerified= */ SDK_INT >= 33),
+            isPackageNameVerified),
         intent);
   }
 
@@ -563,6 +594,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
             Util.handlePlayPauseButtonAction(
                 sessionImpl.getPlayerWrapper(), sessionImpl.shouldPlayIfSuppressed()),
         remoteUserInfo,
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -572,6 +604,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_PREPARE,
         controller -> sessionImpl.getPlayerWrapper().prepare(),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -632,6 +665,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_PLAY_PAUSE,
         controller -> Util.handlePauseButtonAction(sessionImpl.getPlayerWrapper()),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -641,6 +675,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_STOP,
         controller -> sessionImpl.getPlayerWrapper().stop(),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -650,6 +685,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
         controller -> sessionImpl.getPlayerWrapper().seekTo(pos),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -660,12 +696,14 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           COMMAND_SEEK_TO_NEXT,
           controller -> sessionImpl.getPlayerWrapper().seekToNext(),
           sessionCompat.getCurrentControllerInfo(),
+          /* isPackageNameEnforcedByPlatform= */ true,
           /* callOnPlayerInteractionFinished= */ true);
     } else {
       dispatchSessionTaskWithPlayerCommand(
           COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
           controller -> sessionImpl.getPlayerWrapper().seekToNextMediaItem(),
           sessionCompat.getCurrentControllerInfo(),
+          /* isPackageNameEnforcedByPlatform= */ true,
           /* callOnPlayerInteractionFinished= */ true);
     }
   }
@@ -677,12 +715,14 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           COMMAND_SEEK_TO_PREVIOUS,
           controller -> sessionImpl.getPlayerWrapper().seekToPrevious(),
           sessionCompat.getCurrentControllerInfo(),
+          /* isPackageNameEnforcedByPlatform= */ true,
           /* callOnPlayerInteractionFinished= */ true);
     } else {
       dispatchSessionTaskWithPlayerCommand(
           COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
           controller -> sessionImpl.getPlayerWrapper().seekToPreviousMediaItem(),
           sessionCompat.getCurrentControllerInfo(),
+          /* isPackageNameEnforcedByPlatform= */ true,
           /* callOnPlayerInteractionFinished= */ true);
     }
   }
@@ -696,6 +736,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_SET_SPEED_AND_PITCH,
         controller -> sessionImpl.getPlayerWrapper().setPlaybackSpeed(speed),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -713,6 +754,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           playerWrapper.seekToDefaultPosition((int) queueId);
         },
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -722,6 +764,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_SEEK_FORWARD,
         controller -> sessionImpl.getPlayerWrapper().seekForward(),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -731,6 +774,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         COMMAND_SEEK_BACK,
         controller -> sessionImpl.getPlayerWrapper().seekBack(),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -764,6 +808,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
                 .setRepeatMode(
                     LegacyConversions.convertToRepeatMode(playbackStateCompatRepeatMode)),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -776,6 +821,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
                 .getPlayerWrapper()
                 .setShuffleModeEnabled(LegacyConversions.convertToShuffleModeEnabled(shuffleMode)),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -818,6 +864,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           }
         },
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ false,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -840,6 +887,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
             sessionImpl.handleMediaControllerPlayRequest(
                 controller, /* callOnPlayerInteractionFinished= */ true),
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ false);
   }
 
@@ -847,6 +895,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       @Player.Command int command,
       SessionTask task,
       @Nullable RemoteUserInfo remoteUserInfo,
+      boolean isPackageNameEnforcedByPlatform,
       boolean callOnPlayerInteractionFinished) {
     if (sessionImpl.isReleased()) {
       return;
@@ -855,50 +904,50 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       Log.d(TAG, "RemoteUserInfo is null, ignoring command=" + command);
       return;
     }
-    postOrRunOnApplicationHandler(
-        () ->
-            handleControllerTaskOnHandler(
-                remoteUserInfo,
-                controller -> {
-                  if (!connectedControllersManager.isPlayerCommandAvailable(controller, command)) {
-                    if (command == COMMAND_PLAY_PAUSE
-                        && !sessionImpl.getPlayerWrapper().getPlayWhenReady()) {
-                      Log.w(
-                          TAG,
-                          "Calling play() omitted due to COMMAND_PLAY_PAUSE not being available."
-                              + " If this play command has started the service for instance for"
-                              + " playback resumption, this may prevent the service from being"
-                              + " started into the foreground.");
-                    }
-                    return;
-                  }
-                  int resultCode = sessionImpl.onPlayerCommandRequestOnHandler(controller, command);
-                  if (resultCode != RESULT_SUCCESS) {
-                    // Don't run rejected command.
-                    return;
-                  }
+    postOrRunOnApplicationHandler(() ->
+        handleControllerTaskOnHandler(
+            remoteUserInfo,
+            isPackageNameEnforcedByPlatform,
+            controller -> {
+              if (!connectedControllersManager.isPlayerCommandAvailable(controller, command)) {
+                if (command == COMMAND_PLAY_PAUSE
+                    && !sessionImpl.getPlayerWrapper().getPlayWhenReady()) {
+                  Log.w(
+                      TAG,
+                      "Calling play() omitted due to COMMAND_PLAY_PAUSE not being available."
+                          + " If this play command has started the service for instance for"
+                          + " playback resumption, this may prevent the service from being"
+                          + " started into the foreground.");
+                }
+                return;
+              }
+              int resultCode = sessionImpl.onPlayerCommandRequestOnHandler(controller, command);
+              if (resultCode != RESULT_SUCCESS) {
+                // Don't run rejected command.
+                return;
+              }
 
-                  sessionImpl
-                      .callWithControllerForCurrentRequestSet(
-                          controller,
-                          () -> {
-                            try {
-                              task.run(controller);
-                            } catch (RemoteException e) {
-                              // That's TransactionTooLargeException or DeadSystemException.
-                              // We'd better to leave log for those cases because
-                              //   - TransactionTooLargeException means that we may need to fix our
-                              //     code (e.g. add pagination or special way to deliver Bitmap).
-                              //   - DeadSystemException means that errors around it can be ignored.
-                              Log.w(TAG, "Exception in " + controller, e);
-                            }
-                          })
-                      .run();
-                  if (callOnPlayerInteractionFinished) {
-                    sessionImpl.onPlayerInteractionFinishedOnHandler(
-                        controller, new Player.Commands.Builder().add(command).build());
-                  }
-                }));
+              sessionImpl
+                  .callWithControllerForCurrentRequestSet(
+                      controller,
+                      () -> {
+                        try {
+                          task.run(controller);
+                        } catch (RemoteException e) {
+                          // That's TransactionTooLargeException or DeadSystemException.
+                          // We'd better to leave log for those cases because
+                          //   - TransactionTooLargeException means that we may need to fix our
+                          //     code (e.g. add pagination or special way to deliver Bitmap).
+                          //   - DeadSystemException means that errors around it can be ignored.
+                          Log.w(TAG, "Exception in " + controller, e);
+                        }
+                      })
+                  .run();
+              if (callOnPlayerInteractionFinished) {
+                sessionImpl.onPlayerInteractionFinishedOnHandler(
+                    controller, new Player.Commands.Builder().add(command).build());
+              }
+            }));
   }
 
   private void dispatchSessionTaskWithSetRatingSessionCommand(Rating rating) {
@@ -906,8 +955,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         /* sessionCommand= */ null,
         COMMAND_CODE_SESSION_SET_RATING,
         controller -> {
-          @Nullable
-          MediaItem currentItem =
+          @Nullable MediaItem currentItem =
               sessionImpl.getPlayerWrapper().getCurrentMediaItemWithCommandCheck();
           if (currentItem == null) {
             return;
@@ -915,20 +963,26 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           // MediaControllerCompat#setRating doesn't return a value.
           ignoreFuture(sessionImpl.onSetRatingOnHandler(controller, currentItem.mediaId, rating));
         },
-        sessionCompat.getCurrentControllerInfo());
+        sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true);
   }
 
   private void dispatchSessionTaskWithSessionCommand(
-      SessionCommand sessionCommand, SessionTask task) {
+      SessionCommand sessionCommand, boolean isPackageNameEnforcedByPlatform, SessionTask task) {
     dispatchSessionTaskWithSessionCommandInternal(
-        sessionCommand, COMMAND_CODE_CUSTOM, task, sessionCompat.getCurrentControllerInfo());
+        sessionCommand,
+        COMMAND_CODE_CUSTOM,
+        task,
+        sessionCompat.getCurrentControllerInfo(),
+        isPackageNameEnforcedByPlatform);
   }
 
   private void dispatchSessionTaskWithSessionCommandInternal(
       @Nullable SessionCommand sessionCommand,
       @CommandCode int commandCode,
       SessionTask task,
-      @Nullable RemoteUserInfo remoteUserInfo) {
+      @Nullable RemoteUserInfo remoteUserInfo,
+      boolean isPackageNameEnforcedByPlatform) {
     if (remoteUserInfo == null) {
       Log.d(
           TAG,
@@ -936,33 +990,33 @@ import org.checkerframework.checker.initialization.qual.Initialized;
               + (sessionCommand == null ? commandCode : sessionCommand));
       return;
     }
-    postOrRunOnApplicationHandler(
-        () ->
-            handleControllerTaskOnHandler(
-                remoteUserInfo,
-                controller -> {
-                  if (sessionCommand != null) {
-                    if (!connectedControllersManager.isSessionCommandAvailable(
-                        controller, sessionCommand)) {
-                      return;
-                    }
-                  } else {
-                    if (!connectedControllersManager.isSessionCommandAvailable(
-                        controller, commandCode)) {
-                      return;
-                    }
-                  }
-                  try {
-                    task.run(controller);
-                  } catch (RemoteException e) {
-                    // That's TransactionTooLargeException or DeadSystemException.
-                    // We'd better to leave log for those cases because
-                    //   - TransactionTooLargeException means that we may need to fix our code (e.g.
-                    //     add pagination or special way to deliver Bitmap).
-                    //   - DeadSystemException means that errors around it can be ignored.
-                    Log.w(TAG, "Exception in " + controller, e);
-                  }
-                }));
+    postOrRunOnApplicationHandler(() ->
+        handleControllerTaskOnHandler(
+            remoteUserInfo,
+            isPackageNameEnforcedByPlatform,
+            controller -> {
+              if (sessionCommand != null) {
+                if (!connectedControllersManager.isSessionCommandAvailable(
+                    controller, sessionCommand)) {
+                  return;
+                }
+              } else {
+                if (!connectedControllersManager.isSessionCommandAvailable(
+                    controller, commandCode)) {
+                  return;
+                }
+              }
+              try {
+                task.run(controller);
+              } catch (RemoteException e) {
+                // That's TransactionTooLargeException or DeadSystemException.
+                // We'd better to leave log for those cases because
+                //   - TransactionTooLargeException means that we may need to fix our code (e.g.
+                //     add pagination or special way to deliver Bitmap).
+                //   - DeadSystemException means that errors around it can be ignored.
+                Log.w(TAG, "Exception in " + controller, e);
+              }
+            }));
   }
 
   private void dispatchCustomCommandAsPredefinedCommand(SessionCommand command) {
@@ -995,12 +1049,14 @@ import org.checkerframework.checker.initialization.qual.Initialized;
             actualCommand.playerCommand,
             controller -> actualCommand.executePlayerAction(sessionImpl.getPlayerWrapper()),
             sessionCompat.getCurrentControllerInfo(),
+            /* isPackageNameEnforcedByPlatform= */ true,
             /* callOnPlayerInteractionFinished= */ true);
       }
     }
   }
 
-  private void handleControllerTaskOnHandler(RemoteUserInfo remoteUserInfo, SessionTask task) {
+  private void handleControllerTaskOnHandler(
+      RemoteUserInfo remoteUserInfo, boolean isPackageNameEnforcedByPlatform, SessionTask task) {
     if (sessionImpl.isReleased()) {
       return;
     }
@@ -1026,17 +1082,19 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
 
     // Try connect.
+    boolean isPackageNameVerified =
+        isPackageNameVerified(remoteUserInfo, isPackageNameEnforcedByPlatform);
     ControllerCb controllerCb = new ControllerLegacyCb(remoteUserInfo);
     ControllerInfo newController =
         new ControllerInfo(
             remoteUserInfo,
             ControllerInfo.LEGACY_CONTROLLER_VERSION,
             ControllerInfo.LEGACY_CONTROLLER_INTERFACE_VERSION,
-            sessionManager.isTrustedForMediaControl(remoteUserInfo),
+            sessionManager.isTrustedForMediaControl(remoteUserInfo, isPackageNameVerified),
             controllerCb,
             /* connectionHints= */ Bundle.EMPTY,
             /* maxCommandsForMediaItems= */ 0,
-            /* isPackageNameVerified= */ SDK_INT >= 33);
+            isPackageNameVerified);
 
     ListenableFuture<MediaSession.ConnectionResult> connectionResultFuture =
         sessionImpl.onConnectOnHandler(newController);
@@ -1090,6 +1148,18 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         this::postOrRunOnApplicationHandler);
   }
 
+  private boolean isPackageNameVerified(
+      RemoteUserInfo remoteUserInfo, boolean isPackageNameEnforcedByPlatform) {
+    @SessionUtil.PackageValidationResult
+    int packageValidity =
+        SessionUtil.checkPackageValidity(
+            sessionImpl.getContext(), remoteUserInfo.getPackageName(), remoteUserInfo.getUid());
+    return packageValidity == SessionUtil.PACKAGE_VALID
+        || (packageValidity == SessionUtil.PACKAGE_CANT_CHECK
+            && isPackageNameEnforcedByPlatform
+            && SDK_INT >= 33);
+  }
+
   public void setLegacyControllerDisconnectTimeoutMs(long timeoutMs) {
     connectionTimeoutMs = timeoutMs;
   }
@@ -1100,14 +1170,13 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   public void updateLegacySessionPlaybackStateAndQueue(PlayerWrapper playerWrapper) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          sessionCompat.setPlaybackState(createPlaybackStateCompat(playerWrapper));
-          controllerLegacyCbForBroadcast.updateQueue(
-              playerWrapper.getAvailableCommands().contains(Player.COMMAND_GET_TIMELINE)
-                  ? playerWrapper.getCurrentTimeline()
-                  : Timeline.EMPTY);
-        });
+    postOrRunOnApplicationHandler(() -> {
+      sessionCompat.setPlaybackState(createPlaybackStateCompat(playerWrapper));
+      controllerLegacyCbForBroadcast.updateQueue(
+          playerWrapper.getAvailableCommands().contains(Player.COMMAND_GET_TIMELINE)
+              ? playerWrapper.getCurrentTimeline()
+              : Timeline.EMPTY);
+    });
   }
 
   private void handleMediaRequest(MediaItem mediaItem, boolean play) {
@@ -1162,6 +1231,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
               this::postOrRunOnApplicationHandler);
         },
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ true,
         /* callOnPlayerInteractionFinished= */ false);
   }
 
@@ -1211,6 +1281,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
               this::postOrRunOnApplicationHandler);
         },
         sessionCompat.getCurrentControllerInfo(),
+        /* isPackageNameEnforcedByPlatform= */ false,
         /* callOnPlayerInteractionFinished= */ false);
   }
 
@@ -1244,12 +1315,6 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   @SuppressWarnings("nullness:argument") // MediaSessionCompat didn't annotate @Nullable.
-  private static void setMediaButtonReceiver(
-      MediaSessionCompat sessionCompat, @Nullable PendingIntent mediaButtonReceiverIntent) {
-    sessionCompat.setMediaButtonReceiver(mediaButtonReceiverIntent);
-  }
-
-  @SuppressWarnings("nullness:argument") // MediaSessionCompat didn't annotate @Nullable.
   private static void setQueue(MediaSessionCompat sessionCompat, @Nullable List<QueueItem> queue) {
     sessionCompat.setQueue(queue);
   }
@@ -1270,6 +1335,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         this::updateCustomLayoutAndLegacyExtrasForMediaButtonPreferencesAndInformExtrasChanged);
   }
 
+  @SuppressWarnings("deprecation") // Reading deprecated slot reservation extras.
   private void updateCustomLayoutAndLegacyExtrasForMediaButtonPreferencesAndInformExtrasChanged() {
     boolean hadPrevReservation =
         legacyExtras.getBoolean(
@@ -1292,6 +1358,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
   }
 
+  @SuppressWarnings("deprecation") // Writing deprecated slot reservation extras for legacy session.
   private void updateCustomLayoutAndLegacyExtrasForMediaButtonPreferences() {
     ImmutableList<CommandButton> mediaButtonPreferencesWithUnavailableButtonsDisabled =
         CommandButton.copyWithUnavailableButtonsDisabled(
@@ -1385,13 +1452,18 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
     private MediaMetadata lastMediaMetadata;
     private String lastMediaId;
-    @Nullable private Uri lastMediaUri;
+    private @Nullable Uri lastMediaUri;
     private long lastDurationMs;
+    private @Nullable FutureCallback<Bitmap> pendingBitmapLoadCallback;
+    private @Nullable Runnable pendingBitmapFuturesTask;
+    private ArrayMap<ByteArrayKey, ListenableFuture<Bitmap>> queueBitmapFutures;
+    private boolean hasNonNullQueue;
 
     public ControllerLegacyCbForBroadcast() {
       lastMediaMetadata = MediaMetadata.EMPTY;
       lastMediaId = MediaItem.DEFAULT_MEDIA_ID;
       lastDurationMs = C.TIME_UNSET;
+      queueBitmapFutures = new ArrayMap<>();
     }
 
     /**
@@ -1417,6 +1489,9 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     @Override
     public void onDisconnected(int seq) {
       // Calling MediaSessionCompat#release() is already done in release().
+      pendingBitmapLoadCallback = null;
+      pendingBitmapFuturesTask = null;
+      queueBitmapFutures.clear();
     }
 
     @Override
@@ -1632,56 +1707,84 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       updateMetadataIfChanged();
     }
 
+    @SuppressWarnings("FutureReturnValueIgnored")
     private void updateQueue(Timeline timeline) {
+      pendingBitmapFuturesTask = null;
       if (!isQueueEnabled() || timeline.isEmpty()) {
-        setQueue(sessionCompat, /* queue= */ null);
+        queueBitmapFutures = new ArrayMap<>();
+        if (hasNonNullQueue) {
+          hasNonNullQueue = false;
+          setQueue(sessionCompat, /* queue= */ null);
+        }
         return;
       }
       List<MediaItem> mediaItemList = LegacyConversions.convertToMediaItemList(timeline);
-      List<@NullableType ListenableFuture<Bitmap>> bitmapFutures = new ArrayList<>();
-      final AtomicInteger resultCount = new AtomicInteger(0);
+      // Reuse bitmap futures for identical artwork within this update and from the previous one.
+      ArrayMap<ByteArrayKey, ListenableFuture<Bitmap>> newQueueBitmapFutures = new ArrayMap<>();
+      for (int i = 0; i < mediaItemList.size(); i++) {
+        byte @Nullable [] artworkData = mediaItemList.get(i).mediaMetadata.artworkData;
+        if (artworkData == null) {
+          continue;
+        }
+        ByteArrayKey key = new ByteArrayKey(artworkData);
+        if (!newQueueBitmapFutures.containsKey(key)) {
+          @Nullable ListenableFuture<Bitmap> bitmapFuture = queueBitmapFutures.get(key);
+          if (bitmapFuture == null || bitmapFuture.isCancelled()) {
+            bitmapFuture = sessionImpl.getBitmapLoader().decodeBitmap(artworkData);
+          }
+          newQueueBitmapFutures.put(key, bitmapFuture);
+        }
+      }
+      queueBitmapFutures = newQueueBitmapFutures;
+      if (newQueueBitmapFutures.isEmpty()) {
+        handleBitmapFuturesAllCompletedAndSetQueue(newQueueBitmapFutures, mediaItemList);
+        return;
+      }
+      AtomicInteger resultCount = new AtomicInteger(0);
       Runnable handleBitmapFuturesTask =
-          () -> {
-            int completedBitmapFutureCount = resultCount.incrementAndGet();
-            if (completedBitmapFutureCount == mediaItemList.size()) {
-              handleBitmapFuturesAllCompletedAndSetQueue(bitmapFutures, mediaItemList);
+          new Runnable() {
+            @Override
+            public void run() {
+              if (this != pendingBitmapFuturesTask) {
+                return;
+              }
+              int completedBitmapFutureCount = resultCount.incrementAndGet();
+              if (completedBitmapFutureCount == newQueueBitmapFutures.size()) {
+                pendingBitmapFuturesTask = null;
+                handleBitmapFuturesAllCompletedAndSetQueue(newQueueBitmapFutures, mediaItemList);
+              }
             }
           };
-
-      for (int i = 0; i < mediaItemList.size(); i++) {
-        MediaItem mediaItem = mediaItemList.get(i);
-        MediaMetadata metadata = mediaItem.mediaMetadata;
-        if (metadata.artworkData == null) {
-          bitmapFutures.add(null);
-          handleBitmapFuturesTask.run();
-        } else {
-          ListenableFuture<Bitmap> bitmapFuture =
-              sessionImpl.getBitmapLoader().decodeBitmap(metadata.artworkData);
-          bitmapFutures.add(bitmapFuture);
-          bitmapFuture.addListener(
-              handleBitmapFuturesTask, sessionImpl.getApplicationHandler()::post);
-        }
+      pendingBitmapFuturesTask = handleBitmapFuturesTask;
+      for (int i = 0; i < newQueueBitmapFutures.size(); i++) {
+        newQueueBitmapFutures
+            .valueAt(i)
+            .addListener(handleBitmapFuturesTask, sessionImpl.getApplicationHandler()::post);
       }
     }
 
     private void handleBitmapFuturesAllCompletedAndSetQueue(
-        List<@NullableType ListenableFuture<Bitmap>> bitmapFutures, List<MediaItem> mediaItems) {
+        ArrayMap<ByteArrayKey, ListenableFuture<Bitmap>> bitmapFutures,
+        List<MediaItem> mediaItems) {
       List<QueueItem> queueItemList = new ArrayList<>();
-      for (int i = 0; i < bitmapFutures.size(); i++) {
-        @Nullable ListenableFuture<Bitmap> future = bitmapFutures.get(i);
+      for (int i = 0; i < mediaItems.size(); i++) {
+        MediaItem mediaItem = mediaItems.get(i);
+        byte @Nullable [] artworkData = mediaItem.mediaMetadata.artworkData;
         @Nullable Bitmap bitmap = null;
-        if (future != null) {
+        if (artworkData != null) {
           try {
-            bitmap = Futures.getDone(future);
+            bitmap =
+                Futures.getDone(checkNotNull(bitmapFutures.get(new ByteArrayKey(artworkData))));
           } catch (CancellationException | ExecutionException e) {
             Log.d(TAG, "Failed to get bitmap", e);
           }
         }
-        queueItemList.add(LegacyConversions.convertToQueueItem(mediaItems.get(i), i, bitmap));
+        queueItemList.add(LegacyConversions.convertToQueueItem(mediaItem, i, bitmap));
       }
 
       // Framework MediaSession#setQueue() uses ParceledListSlice,
       // which means we can safely send long lists.
+      hasNonNullQueue = true;
       setQueue(sessionCompat, queueItemList);
     }
 
@@ -1760,8 +1863,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
               : player.getDurationWithCommandCheck();
       String newMediaId =
           currentMediaItem != null ? currentMediaItem.mediaId : MediaItem.DEFAULT_MEDIA_ID;
-      @Nullable
-      Uri newMediaUri =
+      @Nullable Uri newMediaUri =
           currentMediaItem != null && currentMediaItem.requestMetadata.mediaUri != null
               ? currentMediaItem.requestMetadata.mediaUri
               : null;
@@ -1779,10 +1881,10 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       lastDurationMs = newDurationMs;
 
       @Nullable Bitmap artworkBitmap = null;
+      pendingBitmapLoadCallback = null;
       ListenableFuture<Bitmap> bitmapFuture =
           sessionImpl.getBitmapLoader().loadBitmapFromMetadata(newMediaMetadata);
       if (bitmapFuture != null) {
-        pendingBitmapLoadCallback = null;
         if (bitmapFuture.isDone()) {
           try {
             artworkBitmap = Futures.getDone(bitmapFuture);
@@ -1797,6 +1899,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
                   if (this != pendingBitmapLoadCallback) {
                     return;
                   }
+                  pendingBitmapLoadCallback = null;
                   setMetadata(
                       sessionCompat,
                       LegacyConversions.convertToMediaMetadataCompat(
@@ -1813,6 +1916,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
                   if (this != pendingBitmapLoadCallback) {
                     return;
                   }
+                  pendingBitmapLoadCallback = null;
                   Log.w(TAG, getBitmapLoadErrorMessage(t));
                 }
               };
@@ -1826,6 +1930,33 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           sessionCompat,
           LegacyConversions.convertToMediaMetadataCompat(
               newMediaMetadata, newMediaId, newMediaUri, newDurationMs, artworkBitmap));
+    }
+  }
+
+  /** Map key wrapping a byte array, using content-based equality. */
+  private static final class ByteArrayKey {
+    private final byte[] data;
+    private final int hashCode;
+
+    private ByteArrayKey(byte[] data) {
+      this.data = data;
+      this.hashCode = Arrays.hashCode(data);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof ByteArrayKey)) {
+        return false;
+      }
+      return Arrays.equals(data, ((ByteArrayKey) other).data);
+    }
+
+    @Override
+    public int hashCode() {
+      return hashCode;
     }
   }
 
@@ -1862,9 +1993,9 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     return "Failed to load bitmap: " + throwable.getMessage();
   }
 
-  @Nullable
   @SuppressWarnings("QueryPermissionsNeeded") // Needs to be provided in the app manifest.
-  private static ComponentName getServiceComponentByAction(Context context, String action) {
+  private static @Nullable ComponentName getServiceComponentByAction(
+      Context context, String action) {
     PackageManager pm = context.getPackageManager();
     Intent queryIntent = new Intent(action);
     queryIntent.setPackage(context.getPackageName());
@@ -1897,8 +2028,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           .build();
     }
     // The custom error from the session if present, or the actual error from the player, if any.
-    @Nullable
-    PlaybackException publicPlaybackException =
+    @Nullable PlaybackException publicPlaybackException =
         customPlaybackException != null ? customPlaybackException : player.getPlayerError();
     boolean canReadPositions =
         player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
@@ -2071,9 +2201,8 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
   }
 
-  @Nullable
   @SuppressWarnings("deprecation") // Backwards compatibility with old volume commands
-  private static VolumeProviderCompat createVolumeProviderCompat(PlayerWrapper player) {
+  private static @Nullable VolumeProviderCompat createVolumeProviderCompat(PlayerWrapper player) {
     if (player.getDeviceInfo().playbackType == DeviceInfo.PLAYBACK_TYPE_LOCAL) {
       return null;
     }
@@ -2201,7 +2330,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   private static final class LegacyError {
     public final boolean isFatal;
     @PlaybackStateCompat.ErrorCode public final int code;
-    @Nullable public final String message;
+    public final @Nullable String message;
     public final Bundle extras;
 
     /** Creates an instance. */

@@ -15,7 +15,10 @@
  */
 package androidx.media3.transformer;
 
-import androidx.annotation.Nullable;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
+
+import android.os.ParcelFileDescriptor;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
@@ -34,12 +37,20 @@ import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
-/** {@link Muxer} implementation that uses an {@link Mp4Muxer}. */
+/**
+ * {@link Muxer} implementation that uses an {@link Mp4Muxer}.
+ *
+ * <p>An ITU-T T.35 ({@code it35}) track is placed after the audio and video tracks, and references
+ * the video track with an {@code rndr} track reference.
+ */
 @UnstableApi
 public final class InAppMp4Muxer implements Muxer {
   /** Provides {@linkplain Metadata.Entry metadata} to add in the output MP4 file. */
@@ -59,7 +70,7 @@ public final class InAppMp4Muxer implements Muxer {
 
   /** {@link Muxer.Factory} for {@link InAppMp4Muxer}. */
   public static final class Factory implements Muxer.Factory {
-    @Nullable private final MetadataProvider metadataProvider;
+    private final @Nullable MetadataProvider metadataProvider;
 
     private long videoDurationUs;
     private int freeSpaceAfterFileTypeBoxBytes;
@@ -157,11 +168,69 @@ public final class InAppMp4Muxer implements Muxer {
     }
 
     @Override
+    public InAppMp4Muxer create(ParcelFileDescriptor pfd) throws MuxerException {
+      @Nullable Mp4Muxer muxer = null;
+      try {
+        checkArgument(pfd.getFileDescriptor().valid(), "ParcelFileDescriptor is closed or invalid");
+        SeekableMuxerOutput seekableMuxerOutput = SeekableMuxerOutput.of(pfd);
+        validateSeekable(seekableMuxerOutput);
+        Mp4Muxer.Builder builder =
+            new Mp4Muxer.Builder(seekableMuxerOutput)
+                .setAttemptStreamableOutputEnabled(attemptStreamableOutputEnabled);
+        if (freeSpaceAfterFileTypeBoxBytes > 0) {
+          builder.experimentalSetFreeSpaceAfterFileTypeBox(freeSpaceAfterFileTypeBoxBytes);
+        }
+        muxer = builder.build();
+
+        return new InAppMp4Muxer(muxer, metadataProvider, videoDurationUs);
+      } catch (MuxerException e) {
+        closeResourceAndSuppressException(e, muxer, pfd);
+        throw e;
+      } catch (RuntimeException e) {
+        MuxerException muxerException =
+            new MuxerException("Error creating InAppMp4Muxer from ParcelFileDescriptor", e);
+        closeResourceAndSuppressException(muxerException, muxer, pfd);
+        throw muxerException;
+      }
+    }
+
+    private static void validateSeekable(SeekableMuxerOutput seekableMuxerOutput)
+        throws MuxerException {
+      try {
+        long unused = seekableMuxerOutput.getPosition();
+      } catch (IOException e) {
+        throw new MuxerException(
+            "The provided ParcelFileDescriptor is not seekable. FragmentedMp4Muxer is required"
+                + " for non-seekable output.",
+            e);
+      }
+    }
+
+    private static void closeResourceAndSuppressException(
+        MuxerException muxerException, @Nullable Mp4Muxer muxer, ParcelFileDescriptor pfd) {
+      if (muxer != null) {
+        try {
+          muxer.close();
+        } catch (MuxerException e) {
+          muxerException.addSuppressed(e);
+        }
+      } else {
+        try {
+          pfd.close();
+        } catch (IOException e) {
+          muxerException.addSuppressed(e);
+        }
+      }
+    }
+
+    @Override
     public ImmutableList<String> getSupportedSampleMimeTypes(@C.TrackType int trackType) {
       if (trackType == C.TRACK_TYPE_VIDEO) {
         return Mp4Muxer.SUPPORTED_VIDEO_SAMPLE_MIME_TYPES;
       } else if (trackType == C.TRACK_TYPE_AUDIO) {
         return Mp4Muxer.SUPPORTED_AUDIO_SAMPLE_MIME_TYPES;
+      } else if (trackType == C.TRACK_TYPE_METADATA) {
+        return ImmutableList.of(MimeTypes.APPLICATION_ITUT_T35);
       }
       return ImmutableList.of();
     }
@@ -177,13 +246,17 @@ public final class InAppMp4Muxer implements Muxer {
 
   private static final String TAG = "InAppMp4Muxer";
   private static final int TRACK_ID_UNSET = -1;
+  // Places it35 tracks after the tracks added with the default sort key (1) of Mp4Muxer.addTrack().
+  private static final int SORT_KEY_IT35 = 2;
 
   private final Mp4Muxer muxer;
-  @Nullable private final MetadataProvider metadataProvider;
+  private final @Nullable MetadataProvider metadataProvider;
   private final long videoDurationUs;
   private final Set<Metadata.Entry> metadataEntries;
 
   private int videoTrackId;
+  private int it35TrackId;
+  private boolean isClosed;
 
   private InAppMp4Muxer(
       Mp4Muxer muxer, @Nullable MetadataProvider metadataProvider, long videoDurationUs) {
@@ -192,14 +265,24 @@ public final class InAppMp4Muxer implements Muxer {
     this.videoDurationUs = videoDurationUs;
     metadataEntries = new LinkedHashSet<>();
     videoTrackId = TRACK_ID_UNSET;
+    it35TrackId = TRACK_ID_UNSET;
   }
 
   @Override
   public int addTrack(Format format) throws MuxerException {
-    int trackId = muxer.addTrack(format);
-    if (MimeTypes.isVideo(format.sampleMimeType)) {
-      muxer.addMetadataEntry(new Mp4OrientationData(format.rotationDegrees));
-      videoTrackId = trackId;
+    checkState(!isClosed, "InAppMp4Muxer is closed.");
+    int trackId;
+    if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ITUT_T35)) {
+      trackId = muxer.addTrack(SORT_KEY_IT35, format);
+      it35TrackId = trackId;
+      maybeAddRndrTrackReference();
+    } else {
+      trackId = muxer.addTrack(format);
+      if (MimeTypes.isVideo(format.sampleMimeType)) {
+        muxer.addMetadataEntry(new Mp4OrientationData(format.rotationDegrees));
+        videoTrackId = trackId;
+        maybeAddRndrTrackReference();
+      }
     }
     return trackId;
   }
@@ -207,8 +290,9 @@ public final class InAppMp4Muxer implements Muxer {
   @Override
   public void writeSampleData(int trackId, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws MuxerException {
+    checkState(!isClosed, "InAppMp4Muxer is closed.");
     if (videoDurationUs != C.TIME_UNSET
-        && trackId == videoTrackId
+        && (trackId == videoTrackId || trackId == it35TrackId)
         && bufferInfo.presentationTimeUs > videoDurationUs) {
       Log.w(
           TAG,
@@ -224,6 +308,7 @@ public final class InAppMp4Muxer implements Muxer {
 
   @Override
   public void addMetadataEntry(Metadata.Entry metadataEntry) {
+    checkState(!isClosed, "InAppMp4Muxer is closed.");
     if (MuxerUtil.isMetadataSupported(metadataEntry)) {
       metadataEntries.add(metadataEntry);
     }
@@ -231,16 +316,29 @@ public final class InAppMp4Muxer implements Muxer {
 
   @Override
   public void close() throws MuxerException {
-    if (videoDurationUs != C.TIME_UNSET && videoTrackId != TRACK_ID_UNSET) {
-      BufferInfo bufferInfo =
-          new BufferInfo(
-              /* presentationTimeUs= */ videoDurationUs,
-              /* size= */ 0,
-              C.BUFFER_FLAG_END_OF_STREAM);
-      writeSampleData(videoTrackId, ByteBuffer.allocateDirect(0), bufferInfo);
+    if (isClosed) {
+      return;
     }
-    writeMetadata();
-    muxer.close();
+    isClosed = true;
+    try (muxer) {
+      if (videoDurationUs != C.TIME_UNSET && videoTrackId != TRACK_ID_UNSET) {
+        BufferInfo bufferInfo =
+            new BufferInfo(
+                /* presentationTimeUs= */ videoDurationUs,
+                /* size= */ 0,
+                C.BUFFER_FLAG_END_OF_STREAM);
+        muxer.writeSampleData(videoTrackId, ByteBuffer.allocateDirect(0), bufferInfo);
+      }
+      writeMetadata();
+    }
+  }
+
+  /** Links the {@code it35} track to the video track, once both tracks are added. */
+  private void maybeAddRndrTrackReference() {
+    if (it35TrackId != TRACK_ID_UNSET && videoTrackId != TRACK_ID_UNSET) {
+      muxer.addTrackReference(
+          it35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+    }
   }
 
   private void writeMetadata() {

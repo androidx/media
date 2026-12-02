@@ -18,9 +18,9 @@ package androidx.media3.test.utils;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
-import androidx.annotation.Nullable;
-import androidx.media3.common.util.Consumer;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -52,17 +52,16 @@ public final class AdditionalFailureInfoTest {
 
     // Check that the original AssertionError is removed from the chain, and its (augmented) message
     // and stack trace is set on the new one.
-    expectedException.setAssertions(
-        throwable -> {
-          assertThat(throwable).isInstanceOf(AssertionError.class);
-          assertThat(throwable)
-              .hasMessageThat()
-              .isEqualTo("extra info\n" + originalAssertionError.getMessage());
-          assertThat(throwable).hasCauseThat().isNull();
-          assertThat(throwable.getStackTrace()).isEqualTo(originalAssertionError.getStackTrace());
-          assertThat(throwable.toString()).startsWith("extra info");
-          assertThat(throwable.toString()).doesNotContain("AssertionError");
-        });
+    expectedException.setAssertions(throwable -> {
+      assertThat(throwable).isInstanceOf(AssertionError.class);
+      assertThat(throwable)
+          .hasMessageThat()
+          .isEqualTo("extra info\n" + originalAssertionError.getMessage());
+      assertThat(throwable).hasCauseThat().isNull();
+      assertThat(throwable.getStackTrace()).isEqualTo(originalAssertionError.getStackTrace());
+      assertThat(throwable.toString()).startsWith("extra info");
+      assertThat(throwable.toString()).doesNotContain("AssertionError");
+    });
 
     throw originalAssertionError;
   }
@@ -73,17 +72,16 @@ public final class AdditionalFailureInfoTest {
 
     additionalFailureInfo.setInfo("extra info");
 
-    expectedException.setAssertions(
-        throwable -> {
-          assertThat(throwable).hasMessageThat().isEqualTo("extra info");
-          // Note: Deliberately not using instanceof since we don't want to allow subclasses.
-          assertThat(throwable.getClass()).isEqualTo(Exception.class);
-          assertThat(throwable).hasCauseThat().isSameInstanceAs(originalException);
-          assertThat(throwable.getStackTrace()).hasLength(1);
-          // The exception is thrown from an anonymous inner class, so just check the prefix.
-          assertThat(throwable.getStackTrace()[0].getClassName())
-              .startsWith(AdditionalFailureInfo.class.getCanonicalName());
-        });
+    expectedException.setAssertions(throwable -> {
+      assertThat(throwable).hasMessageThat().isEqualTo("extra info");
+      // Note: Deliberately not using instanceof since we don't want to allow subclasses.
+      assertThat(throwable.getClass()).isEqualTo(Exception.class);
+      assertThat(throwable).hasCauseThat().isSameInstanceAs(originalException);
+      assertThat(throwable.getStackTrace()).hasLength(1);
+      // The exception is thrown from an anonymous inner class, so just check the prefix.
+      assertThat(throwable.getStackTrace()[0].getClassName())
+          .startsWith(AdditionalFailureInfo.class.getCanonicalName());
+    });
 
     throw originalException;
   }
@@ -147,7 +145,7 @@ public final class AdditionalFailureInfoTest {
    */
   private static class ExpectedException implements TestRule {
 
-    @Nullable private Consumer<Throwable> throwableAssertions;
+    private @Nullable Consumer<Throwable> throwableAssertions;
 
     /**
      * Provide a callback of assertions to execute on the caught exception.

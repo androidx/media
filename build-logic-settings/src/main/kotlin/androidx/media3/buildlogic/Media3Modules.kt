@@ -21,15 +21,31 @@ object Media3Modules {
     mapOf(
       // go/keep-sorted start
       "lib-cast" to Media3Module("libraries/cast", "media3-cast", "Media3 Cast module"),
-      "lib-common" to Media3Module("libraries/common", "media3-common", "Media3 common module"),
+      "lib-common" to
+        Media3Module("libraries/common", "media3-common", "Media3 common module", allowKt = false),
       "lib-common-ktx" to
         Media3Module("libraries/common_ktx", "media3-common-ktx", "Media3 common KTX module"),
       "lib-container" to
-        Media3Module("libraries/container", "media3-container", "Media3 Container module"),
+        Media3Module(
+          "libraries/container",
+          "media3-container",
+          "Media3 Container module",
+          allowKt = false,
+        ),
       "lib-database" to
-        Media3Module("libraries/database", "media3-database", "Media3 database module"),
+        Media3Module(
+          "libraries/database",
+          "media3-database",
+          "Media3 database module",
+          allowKt = false,
+        ),
       "lib-datasource" to
-        Media3Module("libraries/datasource", "media3-datasource", "Media3 DataSource module"),
+        Media3Module(
+          "libraries/datasource",
+          "media3-datasource",
+          "Media3 DataSource module",
+          allowKt = false,
+        ),
       "lib-datasource-cronet" to
         Media3Module(
           "libraries/datasource_cronet",
@@ -54,19 +70,41 @@ object Media3Modules {
           "media3-datasource-rtmp",
           "Media3 RTMP DataSource module",
         ),
-      "lib-decoder" to Media3Module("libraries/decoder", "media3-decoder", "Media3 decoder module"),
+      "lib-decoder" to
+        Media3Module(
+          "libraries/decoder",
+          "media3-decoder",
+          "Media3 decoder module",
+          allowKt = false,
+        ),
       "lib-decoder-av1" to
-        Media3Module("libraries/decoder_av1", "media3-decoder-av1", "Media3 AV1 decoder module"),
+        Media3Module(
+          "libraries/decoder_av1",
+          "media3-decoder-av1",
+          "Media3 AV1 decoder module",
+          publishedToGmaven = false,
+        ),
       "lib-decoder-ffmpeg" to
         Media3Module(
           "libraries/decoder_ffmpeg",
           "media3-decoder-ffmpeg",
           "Media3 FFmpeg decoder module",
+          publishedToGmaven = false,
         ),
       "lib-decoder-flac" to
-        Media3Module("libraries/decoder_flac", "media3-decoder-flac", "Media3 FLAC decoder module"),
+        Media3Module(
+          "libraries/decoder_flac",
+          "media3-decoder-flac",
+          "Media3 FLAC decoder module",
+          publishedToGmaven = false,
+        ),
       "lib-decoder-iamf" to
-        Media3Module("libraries/decoder_iamf", "media3-decoder-iamf", "Media3 IAMF decoder module"),
+        Media3Module(
+          "libraries/decoder_iamf",
+          "media3-decoder-iamf",
+          "Media3 IAMF decoder module",
+          publishedToGmaven = false,
+        ),
       "lib-decoder-midi" to
         Media3Module(
           "libraries/decoder_midi",
@@ -79,11 +117,22 @@ object Media3Modules {
           "libraries/decoder_mpegh",
           "media3-decoder-mpegh",
           "Media3 MPEG-H decoder module",
+          publishedToGmaven = false,
         ),
       "lib-decoder-opus" to
-        Media3Module("libraries/decoder_opus", "media3-decoder-opus", "Media3 Opus decoder module"),
+        Media3Module(
+          "libraries/decoder_opus",
+          "media3-decoder-opus",
+          "Media3 Opus decoder module",
+          publishedToGmaven = false,
+        ),
       "lib-decoder-vp9" to
-        Media3Module("libraries/decoder_vp9", "media3-decoder-vp9", "Media3 VP9 decoder module"),
+        Media3Module(
+          "libraries/decoder_vp9",
+          "media3-decoder-vp9",
+          "Media3 VP9 decoder module",
+          publishedToGmaven = false,
+        ),
       "lib-effect" to Media3Module("libraries/effect", "media3-effect", "Media3 Effect module"),
       "lib-effect-lottie" to
         Media3Module(
@@ -92,20 +141,39 @@ object Media3Modules {
           "Media3 Effect Lottie module",
         ),
       "lib-effect-ndk" to
-        Media3Module("libraries/effect_ndk", "media3-effect-ndk", "Media3 Effect NDK module"),
+        Media3Module(
+          "libraries/effect_ndk",
+          "media3-effect-ndk",
+          "Media3 Effect NDK module",
+          publishedToGmaven = false,
+        ),
+      "lib-effect-play-services" to
+        Media3Module(
+          "libraries/effect_play_services",
+          "media3-effect-play-services",
+          "Media3 Effect Play Services module",
+          allowKt = false,
+        ),
       "lib-exoplayer" to
-        Media3Module("libraries/exoplayer", "media3-exoplayer", "Media3 ExoPlayer module"),
+        Media3Module(
+          "libraries/exoplayer",
+          "media3-exoplayer",
+          "Media3 ExoPlayer module",
+          allowKt = false,
+        ),
       "lib-exoplayer-dash" to
         Media3Module(
           "libraries/exoplayer_dash",
           "media3-exoplayer-dash",
           "Media3 ExoPlayer DASH module",
+          allowKt = false,
         ),
       "lib-exoplayer-hls" to
         Media3Module(
           "libraries/exoplayer_hls",
           "media3-exoplayer-hls",
           "Media3 ExoPlayer HLS module",
+          allowKt = false,
         ),
       "lib-exoplayer-ima" to
         Media3Module(
@@ -118,12 +186,14 @@ object Media3Modules {
           "libraries/exoplayer_rtsp",
           "media3-exoplayer-rtsp",
           "Media3 ExoPlayer RTSP module",
+          allowKt = false,
         ),
       "lib-exoplayer-smoothstreaming" to
         Media3Module(
           "libraries/exoplayer_smoothstreaming",
           "media3-exoplayer-smoothstreaming",
           "Media3 ExoPlayer SmoothStreaming module",
+          allowKt = false,
         ),
       "lib-exoplayer-workmanager" to
         Media3Module(
@@ -132,19 +202,36 @@ object Media3Modules {
           "Media3 ExoPlayer WorkManager module",
         ),
       "lib-extractor" to
-        Media3Module("libraries/extractor", "media3-extractor", "Media3 Extractor module"),
+        Media3Module(
+          "libraries/extractor",
+          "media3-extractor",
+          "Media3 Extractor module",
+          allowKt = false,
+        ),
       "lib-inspector" to
-        Media3Module("libraries/inspector", "media3-inspector", "Media3 Inspector module"),
+        Media3Module(
+          "libraries/inspector",
+          "media3-inspector",
+          "Media3 Inspector module",
+          allowKt = false,
+        ),
       "lib-inspector-frame" to
         Media3Module(
           "libraries/inspector_frame",
           "media3-inspector-frame",
           "Media3 Inspector Frame module",
+          allowKt = false,
         ),
-      "lib-muxer" to Media3Module("libraries/muxer", "media3-muxer", "Media3 Muxer module"),
+      "lib-muxer" to
+        Media3Module("libraries/muxer", "media3-muxer", "Media3 Muxer module", allowKt = false),
       "lib-session" to Media3Module("libraries/session", "media3-session", "Media3 Session module"),
       "lib-transformer" to
-        Media3Module("libraries/transformer", "media3-transformer", "Media3 Transformer module"),
+        Media3Module(
+          "libraries/transformer",
+          "media3-transformer",
+          "Media3 Transformer module",
+          allowKt = false,
+        ),
       "lib-ui" to Media3Module("libraries/ui", "media3-ui", "Media3 UI module"),
       "lib-ui-compose" to
         Media3Module("libraries/ui_compose", "media3-ui-compose", "Media3 UI Compose module"),
@@ -154,6 +241,9 @@ object Media3Modules {
           "media3-ui-compose-material3",
           "Media3 UI Compose Material3 module",
         ),
+      // TODO(b/544627271): Publish as media3-ui-compose-motion-photo once the API is opened up.
+      "lib-ui-compose-motion-photo" to
+        Media3Module("libraries/ui_compose_motion_photo", null, null),
       "lib-ui-leanback" to
         Media3Module("libraries/ui_leanback", "media3-ui-leanback", "Media3 Leanback UI module"),
       "test-data" to Media3Module("libraries/test_data", null, null),
@@ -173,6 +263,7 @@ object Media3Modules {
       "demo-composition" to Media3Module("demos/composition", includeInCompositeBuild = false),
       "demo-effect" to Media3Module("demos/effect", includeInCompositeBuild = false),
       "demo-gl" to Media3Module("demos/gl", includeInCompositeBuild = false),
+      "demo-motion-photo" to Media3Module("demos/motion_photo", includeInCompositeBuild = false),
       "demo-session" to Media3Module("demos/session", includeInCompositeBuild = false),
       "demo-session-automotive" to
         Media3Module("demos/session_automotive", includeInCompositeBuild = false),
@@ -185,6 +276,8 @@ object Media3Modules {
       "test-exoplayer-playback" to
         Media3Module("libraries/test_exoplayer_playback", includeInCompositeBuild = false),
       "test-proguard" to Media3Module("libraries/test_proguard", includeInCompositeBuild = false),
+      "test-proguard-minimal" to
+        Media3Module("libraries/test_proguard_minimal", includeInCompositeBuild = false),
       "test-session-common" to
         Media3Module("libraries/test_session_common", includeInCompositeBuild = false),
       "test-session-current" to

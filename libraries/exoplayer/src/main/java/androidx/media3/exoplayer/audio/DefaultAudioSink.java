@@ -17,7 +17,6 @@ package androidx.media3.exoplayer.audio;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
-import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -35,11 +34,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackParameters;
@@ -54,18 +53,12 @@ import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
-import androidx.media3.container.OpusUtil;
 import androidx.media3.exoplayer.ExoPlayer.AudioOffloadListener;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
-import androidx.media3.extractor.AacUtil;
-import androidx.media3.extractor.Ac3Util;
-import androidx.media3.extractor.Ac4Util;
-import androidx.media3.extractor.DtsUtil;
 import androidx.media3.extractor.ExtractorUtil;
-import androidx.media3.extractor.MpegAudioUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.lang.annotation.Documented;
@@ -77,10 +70,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Plays audio data. The implementation delegates to an {@link AudioOutput} and handles playback
@@ -127,8 +120,9 @@ public final class DefaultAudioSink implements AudioSink {
   }
 
   /**
-   * The fallback minimum buffer size to use for retry if the 1-second buffer size cannot be
-   * calculated.
+   * The minimum buffer size that retries always go down to, even if the 1-second buffer size is
+   * larger. Also the fallback minimum buffer size to use for retry if the 1-second buffer size
+   * cannot be calculated.
    */
   private static final int AUDIO_OUTPUT_RETRY_FALLBACK_BUFFER_SIZE = 1_000_000;
 
@@ -141,9 +135,6 @@ public final class DefaultAudioSink implements AudioSink {
    * skipped silence will be concatenated to the delayed one.
    */
   private static final int REPORT_SKIPPED_SILENCE_DELAY_MS = 100;
-
-  /** The time used to ramp up the AudioOutput's volume when starting to play. */
-  private static final int AUDIO_OUTPUT_VOLUME_RAMP_TIME_MS = 20;
 
   /**
    * @deprecated Use {@link androidx.media3.common.audio.AudioProcessorChain}.
@@ -282,9 +273,9 @@ public final class DefaultAudioSink implements AudioSink {
   @SuppressWarnings("deprecation") // Keeping deprecated AudioTrackProvider as field.
   public static final class Builder {
 
-    @Nullable private final Context context;
+    private final @Nullable Context context;
     private AudioCapabilities audioCapabilities;
-    @Nullable private androidx.media3.common.audio.AudioProcessorChain audioProcessorChain;
+    private androidx.media3.common.audio.@Nullable AudioProcessorChain audioProcessorChain;
     private boolean enableFloatOutput;
     private boolean enableAudioOutputPlaybackParameters;
 
@@ -293,7 +284,7 @@ public final class DefaultAudioSink implements AudioSink {
     private @MonotonicNonNull AudioOutputProvider audioOutputProvider;
     private @MonotonicNonNull AudioTrackProvider audioTrackProvider;
     private @MonotonicNonNull AudioOffloadSupportProvider audioOffloadSupportProvider;
-    @Nullable private AudioOffloadListener audioOffloadListener;
+    private @Nullable AudioOffloadListener audioOffloadListener;
 
     /**
      * @deprecated Use {@link #Builder(Context)} instead.
@@ -562,9 +553,7 @@ public final class DefaultAudioSink implements AudioSink {
 
   private static final String TAG = "DefaultAudioSink";
 
-  private static final AtomicInteger pendingReleaseCount = new AtomicInteger();
-
-  @Nullable private final Context context;
+  private final @Nullable Context context;
   private final androidx.media3.common.audio.AudioProcessorChain audioProcessorChain;
   private final boolean enableFloatOutput;
   private final ChannelMappingAudioProcessor channelMappingAudioProcessor;
@@ -573,25 +562,26 @@ public final class DefaultAudioSink implements AudioSink {
   private final ToFloatPcmAudioProcessor toFloatPcmAudioProcessor;
   private final ImmutableList<AudioProcessor> availableAudioProcessors;
   private final ArrayDeque<MediaPositionParameters> mediaPositionParametersCheckpoints;
+  private final ArrayDeque<SkipSilenceCheckpoint> skipSilenceCheckpoints;
   private final boolean preferAudioOutputPlaybackParameters;
   private @OffloadMode int offloadMode;
-  @Nullable private AudioOutputListener audioOutputListener;
+  private @Nullable AudioOutputListener audioOutputListener;
   private final PendingExceptionHolder<InitializationException>
       initializationExceptionPendingExceptionHolder;
   private final PendingExceptionHolder<WriteException> writeExceptionPendingExceptionHolder;
-  @Nullable private final AudioOffloadListener audioOffloadListener;
+  private final @Nullable AudioOffloadListener audioOffloadListener;
 
-  @Nullable private PlayerId playerId;
-  @Nullable private Listener listener;
-  @Nullable private Configuration pendingConfiguration;
+  private @Nullable PlayerId playerId;
+  private @Nullable Listener listener;
+  private @Nullable Configuration pendingConfiguration;
   private @MonotonicNonNull Configuration configuration;
   private @MonotonicNonNull AudioProcessingPipeline audioProcessingPipeline;
   private AudioOutputProvider audioOutputProvider;
   private AudioOutputProvider.@MonotonicNonNull Listener audioOutputProviderListener;
-  @Nullable private AudioOutput audioOutput;
+  private @Nullable AudioOutput audioOutput;
 
   private AudioAttributes audioAttributes;
-  @Nullable private MediaPositionParameters afterDrainParameters;
+  private @Nullable MediaPositionParameters afterDrainParameters;
   private MediaPositionParameters mediaPositionParameters;
   private PlaybackParameters playbackParameters;
   private boolean skipSilenceEnabled;
@@ -601,15 +591,18 @@ public final class DefaultAudioSink implements AudioSink {
   private long writtenPcmBytes;
   private long writtenEncodedFrames;
   private int framesPerEncodedSample;
+  private int inputBufferOriginalRemaining;
+  private long currentBufferFramesWritten;
   private boolean startMediaTimeUsNeedsSync;
   private boolean startMediaTimeUsNeedsInit;
   private long startMediaTimeUs;
   private long outputStreamOffsetUs;
   private float volume;
 
-  @Nullable private ByteBuffer inputBuffer;
+  private @Nullable ByteBuffer inputBuffer;
   private int inputBufferAccessUnitCount;
-  @Nullable private ByteBuffer outputBuffer;
+  private ByteBuffer trimmedOutputBuffer;
+  private @Nullable ByteBuffer outputBuffer;
   private boolean handledEndOfStream;
   private boolean stoppedAudioOutput;
   private boolean handledOffloadOnPresentationEnded;
@@ -619,7 +612,7 @@ public final class DefaultAudioSink implements AudioSink {
   private int audioSessionId;
   private boolean pendingAudioSessionIdChangeConfirmation;
   private AuxEffectInfo auxEffectInfo;
-  @Nullable private AudioDeviceInfo preferredDevice;
+  private @Nullable AudioDeviceInfo preferredDevice;
   private int virtualDeviceId;
   private boolean tunneling;
   private long lastFeedElapsedRealtimeMs;
@@ -642,8 +635,8 @@ public final class DefaultAudioSink implements AudioSink {
     trimmingAudioProcessor = new TrimmingAudioProcessor();
     toInt16PcmAudioProcessor = new ToInt16PcmAudioProcessor();
     toFloatPcmAudioProcessor = new ToFloatPcmAudioProcessor();
-    availableAudioProcessors =
-        ImmutableList.of(trimmingAudioProcessor, channelMappingAudioProcessor);
+    availableAudioProcessors = ImmutableList.of(channelMappingAudioProcessor);
+    trimmedOutputBuffer = AudioProcessor.EMPTY_BUFFER;
     volume = 1f;
     audioSessionId = C.AUDIO_SESSION_ID_UNSET;
     auxEffectInfo = new AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f);
@@ -653,6 +646,7 @@ public final class DefaultAudioSink implements AudioSink {
     playbackParameters = PlaybackParameters.DEFAULT;
     skipSilenceEnabled = DEFAULT_SKIP_SILENCE;
     mediaPositionParametersCheckpoints = new ArrayDeque<>();
+    skipSilenceCheckpoints = new ArrayDeque<>();
     initializationExceptionPendingExceptionHolder = new PendingExceptionHolder<>();
     writeExceptionPendingExceptionHolder = new PendingExceptionHolder<>();
     audioOffloadListener = builder.audioOffloadListener;
@@ -686,20 +680,9 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public @SinkFormatSupport int getFormatSupport(Format format) {
-    // For PCM formats, convert the format to what our audio processors will produce.
-    boolean transcodingViaAudioProcessors = false;
-    if (Util.isEncodingLinearPcm(format.pcmEncoding)) {
-      boolean usesFloatPcm = shouldUseFloatOutput(format.pcmEncoding);
-      if (usesFloatPcm && format.pcmEncoding != C.ENCODING_PCM_FLOAT) {
-        format = format.buildUpon().setPcmEncoding(C.ENCODING_PCM_FLOAT).build();
-        transcodingViaAudioProcessors = true;
-      }
-      if (!usesFloatPcm && format.pcmEncoding != C.ENCODING_PCM_16BIT) {
-        format = format.buildUpon().setPcmEncoding(C.ENCODING_PCM_16BIT).build();
-        transcodingViaAudioProcessors = true;
-      }
-    }
-    switch (audioOutputProvider.getFormatSupport(getFormatConfig(format)).supportLevel) {
+    Format convertedFormat = maybeConvertPcmFormatFromAudioProcessors(format);
+    boolean transcodingViaAudioProcessors = convertedFormat != format;
+    switch (audioOutputProvider.getFormatSupport(getFormatConfig(convertedFormat)).supportLevel) {
       case AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY:
         return transcodingViaAudioProcessors
             ? SINK_FORMAT_SUPPORTED_WITH_TRANSCODING
@@ -714,15 +697,35 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public AudioOffloadSupport getFormatOffloadSupport(Format format) {
-    if (offloadDisabledUntilNextConfiguration) {
+    boolean isPcm = Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW);
+    if (offloadDisabledUntilNextConfiguration
+        || (isPcm && !Flags.isEnabled(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD))) {
       return AudioOffloadSupport.DEFAULT_UNSUPPORTED;
     }
-    FormatSupport formatSupport = audioOutputProvider.getFormatSupport(getFormatConfig(format));
+    Format convertedFormat = isPcm ? maybeConvertPcmFormatFromAudioProcessors(format) : format;
+    FormatSupport formatSupport =
+        audioOutputProvider.getFormatSupport(getFormatConfig(convertedFormat));
     return new AudioOffloadSupport.Builder()
         .setIsFormatSupported(formatSupport.isFormatSupportedForOffload)
         .setIsGaplessSupported(formatSupport.isGaplessSupportedForOffload)
         .setIsSpeedChangeSupported(formatSupport.isSpeedChangeSupportedForOffload)
         .build();
+  }
+
+  /**
+   * Returns a {@link Format} with the PCM encoding produced by the audio processors if conversion
+   * is needed, or {@code format} unchanged otherwise.
+   */
+  private Format maybeConvertPcmFormatFromAudioProcessors(Format format) {
+    if (!Util.isEncodingLinearPcm(format.pcmEncoding)) {
+      return format;
+    }
+    @C.PcmEncoding
+    int targetPcmEncoding =
+        shouldUseFloatOutput(format.pcmEncoding) ? C.ENCODING_PCM_FLOAT : C.ENCODING_PCM_16BIT;
+    return format.pcmEncoding != targetPcmEncoding
+        ? format.buildUpon().setPcmEncoding(targetPcmEncoding).build()
+        : format;
   }
 
   @Override
@@ -732,7 +735,7 @@ public final class DefaultAudioSink implements AudioSink {
     }
     long positionUs = audioOutput.getPositionUs();
     positionUs = min(positionUs, configuration.framesToDurationUs(getWrittenFrames()));
-    return applySkipping(applyMediaPositionParameters(positionUs));
+    return applySkipping(applyMediaPositionParameters(positionUs), positionUs);
   }
 
   @SuppressWarnings("deprecation") // Supporting deprecated preferredBufferSizeOverride config
@@ -766,9 +769,6 @@ public final class DefaultAudioSink implements AudioSink {
       if (audioProcessingPipeline.equals(this.audioProcessingPipeline)) {
         audioProcessingPipeline = this.audioProcessingPipeline;
       }
-
-      trimmingAudioProcessor.setTrimFrameCount(
-          inputFormat.encoderDelay, inputFormat.encoderPadding);
 
       channelMappingAudioProcessor.setChannelMap(audioSinkConfig.outputChannelMapping);
 
@@ -804,7 +804,9 @@ public final class DefaultAudioSink implements AudioSink {
         audioSinkConfig.preferredBufferSizeOverride != 0
             ? audioSinkConfig.preferredBufferSizeOverride
             : C.LENGTH_UNSET;
-    FormatConfig formatConfig = getFormatConfig(afterProcessingFormat, preferredBufferSize);
+    FormatConfig formatConfig =
+        getFormatConfig(
+            afterProcessingFormat, preferredBufferSize, audioSinkConfig.originalMimeType);
     try {
       outputConfig = audioOutputProvider.getOutputConfig(formatConfig);
     } catch (AudioOutputProvider.ConfigurationException e) {
@@ -832,14 +834,50 @@ public final class DefaultAudioSink implements AudioSink {
             outputConfig,
             audioProcessingPipeline,
             audioSinkConfig.timeline,
-            audioSinkConfig.mediaPeriodId != null ? audioSinkConfig.mediaPeriodId.periodUid : null);
+            audioSinkConfig.mediaPeriodId != null ? audioSinkConfig.mediaPeriodId.periodUid : null,
+            audioSinkConfig.originalMimeType);
     if (isAudioOutputInitialized()) {
       this.pendingConfiguration = pendingConfiguration;
     } else {
       configuration = pendingConfiguration;
+      configureTrimmingAudioProcessor();
     }
   }
 
+  /**
+   * Configures {@link #trimmingAudioProcessor} with the current {@link #configuration}'s encoder
+   * delay, encoder padding, and input format if the input is PCM.
+   */
+  private void configureTrimmingAudioProcessor() {
+    if (configuration != null && configuration.isPcm()) {
+      trimmingAudioProcessor.setTrimFrameCount(
+          configuration.encoderDelay, configuration.encoderPadding);
+      try {
+        trimmingAudioProcessor.configure(new AudioProcessor.AudioFormat(configuration.inputFormat));
+      } catch (UnhandledAudioFormatException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  /**
+   * Flushes {@link #trimmingAudioProcessor} for PCM configurations (or resets it for non-PCM
+   * configurations) and clears {@link #trimmedOutputBuffer}.
+   */
+  private void flushTrimmingAudioProcessor() {
+    trimmedOutputBuffer = AudioProcessor.EMPTY_BUFFER;
+    if (configuration.isPcm()) {
+      trimmingAudioProcessor.flush(AudioProcessor.StreamMetadata.DEFAULT);
+    } else {
+      trimmingAudioProcessor.reset();
+    }
+  }
+
+  /**
+   * Updates {@link #audioProcessingPipeline} to the current {@link #configuration}'s pipeline and
+   * flushes it with the {@link AudioProcessor.StreamMetadata} for {@code nextPresentationTimeUs}
+   * (adjusted for any active trimming in {@link #trimmingAudioProcessor}).
+   */
   private void setupAudioProcessors(long nextPresentationTimeUs) {
     audioProcessingPipeline = configuration.audioProcessingPipeline;
     long positionOffsetUs;
@@ -853,12 +891,17 @@ public final class DefaultAudioSink implements AudioSink {
         positionOffsetUs += period.getPositionInWindowUs();
       }
     }
-    audioProcessingPipeline.flush(
+    if (configuration.isPcm()) {
+      positionOffsetUs = trimmingAudioProcessor.getDurationAfterProcessorApplied(positionOffsetUs);
+    }
+    AudioProcessor.StreamMetadata streamMetadata =
         new AudioProcessor.StreamMetadata.Builder()
             .setTimeline(configuration.timeline)
             .setPeriodUid(configuration.periodUid)
             .setPositionOffsetUs(positionOffsetUs)
-            .build());
+            .build();
+    audioProcessingPipeline.flush(streamMetadata);
+    skippedOutputFrameCountAtLastPosition = 0;
   }
 
   private boolean initializeAudioOutput() throws InitializationException {
@@ -875,7 +918,7 @@ public final class DefaultAudioSink implements AudioSink {
     if (audioOutput.isOffloadedPlayback()) {
       if (configuration.outputConfig.useOffloadGapless) {
         audioOutput.setOffloadDelayPadding(
-            configuration.inputFormat.encoderDelay, configuration.inputFormat.encoderPadding);
+            configuration.encoderDelay, configuration.encoderPadding);
       }
     }
     if (playerId != null) {
@@ -946,29 +989,36 @@ public final class DefaultAudioSink implements AudioSink {
       } else if (audioOutput != null
           && !audioOutput.canReuseAudioOutput(
               configuration.outputConfig,
-              getFormatConfig(pendingConfiguration.afterProcessingInputFormat),
+              getFormatConfig(
+                  pendingConfiguration.afterProcessingInputFormat,
+                  /* preferredBufferSize= */ C.LENGTH_UNSET,
+                  pendingConfiguration.originalMimeType),
               pendingConfiguration.outputConfig)) {
         playPendingData();
         if (hasPendingData()) {
           // We're waiting for playout on the current audio output to finish.
           return false;
         }
-        flush();
+        flush(/* resetEncoderDelayPadding= */ false);
       } else {
         // The current audio output can be reused for the new configuration.
         configuration = pendingConfiguration;
         pendingConfiguration = null;
-        if (audioOutput != null
-            && audioOutput.isOffloadedPlayback()
-            && configuration.outputConfig.useOffloadGapless) {
-          audioOutput.setOffloadEndOfStream();
-          audioOutput.setOffloadDelayPadding(
-              configuration.inputFormat.encoderDelay, configuration.inputFormat.encoderPadding);
-          isWaitingForOffloadEndOfStreamHandled = true;
+        configureTrimmingAudioProcessor();
+        if (audioOutput != null) {
+          if (audioOutput.isOffloadedPlayback() && configuration.outputConfig.useOffloadGapless) {
+            audioOutput.setOffloadEndOfStream();
+            audioOutput.setOffloadDelayPadding(
+                configuration.encoderDelay, configuration.encoderPadding);
+            isWaitingForOffloadEndOfStreamHandled = true;
+          }
+          if (!startMediaTimeUsNeedsInit) {
+            flushTrimmingAudioProcessor();
+            // Re-apply playback parameters.
+            applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
+          }
         }
       }
-      // Re-apply playback parameters.
-      applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
     }
 
     if (!isAudioOutputInitialized()) {
@@ -995,6 +1045,7 @@ public final class DefaultAudioSink implements AudioSink {
       if (useAudioOutputPlaybackParams()) {
         setAudioOutputPlaybackParameters();
       }
+      flushTrimmingAudioProcessor();
       applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
 
       if (playing) {
@@ -1013,7 +1064,7 @@ public final class DefaultAudioSink implements AudioSink {
       if (!configuration.isPcm() && framesPerEncodedSample == 0) {
         // If this is the first encoded sample, calculate the sample size in frames.
         framesPerEncodedSample =
-            getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
+            ExtractorUtil.getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
         if (framesPerEncodedSample == 0) {
           // We still don't know the number of frames per sample, so drop the buffer.
           // For TrueHD this can occur after some seek operations, as not every sample starts with
@@ -1024,7 +1075,7 @@ public final class DefaultAudioSink implements AudioSink {
       }
 
       if (afterDrainParameters != null) {
-        if (!drainToEndOfStream()) {
+        if (!drainAudioProcessingPipelineToEndOfStream()) {
           // Don't process any more input until draining completes.
           return false;
         }
@@ -1047,7 +1098,7 @@ public final class DefaultAudioSink implements AudioSink {
         startMediaTimeUsNeedsSync = true;
       }
       if (startMediaTimeUsNeedsSync) {
-        if (!drainToEndOfStream()) {
+        if (!drainAudioProcessingPipelineToEndOfStream()) {
           // Don't update timing until pending AudioProcessor buffers are completely drained.
           return false;
         }
@@ -1071,6 +1122,8 @@ public final class DefaultAudioSink implements AudioSink {
 
       inputBuffer = buffer;
       inputBufferAccessUnitCount = encodedAccessUnitCount;
+      inputBufferOriginalRemaining = buffer.remaining();
+      currentBufferFramesWritten = 0;
     }
 
     processBuffers(presentationTimeUs);
@@ -1083,7 +1136,7 @@ public final class DefaultAudioSink implements AudioSink {
 
     if (audioOutput.isStalled()) {
       Log.w(TAG, "Resetting stalled audio output");
-      flush();
+      flush(/* resetEncoderDelayPadding= */ false);
       return true;
     }
 
@@ -1096,19 +1149,14 @@ public final class DefaultAudioSink implements AudioSink {
     } catch (InitializationException initialFailure) {
       int bufferSize = configuration.outputConfig.bufferSize;
 
-      int threshold = getMinimumRetryBufferSize();
       int frameSize =
           configuration.outputPcmFrameSize != C.LENGTH_UNSET ? configuration.outputPcmFrameSize : 1;
+      int threshold = getMinimumRetryBufferSize(frameSize);
 
       while (bufferSize > threshold) {
-        // Retry with a smaller buffer size, which is at least the threshold.
-        bufferSize = max(threshold, bufferSize / 2);
-
-        // Align bufferSize to frame size.
-        int partialFrameSize = bufferSize % frameSize;
-        if (partialFrameSize != 0) {
-          bufferSize += frameSize - partialFrameSize;
-        }
+        // Retry with a smaller buffer size, which is at least the threshold and aligned to the
+        // frame size.
+        bufferSize = Util.ceilDivide(max(threshold, bufferSize / 2), frameSize) * frameSize;
 
         OutputConfig retryConfiguration =
             configuration.outputConfig.buildUpon().setBufferSize(bufferSize).build();
@@ -1126,7 +1174,7 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
-  private int getMinimumRetryBufferSize() {
+  private int getMinimumRetryBufferSize(int frameSize) {
     int oneSecondBufferSize;
     if (Util.isEncodingLinearPcm(configuration.outputConfig.encoding)) {
       oneSecondBufferSize =
@@ -1146,7 +1194,11 @@ public final class DefaultAudioSink implements AudioSink {
             configuration.outputConfig.channelMask,
             configuration.outputConfig.encoding);
 
-    return max(oneSecondBufferSize, minBufferSize);
+    // The 1-second buffer size can be as large as the initial buffer size (e.g. for DTS-HD
+    // passthrough without a known bitrate), which would prevent any retry.
+    int minRetryBufferSize =
+        max(min(oneSecondBufferSize, AUDIO_OUTPUT_RETRY_FALLBACK_BUFFER_SIZE), minBufferSize);
+    return Util.ceilDivide(minRetryBufferSize, frameSize) * frameSize;
   }
 
   private AudioOutput buildAudioOutput(OutputConfig outputConfig) throws InitializationException {
@@ -1171,13 +1223,12 @@ public final class DefaultAudioSink implements AudioSink {
   }
 
   /**
-   * Repeatedly drains and feeds the {@link AudioProcessingPipeline} until {@link
-   * #drainOutputBuffer(long)} is not able to fully drain the output or there is no more input to
-   * feed into the pipeline.
+   * Repeatedly drains and feeds {@link #trimmingAudioProcessor} and the {@link
+   * AudioProcessingPipeline} until {@link #drainOutputBuffer(long)} is not able to fully drain the
+   * output or there is no more input to feed.
    *
-   * <p>If the {@link AudioProcessingPipeline} is not {@linkplain
-   * AudioProcessingPipeline#isOperational() operational}, input buffers are passed straight to
-   * {@link #setOutputBuffer(ByteBuffer)}.
+   * <p>If neither {@link #trimmingAudioProcessor} nor the {@link AudioProcessingPipeline} is
+   * active/operational, input buffers are passed straight to {@link #drainOutputBuffer(long)}.
    *
    * @param avSyncPresentationTimeUs The tunneling AV sync presentation time for the current buffer,
    *     or {@link C#TIME_END_OF_SOURCE} when draining remaining buffers at the end of the stream.
@@ -1192,61 +1243,118 @@ public final class DefaultAudioSink implements AudioSink {
 
     // Obtain new output buffer and start draining.
     if (!audioProcessingPipeline.isOperational()) {
-      if (inputBuffer != null) {
-        setOutputBuffer(inputBuffer);
-        drainOutputBuffer(avSyncPresentationTimeUs);
-      }
-      return;
-    }
-
-    while (!audioProcessingPipeline.isEnded()) {
-      ByteBuffer bufferToWrite;
-      while ((bufferToWrite = audioProcessingPipeline.getOutput()).hasRemaining()) {
-        setOutputBuffer(bufferToWrite);
+      while (true) {
+        ByteBuffer bufferToWrite = getTrimmedInputBuffer();
+        if (!bufferToWrite.hasRemaining()) {
+          return;
+        }
+        outputBuffer = bufferToWrite;
         drainOutputBuffer(avSyncPresentationTimeUs);
         if (outputBuffer != null) {
           // drainOutputBuffer method is providing back pressure.
           return;
         }
       }
-      if (inputBuffer == null || !inputBuffer.hasRemaining()) {
+    }
+
+    while (!audioProcessingPipeline.isEnded()) {
+      ByteBuffer bufferToWrite = audioProcessingPipeline.getOutput();
+      while (bufferToWrite.hasRemaining()) {
+        outputBuffer = bufferToWrite;
+        drainOutputBuffer(avSyncPresentationTimeUs);
+        if (outputBuffer != null) {
+          // drainOutputBuffer method is providing back pressure.
+          return;
+        }
+        bufferToWrite = audioProcessingPipeline.getOutput();
+      }
+      maybeRecordSkippedSilence();
+      ByteBuffer pipelineInputBuffer = getTrimmedInputBuffer();
+      if (!pipelineInputBuffer.hasRemaining()) {
         return;
       }
-      audioProcessingPipeline.queueInput(inputBuffer);
+      audioProcessingPipeline.queueInput(pipelineInputBuffer);
     }
+    maybeRecordSkippedSilence();
   }
 
   /**
-   * Queues end of stream and then fully drains all buffers.
+   * Returns whether {@link #trimmingAudioProcessor} is active or {@link #trimmedOutputBuffer} still
+   * has unconsumed bytes.
+   */
+  private boolean hasTrimmingWork() {
+    return trimmingAudioProcessor.isActive() || trimmedOutputBuffer.hasRemaining();
+  }
+
+  /**
+   * Returns the next buffer of trimmed audio to feed into {@link #audioProcessingPipeline} (or
+   * directly to the output when the pipeline is not operational), or {@link #inputBuffer} if no
+   * trimming work is needed.
+   */
+  private ByteBuffer getTrimmedInputBuffer() {
+    if (!hasTrimmingWork()) {
+      return inputBuffer != null ? inputBuffer : AudioProcessor.EMPTY_BUFFER;
+    }
+    while (!trimmedOutputBuffer.hasRemaining() && !trimmingAudioProcessor.isEnded()) {
+      trimmedOutputBuffer = trimmingAudioProcessor.getOutput();
+      if (!trimmedOutputBuffer.hasRemaining()) {
+        if (inputBuffer == null || !inputBuffer.hasRemaining()) {
+          return AudioProcessor.EMPTY_BUFFER;
+        }
+        trimmingAudioProcessor.queueInput(inputBuffer);
+      }
+    }
+    return trimmedOutputBuffer;
+  }
+
+  /**
+   * Queues end of stream to {@link #trimmingAudioProcessor} and the {@link AudioProcessingPipeline}
+   * and then fully drains all buffers.
    *
    * @return Whether the buffers have been fully drained.
    */
   private boolean drainToEndOfStream() throws WriteException {
+    if (hasTrimmingWork()) {
+      processBuffers(C.TIME_END_OF_SOURCE);
+      if ((inputBuffer != null && inputBuffer.hasRemaining())
+          || trimmedOutputBuffer.hasRemaining()
+          || outputBuffer != null) {
+        return false;
+      }
+      if (!trimmingAudioProcessor.isEnded()) {
+        trimmingAudioProcessor.queueEndOfStream();
+        processBuffers(C.TIME_END_OF_SOURCE);
+      }
+      if (!trimmingAudioProcessor.isEnded()
+          || trimmedOutputBuffer.hasRemaining()
+          || outputBuffer != null) {
+        return false;
+      }
+    }
+    return drainAudioProcessingPipelineToEndOfStream();
+  }
+
+  /**
+   * Drains the {@link #audioProcessingPipeline} to the end of stream, without queueing end of
+   * stream to {@link #trimmingAudioProcessor}.
+   *
+   * <p>This is used for mid-stream configuration changes where the held end-buffer in {@link
+   * #trimmingAudioProcessor} should be preserved across the pipeline transition.
+   */
+  private boolean drainAudioProcessingPipelineToEndOfStream() throws WriteException {
+    if (trimmedOutputBuffer.hasRemaining()) {
+      processBuffers(C.TIME_END_OF_SOURCE);
+      if (trimmedOutputBuffer.hasRemaining()) {
+        return false;
+      }
+    }
     if (!audioProcessingPipeline.isOperational()) {
       drainOutputBuffer(C.TIME_END_OF_SOURCE);
       return outputBuffer == null;
     }
-
     audioProcessingPipeline.queueEndOfStream();
     processBuffers(C.TIME_END_OF_SOURCE);
-    return audioProcessingPipeline.isEnded()
-        && (outputBuffer == null || !outputBuffer.hasRemaining());
-  }
-
-  /**
-   * Sets a new output buffer.
-   *
-   * <p>Must only be called if the existing {@link #outputBuffer} is null (i.e. has been fully
-   * drained with {@link #drainOutputBuffer}.
-   *
-   * @param buffer The buffer to set.
-   */
-  private void setOutputBuffer(ByteBuffer buffer) {
-    checkState(outputBuffer == null);
-    if (!buffer.hasRemaining()) {
-      return;
-    }
-    outputBuffer = maybeRampUpVolume(buffer);
+    return audioProcessingPipeline.isEnded() && outputBuffer == null;
   }
 
   /**
@@ -1316,17 +1424,37 @@ public final class DefaultAudioSink implements AudioSink {
       }
     }
 
+    int bytesWritten = bytesRemaining - outputBuffer.remaining();
     if (configuration.isPcm()) {
-      writtenPcmBytes += bytesRemaining - outputBuffer.remaining();
+      writtenPcmBytes += bytesWritten;
     }
     if (fullyHandled) {
       if (!configuration.isPcm()) {
         // When playing non-PCM, the inputBuffer is never processed, thus the last inputBuffer
         // must be the current input buffer.
         checkState(outputBuffer == inputBuffer);
-        writtenEncodedFrames += (long) framesPerEncodedSample * inputBufferAccessUnitCount;
+        // Add only the remaining unreconciled frames to ensure exact sample accuracy.
+        writtenEncodedFrames +=
+            ((long) framesPerEncodedSample * inputBufferAccessUnitCount)
+                - currentBufferFramesWritten;
+        currentBufferFramesWritten = 0;
       }
       outputBuffer = null;
+    } else {
+      if (!configuration.isPcm() && bytesWritten > 0) {
+        checkState(inputBufferOriginalRemaining > 0);
+        int totalBytesWrittenForCurrentBuffer =
+            inputBufferOriginalRemaining - outputBuffer.remaining();
+        long totalFramesWrittenForCurrentBuffer =
+            Util.scaleLargeValue(
+                totalBytesWrittenForCurrentBuffer,
+                (long) framesPerEncodedSample * inputBufferAccessUnitCount,
+                inputBufferOriginalRemaining,
+                RoundingMode.CEILING);
+        long newFramesWritten = totalFramesWrittenForCurrentBuffer - currentBufferFramesWritten;
+        writtenEncodedFrames += newFramesWritten;
+        currentBufferFramesWritten = totalFramesWrittenForCurrentBuffer;
+      }
     }
   }
 
@@ -1413,9 +1541,8 @@ public final class DefaultAudioSink implements AudioSink {
     return audioAttributes;
   }
 
-  @Nullable
   @Override
-  public AudioCapabilities getAudioCapabilities() {
+  public @Nullable AudioCapabilities getAudioCapabilities() {
     if (audioOutputProvider instanceof AudioTrackAudioOutputProvider) {
       return ((AudioTrackAudioOutputProvider) audioOutputProvider).getAudioCapabilities();
     }
@@ -1513,18 +1640,36 @@ public final class DefaultAudioSink implements AudioSink {
   @RequiresApi(29)
   @Override
   public void setOffloadMode(@OffloadMode int offloadMode) {
-    checkState(SDK_INT >= 29);
     this.offloadMode = offloadMode;
   }
 
   @RequiresApi(29)
   @Override
   public void setOffloadDelayPadding(int delayInFrames, int paddingInFrames) {
-    if (audioOutput != null
-        && audioOutput.isOffloadedPlayback()
-        && configuration != null
-        && configuration.outputConfig.useOffloadGapless) {
-      audioOutput.setOffloadDelayPadding(delayInFrames, paddingInFrames);
+    Configuration targetConfiguration =
+        pendingConfiguration != null ? pendingConfiguration : configuration;
+    if (targetConfiguration != null && !targetConfiguration.isPcm()) {
+      targetConfiguration.encoderDelay = delayInFrames;
+      targetConfiguration.encoderPadding = paddingInFrames;
+      if (targetConfiguration == configuration
+          && audioOutput != null
+          && audioOutput.isOffloadedPlayback()
+          && configuration.outputConfig.useOffloadGapless) {
+        audioOutput.setOffloadDelayPadding(delayInFrames, paddingInFrames);
+      }
+    }
+  }
+
+  @Override
+  public void setEncoderPadding(int paddingInFrames) {
+    checkArgument(paddingInFrames >= 0);
+    Configuration targetConfiguration =
+        pendingConfiguration != null ? pendingConfiguration : configuration;
+    if (targetConfiguration != null && targetConfiguration.isPcm()) {
+      targetConfiguration.encoderPadding = paddingInFrames;
+      if (targetConfiguration == configuration) {
+        trimmingAudioProcessor.setTrimFrameCount(configuration.encoderDelay, paddingInFrames);
+      }
     }
   }
 
@@ -1565,23 +1710,43 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public void flush() {
+    flush(/* resetEncoderDelayPadding= */ true);
+  }
+
+  private void flush(boolean resetEncoderDelayPadding) {
+    boolean promotedPendingConfiguration = false;
+    if (pendingConfiguration != null) {
+      configuration = pendingConfiguration;
+      pendingConfiguration = null;
+      promotedPendingConfiguration = true;
+    }
+    if (configuration != null) {
+      if (resetEncoderDelayPadding) {
+        configuration.encoderDelay = configuration.inputFormat.encoderDelay;
+        configuration.encoderPadding = configuration.inputFormat.encoderPadding;
+      }
+      if (promotedPendingConfiguration) {
+        configureTrimmingAudioProcessor();
+      } else if (configuration.isPcm()) {
+        trimmingAudioProcessor.setTrimFrameCount(
+            configuration.encoderDelay, configuration.encoderPadding);
+      }
+    }
+    trimmingAudioProcessor.resetTrimmedFrameCount();
     if (isAudioOutputInitialized()) {
       resetSinkStateForFlush();
       audioOutputListener = null;
-      if (pendingConfiguration != null) {
-        configuration = pendingConfiguration;
-        pendingConfiguration = null;
-      }
       // We need to release the audio output on every flush because of known AudioTrack flush issues
       // on some devices. See b/7941810 or b/19193985.
       // TODO: b/143500232 - Experiment with not releasing AudioOutput on flush.
-      pendingReleaseCount.incrementAndGet();
       audioOutput.release();
       audioOutput = null;
     }
     writeExceptionPendingExceptionHolder.clear();
     initializationExceptionPendingExceptionHolder.clear();
     skippedOutputFrameCountAtLastPosition = 0;
+    mediaPositionParameters.appliedSkippedSilenceDurationUs = 0;
+    skipSilenceCheckpoints.clear();
     accumulatedSkippedSilenceDurationUs = 0;
     if (reportSkippedSilenceHandler != null) {
       checkNotNull(reportSkippedSilenceHandler).removeCallbacksAndMessages(null);
@@ -1594,8 +1759,10 @@ public final class DefaultAudioSink implements AudioSink {
     for (AudioProcessor audioProcessor : availableAudioProcessors) {
       audioProcessor.reset();
     }
+    trimmingAudioProcessor.reset();
     toInt16PcmAudioProcessor.reset();
     toFloatPcmAudioProcessor.reset();
+    trimmedOutputBuffer = AudioProcessor.EMPTY_BUFFER;
 
     if (audioProcessingPipeline != null) {
       audioProcessingPipeline.reset();
@@ -1612,23 +1779,22 @@ public final class DefaultAudioSink implements AudioSink {
   // Internal methods.
 
   private void reconfigureAndFlush() {
+    flush(/* resetEncoderDelayPadding= */ false);
     if (configuration != null) {
-      if (pendingConfiguration != null) {
-        configuration = pendingConfiguration;
-        pendingConfiguration = null;
-      }
       OutputConfig outputConfig;
       try {
         outputConfig =
             audioOutputProvider.getOutputConfig(
-                getFormatConfig(configuration.afterProcessingInputFormat));
+                getFormatConfig(
+                    configuration.afterProcessingInputFormat,
+                    /* preferredBufferSize= */ C.LENGTH_UNSET,
+                    configuration.originalMimeType));
       } catch (AudioOutputProvider.ConfigurationException e) {
         // Shouldn't usually happen if the configuration succeeded with same setup before.
         throw new IllegalStateException(new ConfigurationException(e, configuration.inputFormat));
       }
       configuration = configuration.copyWithOutputConfig(outputConfig);
     }
-    flush();
   }
 
   private void resetSinkStateForFlush() {
@@ -1638,6 +1804,8 @@ public final class DefaultAudioSink implements AudioSink {
     writtenEncodedFrames = 0;
     isWaitingForOffloadEndOfStreamHandled = false;
     framesPerEncodedSample = 0;
+    inputBufferOriginalRemaining = 0;
+    currentBufferFramesWritten = 0;
     mediaPositionParameters =
         new MediaPositionParameters(
             playbackParameters, /* mediaTimeUs= */ 0, /* audioOutputPositionUs= */ 0);
@@ -1650,7 +1818,7 @@ public final class DefaultAudioSink implements AudioSink {
     stoppedAudioOutput = false;
     handledEndOfStream = false;
     handledOffloadOnPresentationEnded = false;
-    trimmingAudioProcessor.resetTrimmedFrameCount();
+    flushTrimmingAudioProcessor();
     setupAudioProcessors(/* nextPresentationTimeUs= */ C.TIME_UNSET);
   }
 
@@ -1771,19 +1939,51 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
-  private long applySkipping(long positionUs) {
-    long skippedOutputFrameCountAtCurrentPosition =
-        audioProcessorChain.getSkippedOutputFrameCount();
-    long adjustedPositionUs =
-        positionUs + configuration.framesToDurationUs(skippedOutputFrameCountAtCurrentPosition);
-    if (skippedOutputFrameCountAtCurrentPosition > skippedOutputFrameCountAtLastPosition) {
+  private void maybeRecordSkippedSilence() {
+    if (configuration == null) {
+      return;
+    }
+    long skippedOutputFrameCount = audioProcessorChain.getSkippedOutputFrameCount();
+    if (skippedOutputFrameCount > skippedOutputFrameCountAtLastPosition) {
       long silenceDurationUs =
           configuration.framesToDurationUs(
-              skippedOutputFrameCountAtCurrentPosition - skippedOutputFrameCountAtLastPosition);
-      skippedOutputFrameCountAtLastPosition = skippedOutputFrameCountAtCurrentPosition;
-      handleSkippedSilence(silenceDurationUs);
+              skippedOutputFrameCount - skippedOutputFrameCountAtLastPosition);
+      skippedOutputFrameCountAtLastPosition = skippedOutputFrameCount;
+      long audioOutputPositionUs = configuration.framesToDurationUs(getWrittenFrames());
+      MediaPositionParameters currentMediaPositionParameters =
+          !mediaPositionParametersCheckpoints.isEmpty()
+              ? mediaPositionParametersCheckpoints.getLast()
+              : mediaPositionParameters;
+      if (!skipSilenceCheckpoints.isEmpty()
+          && skipSilenceCheckpoints.getLast().audioOutputPositionUs == audioOutputPositionUs
+          && skipSilenceCheckpoints.getLast().mediaPositionParameters
+              == currentMediaPositionParameters) {
+        skipSilenceCheckpoints.getLast().silenceDurationUs += silenceDurationUs;
+      } else {
+        skipSilenceCheckpoints.add(
+            new SkipSilenceCheckpoint(
+                currentMediaPositionParameters, audioOutputPositionUs, silenceDurationUs));
+      }
     }
-    return adjustedPositionUs;
+  }
+
+  /**
+   * Applies skipped silence to the media position up to the current audio output playout position.
+   *
+   * @param mediaPositionUs The current media position before accounting for skipped silence
+   *     (already adjusted for start media time and playback speed), in microseconds.
+   * @param audioOutputPositionUs The current audio output playout position (used to check which
+   *     {@link SkipSilenceCheckpoint}s have been played through), in microseconds.
+   */
+  private long applySkipping(long mediaPositionUs, long audioOutputPositionUs) {
+    while (!skipSilenceCheckpoints.isEmpty()
+        && audioOutputPositionUs >= skipSilenceCheckpoints.getFirst().audioOutputPositionUs) {
+      SkipSilenceCheckpoint checkpoint = skipSilenceCheckpoints.remove();
+      checkpoint.mediaPositionParameters.appliedSkippedSilenceDurationUs +=
+          checkpoint.silenceDurationUs;
+      handleSkippedSilence(checkpoint.silenceDurationUs);
+    }
+    return mediaPositionUs + mediaPositionParameters.appliedSkippedSilenceDurationUs;
   }
 
   private void handleSkippedSilence(long silenceDurationUs) {
@@ -1827,10 +2027,12 @@ public final class DefaultAudioSink implements AudioSink {
   }
 
   private FormatConfig getFormatConfig(Format format) {
-    return getFormatConfig(format, /* preferredBufferSize= */ C.LENGTH_UNSET);
+    return getFormatConfig(
+        format, /* preferredBufferSize= */ C.LENGTH_UNSET, /* originalMimeType= */ null);
   }
 
-  private FormatConfig getFormatConfig(Format format, int preferredBufferSize) {
+  private FormatConfig getFormatConfig(
+      Format format, int preferredBufferSize, @Nullable String originalMimeType) {
     return new FormatConfig.Builder(format)
         .setAudioAttributes(audioAttributes)
         .setEnableHighResolutionPcmOutput(enableFloatOutput)
@@ -1841,63 +2043,8 @@ public final class DefaultAudioSink implements AudioSink {
         .setEnableTunneling(tunneling)
         .setPreferredBufferSize(preferredBufferSize)
         .setVirtualDeviceId(virtualDeviceId)
+        .setOriginalMimeType(originalMimeType)
         .build();
-  }
-
-  /* package */ static int getFramesPerEncodedSample(@C.Encoding int encoding, ByteBuffer buffer) {
-    switch (encoding) {
-      case C.ENCODING_MP3:
-        int headerDataInBigEndian = Util.getBigEndianInt(buffer, buffer.position());
-        int frameCount = MpegAudioUtil.parseMpegAudioFrameSampleCount(headerDataInBigEndian);
-        if (frameCount == C.LENGTH_UNSET) {
-          throw new IllegalArgumentException();
-        }
-        return frameCount;
-      case C.ENCODING_AAC_LC:
-        return AacUtil.AAC_LC_AUDIO_SAMPLE_COUNT;
-      case C.ENCODING_AAC_HE_V1:
-      case C.ENCODING_AAC_HE_V2:
-        return AacUtil.AAC_HE_AUDIO_SAMPLE_COUNT;
-      case C.ENCODING_AAC_XHE:
-        return AacUtil.AAC_XHE_AUDIO_SAMPLE_COUNT;
-      case C.ENCODING_AAC_ELD:
-        return AacUtil.AAC_LD_AUDIO_SAMPLE_COUNT;
-      case C.ENCODING_DTS:
-      case C.ENCODING_DTS_HD:
-      case C.ENCODING_DTS_UHD_P2:
-        return DtsUtil.parseDtsAudioSampleCount(buffer);
-      case C.ENCODING_AC3:
-      case C.ENCODING_E_AC3:
-      case C.ENCODING_E_AC3_JOC:
-        return Ac3Util.parseAc3SyncframeAudioSampleCount(buffer);
-      case C.ENCODING_AC4:
-        return Ac4Util.parseAc4SyncframeAudioSampleCount(buffer);
-      case C.ENCODING_DOLBY_TRUEHD:
-        int syncframeOffset = Ac3Util.findTrueHdSyncframeOffset(buffer);
-        return syncframeOffset == C.INDEX_UNSET
-            ? 0
-            : (Ac3Util.parseTrueHdSyncframeAudioSampleCount(buffer, syncframeOffset)
-                * Ac3Util.TRUEHD_RECHUNK_SAMPLE_COUNT);
-      case C.ENCODING_OPUS:
-        return OpusUtil.parseOggPacketAudioSampleCount(buffer);
-      case C.ENCODING_PCM_16BIT:
-      case C.ENCODING_PCM_16BIT_BIG_ENDIAN:
-      case C.ENCODING_PCM_24BIT:
-      case C.ENCODING_PCM_24BIT_BIG_ENDIAN:
-      case C.ENCODING_PCM_32BIT:
-      case C.ENCODING_PCM_32BIT_BIG_ENDIAN:
-      case C.ENCODING_PCM_8BIT:
-      case C.ENCODING_PCM_FLOAT:
-      case C.ENCODING_PCM_FLOAT_BIG_ENDIAN:
-      case C.ENCODING_PCM_DOUBLE:
-      case C.ENCODING_PCM_DOUBLE_BIG_ENDIAN:
-      case C.ENCODING_AAC_ER_BSAC:
-      case C.ENCODING_DSD:
-      case C.ENCODING_INVALID:
-      case Format.NO_VALUE:
-      default:
-        throw new IllegalStateException("Unexpected audio encoding: " + encoding);
-    }
   }
 
   private void playPendingData() {
@@ -1912,25 +2059,6 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
-  private ByteBuffer maybeRampUpVolume(ByteBuffer buffer) {
-    if (!configuration.isPcm()) {
-      return buffer;
-    }
-    long rampDurationUs = msToUs(AUDIO_OUTPUT_VOLUME_RAMP_TIME_MS);
-    int rampFrameCount =
-        (int) Util.durationUsToSampleCount(rampDurationUs, configuration.outputConfig.sampleRate);
-    long writtenFrames = getWrittenFrames();
-    if (writtenFrames >= rampFrameCount) {
-      return buffer;
-    }
-    return PcmAudioUtil.rampUpVolume(
-        buffer,
-        configuration.outputConfig.encoding,
-        configuration.outputPcmFrameSize,
-        (int) writtenFrames,
-        rampFrameCount);
-  }
-
   private boolean hasAudioOutputPendingData(long writtenFrames) {
     long currentPositionFrames =
         Util.durationUsToSampleCount(
@@ -1938,8 +2066,8 @@ public final class DefaultAudioSink implements AudioSink {
     return writtenFrames > currentPositionFrames;
   }
 
-  private static boolean hasPendingAudioOutputReleases() {
-    return pendingReleaseCount.get() > 0;
+  private boolean hasPendingAudioOutputReleases() {
+    return audioOutputProvider.hasPendingReleases();
   }
 
   @RequiresApi(34)
@@ -2025,7 +2153,6 @@ public final class DefaultAudioSink implements AudioSink {
     public void onReleased() {
       // Don't check for stale events. It's expected that this event arrives after the class field
       // has been updated to null or a new listener.
-      pendingReleaseCount.getAndDecrement();
       if (listener != null) {
         listener.onAudioTrackReleased(
             new AudioTrackConfig(
@@ -2057,11 +2184,42 @@ public final class DefaultAudioSink implements AudioSink {
      */
     public long mediaPositionDriftUs;
 
+    /**
+     * The duration of silence skipped since this checkpoint and played through so far, in
+     * microseconds.
+     */
+    public long appliedSkippedSilenceDurationUs;
+
     private MediaPositionParameters(
         PlaybackParameters playbackParameters, long mediaTimeUs, long audioOutputPositionUs) {
       this.playbackParameters = playbackParameters;
       this.mediaTimeUs = mediaTimeUs;
       this.audioOutputPositionUs = audioOutputPositionUs;
+    }
+  }
+
+  /** Stores a skipped silence duration and the audio output position at which it takes effect. */
+  private static final class SkipSilenceCheckpoint {
+
+    /**
+     * The {@link MediaPositionParameters} checkpoint that was active in the audio processing
+     * pipeline when this silence was skipped.
+     */
+    private final MediaPositionParameters mediaPositionParameters;
+
+    /** The audio output position at which the skipped silence takes effect, in microseconds. */
+    private final long audioOutputPositionUs;
+
+    /** The duration of skipped silence at {@link #audioOutputPositionUs}, in microseconds. */
+    private long silenceDurationUs;
+
+    private SkipSilenceCheckpoint(
+        MediaPositionParameters mediaPositionParameters,
+        long audioOutputPositionUs,
+        long silenceDurationUs) {
+      this.mediaPositionParameters = mediaPositionParameters;
+      this.audioOutputPositionUs = audioOutputPositionUs;
+      this.silenceDurationUs = silenceDurationUs;
     }
   }
 
@@ -2075,7 +2233,10 @@ public final class DefaultAudioSink implements AudioSink {
     private final OutputConfig outputConfig;
     private final AudioProcessingPipeline audioProcessingPipeline;
     private final Timeline timeline;
-    @Nullable private final Object periodUid;
+    private final @Nullable Object periodUid;
+    private final @Nullable String originalMimeType;
+    private int encoderDelay;
+    private int encoderPadding;
 
     private Configuration(
         Format inputFormat,
@@ -2085,7 +2246,8 @@ public final class DefaultAudioSink implements AudioSink {
         OutputConfig outputConfig,
         AudioProcessingPipeline audioProcessingPipeline,
         Timeline timeline,
-        @Nullable Object periodUid) {
+        @Nullable Object periodUid,
+        @Nullable String originalMimeType) {
       this.inputFormat = inputFormat;
       this.afterProcessingInputFormat = afterProcessingInputFormat;
       this.inputPcmFrameSize = inputPcmFrameSize;
@@ -2094,18 +2256,26 @@ public final class DefaultAudioSink implements AudioSink {
       this.audioProcessingPipeline = audioProcessingPipeline;
       this.timeline = timeline;
       this.periodUid = periodUid;
+      this.originalMimeType = originalMimeType;
+      this.encoderDelay = inputFormat.encoderDelay;
+      this.encoderPadding = inputFormat.encoderPadding;
     }
 
     private Configuration copyWithOutputConfig(OutputConfig outputConfig) {
-      return new Configuration(
-          inputFormat,
-          afterProcessingInputFormat,
-          inputPcmFrameSize,
-          outputPcmFrameSize,
-          outputConfig,
-          audioProcessingPipeline,
-          timeline,
-          periodUid);
+      Configuration copiedConfiguration =
+          new Configuration(
+              inputFormat,
+              afterProcessingInputFormat,
+              inputPcmFrameSize,
+              outputPcmFrameSize,
+              outputConfig,
+              audioProcessingPipeline,
+              timeline,
+              periodUid,
+              originalMimeType);
+      copiedConfiguration.encoderDelay = encoderDelay;
+      copiedConfiguration.encoderPadding = encoderPadding;
+      return copiedConfiguration;
     }
 
     private long inputFramesToDurationUs(long frameCount) {
@@ -2131,7 +2301,7 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
-  private static final class PendingExceptionHolder<T extends Exception> {
+  private final class PendingExceptionHolder<T extends Exception> {
 
     /**
      * The duration for which failed audio output operations may be retried before throwing an
@@ -2145,7 +2315,7 @@ public final class DefaultAudioSink implements AudioSink {
     /** Minimum delay between two retries. */
     private static final int RETRY_DELAY_MS = 50;
 
-    @Nullable private T pendingException;
+    private @Nullable T pendingException;
     private long throwDeadlineMs;
     private long earliestNextRetryTimeMs;
 

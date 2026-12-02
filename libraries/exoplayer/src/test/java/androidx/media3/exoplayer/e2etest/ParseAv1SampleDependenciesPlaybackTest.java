@@ -21,7 +21,6 @@ import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.os.Handler;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaItem.ClippingConfiguration;
 import androidx.media3.common.Player;
@@ -46,6 +45,7 @@ import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -67,7 +67,6 @@ public class ParseAv1SampleDependenciesPlaybackTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory renderersFactory =
         new CapturingRenderersFactory(applicationContext, clock);
-    renderersFactory.experimentalSetParseAv1SampleDependencies(true);
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory).setClock(clock).build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
@@ -99,7 +98,6 @@ public class ParseAv1SampleDependenciesPlaybackTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory renderersFactory =
         new CapturingRenderersFactory(applicationContext, clock);
-    renderersFactory.experimentalSetParseAv1SampleDependencies(true);
     ExoPlayer player =
         new ExoPlayer.Builder(applicationContext, renderersFactory).setClock(clock).build();
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
@@ -198,7 +196,6 @@ public class ParseAv1SampleDependenciesPlaybackTest {
             /* enableDecoderFallback= */ false,
             eventHandler,
             videoRendererEventListener,
-            /* parseAv1SampleDependencies= */ true,
             /* lateThresholdToDropDecoderInputUs= */ -100_000_000L)
       };
     }
@@ -215,7 +212,6 @@ public class ParseAv1SampleDependenciesPlaybackTest {
           boolean enableDecoderFallback,
           @Nullable Handler eventHandler,
           @Nullable VideoRendererEventListener eventListener,
-          boolean parseAv1SampleDependencies,
           long lateThresholdToDropDecoderInputUs) {
         super(
             new Builder(context)
@@ -226,9 +222,8 @@ public class ParseAv1SampleDependenciesPlaybackTest {
                 .setEventHandler(eventHandler)
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(1)
-                .experimentalSetParseAv1SampleDependencies(parseAv1SampleDependencies)
-                .experimentalSetLateThresholdToDropDecoderInputUs(
-                    lateThresholdToDropDecoderInputUs));
+                .experimentalSetLateThresholdToDropDecoderInputUs(lateThresholdToDropDecoderInputUs)
+                .setSkipBuffersWithIdenticalReleaseTime(false));
       }
 
       @Override
@@ -242,12 +237,6 @@ public class ParseAv1SampleDependenciesPlaybackTest {
       protected boolean shouldDropBuffersToKeyframe(
           long earlyUs, long elapsedRealtimeUs, boolean isLastBuffer) {
         // Do not drop output buffers due to slow processing.
-        return false;
-      }
-
-      @Override
-      protected boolean shouldSkipBuffersWithIdenticalReleaseTime() {
-        // Do not skip buffers with identical vsync times as we can't control this from tests.
         return false;
       }
 

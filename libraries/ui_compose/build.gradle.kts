@@ -14,7 +14,6 @@
 
 plugins {
   id("media3.android-library")
-  id("media3.publish")
   alias(libs.plugins.kotlin.compose.compiler)
 }
 
@@ -22,6 +21,11 @@ android {
   namespace = "androidx.media3.ui.compose"
 
   buildFeatures { compose = true }
+
+  sourceSets {
+    getByName("androidTest").assets.directories.add("../test_data/src/test/assets/")
+    getByName("test").assets.directories.add("../test_data/src/test/assets/")
+  }
 }
 
 dependencies {
@@ -31,9 +35,23 @@ dependencies {
   api(platform(libs.androidx.compose.bom))
   api(libs.androidx.compose.foundation)
 
+  implementation(libs.kotlinx.coroutines.guava)
+
   testImplementation(libs.androidx.compose.ui.test)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(project(":test-utils"))
   testImplementation(project(":test-utils-robolectric"))
   testImplementation(libs.robolectric)
+  testImplementation(libs.test.parameter.injector)
+  testImplementation(libs.coil.compose)
+
+  androidTestImplementation(libs.androidx.activity.compose)
+  androidTestImplementation(libs.androidx.compose.material3)
+  androidTestImplementation(libs.androidx.test.core)
+  androidTestImplementation(libs.androidx.test.ext.junit)
+  androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(libs.kotlinx.coroutines.android)
+  androidTestImplementation(libs.truth)
+  androidTestImplementation(project(":lib-exoplayer"))
+  androidTestImplementation(project(":test-utils"))
 }

@@ -33,12 +33,13 @@ import static org.junit.Assert.assertThrows;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.graphics.Bitmap;
+import androidx.media3.common.Format;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ConditionVariable;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.effect.DefaultGlObjectsProvider;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.effect.GlShaderProgram;
@@ -47,11 +48,18 @@ import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.source.ClippingMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MergingMediaSource;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.inspector.frame.FrameExtractor.Frame;
+import androidx.media3.test.utils.FakeMediaSource;
+import androidx.media3.test.utils.FakeMediaSourceFactory;
+import androidx.media3.test.utils.FakeSampleStream;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -67,6 +75,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -99,95 +109,130 @@ public class FrameExtractorTest {
 
   @Test
   public void extractFrame_oneFrame_returnsNearest() throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 8_500);
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "sample_with_increasing_timestamps_360p_8.531.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(8_531);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(2);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "sample_with_increasing_timestamps_360p_8.531.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(8_531);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(2);
   }
 
   @Test
   public void extractFrame_oneFrameWithPresentationEffect_returnsScaledFrame() throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
             .setEffects(ImmutableList.of(Presentation.createForHeight(180)))
             .build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 8_500);
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "sample_with_increasing_timestamps_360p_8.531_scaled_to_180p.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(8_531);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(2);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "sample_with_increasing_timestamps_360p_8.531_scaled_to_180p.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(8_531);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(2);
+  }
+
+  @Test
+  public void extractFrame_sameMediaItemChangeEffects_returnsExpectedFrames() throws Exception {
+    MediaItem mediaItem = MediaItem.fromUri(FILE_PATH);
+    Frame unscaledFrame;
+    Frame scaledFrame;
+    try (FrameExtractor frameExtractor = new FrameExtractor.Builder(context, mediaItem).build()) {
+      unscaledFrame = frameExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      try (FrameExtractor scaledFrameExtractor =
+          new FrameExtractor.Builder(context, mediaItem)
+              .setEffects(ImmutableList.of(Presentation.createForHeight(180)))
+              .build()) {
+        scaledFrame =
+            scaledFrameExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(unscaledFrame.bitmap.getHeight()).isEqualTo(360);
+    assertThat(scaledFrame.bitmap.getHeight()).isEqualTo(180);
   }
 
   @Test
   public void extractFrame_pastDuration_returnsLastFrame() throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 200_000);
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      int lastVideoFramePresentationTimeMs = 17_029;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "sample_with_increasing_timestamps_360p_17.029.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(lastVideoFramePresentationTimeMs);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(2);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    int lastVideoFramePresentationTimeMs = 17_029;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "sample_with_increasing_timestamps_360p_17.029.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(lastVideoFramePresentationTimeMs);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(2);
   }
 
   @Test
   public void extractFrame_repeatedPositionMs_returnsTheSameFrame() throws Exception {
+    ImmutableList<Long> expectedFramePositionsMs = ImmutableList.of(0L, 0L, 33L, 66L, 66L);
+    List<Frame> extractedFrames = new ArrayList<>();
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ImmutableList<Long> requestedFramePositionsMs = ImmutableList.of(0L, 0L, 33L, 34L, 34L);
-      ImmutableList<Long> expectedFramePositionsMs = ImmutableList.of(0L, 0L, 33L, 66L, 66L);
       List<ListenableFuture<Frame>> frameFutures = new ArrayList<>();
 
       for (long positionMs : requestedFramePositionsMs) {
@@ -196,37 +241,44 @@ public class FrameExtractorTest {
       for (int i = 0; i < expectedFramePositionsMs.size(); i++) {
         ListenableFuture<Frame> frameListenableFuture = frameFutures.get(i);
         Frame frame = frameListenableFuture.get(TIMEOUT_SECONDS, SECONDS);
-        maybeSaveTestBitmap(
-            testId, /* bitmapLabel= */ "actual_" + i, frame.bitmap, /* path= */ null);
-        Bitmap expectedBitmap =
-            readBitmap(
-                /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                    + "sample_with_increasing_timestamps_360p_"
-                    + String.format(Locale.US, "%.3f", frame.presentationTimeMs / 1000f)
-                    + ".png");
-
-        assertBitmapsAreSimilar(expectedBitmap, frame.bitmap, PSNR_THRESHOLD);
-        assertThat(frame.presentationTimeMs).isEqualTo(expectedFramePositionsMs.get(i));
+        extractedFrames.add(frame);
       }
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(3);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    for (int i = 0; i < expectedFramePositionsMs.size(); i++) {
+      Frame frame = extractedFrames.get(i);
+      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual_" + i, frame.bitmap, /* path= */ null);
+      Bitmap expectedBitmap =
+          readBitmap(
+              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                  + "sample_with_increasing_timestamps_360p_"
+                  + String.format(Locale.US, "%.3f", frame.presentationTimeMs / 1000f)
+                  + ".png");
+
+      assertBitmapsAreSimilar(expectedBitmap, frame.bitmap, PSNR_THRESHOLD);
+      assertThat(frame.presentationTimeMs).isEqualTo(expectedFramePositionsMs.get(i));
+    }
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(3);
   }
 
   @Test
   public void extractFrame_repeatedPositionMsAndClosestSync_returnsTheSameFrame() throws Exception {
+    ImmutableList<Long> expectedFramePositionsMs = ImmutableList.of(0L, 0L, 0L, 0L, 0L);
+    List<Frame> extractedFrames = new ArrayList<>();
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
             .setSeekParameters(CLOSEST_SYNC)
             .build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ImmutableList<Long> requestedFramePositionsMs = ImmutableList.of(0L, 0L, 33L, 34L, 34L);
-      ImmutableList<Long> expectedFramePositionsMs = ImmutableList.of(0L, 0L, 0L, 0L, 0L);
       List<ListenableFuture<Frame>> frameFutures = new ArrayList<>();
 
       for (long positionMs : requestedFramePositionsMs) {
@@ -235,23 +287,27 @@ public class FrameExtractorTest {
       for (int i = 0; i < expectedFramePositionsMs.size(); i++) {
         ListenableFuture<Frame> frameListenableFuture = frameFutures.get(i);
         Frame frame = frameListenableFuture.get(TIMEOUT_SECONDS, SECONDS);
-        maybeSaveTestBitmap(
-            testId, /* bitmapLabel= */ "actual_" + i, frame.bitmap, /* path= */ null);
-        Bitmap expectedBitmap =
-            readBitmap(
-                /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                    + "sample_with_increasing_timestamps_360p_"
-                    + String.format(Locale.US, "%.3f", frame.presentationTimeMs / 1000f)
-                    + ".png");
-
-        assertBitmapsAreSimilar(expectedBitmap, frame.bitmap, PSNR_THRESHOLD);
-        assertThat(frame.presentationTimeMs).isEqualTo(expectedFramePositionsMs.get(i));
+        extractedFrames.add(frame);
       }
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(1);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    for (int i = 0; i < expectedFramePositionsMs.size(); i++) {
+      Frame frame = extractedFrames.get(i);
+      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual_" + i, frame.bitmap, /* path= */ null);
+      Bitmap expectedBitmap =
+          readBitmap(
+              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                  + "sample_with_increasing_timestamps_360p_"
+                  + String.format(Locale.US, "%.3f", frame.presentationTimeMs / 1000f)
+                  + ".png");
+
+      assertBitmapsAreSimilar(expectedBitmap, frame.bitmap, PSNR_THRESHOLD);
+      assertThat(frame.presentationTimeMs).isEqualTo(expectedFramePositionsMs.get(i));
+    }
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(1);
   }
 
   @Test
@@ -337,8 +393,8 @@ public class FrameExtractorTest {
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
       int initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
-      AtomicReference<@NullableType Frame> frameAtomicReference = new AtomicReference<>();
-      AtomicReference<@NullableType Throwable> throwableAtomicReference = new AtomicReference<>();
+      AtomicReference<@Nullable Frame> frameAtomicReference = new AtomicReference<>();
+      AtomicReference<@Nullable Throwable> throwableAtomicReference = new AtomicReference<>();
       ConditionVariable frameReady = new ConditionVariable();
 
       ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 0);
@@ -380,29 +436,33 @@ public class FrameExtractorTest {
 
   @Test
   public void extractFrame_oneFrameRotated_returnsFrameInCorrectOrientation() throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(MP4_TRIM_OPTIMIZATION_270.uri))
             .build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 0);
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "internal_emulator_transformer_output_180_rotated_0.000.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(0);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(1);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "internal_emulator_transformer_output_180_rotated_0.000.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(0);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(1);
   }
 
   @Test
@@ -437,19 +497,19 @@ public class FrameExtractorTest {
   @Test
   public void extractFrame_changeMediaItem_extractsFrameFromTheCorrectItem() throws Exception {
     Frame frameFirstItem;
+    Frame frameSecondItem;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(MP4_TRIM_OPTIMIZATION_270.uri))
             .build()) {
       ListenableFuture<Frame> frameFutureFirstItem = frameExtractor.getFrame(/* positionMs= */ 0);
       frameFirstItem = frameFutureFirstItem.get(TIMEOUT_SECONDS, SECONDS);
-    }
 
-    Frame frameSecondItem;
-    try (FrameExtractor frameExtractor =
-        new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
-      ListenableFuture<Frame> frameFutureSecondItem =
-          frameExtractor.getFrame(/* positionMs= */ 8_500);
-      frameSecondItem = frameFutureSecondItem.get(TIMEOUT_SECONDS, SECONDS);
+      try (FrameExtractor nestedFrameExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
+        ListenableFuture<Frame> frameFutureSecondItem =
+            nestedFrameExtractor.getFrame(/* positionMs= */ 8_500);
+        frameSecondItem = frameFutureSecondItem.get(TIMEOUT_SECONDS, SECONDS);
+      }
     }
 
     Bitmap actualBitmapFirstItem = frameFirstItem.bitmap;
@@ -584,17 +644,15 @@ public class FrameExtractorTest {
     AtomicReference<Frame> frame = new AtomicReference<>();
 
     Thread nonLooperThread =
-        new Thread(
-            () -> {
-              try (FrameExtractor frameExtractor =
-                  new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
-                ListenableFuture<Frame> frameFuture =
-                    frameExtractor.getFrame(/* positionMs= */ 8_500);
-                frame.set(frameFuture.get(TIMEOUT_SECONDS, SECONDS));
-              } catch (InterruptedException | ExecutionException | TimeoutException e) {
-                throw new IllegalStateException(e);
-              }
-            });
+        new Thread(() -> {
+          try (FrameExtractor frameExtractor =
+              new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
+            ListenableFuture<Frame> frameFuture = frameExtractor.getFrame(/* positionMs= */ 8_500);
+            frame.set(frameFuture.get(TIMEOUT_SECONDS, SECONDS));
+          } catch (InterruptedException | ExecutionException | TimeoutException e) {
+            throw new IllegalStateException(e);
+          }
+        });
     nonLooperThread.start();
     nonLooperThread.join();
 
@@ -616,82 +674,94 @@ public class FrameExtractorTest {
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
         /* outputFormat= */ null);
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(MP4_ADVANCED_ASSET.uri)).build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getThumbnail();
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(/* assetString= */ GOLDEN_ASSET_FOLDER_PATH + "sample_0.000.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(0);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(1);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(/* assetString= */ GOLDEN_ASSET_FOLDER_PATH + "sample_0.000.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(0);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(1);
   }
 
   @Test
   public void extractThumbnail_whenThumbnailMetadataTimestampIsNonZero_returnsCorrectFrame()
       throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getThumbnail();
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "sample_with_increasing_timestamps_360p_8.331.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(8_331);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(2);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "sample_with_increasing_timestamps_360p_8.331.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(8_331);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(2);
   }
 
   @Test
   public void extractThumbnail_whenThumbnailMetadataIsMissing_returnsCorrectFrame()
       throws Exception {
+    Frame frame;
+    int initialRenderedOutputBufferCount;
+    int finalRenderedOutputBufferCount;
     try (FrameExtractor frameExtractor =
         new FrameExtractor.Builder(
                 context, MediaItem.fromUri(MP4_ONLY_PREROLL_SYNC_SAMPLE_EDIT_LIST.uri))
             .build()) {
       DecoderCounters initialCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      int initialRenderedOutputBufferCount =
+      initialRenderedOutputBufferCount =
           initialCounters != null ? initialCounters.renderedOutputBufferCount : 0;
       ListenableFuture<Frame> frameFuture = frameExtractor.getThumbnail();
-      Frame frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
-      Bitmap actualBitmap = frame.bitmap;
-      Bitmap expectedBitmap =
-          readBitmap(
-              /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
-                  + "sample_edit_list_only_preroll_sync_sample_0.000.png");
-      maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
-
-      assertThat(frame.presentationTimeMs).isEqualTo(0);
-      assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+      frame = frameFuture.get(TIMEOUT_SECONDS, SECONDS);
       DecoderCounters finalCounters =
           frameExtractor.getDecoderCounters().get(TIMEOUT_SECONDS, SECONDS);
-      assertThat(finalCounters.renderedOutputBufferCount - initialRenderedOutputBufferCount)
-          .isAtMost(1);
+      finalRenderedOutputBufferCount =
+          finalCounters != null ? finalCounters.renderedOutputBufferCount : 0;
     }
+    Bitmap actualBitmap = frame.bitmap;
+    Bitmap expectedBitmap =
+        readBitmap(
+            /* assetString= */ GOLDEN_ASSET_FOLDER_PATH
+                + "sample_edit_list_only_preroll_sync_sample_0.000.png");
+    maybeSaveTestBitmap(testId, /* bitmapLabel= */ "actual", actualBitmap, /* path= */ null);
+
+    assertThat(frame.presentationTimeMs).isEqualTo(0);
+    assertBitmapsAreSimilar(expectedBitmap, actualBitmap, PSNR_THRESHOLD);
+    assertThat(finalRenderedOutputBufferCount - initialRenderedOutputBufferCount).isAtMost(1);
   }
 
   @Test
@@ -809,5 +879,277 @@ public class FrameExtractorTest {
           .hasMessageThat()
           .isEqualTo("Frame extraction from DRM-protected media is not supported.");
     }
+  }
+
+  @Test
+  public void extractFrame_noDecoderForVideo_reportsErrorAndDoesNotBlockNext() throws Exception {
+    AtomicBoolean allowDecoders = new AtomicBoolean(false);
+    MediaCodecSelector mediaCodecSelector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+            allowDecoders.get()
+                ? MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(
+                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                : ImmutableList.of();
+
+    Frame nextFrame;
+    try (FrameExtractor unsupportedExtractor =
+        new FrameExtractor.Builder(
+                context, MediaItem.fromUri(MP4_ONLY_PREROLL_SYNC_SAMPLE_EDIT_LIST.uri))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  unsupportedExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  unsupportedExtractor
+                      .getFrame(/* positionMs= */ 1_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any supported video tracks.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any supported video tracks.");
+
+      // Keep unsupportedExtractor open and reuse the same MediaCodecSelector so the shared
+      // internal player is reused without being recreated.
+      allowDecoders.set(true);
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaCodecSelector(mediaCodecSelector)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_noTracks_reportsErrorAndDoesNotBlockNext() throws Exception {
+    MediaItem noTracksMediaItem = MediaItem.fromUri("fake://no-tracks");
+    FakeMediaSourceFactory fakeFactory = new FakeMediaSourceFactory();
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            noTracksMediaItem, () -> fakeFactory.createMediaSource(noTracksMediaItem));
+
+    Frame nextFrame;
+    try (FrameExtractor noTracksExtractor =
+        new FrameExtractor.Builder(context, noTracksMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () -> noTracksExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  noTracksExtractor
+                      .getFrame(/* positionMs= */ 1_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any video tracks.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any video tracks.");
+
+      // Keep noTracksExtractor open and reuse the same MediaSource.Factory so the shared
+      // internal player is reused without being recreated.
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaSourceFactory(mediaSourceFactory)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_emptyVideoTrack_reportsErrorAndDoesNotBlockNext() throws Exception {
+    MediaItem emptyVideoMediaItem = MediaItem.fromUri("fake://empty-video-track");
+    // Non-zero timeline duration with a valid video track that immediately hits EOS keeps
+    // the paused internal player in STATE_READY instead of transitioning to STATE_ENDED.
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            emptyVideoMediaItem,
+            () ->
+                new FakeMediaSource.Builder()
+                    .setTimeline(
+                        new FakeTimeline(
+                            new FakeTimeline.TimelineWindowDefinition.Builder()
+                                .setMediaItem(emptyVideoMediaItem)
+                                .setWindowPositionInFirstPeriodUs(0)
+                                .build()))
+                    .setFormats(
+                        new Format.Builder()
+                            .setSampleMimeType(MimeTypes.VIDEO_H264)
+                            .setWidth(640)
+                            .setHeight(480)
+                            .build())
+                    .setTrackDataFactory((format, mediaPeriodId) ->
+                        ImmutableList.of(FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM))
+                    .build());
+
+    Frame nextFrame;
+    try (FrameExtractor emptyVideoExtractor =
+        new FrameExtractor.Builder(context, emptyVideoMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown3 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor
+                      .getFrame(/* positionMs= */ 5_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown3).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown3)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+
+      // Keep emptyVideoExtractor open and reuse the same MediaSource.Factory so the shared
+      // internal player is reused without being recreated.
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaSourceFactory(mediaSourceFactory)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_seekPastVideoTrackEndWithinDuration_doesNotReturnPreviousFrame()
+      throws Exception {
+    MediaItem shortVideoMediaItem = MediaItem.fromUri("fake://short-video-in-long-timeline");
+    MediaSource.Factory defaultFactory =
+        new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory());
+    // Merge a 10s empty timeline with a 5s clip of FILE_PATH so seeking to 9s lands past the
+    // clipped video end (EOS with 0 frames) while keeping the paused player in STATE_READY.
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            shortVideoMediaItem,
+            () ->
+                new MergingMediaSource(
+                    new FakeMediaSource.Builder()
+                        .setTimeline(
+                            new FakeTimeline(
+                                new FakeTimeline.TimelineWindowDefinition.Builder()
+                                    .setMediaItem(shortVideoMediaItem)
+                                    .setWindowPositionInFirstPeriodUs(0)
+                                    .build()))
+                        .build(),
+                    new ClippingMediaSource.Builder(
+                            defaultFactory.createMediaSource(MediaItem.fromUri(FILE_PATH)))
+                        .setEndPositionMs(5_000)
+                        .build()));
+
+    try (FrameExtractor frameExtractor =
+        new FrameExtractor.Builder(context, shortVideoMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      Frame firstFrame = frameExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      assertThat(firstFrame.presentationTimeMs).isEqualTo(0);
+
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () -> frameExtractor.getFrame(/* positionMs= */ 9_000).get(TIMEOUT_SECONDS, SECONDS));
+      // Retry at the clamped seek position (5s) so ExoPlayer takes the STATE_READY deduplication
+      // path; lastSeekDedupeFrame must have been cleared on failure rather than returning frame 0.
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () -> frameExtractor.getFrame(/* positionMs= */ 5_000).get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+    }
+  }
+
+  private MediaSource.Factory createMediaSourceFactoryWithOverride(
+      MediaItem overrideItem, Supplier<MediaSource> overrideSourceSupplier) {
+    return new MediaSource.Factory() {
+      private final MediaSource.Factory defaultFactory =
+          new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory());
+
+      @Override
+      public MediaSource.Factory setDrmSessionManagerProvider(
+          DrmSessionManagerProvider drmSessionManagerProvider) {
+        defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider);
+        return this;
+      }
+
+      @Override
+      public MediaSource.Factory setLoadErrorHandlingPolicy(
+          LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+        defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy);
+        return this;
+      }
+
+      @Override
+      public int[] getSupportedTypes() {
+        return defaultFactory.getSupportedTypes();
+      }
+
+      @Override
+      public MediaSource createMediaSource(MediaItem mediaItem) {
+        return overrideItem.equals(mediaItem)
+            ? overrideSourceSupplier.get()
+            : defaultFactory.createMediaSource(mediaItem);
+      }
+    };
   }
 }

@@ -19,7 +19,6 @@ import static androidx.media3.common.util.Util.postOrRun;
 import static androidx.media3.session.LegacyConversions.extractMaxCommandsForMediaItemFromRootHints;
 
 import android.os.Bundle;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaSession.ControllerInfo;
@@ -31,8 +30,10 @@ import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Implementation of {@link MediaBrowserServiceCompat} for interoperability between {@link
@@ -65,8 +66,7 @@ import java.util.concurrent.atomic.AtomicReference;
   }
 
   @Override
-  @Nullable
-  public BrowserRoot onGetRoot(
+  public @Nullable BrowserRoot onGetRoot(
       @Nullable String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
     RemoteUserInfo info = getCurrentBrowserInfo();
     MediaSession.ControllerInfo controller =
@@ -74,35 +74,29 @@ import java.util.concurrent.atomic.AtomicReference;
 
     AtomicReference<MediaSession.ConnectionResult> resultReference = new AtomicReference<>();
     ConditionVariable haveResult = new ConditionVariable();
-    postOrRunOnApplicationHandler(
-        () -> {
-          ListenableFuture<MediaSession.ConnectionResult> connectionResultFuture =
-              sessionImpl.onConnectOnHandler(controller);
-          Futures.addCallback(
-              connectionResultFuture,
-              new FutureCallback<MediaSession.ConnectionResult>() {
-                @Override
-                public void onSuccess(MediaSession.ConnectionResult result) {
-                  resultReference.set(result);
-                  if (result.isAccepted) {
-                    connectedControllersManager.addController(
-                        info,
-                        controller,
-                        result.availableSessionCommands,
-                        result.availablePlayerCommands);
-                  }
-                  haveResult.open();
-                }
+    postOrRunOnApplicationHandler(() -> {
+      ListenableFuture<MediaSession.ConnectionResult> connectionResultFuture =
+          sessionImpl.onConnectOnHandler(controller);
+      Futures.addCallback(
+          connectionResultFuture,
+          new FutureCallback<MediaSession.ConnectionResult>() {
+            @Override
+            public void onSuccess(MediaSession.ConnectionResult result) {
+              // Running on arbitrary future callback.
+              resultReference.set(result);
+              haveResult.open();
+            }
 
-                @Override
-                public void onFailure(Throwable t) {
-                  // Should not happen, onConnect should at least return a rejected result.
-                  resultReference.set(MediaSession.ConnectionResult.reject());
-                  haveResult.open();
-                }
-              },
-              this::postOrRunOnApplicationHandler);
-        });
+            @Override
+            public void onFailure(Throwable t) {
+              // Running on arbitrary future callback.
+              // Should not happen, onConnect should at least return a rejected result.
+              resultReference.set(MediaSession.ConnectionResult.reject());
+              haveResult.open();
+            }
+          },
+          MoreExecutors.directExecutor());
+    });
     try {
       haveResult.block();
     } catch (InterruptedException e) {
@@ -110,9 +104,16 @@ import java.util.concurrent.atomic.AtomicReference;
       return null;
     }
     MediaSession.ConnectionResult result = resultReference.get();
-    if (!result.isAccepted) {
+    if (result == null || !result.isAccepted) {
       return null;
     }
+    postOrRunOnApplicationHandler(() -> {
+      if (sessionImpl.isReleased()) {
+        return;
+      }
+      connectedControllersManager.addController(
+          info, controller, result.availableSessionCommands, result.availablePlayerCommands);
+    });
     // No library root, but keep browser compat connected to allow getting session.
     return MediaUtils.defaultBrowserRoot;
   }
@@ -127,7 +128,7 @@ import java.util.concurrent.atomic.AtomicReference;
         info,
         ControllerInfo.LEGACY_CONTROLLER_VERSION,
         ControllerInfo.LEGACY_CONTROLLER_INTERFACE_VERSION,
-        manager.isTrustedForMediaControl(info),
+        manager.isTrustedForMediaControl(info, /* isPackageNameVerified= */ true),
         /* cb= */ null,
         /* connectionHints= */ rootHints,
         extractMaxCommandsForMediaItemFromRootHints(rootHints),

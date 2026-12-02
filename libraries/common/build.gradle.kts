@@ -14,10 +14,7 @@
 
 import androidx.media3.buildlogic.Media3Modules
 
-plugins {
-  id("media3.android-library")
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android { namespace = "androidx.media3.common" }
 
@@ -26,29 +23,25 @@ dependencies {
     // List all released targets as constraints. This ensures they are all
     // resolved to the same version.
     Media3Modules.EXTERNAL_MODULES.forEach { (gradleName, moduleInfo) ->
-      if (moduleInfo.artifactId?.startsWith("media3-") == true) {
-        if (project.findProject(":$gradleName") != null) {
-          implementation(project(":$gradleName"))
-        }
+      if (moduleInfo.publishedToGmaven && project.findProject(":$gradleName") != null) {
+        implementation(project(":$gradleName"))
       }
     }
   }
   api(libs.guava) {
     // Exclude dependencies that are only used by Guava at compile time
     // (but declared as runtime deps) [internal b/168188131].
-    exclude(group = "com.google.code.findbugs", module = "jsr305")
-    exclude(group = "org.checkerframework", module = "checker-compat-qual")
-    exclude(group = "org.checkerframework", module = "checker-qual")
     exclude(group = "com.google.errorprone", module = "error_prone_annotations")
     exclude(group = "com.google.j2objc", module = "j2objc-annotations")
-    exclude(group = "org.codehaus.mojo", module = "animal-sniffer-annotations")
   }
   api(libs.androidx.annotation.experimental)
+  api(libs.jspecify)
   implementation(libs.androidx.annotation)
 
   testImplementation(libs.mockito.core)
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.test.ext.junit)
+  testImplementation(libs.guava.testlib)
   testImplementation(libs.junit)
   testImplementation(libs.test.parameter.injector)
   testImplementation(libs.truth)
@@ -57,5 +50,6 @@ dependencies {
   testImplementation(project(":test-utils"))
 
   androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(project(":lib-effect"))
   androidTestImplementation(project(":test-utils"))
 }

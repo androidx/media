@@ -18,6 +18,10 @@
   <string name="playpause_button_play">Play</string>
   <!-- Accessibility description for a media control button that causes playback to be paused. [CHAR LIMIT=NONE] -->
   <string name="playpause_button_pause">Pause</string>
+  <!-- Accessibility description for a media control button that causes playback to be restarted. [CHAR LIMIT=NONE] -->
+  <string name="playpause_button_replay">Replay</string>
+  <!-- Accessibility description for a media control button that retries playback after an error. [CHAR LIMIT=NONE] -->
+  <string name="playpause_button_retry">Retry</string>
   <!-- Accessibility description for a media control button that causes the next track to be played. [CHAR LIMIT=NONE] -->
   <string name="next_button">Next</string>
   <!-- Accessibility description for a media control button that causes the previous track to be played. [CHAR LIMIT=NONE] -->
@@ -116,4 +120,8 @@
   <!-- Frame processing errors (7xxx) -->
   <string name="media3_error_video_frame_processor_init_failed">Failed to initialize the video frame processor.</string>
   <string name="media3_error_video_frame_processing_failed">Failed to process a video frame.</string>
+  <!-- Accessibility description for a subtitle image cue. [CHAR LIMIT=NONE] -->
+  <string name="subtitle_bitmap_cue">Subtitle bitmap cue</string>
+  <!-- Text label on a media control button indicating live stream playback status and allowing the user to jump to the live edge. [CHAR LIMIT=20] -->
+  <string name="live_button_text">• LIVE</string>
 </resources>

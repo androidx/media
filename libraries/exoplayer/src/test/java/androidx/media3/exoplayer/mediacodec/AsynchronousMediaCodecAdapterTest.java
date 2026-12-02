@@ -18,25 +18,31 @@ package androidx.media3.exoplayer.mediacodec;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.media.MediaCodec;
+import android.media.MediaCrypto;
 import android.media.MediaFormat;
 import android.os.HandlerThread;
 import android.os.Looper;
-import androidx.annotation.Nullable;
+import android.view.Surface;
 import androidx.media3.common.Format;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.base.Supplier;
 import com.google.common.collect.Sets;
 import java.lang.reflect.Constructor;
+import java.nio.ByteBuffer;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaCodec;
 
 /** Unit tests for {@link AsynchronousMediaCodecAdapter}. */
 @RunWith(AndroidJUnit4.class)
@@ -158,6 +164,86 @@ public class AsynchronousMediaCodecAdapterTest {
   }
 
   @Test
+  public void maybeThrowError_withMediaCodecError_throwsException() throws Exception {
+    adapter.onError(createCodecException());
+
+    assertThrows(IllegalStateException.class, () -> adapter.maybeThrowError());
+  }
+
+  @Test
+  public void maybeThrowError_withMediaCodecCryptoError_throwsException() {
+    MediaCodec.CryptoException cryptoException =
+        new MediaCodec.CryptoException(/* errorCode= */ 0, "crypto error");
+    adapter.onCryptoError(cryptoException);
+
+    MediaCodec.CryptoException thrown =
+        assertThrows(MediaCodec.CryptoException.class, () -> adapter.maybeThrowError());
+
+    assertThat(thrown).isSameInstanceAs(cryptoException);
+  }
+
+  @Test
+  public void maybeThrowError_withAsynchronousEnqueuerAndPendingQueueingError_throwsException()
+      throws Exception {
+    createAdapterWithSynchronousEnqueuerDisabled();
+
+    adapter.queueInputBuffer(
+        /* index= */ -1,
+        /* offset= */ 0,
+        /* size= */ 0,
+        /* presentationTimeUs= */ 0,
+        /* flags= */ 0);
+    idleThreads(queueingThreadSupplier.createdThreads);
+
+    assertThrows(IllegalStateException.class, () -> adapter.maybeThrowError());
+  }
+
+  @Test
+  public void onError_withOnBufferAvailableListener_callsOnCodecError() throws Exception {
+    MediaCodecAdapter.OnBufferAvailableListener mockListener =
+        mock(MediaCodecAdapter.OnBufferAvailableListener.class);
+    boolean registered = adapter.registerOnBufferAvailableListener(mockListener);
+
+    adapter.onError(createCodecException());
+
+    assertThat(registered).isTrue();
+    verify(mockListener).onCodecError();
+  }
+
+  @Test
+  public void onCryptoError_withOnBufferAvailableListener_callsOnCodecError() {
+    MediaCodecAdapter.OnBufferAvailableListener mockListener =
+        mock(MediaCodecAdapter.OnBufferAvailableListener.class);
+    boolean registered = adapter.registerOnBufferAvailableListener(mockListener);
+
+    adapter.onCryptoError(new MediaCodec.CryptoException(/* errorCode= */ 0, "crypto error"));
+
+    assertThat(registered).isTrue();
+    verify(mockListener).onCodecError();
+  }
+
+  @Test
+  public void
+      queueInputBuffer_withAsynchronousEnqueuerAndOnBufferAvailableListener_callsOnCodecError()
+          throws Exception {
+    createAdapterWithSynchronousEnqueuerDisabled();
+    MediaCodecAdapter.OnBufferAvailableListener mockListener =
+        mock(MediaCodecAdapter.OnBufferAvailableListener.class);
+    boolean registered = adapter.registerOnBufferAvailableListener(mockListener);
+
+    adapter.queueInputBuffer(
+        /* index= */ -1,
+        /* offset= */ 0,
+        /* size= */ 0,
+        /* presentationTimeUs= */ 0,
+        /* flags= */ 0);
+    idleThreads(queueingThreadSupplier.createdThreads);
+
+    assertThat(registered).isTrue();
+    verify(mockListener).onCodecError();
+  }
+
+  @Test
   public void dequeueOutputBufferIndex_afterShutdown_returnsTryAgainLater() {
     int index = adapter.dequeueInputBufferIndex();
     adapter.queueInputBuffer(index, 0, 0, 0, 0);
@@ -202,6 +288,54 @@ public class AsynchronousMediaCodecAdapterTest {
     assertThat(adapter.getOutputFormat()).isEqualTo(outputFormat);
   }
 
+  @Test
+  public void createAdapter_whenConfigureThrows_shutsDownCallbackThread() throws Exception {
+    ShadowMediaCodec.addDecoder(
+        "failing.decoder",
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 1024,
+            /* outputBufferSize= */ 1024,
+            new ShadowMediaCodec.CodecConfig.Codec() {
+              @Override
+              public void process(ByteBuffer in, ByteBuffer out) {}
+
+              @Override
+              public void onConfigured(
+                  MediaFormat format,
+                  @Nullable Surface surface,
+                  @Nullable MediaCrypto crypto,
+                  int flags) {
+                throw new IllegalArgumentException("configure failed");
+              }
+            }));
+    ThreadSupplier failingCallbackThreadSupplier = new ThreadSupplier("FailingCallbackThread");
+    ThreadSupplier failingQueueingThreadSupplier = new ThreadSupplier("FailingQueueingThread");
+    AsynchronousMediaCodecAdapter.Factory factory =
+        new AsynchronousMediaCodecAdapter.Factory(
+            failingCallbackThreadSupplier, failingQueueingThreadSupplier);
+    factory.setAsyncCryptoFlagEnabled(false);
+    MediaCodecAdapter.Configuration configuration =
+        MediaCodecAdapter.Configuration.createForAudioDecoding(
+            createMediaCodecInfo("failing.decoder", "audio/aac"),
+            createMediaFormat("format"),
+            new Format.Builder().build(),
+            /* crypto= */ null,
+            /* loudnessCodecController= */ null);
+
+    assertThrows(IllegalArgumentException.class, () -> factory.createAdapter(configuration));
+
+    assertThat(failingCallbackThreadSupplier.createdThreads).hasSize(1);
+    for (HandlerThread thread : failingCallbackThreadSupplier.createdThreads) {
+      thread.join(/* millis= */ 1_000);
+      assertThat(thread.isAlive()).isFalse();
+    }
+    assertThat(failingQueueingThreadSupplier.createdThreads).hasSize(1);
+    for (HandlerThread thread : failingQueueingThreadSupplier.createdThreads) {
+      thread.join(/* millis= */ 1_000);
+      assertThat(thread.isAlive()).isFalse();
+    }
+  }
+
   private static MediaCodecInfo createMediaCodecInfo(String name, String mimeType) {
     return MediaCodecInfo.newInstance(
         name,
@@ -210,9 +344,7 @@ public class AsynchronousMediaCodecAdapterTest {
         /* capabilities= */ null,
         /* hardwareAccelerated= */ false,
         /* softwareOnly= */ false,
-        /* vendor= */ false,
-        /* forceDisableAdaptive= */ false,
-        /* forceSecure= */ false);
+        /* vendor= */ false);
   }
 
   private static MediaCodecAdapter.Configuration createAdapterConfiguration() {

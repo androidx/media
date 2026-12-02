@@ -15,18 +15,19 @@
  */
 package androidx.media3.common.video;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.hardware.HardwareBuffer;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
-import androidx.media3.common.util.ExperimentalApi;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A pool of {@link HardwareBuffer}s.
@@ -37,7 +38,7 @@ import java.util.Queue;
  *
  * <p>Methods can be called from any thread.
  */
-@ExperimentalApi // TODO: b/498176910 - Remove once Frame is production ready.
+@RestrictTo(LIBRARY_GROUP)
 @RequiresApi(26)
 public final class HardwareBufferPool {
 
@@ -49,7 +50,7 @@ public final class HardwareBufferPool {
      * The fence that must be waited on before writing to the {@link #hardwareBuffer}. If {@code
      * null} the buffer can be accessed immediately.
      */
-    @Nullable public final SyncFenceWrapper acquireFence;
+    public final @Nullable SyncFenceWrapper acquireFence;
 
     /** Creates a new instance. */
     public HardwareBufferWithFence(
@@ -72,8 +73,7 @@ public final class HardwareBufferPool {
   private boolean isReleased;
 
   @GuardedBy("lock")
-  @Nullable
-  private Runnable wakeupListener;
+  private @Nullable Runnable wakeupListener;
 
   /**
    * Creates a new instance.
@@ -101,8 +101,7 @@ public final class HardwareBufferPool {
    * @param wakeupListener A callback to notify the caller when a buffer becomes available.
    * @return A {@link HardwareBufferWithFence}, or {@code null} if the pool is currently full.
    */
-  @Nullable
-  public HardwareBufferWithFence get(
+  public @Nullable HardwareBufferWithFence get(
       Format format, @Frame.Usage long usageFlags, Runnable wakeupListener) {
     synchronized (lock) {
       if (isReleased) {

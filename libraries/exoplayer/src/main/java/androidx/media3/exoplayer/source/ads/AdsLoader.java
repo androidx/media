@@ -15,7 +15,6 @@
  */
 package androidx.media3.exoplayer.source.ads;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
@@ -27,6 +26,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource.AdLoadException;
 import java.io.IOException;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Interface for loaders of ads, which can be used with {@link AdsMediaSource}.
@@ -64,8 +64,7 @@ public interface AdsLoader {
      * <p>This method is called each time a {@link MediaSource} is created from a {@link MediaItem}
      * that defines an {@link MediaItem.LocalConfiguration#adsConfiguration ads configuration}.
      */
-    @Nullable
-    AdsLoader getAdsLoader(MediaItem.AdsConfiguration adsConfiguration);
+    @Nullable AdsLoader getAdsLoader(MediaItem.AdsConfiguration adsConfiguration);
   }
 
   /** Listener for ads loader events. All methods are called on the main thread. */
@@ -77,7 +76,9 @@ public interface AdsLoader {
      * AdPlaybackState#adGroupCount ad groups} may not change after the first call.
      *
      * <p>The ad group times in the {@link AdPlaybackState} must be relative to the start of the
-     * timeline window (i.e. timeUs = 0 corresponds to the start of the window).
+     * first {@link Timeline.Period} of the content timeline (i.e. {@code timeUs = 0} corresponds to
+     * the start of the first period). For single-period content, this corresponds to the start of
+     * the period.
      *
      * @param adPlaybackState The new ad playback state.
      */

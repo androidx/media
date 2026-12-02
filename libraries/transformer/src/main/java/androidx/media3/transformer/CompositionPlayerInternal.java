@@ -15,7 +15,6 @@
  */
 package androidx.media3.transformer;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -24,7 +23,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Clock;
@@ -34,6 +32,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
+import org.jspecify.annotations.Nullable;
 
 /** Provides access to the composition preview audio and video components on the playback thread. */
 /* package */ final class CompositionPlayerInternal implements Handler.Callback {
@@ -79,6 +78,7 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
   private static final int MSG_END_SEEK = 8;
   private static final int MSG_RELEASE = 9;
   private static final int MSG_SET_AUDIO_ATTRIBUTES = 10;
+  private static final int MSG_REDRAW = 11;
 
   private final Clock clock;
   private final HandlerWrapper handler;
@@ -91,11 +91,12 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
 
   private final Listener listener;
   private final HandlerWrapper listenerHandler;
-  @Nullable private final CompositionVideoPacketReleaseControl videoPacketReleaseControl;
+  private final @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl;
 
   private int droppedFrames;
   private long droppedFrameAccumulationStartTimeMs;
 
+  private boolean replayAllowed;
   private boolean released;
 
   /**
@@ -123,6 +124,8 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
     this.listener = listener;
     this.listenerHandler = listenerHandler;
     this.videoPacketReleaseControl = videoPacketReleaseControl;
+    // Allowing replay for the first frame.
+    replayAllowed = true;
   }
 
   // Public methods
@@ -193,6 +196,10 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
     handler.obtainMessage(MSG_SET_AUDIO_ATTRIBUTES, attributes).sendToTarget();
   }
 
+  public void redraw() {
+    handler.sendEmptyMessage(MSG_REDRAW);
+  }
+
   /**
    * Reports that an output frame was dropped from the video graph.
    *
@@ -225,9 +232,13 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
       switch (message.what) {
         case MSG_START_RENDERING:
           startRenderingInternal();
+          replayAllowed = false;
           break;
         case MSG_STOP_RENDERING:
           stopRenderingInternal();
+          // If seeked when paused, replay will still be allowed, but videoPacketReleaseControl
+          // ignores the replay.
+          replayAllowed = true;
           break;
         case MSG_SET_VOLUME:
           checkNotNull(playbackAudioGraphWrapper).setVolume(/* volume= */ (float) message.obj);
@@ -259,6 +270,11 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
         case MSG_SET_AUDIO_ATTRIBUTES:
           playbackAudioGraphWrapper.setAudioAttributes((AudioAttributes) message.obj);
           break;
+        case MSG_REDRAW:
+          if (videoPacketReleaseControl != null && replayAllowed) {
+            videoPacketReleaseControl.redraw();
+          }
+          break;
         default:
           maybeRaiseError(
               /* message= */ "Unknown message",
@@ -286,6 +302,11 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
         composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
     playbackVideoGraphWrapper.setIsInputSdrToneMapped(
         composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC);
+    if (videoPacketReleaseControl != null) {
+      // Flush the primary sequence to reset the state of the release control when a new Composition
+      // is set.
+      videoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+    }
   }
 
   private void releaseInternal(ConditionVariable conditionVariable) {
@@ -294,6 +315,9 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
       playbackAudioGraphWrapper.release();
       playbackVideoGraphWrapper.clearOutputSurfaceInfo();
       playbackVideoGraphWrapper.release();
+      if (videoPacketReleaseControl != null) {
+        videoPacketReleaseControl.close();
+      }
     } catch (RuntimeException e) {
       Log.e(TAG, "error while releasing the player", e);
     } finally {
@@ -305,7 +329,7 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
     droppedFrameAccumulationStartTimeMs = clock.elapsedRealtime();
     playbackAudioGraphWrapper.startRendering();
     playbackVideoGraphWrapper.startRendering();
-    if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+    if (videoPacketReleaseControl != null) {
       videoPacketReleaseControl.onStarted();
     }
   }
@@ -314,7 +338,7 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
     maybeNotifyDroppedFrames();
     playbackAudioGraphWrapper.stopRendering();
     playbackVideoGraphWrapper.stopRendering();
-    if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+    if (videoPacketReleaseControl != null) {
       videoPacketReleaseControl.onStopped();
     }
   }
@@ -352,14 +376,13 @@ import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
   private void maybeRaiseError(
       String message, Exception cause, @PlaybackException.ErrorCode int errorCode) {
     try {
-      listenerHandler.post(
-          () -> {
-            // This code runs on the application thread, hence access to the `release` field does
-            // not need to be synchronized.
-            if (!released) {
-              listener.onError(message, cause, errorCode);
-            }
-          });
+      listenerHandler.post(() -> {
+        // This code runs on the application thread, hence access to the `release` field does
+        // not need to be synchronized.
+        if (!released) {
+          listener.onError(message, cause, errorCode);
+        }
+      });
     } catch (RuntimeException e) {
       Log.e(TAG, "error", e);
     }

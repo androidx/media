@@ -20,11 +20,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Handler;
 import androidx.annotation.CheckResult;
-import androidx.annotation.Nullable;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.jspecify.annotations.Nullable;
 
 /** Listener of {@link DrmSessionManager} events. */
 @UnstableApi
@@ -98,13 +98,13 @@ public interface DrmSessionEventListener {
   default void onDrmSessionReleased(int windowIndex, @Nullable MediaPeriodId mediaPeriodId) {}
 
   /** Dispatches events to {@link DrmSessionEventListener DrmSessionEventListeners}. */
-  class EventDispatcher {
+  final class EventDispatcher {
 
     /** The timeline window index reported with the events. */
     public final int windowIndex;
 
     /** The {@link MediaPeriodId} reported with the events. */
-    @Nullable public final MediaPeriodId mediaPeriodId;
+    public final @Nullable MediaPeriodId mediaPeriodId;
 
     private final CopyOnWriteArrayList<EventDispatcher.ListenerAndHandler> listenerAndHandlers;
 

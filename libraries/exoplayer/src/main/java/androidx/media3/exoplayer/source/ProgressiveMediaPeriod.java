@@ -21,21 +21,26 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
-import androidx.annotation.Nullable;
+import androidx.annotation.GuardedBy;
+import androidx.annotation.IntDef;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
-import androidx.media3.common.C.DataType;
 import androidx.media3.common.DataReader;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.Mp4Box;
+import androidx.media3.container.Mp4TrackReferenceData;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
@@ -66,20 +71,32 @@ import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekMap;
 import androidx.media3.extractor.SeekMap.SeekPoints;
 import androidx.media3.extractor.SeekMap.Unseekable;
+import androidx.media3.extractor.SeekPoint;
+import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.TrackOutput;
 import androidx.media3.extractor.metadata.icy.IcyHeaders;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.net.HttpHeaders;
+import com.google.common.primitives.Ints;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link MediaPeriod} that extracts data using an {@link Extractor}. */
 /* package */ final class ProgressiveMediaPeriod
@@ -124,27 +141,35 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private final DrmSessionEventListener.EventDispatcher drmEventDispatcher;
   private final Listener listener;
   private final Allocator allocator;
-  @Nullable private final String customCacheKey;
+  private final @Nullable String customCacheKey;
   private final long continueLoadingCheckIntervalBytes;
   private final boolean loadOnlySelectedTracks;
   private final int singleTrackId;
-  @Nullable private final Format singleTrackFormat;
+  private final @Nullable Format singleTrackFormat;
   private final long singleSampleDurationUs;
   private final Loader loader;
   private final ProgressiveMediaExtractor progressiveMediaExtractor;
   private final ConditionVariable loadCondition;
+  private final Object preparePauseLock;
+  private final boolean pauseLoaderOnPreparationReady;
   private final Runnable maybeFinishPrepareRunnable;
   private final Runnable onContinueLoadingRequestedRunnable;
   private final Handler handler;
+  private final List<MergingMetadataSampleStream> mergingSampleStreams;
+  private final LoadingStateMachine loadingStateMachine;
 
-  @Nullable private Callback callback;
-  @Nullable private IcyHeaders icyHeaders;
+  private @Nullable Callback callback;
+  private @Nullable IcyHeaders icyHeaders;
   // TODO(b/457738425) - Consider merging controledTrackOutputs, sampleQueues together, since they
   // are essentially the same objects.
   private ControlledTrackOutput[] controlledTrackOutputs;
-  private SampleQueue[] sampleQueues;
+  private volatile SampleQueue[] sampleQueues;
   private TrackId[] sampleQueueTrackIds;
-  private boolean sampleQueuesBuilt;
+  private volatile boolean sampleQueuesBuilt;
+  private volatile boolean seekMapReceived;
+
+  @GuardedBy("preparePauseLock")
+  private boolean loadPausedForPreparation;
 
   private boolean prepared;
   private boolean haveAudioVideoTracks;
@@ -153,22 +178,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private @MonotonicNonNull SeekMap seekMap;
   private long durationUs;
   private boolean isLive;
-  private @DataType int dataType;
+  private @C.DataType int dataType;
   private long endPositionUs;
-
-  private boolean seenFirstTrackSelection;
-  private boolean notifyDiscontinuity;
-  private boolean pendingInitialDiscontinuity;
-  private boolean usesStreamPrerollFlags;
   private int enabledTrackCount;
   private boolean isLengthKnown;
-
-  private long lastSeekPositionUs;
-  private long pendingResetPositionUs;
-  private boolean pendingDeferredRetry;
-
-  private int extractedSamplesCountAtStartOfLoad;
-  private boolean loadingFinished;
+  private boolean isWaitingForContinueLoading;
   private boolean released;
 
   /**
@@ -187,8 +201,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
    *     indexing. May be null.
    * @param continueLoadingCheckIntervalBytes The number of bytes that should be loaded between each
    *     invocation of {@link Callback#onContinueLoadingRequested(SequenceableLoader)}.
-   * @param loadOnlySelectedTracks Whether to load only the tracks selected by the track selection
-   *     policy.
+   * @param loadOnlySelectedTracks Whether to load only the video and image tracks selected by the
+   *     track selection policy. Audio, text, and metadata tracks are always loaded.
    * @param singleTrackId The ID of the track configured by {@code singleTrackFormat}. Ignored if
    *     {@code singleTrackFormat} is null.
    * @param singleTrackFormat The format of the single track this period is known to emit, allowing
@@ -237,10 +251,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     this.progressiveMediaExtractor = progressiveMediaExtractor;
     this.singleSampleDurationUs = singleSampleDurationUs;
     loadCondition = new ConditionVariable();
+    preparePauseLock = new Object();
+    pauseLoaderOnPreparationReady =
+        Flags.isEnabled(Flags.FLAG_PAUSE_PROGRESSIVE_LOADER_ON_PREPARATION_READY);
     maybeFinishPrepareRunnable = this::maybeFinishPrepare;
     onContinueLoadingRequestedRunnable =
         () -> {
-          if (!released) {
+          if (!released && !loadCondition.isOpen()) {
+            isWaitingForContinueLoading = true;
             checkNotNull(callback).onContinueLoadingRequested(ProgressiveMediaPeriod.this);
           }
         };
@@ -248,7 +266,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     sampleQueueTrackIds = new TrackId[0];
     sampleQueues = new SampleQueue[0];
     controlledTrackOutputs = new ControlledTrackOutput[0];
-    pendingResetPositionUs = C.TIME_UNSET;
+    mergingSampleStreams = new ArrayList<>();
+    loadingStateMachine = new LoadingStateMachine();
     dataType = C.DATA_TYPE_MEDIA;
   }
 
@@ -277,7 +296,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void prepare(Callback callback, long positionUs) {
     this.callback = callback;
+    loadingStateMachine.onPrepared(/* isSingleTrack= */ singleTrackFormat != null, positionUs);
     if (singleTrackFormat != null) {
+      synchronized (preparePauseLock) {
+        loadPausedForPreparation = true;
+      }
       // track() and endTracks() are meant to be called on the loading thread, which doesn't exist
       // yet (we're on the playback thread here). Starting the loading thread will provide a memory
       // barrier to ensure any changes done here are visible on the loading thread after it starts.
@@ -289,9 +312,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               /* timesUs= */ new long[] {0},
               /* durationUs= */ C.TIME_UNSET));
       endTracks();
-      pendingResetPositionUs = positionUs;
     } else {
-      loadCondition.open();
       startLoading();
     }
   }
@@ -299,7 +320,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void maybeThrowPrepareError() throws IOException {
     maybeThrowError();
-    if (loadingFinished && !prepared) {
+    if (loadingStateMachine.isFinished() && !prepared) {
       throw ParserException.createForMalformedContainer(
           "Loading finished before preparation is complete.", /* cause= */ null);
     }
@@ -313,31 +334,67 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     assertPrepared();
     TrackGroupArray tracks = trackState.tracks;
     boolean[] trackEnabledStates = trackState.trackEnabledStates;
     int oldEnabledTrackCount = enabledTrackCount;
+
+    boolean isT35TrackExplicitlySelected = false;
+    for (int i = 0; i < selections.length; i++) {
+      if (selections[i] != null) {
+        int track = tracks.indexOf(selections[i].getTrackGroup());
+        if (Objects.equals(
+            tracks.get(track).getFormat(0).sampleMimeType, MimeTypes.APPLICATION_ITUT_T35)) {
+          isT35TrackExplicitlySelected = true;
+          break;
+        }
+      }
+    }
+
     // Deselect old tracks.
     for (int i = 0; i < selections.length; i++) {
-      if (streams[i] != null && (selections[i] == null || !mayRetainStreamFlags[i])) {
-        int track = ((SampleStreamImpl) streams[i]).track;
-        checkState(trackEnabledStates[track]);
-        enabledTrackCount--;
-        trackEnabledStates[track] = false;
-        streams[i] = null;
+      if (streams[i] != null) {
+        boolean shouldDeselect =
+            selections[i] == null
+                || !mayRetainStreamFlags[i]
+                || (isT35TrackExplicitlySelected
+                    && streams[i] instanceof MergingMetadataSampleStream);
+        if (shouldDeselect) {
+          if (streams[i] instanceof MergingMetadataSampleStream) {
+            MergingMetadataSampleStream mergingStream = (MergingMetadataSampleStream) streams[i];
+            mergingSampleStreams.remove(mergingStream);
+            int primaryTrack = ((SampleStreamImpl) mergingStream.getPrimaryStream()).track;
+            checkState(trackEnabledStates[primaryTrack]);
+            enabledTrackCount--;
+            trackEnabledStates[primaryTrack] = false;
+
+            int metadataTrack = ((SampleStreamImpl) mergingStream.getMetadataStream()).track;
+            checkState(trackEnabledStates[metadataTrack]);
+            enabledTrackCount--;
+            trackEnabledStates[metadataTrack] = false;
+          } else {
+            int track = ((SampleStreamImpl) streams[i]).track;
+            checkState(trackEnabledStates[track]);
+            enabledTrackCount--;
+            trackEnabledStates[track] = false;
+          }
+          streams[i] = null;
+        }
       }
     }
     // We'll always need to seek if this is a first selection to a non-zero position (except for
     // when we have a single sample only), or if we're making a selection having previously
     // disabled all tracks.
     boolean seekRequired =
-        seenFirstTrackSelection ? oldEnabledTrackCount == 0 : positionUs != 0 && !isSingleSample;
-    boolean hasPreroll = false;
+        loadingStateMachine.hasSeenFirstTrackSelection()
+            ? oldEnabledTrackCount == 0
+            : positionUs != 0 && !isSingleSample;
+    boolean legacyHasPreroll = false;
     // Select new tracks.
     for (int i = 0; i < selections.length; i++) {
       if (streams[i] == null && selections[i] != null) {
@@ -348,13 +405,36 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         checkState(!trackEnabledStates[track]);
         enabledTrackCount++;
         trackEnabledStates[track] = true;
-        hasPreroll |= selection.getSelectedFormat().hasPrerollSamples;
-        streams[i] = new SampleStreamImpl(track, selection.getSelectedFormat().hasPrerollSamples);
+        boolean trackHasPrerollAtStart = trackHasPreroll(track, positionUs);
+        legacyHasPreroll |= trackHasPreroll(track, /* positionUs= */ 0);
+        SampleStream stream = new SampleStreamImpl(track, trackHasPrerollAtStart);
+        if (Build.VERSION.SDK_INT >= 37
+            && !isT35TrackExplicitlySelected
+            && MimeTypes.isVideo(selection.getSelectedFormat().sampleMimeType)) {
+          for (int j = 0; j < tracks.length; j++) {
+            Format format = tracks.get(j).getFormat(0);
+            if (isHagcTrackForVideoFormat(format, selection.getSelectedFormat())) {
+              checkState(!trackEnabledStates[j]);
+              enabledTrackCount++;
+              trackEnabledStates[j] = true;
+              // HAGC it35 metadata samples are standalone and do not depend on
+              // previous samples, hence hasPreroll is not relevant and always false.
+              stream =
+                  new MergingMetadataSampleStream(
+                      stream,
+                      new SampleStreamImpl(j, /* hasPreroll= */ false),
+                      selection.getSelectedFormat());
+              mergingSampleStreams.add((MergingMetadataSampleStream) stream);
+              break;
+            }
+          }
+        }
+        streams[i] = stream;
         streamResetFlags[i] = true;
 
-        if (loadOnlySelectedTracks) {
-          // If we reenable a track, it needs to be seeked since it was not previously loaded.
-          seekRequired |= seenFirstTrackSelection;
+        if (loadOnlySelectedTracks && !controlledTrackOutputs[track].isSelected()) {
+          // If we reenable a track that was not previously loaded, it needs to be seeked.
+          seekRequired |= loadingStateMachine.hasSeenFirstTrackSelection();
           continue;
         }
 
@@ -371,28 +451,33 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
     }
 
-    if (pendingInitialDiscontinuity || !seenFirstTrackSelection) {
-      pendingInitialDiscontinuity = hasPreroll;
+    loadingStateMachine.onTrackSelection(legacyHasPreroll, enabledTrackCount);
+
+    boolean hasEnabledAudioVideoTracks = false;
+    for (int i = 0; i < tracks.length; i++) {
+      if (trackEnabledStates[i] && trackState.trackIsAudioVideoFlags[i]) {
+        hasEnabledAudioVideoTracks = true;
+        break;
+      }
     }
+    trackState.hasEnabledAudioVideoTracks = hasEnabledAudioVideoTracks;
 
     if (loadOnlySelectedTracks) {
+      boolean[] tracksSelectedForLoading = getTracksSelectedForLoading(trackEnabledStates, tracks);
       for (int i = 0; i < controlledTrackOutputs.length; i++) {
-        controlledTrackOutputs[i].updateSelectionState(trackEnabledStates[i]);
+        controlledTrackOutputs[i].updateSelectionState(tracksSelectedForLoading[i]);
       }
     }
 
     if (enabledTrackCount == 0) {
-      pendingDeferredRetry = false;
-      notifyDiscontinuity = false;
-      pendingInitialDiscontinuity = false;
-      if (loader.isLoading()) {
+      if (loadingStateMachine.isCanceling()) {
         // Discard as much as we can synchronously.
         for (SampleQueue sampleQueue : sampleQueues) {
           sampleQueue.discardToEnd();
         }
         loader.cancelLoading();
       } else {
-        loadingFinished = false;
+        loader.clearFatalError();
         for (SampleQueue sampleQueue : sampleQueues) {
           sampleQueue.reset();
         }
@@ -403,10 +488,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       for (int i = 0; i < streams.length; i++) {
         if (streams[i] != null) {
           streamResetFlags[i] = true;
+          if (streams[i] instanceof MergingMetadataSampleStream) {
+            ((MergingMetadataSampleStream) streams[i]).reset();
+          }
         }
       }
     }
-    seenFirstTrackSelection = true;
     return positionUs;
   }
 
@@ -417,7 +504,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       return;
     }
     assertPrepared();
-    if (isPendingReset()) {
+    if (loadingStateMachine.isPendingReset()) {
       return;
     }
     boolean[] trackEnabledStates = trackState.trackEnabledStates;
@@ -429,31 +516,33 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public void reevaluateBuffer(long positionUs) {
-    if (enabledTrackCount > 0 && !isPendingReset() && haveSampleQueuesReachedEndTimeUs()) {
-      loadingFinished = true;
-      // TODO: b/474538573 - Actually cancel ongoing load and restart later if required.
+    if (enabledTrackCount > 0 && haveSampleQueuesReachedEndTimeUs()) {
+      loadingStateMachine.onEndPositionReached();
+      maybeCancelOrDiscardUpstreamBuffers();
     }
   }
 
   @Override
   public boolean continueLoading(LoadingInfo loadingInfo) {
-    if (loadingFinished
-        || loader.hasFatalError()
-        || pendingDeferredRetry
-        || ((prepared || singleTrackFormat != null) && enabledTrackCount == 0)) {
+    if (!loadingStateMachine.canContinueLoading(
+        /* isPreparedOrSingleTrack= */ prepared || singleTrackFormat != null, enabledTrackCount)) {
       return false;
     }
-    boolean continuedLoading = loadCondition.open();
     if (!loader.isLoading()) {
       startLoading();
-      continuedLoading = true;
+      return true;
     }
-    return continuedLoading;
+    if (isWaitingForContinueLoading) {
+      isWaitingForContinueLoading = false;
+      return loadCondition.open();
+    }
+    return false;
   }
 
   @Override
   public boolean isLoading() {
-    return !loadingFinished && loader.isLoading() && loadCondition.isOpen();
+    return loadingStateMachine.isLoading()
+        && (loadCondition.isOpen() || (!prepared && isLoadPausedForPreparation()));
   }
 
   @Override
@@ -463,31 +552,26 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public void setUsesStreamPrerollFlags() {
-    this.usesStreamPrerollFlags = true;
+    loadingStateMachine.setUsesStreamPrerollFlags();
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return true;
   }
 
   @Override
   public long readDiscontinuity() {
-    if (!usesStreamPrerollFlags && pendingInitialDiscontinuity) {
-      pendingInitialDiscontinuity = false;
-      return lastSeekPositionUs;
-    }
-
-    if (notifyDiscontinuity
-        && (loadingFinished || getExtractedSamplesCount() > extractedSamplesCountAtStartOfLoad)) {
-      notifyDiscontinuity = false;
-      return lastSeekPositionUs;
-    }
-    return C.TIME_UNSET;
+    return loadingStateMachine.readDiscontinuity(getExtractedSamplesCount());
   }
 
   @Override
   public long getBufferedPositionUs() {
     assertPrepared();
-    if (loadingFinished || enabledTrackCount == 0) {
+    if (loadingStateMachine.isFinished() || enabledTrackCount == 0) {
       return C.TIME_END_OF_SOURCE;
-    } else if (isPendingReset()) {
-      return pendingResetPositionUs;
+    } else if (loadingStateMachine.isPendingReset()) {
+      return loadingStateMachine.getPendingResetPositionUs();
     }
     long largestQueuedTimestampUs = Long.MAX_VALUE;
     if (haveAudioVideoTracks) {
@@ -506,40 +590,34 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       largestQueuedTimestampUs = getLargestQueuedTimestampUs(/* includeDisabledTracks= */ false);
     }
     return largestQueuedTimestampUs == Long.MIN_VALUE
-        ? lastSeekPositionUs
+        ? loadingStateMachine.getLastSeekPositionUs()
         : largestQueuedTimestampUs;
   }
 
   @Override
   public long seekToUs(long positionUs) {
+    for (MergingMetadataSampleStream stream : mergingSampleStreams) {
+      stream.reset();
+    }
     assertPrepared();
     boolean[] trackIsAudioVideoFlags = trackState.trackIsAudioVideoFlags;
     // Treat all seeks into non-seekable media as being to t=0.
     positionUs = seekMap.isSeekable() ? positionUs : 0;
 
-    notifyDiscontinuity = false;
-    boolean isSameAsLastSeekPosition = lastSeekPositionUs == positionUs;
-    lastSeekPositionUs = positionUs;
-    if (isPendingReset()) {
-      // A reset is already pending. We only need to update its position.
-      pendingResetPositionUs = positionUs;
-      return positionUs;
-    }
+    boolean wasPendingReset = loadingStateMachine.isPendingReset();
+    boolean isSameAsLastSeekPosition = loadingStateMachine.isLastSeekPosition(positionUs);
+    boolean canSeekInsideBuffer =
+        loadingStateMachine.canSeekInsideBuffer(dataType)
+            && seekInsideBufferUs(trackIsAudioVideoFlags, positionUs, isSameAsLastSeekPosition);
 
-    // If we're not playing a live stream, and when loading will continue (or has finished), try
-    // and seek within the existing buffer instead of restarting the load.
-    if (dataType != C.DATA_TYPE_MEDIA_PROGRESSIVE_LIVE
-        && (loadingFinished || loader.isLoading())
-        && seekInsideBufferUs(trackIsAudioVideoFlags, positionUs, isSameAsLastSeekPosition)) {
+    loadingStateMachine.onSeek(positionUs, canSeekInsideBuffer);
+
+    if (canSeekInsideBuffer || wasPendingReset) {
       return positionUs;
     }
 
     // We can't seek inside the buffer, and so need to reset.
-    pendingDeferredRetry = false;
-    pendingResetPositionUs = positionUs;
-    loadingFinished = false;
-    pendingInitialDiscontinuity = false;
-    if (loader.isLoading()) {
+    if (loadingStateMachine.isCanceling()) {
       // Discard as much as we can synchronously.
       for (SampleQueue sampleQueue : sampleQueues) {
         sampleQueue.discardToEnd();
@@ -568,9 +646,30 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public long setEndPositionUs(long endPositionUs) {
+    long oldEndPositionUs = this.endPositionUs;
     this.endPositionUs = endPositionUs;
     for (SampleQueue sampleQueue : sampleQueues) {
       sampleQueue.setReadEndTimeUs(endPositionUs);
+    }
+    if (!prepared) {
+      return endPositionUs;
+    }
+    boolean isExtension =
+        oldEndPositionUs != C.TIME_END_OF_SOURCE
+            && (endPositionUs == C.TIME_END_OF_SOURCE || endPositionUs > oldEndPositionUs);
+    boolean haveSampleQueuesReachedEndTimeUs = haveSampleQueuesReachedEndTimeUs();
+    if (isExtension && !haveSampleQueuesReachedEndTimeUs) {
+      loadingStateMachine.onEndPositionExtended();
+      if (enabledTrackCount > 0) {
+        checkNotNull(callback).onContinueLoadingRequested(this);
+      }
+    } else if (haveSampleQueuesReachedEndTimeUs) {
+      loadingStateMachine.onEndPositionReached();
+      if (loadingStateMachine.isCancelingForClipping()) {
+        loader.cancelLoading();
+      } else if (loadingStateMachine.isClippedFinished()) {
+        maybeCancelOrDiscardUpstreamBuffers();
+      }
     }
     return endPositionUs;
   }
@@ -578,7 +677,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   // SampleStream methods.
 
   /* package */ boolean isReady(int track) {
-    return !suppressRead() && sampleQueues[track].isReady(loadingFinished);
+    return !loadingStateMachine.suppressRead()
+        && sampleQueues[track].isReady(loadingStateMachine.isFinished());
   }
 
   /* package */ void maybeThrowError(int sampleQueueIndex) throws IOException {
@@ -595,12 +695,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       FormatHolder formatHolder,
       DecoderInputBuffer buffer,
       @ReadFlags int readFlags) {
-    if (suppressRead()) {
+    if (loadingStateMachine.suppressRead()) {
       return C.RESULT_NOTHING_READ;
     }
     maybeNotifyDownstreamFormat(sampleQueueIndex);
     int result =
-        sampleQueues[sampleQueueIndex].read(formatHolder, buffer, readFlags, loadingFinished);
+        sampleQueues[sampleQueueIndex].read(
+            formatHolder, buffer, readFlags, loadingStateMachine.isFinished());
     if (result == C.RESULT_NOTHING_READ) {
       maybeStartDeferredRetry(sampleQueueIndex);
     }
@@ -608,12 +709,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   /* package */ int skipData(int track, long positionUs) {
-    if (suppressRead()) {
+    if (loadingStateMachine.suppressRead()) {
       return 0;
     }
     maybeNotifyDownstreamFormat(track);
     SampleQueue sampleQueue = sampleQueues[track];
-    int skipCount = sampleQueue.getSkipCount(positionUs, loadingFinished);
+    int skipCount = sampleQueue.getSkipCount(positionUs, loadingStateMachine.isFinished());
     sampleQueue.skip(skipCount);
     if (skipCount == 0) {
       maybeStartDeferredRetry(track);
@@ -622,19 +723,38 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private boolean haveSampleQueuesReachedEndTimeUs() {
-    if (endPositionUs == C.TIME_END_OF_SOURCE) {
+    if (endPositionUs == C.TIME_END_OF_SOURCE || enabledTrackCount == 0) {
       return false;
     }
+    if (loadingStateMachine.getState() == LoadingStateMachine.STATE_FINISHED) {
+      return true;
+    }
     assertPrepared();
-    boolean endPositionReached = true;
     for (int i = 0; i < sampleQueues.length; i++) {
-      // Ignore non-AV tracks, which may be sparse or poorly interleaved.
+      // Ignore non-AV tracks if AV tracks are enabled, as they may be sparse or poorly interleaved.
       if (trackState.trackEnabledStates[i]
-          && (trackState.trackIsAudioVideoFlags[i] || !haveAudioVideoTracks)) {
-        endPositionReached &= sampleQueues[i].hasQueuedTimestampsUpToReadEndTimeUs();
+          && (trackState.trackIsAudioVideoFlags[i] || !trackState.hasEnabledAudioVideoTracks)) {
+        if (!sampleQueues[i].hasQueuedTimestampsUpToReadEndTimeUs()) {
+          return false;
+        }
       }
     }
-    return endPositionReached;
+    return true;
+  }
+
+  private void maybeCancelOrDiscardUpstreamBuffers() {
+    if (loadingStateMachine.isCancelingForClipping()) {
+      loader.cancelLoading();
+    } else if (loadingStateMachine.isClippedFinished()) {
+      for (SampleQueue sampleQueue : sampleQueues) {
+        long largestReadTimestampUs = sampleQueue.getLargestReadTimestampUs();
+        long discardFromUs = endPositionUs;
+        if (largestReadTimestampUs != Long.MIN_VALUE && largestReadTimestampUs >= endPositionUs) {
+          discardFromUs = largestReadTimestampUs + 1;
+        }
+        sampleQueue.discardUpstreamFrom(discardFromUs);
+      }
+    }
   }
 
   private void maybeNotifyDownstreamFormat(int track) {
@@ -647,31 +767,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
           trackFormat,
           C.SELECTION_REASON_UNKNOWN,
           /* trackSelectionData= */ null,
-          lastSeekPositionUs);
+          loadingStateMachine.getLastSeekPositionUs());
       trackNotifiedDownstreamFormats[track] = true;
     }
   }
 
   private void maybeStartDeferredRetry(int track) {
     assertPrepared();
-    if (!pendingDeferredRetry
+    if (!loadingStateMachine.isDeferredRetryPending()
         || (haveAudioVideoTracks && !trackState.trackIsAudioVideoFlags[track])
         || sampleQueues[track].isReady(/* loadingFinished= */ false)) {
       return;
     }
-    pendingResetPositionUs = 0;
-    pendingDeferredRetry = false;
-    notifyDiscontinuity = true;
-    lastSeekPositionUs = 0;
-    extractedSamplesCountAtStartOfLoad = 0;
+    loadingStateMachine.onDeferredRetryStarted();
     for (SampleQueue sampleQueue : sampleQueues) {
       sampleQueue.reset();
     }
     checkNotNull(callback).onContinueLoadingRequested(this);
-  }
-
-  private boolean suppressRead() {
-    return notifyDiscontinuity || isPendingReset();
   }
 
   // Loader.Callback implementation.
@@ -680,20 +792,18 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   public void onLoadStarted(
       ExtractingLoadable loadable, long elapsedRealtimeMs, long loadDurationMs, int retryCount) {
     StatsDataSource dataSource = loadable.dataSource;
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                dataSource.getLastOpenedUri(),
-                dataSource.getLastResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                dataSource.getBytesRead());
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(dataSource.getLastOpenedUri())
+          .setResponseHeaders(dataSource.getLastResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(dataSource.getBytesRead());
+    }
     mediaSourceEventDispatcher.loadStarted(
-        loadEventInfo,
-        C.DATA_TYPE_MEDIA,
+        loadEventInfo.build(),
+        dataType,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,
         C.SELECTION_REASON_UNKNOWN,
@@ -717,25 +827,27 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            dataSource.getBytesRead());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(dataSource.getBytesRead())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCompleted(
         loadEventInfo,
-        C.DATA_TYPE_MEDIA,
+        dataType,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,
         C.SELECTION_REASON_UNKNOWN,
         /* trackSelectionData= */ null,
         /* mediaStartTimeUs= */ loadable.seekTimeUs,
         durationUs);
-    loadingFinished = true;
+    loadingStateMachine.onLoadCompleted();
+    if (haveSampleQueuesReachedEndTimeUs()) {
+      loadingStateMachine.onEndPositionReached();
+      maybeCancelOrDiscardUpstreamBuffers();
+    }
     checkNotNull(callback).onContinueLoadingRequested(this);
   }
 
@@ -744,29 +856,32 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       ExtractingLoadable loadable, long elapsedRealtimeMs, long loadDurationMs, boolean released) {
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            dataSource.getBytesRead());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(dataSource.getBytesRead())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCanceled(
         loadEventInfo,
-        C.DATA_TYPE_MEDIA,
+        dataType,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,
         C.SELECTION_REASON_UNKNOWN,
         /* trackSelectionData= */ null,
         /* mediaStartTimeUs= */ loadable.seekTimeUs,
         durationUs);
+    loadingStateMachine.onLoadCanceled(released, haveSampleQueuesReachedEndTimeUs());
     if (!released) {
-      for (SampleQueue sampleQueue : sampleQueues) {
-        sampleQueue.reset();
+      if (loadingStateMachine.isClippedFinished()) {
+        maybeCancelOrDiscardUpstreamBuffers();
+      } else if (loadingStateMachine.isPendingReset()) {
+        for (SampleQueue sampleQueue : sampleQueues) {
+          sampleQueue.reset();
+        }
       }
-      if (enabledTrackCount > 0) {
+      if (enabledTrackCount > 0 && !loadingStateMachine.isFinished()) {
         checkNotNull(callback).onContinueLoadingRequested(this);
       }
     }
@@ -781,17 +896,15 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       int errorCount) {
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            dataSource.getBytesRead());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(dataSource.getBytesRead())
+            .build();
     MediaLoadData mediaLoadData =
         new MediaLoadData(
-            C.DATA_TYPE_MEDIA,
+            dataType,
             C.TRACK_TYPE_UNKNOWN,
             /* trackFormat= */ null,
             C.SELECTION_REASON_UNKNOWN,
@@ -799,14 +912,19 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             /* mediaStartTimeMs= */ Util.usToMs(loadable.seekTimeUs),
             Util.usToMs(durationUs));
     LoadErrorAction loadErrorAction;
+    int extractedSamplesCount = getExtractedSamplesCount();
+    boolean madeProgress =
+        loadingStateMachine.hasExtractedProgressSinceLoadStart(extractedSamplesCount);
+    int effectiveErrorCount = madeProgress ? 1 : errorCount;
     long retryDelayMs =
-        loadErrorHandlingPolicy.getRetryDelayMsFor(
-            new LoadErrorInfo(loadEventInfo, mediaLoadData, error, errorCount));
+        effectiveErrorCount > loadErrorHandlingPolicy.getMinimumLoadableRetryCount(dataType)
+            ? C.TIME_UNSET
+            : loadErrorHandlingPolicy.getRetryDelayMsFor(
+                new LoadErrorInfo(loadEventInfo, mediaLoadData, error, effectiveErrorCount));
     if (retryDelayMs == C.TIME_UNSET) {
       loadErrorAction = Loader.DONT_RETRY_FATAL;
+      loadingStateMachine.onFatalLoadError();
     } else /* the load should be retried */ {
-      int extractedSamplesCount = getExtractedSamplesCount();
-      boolean madeProgress = extractedSamplesCount > extractedSamplesCountAtStartOfLoad;
       loadErrorAction =
           configureRetry(loadable, extractedSamplesCount)
               ? Loader.createRetryAction(/* resetErrorCount= */ madeProgress, retryDelayMs)
@@ -816,7 +934,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     boolean wasCanceled = !loadErrorAction.isRetry();
     mediaSourceEventDispatcher.loadError(
         loadEventInfo,
-        C.DATA_TYPE_MEDIA,
+        dataType,
         C.TRACK_TYPE_UNKNOWN,
         /* trackFormat= */ null,
         C.SELECTION_REASON_UNKNOWN,
@@ -841,11 +959,14 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void endTracks() {
     sampleQueuesBuilt = true;
+    maybePauseLoaderForPreparation();
     handler.post(maybeFinishPrepareRunnable);
   }
 
   @Override
   public void seekMap(SeekMap seekMap) {
+    seekMapReceived = true;
+    maybePauseLoaderForPreparation();
     handler.post(() -> setSeekMap(seekMap));
   }
 
@@ -859,6 +980,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
   @Override
   public void onUpstreamFormatChanged(Format format) {
+    maybePauseLoaderForPreparation();
     handler.post(maybeFinishPrepareRunnable);
   }
 
@@ -883,17 +1005,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         SampleQueue.createWithDrm(allocator, drmSessionManager, drmEventDispatcher);
     ControlledTrackOutput trackOutput = new ControlledTrackOutput(sampleQueue);
     sampleQueue.setUpstreamFormatChangeListener(this);
-    @NullableType
-    TrackId[] sampleQueueTrackIds = Arrays.copyOf(this.sampleQueueTrackIds, trackCount + 1);
+    @Nullable TrackId[] sampleQueueTrackIds =
+        Arrays.copyOf(this.sampleQueueTrackIds, trackCount + 1);
     sampleQueueTrackIds[trackCount] = id;
     this.sampleQueueTrackIds = Util.castNonNullTypeArray(sampleQueueTrackIds);
 
-    @NullableType SampleQueue[] sampleQueues = Arrays.copyOf(this.sampleQueues, trackCount + 1);
+    @Nullable SampleQueue[] sampleQueues = Arrays.copyOf(this.sampleQueues, trackCount + 1);
     sampleQueues[trackCount] = sampleQueue;
     this.sampleQueues = Util.castNonNullTypeArray(sampleQueues);
 
-    @NullableType
-    ControlledTrackOutput[] controlledTrackOutputs =
+    @Nullable ControlledTrackOutput[] controlledTrackOutputs =
         Arrays.copyOf(this.controlledTrackOutputs, trackCount + 1);
     controlledTrackOutputs[trackCount] = trackOutput;
     this.controlledTrackOutputs = Util.castNonNullTypeArray(controlledTrackOutputs);
@@ -912,6 +1033,30 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     }
   }
 
+  private void maybePauseLoaderForPreparation() {
+    if (!pauseLoaderOnPreparationReady || !sampleQueuesBuilt || !seekMapReceived) {
+      return;
+    }
+    synchronized (preparePauseLock) {
+      if (loadPausedForPreparation) {
+        return;
+      }
+      for (SampleQueue sampleQueue : sampleQueues) {
+        if (sampleQueue.getUpstreamFormat() == null) {
+          return;
+        }
+      }
+      loadPausedForPreparation = true;
+      loadCondition.close();
+    }
+  }
+
+  private boolean isLoadPausedForPreparation() {
+    synchronized (preparePauseLock) {
+      return loadPausedForPreparation;
+    }
+  }
+
   private void maybeFinishPrepare() {
     if (released || prepared || !sampleQueuesBuilt || seekMap == null) {
       return;
@@ -921,7 +1066,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         return;
       }
     }
-    loadCondition.close();
+    synchronized (preparePauseLock) {
+      loadPausedForPreparation = true;
+      loadCondition.close();
+    }
+    isWaitingForContinueLoading = true;
     int trackCount = sampleQueues.length;
     int primaryTrackIndex = 0;
     @C.TrackType int primaryTrackIndexType = C.TRACK_TYPE_UNKNOWN;
@@ -993,71 +1142,84 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private void startLoading() {
+    boolean wasPendingReset = loadingStateMachine.isPendingReset();
+    long loadPositionUs =
+        wasPendingReset ? loadingStateMachine.getPendingResetPositionUs() : C.TIME_UNSET;
+
+    loadingStateMachine.onStartLoading(
+        prepared, endPositionUs, durationUs, getExtractedSamplesCount());
+    if (loadingStateMachine.isFinished()) {
+      return;
+    }
+
+    isWaitingForContinueLoading = false;
+    loadCondition.open();
     ExtractingLoadable loadable =
         new ExtractingLoadable(
             uri, dataSource, progressiveMediaExtractor, /* extractorOutput= */ this, loadCondition);
     if (prepared) {
-      checkState(isPendingReset());
-      long maxLoadPositionUs = endPositionUs != C.TIME_END_OF_SOURCE ? endPositionUs : durationUs;
-      if (maxLoadPositionUs != C.TIME_UNSET && pendingResetPositionUs > maxLoadPositionUs) {
-        loadingFinished = true;
-        pendingResetPositionUs = C.TIME_UNSET;
-        return;
+      if (wasPendingReset) {
+        loadable.setLoadPosition(
+            checkNotNull(seekMap).getSeekPoints(loadPositionUs).first.position, loadPositionUs);
+        for (SampleQueue sampleQueue : sampleQueues) {
+          sampleQueue.setStartTimeUs(loadPositionUs);
+        }
+      } else {
+        long resumePositionUs = calculateResumePositionUs();
+        SeekPoint seekPoint = checkNotNull(seekMap).getSeekPoints(resumePositionUs).first;
+        loadable.setLoadPosition(seekPoint.position, seekPoint.timeUs);
+        for (SampleQueue sampleQueue : sampleQueues) {
+          sampleQueue.expectResume();
+        }
       }
-      loadable.setLoadPosition(
-          checkNotNull(seekMap).getSeekPoints(pendingResetPositionUs).first.position,
-          pendingResetPositionUs);
-      for (SampleQueue sampleQueue : sampleQueues) {
-        sampleQueue.setStartTimeUs(pendingResetPositionUs);
-      }
-      pendingResetPositionUs = C.TIME_UNSET;
     }
-    extractedSamplesCountAtStartOfLoad = getExtractedSamplesCount();
     loader.startLoading(
         loadable, this, loadErrorHandlingPolicy.getMinimumLoadableRetryCount(dataType));
+  }
+
+  private long calculateResumePositionUs() {
+    assertPrepared();
+    checkState(enabledTrackCount > 0);
+    long minLargestQueuedUs = Long.MAX_VALUE;
+    for (int i = 0; i < sampleQueues.length; i++) {
+      // Prioritize AV tracks to determine the resume point, preventing sparse non-AV tracks from
+      // causing unnecessary re-extraction from the start of the period.
+      if (trackState.trackEnabledStates[i]
+          && (trackState.trackIsAudioVideoFlags[i] || !trackState.hasEnabledAudioVideoTracks)) {
+        long largestQueuedUs = sampleQueues[i].getLargestQueuedTimestampUs();
+        if (largestQueuedUs == Long.MIN_VALUE) {
+          // An enabled track is empty, so resume from the last seek position.
+          return loadingStateMachine.getLastSeekPositionUs();
+        }
+        minLargestQueuedUs = min(minLargestQueuedUs, largestQueuedUs);
+      }
+    }
+    checkState(minLargestQueuedUs != Long.MAX_VALUE);
+    return minLargestQueuedUs;
   }
 
   /**
    * Called to configure a retry when a load error occurs.
    *
    * @param loadable The current loadable for which the error was encountered.
-   * @param currentExtractedSampleCount The current number of samples that have been extracted into
+   * @param currentExtractedSamplesCount The current number of samples that have been extracted into
    *     the sample queues.
    * @return Whether the loader should retry with the current loadable. False indicates a deferred
    *     retry.
    */
-  private boolean configureRetry(ExtractingLoadable loadable, int currentExtractedSampleCount) {
-    if (isLengthKnown || (seekMap != null && seekMap.getDurationUs() != C.TIME_UNSET)) {
-      // We're playing an on-demand stream. Resume the current loadable, which will
-      // request data starting from the point it left off.
-      extractedSamplesCountAtStartOfLoad = currentExtractedSampleCount;
-      return true;
-    } else if (prepared && !suppressRead()) {
-      // We're playing a stream of unknown length and duration. Assume it's live, and therefore that
-      // the data at the uri is a continuously shifting window of the latest available media. For
-      // this case there's no way to continue loading from where a previous load finished, so it's
-      // necessary to load from the start whenever commencing a new load. Deferring the retry until
-      // we run out of buffered data makes for a much better user experience. See:
-      // https://github.com/google/ExoPlayer/issues/1606.
-      // Note that the suppressRead() check means only a single deferred retry can occur without
-      // progress being made. Any subsequent failures without progress will go through the else
-      // block below.
-      pendingDeferredRetry = true;
-      return false;
-    } else {
-      // This is the same case as above, except in this case there's no value in deferring the retry
-      // because there's no buffered data to be read. This case also covers an on-demand stream with
-      // unknown length that has yet to be prepared. This case cannot be disambiguated from the live
-      // stream case, so we have no option but to load from the start.
-      notifyDiscontinuity = prepared;
-      lastSeekPositionUs = 0;
-      extractedSamplesCountAtStartOfLoad = 0;
+  private boolean configureRetry(ExtractingLoadable loadable, int currentExtractedSamplesCount) {
+    boolean isLengthKnownOrHasDuration =
+        isLengthKnown || (seekMap != null && seekMap.getDurationUs() != C.TIME_UNSET);
+    loadingStateMachine.onLoadError(
+        isLengthKnownOrHasDuration, prepared, currentExtractedSamplesCount);
+    boolean retry = !loadingStateMachine.isDeferredRetryPending();
+    if (retry && !isLengthKnownOrHasDuration) {
       for (SampleQueue sampleQueue : sampleQueues) {
         sampleQueue.reset();
       }
       loadable.setLoadPosition(0, 0);
-      return true;
     }
+    return retry;
   }
 
   /**
@@ -1079,13 +1241,29 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         continue;
       }
 
-      if (sampleQueue.getReadIndex() == 0 && isSameAsLastSeekPosition) {
+      if (isSingleSample) {
+        // Single sample media (like images) only have one sample, so seeking always succeeds
+        // by resetting to the first sample.
+        sampleQueue.seekTo(sampleQueue.getFirstIndex());
+        continue;
+      }
+      long firstTimestampUs = sampleQueue.getFirstTimestampUs();
+      if (firstTimestampUs != Long.MIN_VALUE
+          && positionUs <= firstTimestampUs
+          && sampleQueue.getFirstIndex() == 0
+          && isSameAsLastSeekPosition) {
+        // If the seek target position is at or before the timestamp of the very first queued
+        // sample,
+        // and all samples loaded from the beginning of the stream are still present, reset to the
+        // first sample by index. This avoids falling through to a timestamp-based seek, which would
+        // reject the seek if the target position is strictly smaller than the first sample's
+        // timestamp (e.g., when seeking to time 0 on an audio track with encoder delay).
+        sampleQueue.seekTo(sampleQueue.getFirstIndex());
         continue;
       }
       boolean seekInsideQueue =
-          isSingleSample
-              ? sampleQueue.seekTo(sampleQueue.getFirstIndex())
-              : sampleQueue.seekTo(positionUs, /* allowTimeBeyondBuffer= */ loadingFinished);
+          sampleQueue.seekTo(
+              positionUs, /* allowTimeBeyondBuffer= */ loadingStateMachine.isFinished());
       // If we have AV tracks then an in-buffer seek is successful if the seek into every AV queue
       // is successful. We ignore whether seeks within non-AV queues are successful in this case, as
       // they may be sparse or poorly interleaved. If we only have non-AV tracks then a seek is
@@ -1116,15 +1294,71 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     return largestQueuedTimestampUs;
   }
 
-  private boolean isPendingReset() {
-    return pendingResetPositionUs != C.TIME_UNSET;
-  }
-
   @EnsuresNonNull({"trackState", "seekMap"})
   private void assertPrepared() {
     checkState(prepared);
     checkNotNull(trackState);
     checkNotNull(seekMap);
+  }
+
+  private static boolean[] getTracksSelectedForLoading(
+      boolean[] trackEnabledStates, TrackGroupArray tracks) {
+    boolean[] selectedForLoading = new boolean[trackEnabledStates.length];
+    for (int i = 0; i < selectedForLoading.length; i++) {
+      int type = tracks.get(i).type;
+      selectedForLoading[i] =
+          (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_IMAGE) || trackEnabledStates[i];
+    }
+    return selectedForLoading;
+  }
+
+  private static boolean isHagcTrackForVideoFormat(Format candidateFormat, Format videoFormat) {
+    if (!CodecSpecificDataUtil.isHagcTrack(candidateFormat)
+        || candidateFormat.metadata == null
+        || videoFormat.id == null) {
+      return false;
+    }
+    @Nullable Integer videoTrackId = Ints.tryParse(videoFormat.id);
+    if (videoTrackId == null) {
+      return false;
+    }
+    ImmutableList<Mp4TrackReferenceData> trackReferences =
+        candidateFormat.metadata.getEntriesOfType(Mp4TrackReferenceData.class);
+    for (int i = 0; i < trackReferences.size(); i++) {
+      Mp4TrackReferenceData trackReference = trackReferences.get(i);
+      if ((trackReference.referenceType == Mp4Box.TYPE_rndr
+              || trackReference.referenceType == Mp4Box.TYPE_cdsc)
+          && trackReference.referencedTrackIds.contains(videoTrackId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean trackHasPreroll(int trackIndex, long positionUs) {
+    if (isSingleSample) {
+      return false;
+    }
+    assertPrepared();
+    Format format = trackState.tracks.get(trackIndex).getFormat(0);
+    if (SampleQueue.isDiscardingAllSamplesToStartTime(format)) {
+      return false;
+    }
+    if (seekMap.isSeekable()) {
+      int extractorTrackId = sampleQueueTrackIds[trackIndex].id;
+      SeekPoints seekPoints;
+      if (seekMap instanceof TrackAwareSeekMap) {
+        TrackAwareSeekMap trackAwareSeekMap = (TrackAwareSeekMap) seekMap;
+        seekPoints =
+            trackAwareSeekMap.isSeekable(extractorTrackId)
+                ? trackAwareSeekMap.getSeekPoints(positionUs, extractorTrackId)
+                : seekMap.getSeekPoints(positionUs);
+      } else {
+        seekPoints = seekMap.getSeekPoints(positionUs);
+      }
+      return seekPoints.first.timeUs < positionUs;
+    }
+    return false;
   }
 
   private final class SampleStreamImpl implements SampleStream {
@@ -1162,6 +1396,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     public @Flags int getFlags() {
       return hasPreroll ? FLAG_HAS_PREROLL : 0;
     }
+
+    @Override
+    public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      return sampleQueues[track].requestSampleAvailableNotification(
+          listener, loadingStateMachine.isFinished());
+    }
   }
 
   /** Loads the media stream and extracts sample data from it. */
@@ -1180,7 +1420,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     private boolean pendingExtractorSeek;
     private long seekTimeUs;
     private DataSpec dataSpec;
-    @Nullable private TrackOutput icyTrackOutput;
+    private @Nullable TrackOutput icyTrackOutput;
     private boolean seenIcyMetadata;
 
     @SuppressWarnings("nullness:method.invocation")
@@ -1213,6 +1453,20 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       int result = Extractor.RESULT_CONTINUE;
       String etag = null;
       while (result == Extractor.RESULT_CONTINUE && !loadCanceled) {
+        if (pauseLoaderOnPreparationReady) {
+          try {
+            loadCondition.block();
+          } catch (InterruptedException e) {
+            throw new InterruptedIOException();
+          }
+          if (loadCanceled) {
+            break;
+          }
+        }
+        // The extractor is shared between all loadables of the period, so until it has been
+        // initialized with an input for this load attempt, its current input position may still
+        // belong to a previous load.
+        boolean inputInitialized = false;
         try {
           long position = positionHolder.position;
           dataSpec = buildDataSpec(position, etag);
@@ -1240,6 +1494,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
               position,
               length,
               extractorOutput);
+          inputInitialized = true;
 
           if (icyHeaders != null) {
             progressiveMediaExtractor.disableSeekingOnMp3Streams();
@@ -1255,18 +1510,23 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             } catch (InterruptedException e) {
               throw new InterruptedIOException();
             }
+            if (loadCanceled) {
+              break;
+            }
             result = progressiveMediaExtractor.read(positionHolder);
             long currentInputPosition = progressiveMediaExtractor.getCurrentInputPosition();
             if (currentInputPosition > position + continueLoadingCheckIntervalBytes) {
               position = currentInputPosition;
-              loadCondition.close();
-              handler.post(onContinueLoadingRequestedRunnable);
+              if (loadCondition.close()) {
+                handler.post(onContinueLoadingRequestedRunnable);
+              }
             }
           }
         } finally {
           if (result == Extractor.RESULT_SEEK) {
             result = Extractor.RESULT_CONTINUE;
-          } else if (progressiveMediaExtractor.getCurrentInputPosition() != C.INDEX_UNSET) {
+          } else if (inputInitialized
+              && progressiveMediaExtractor.getCurrentInputPosition() != C.INDEX_UNSET) {
             positionHolder.position = progressiveMediaExtractor.getCurrentInputPosition();
           }
           DataSourceUtil.closeQuietly(dataSource);
@@ -1326,10 +1586,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   /** Stores track state. */
   private static final class TrackState {
 
-    public final TrackGroupArray tracks;
-    public final boolean[] trackIsAudioVideoFlags;
-    public final boolean[] trackEnabledStates;
-    public final boolean[] trackNotifiedDownstreamFormats;
+    private final TrackGroupArray tracks;
+    private final boolean[] trackIsAudioVideoFlags;
+    private final boolean[] trackEnabledStates;
+    private final boolean[] trackNotifiedDownstreamFormats;
+    private boolean hasEnabledAudioVideoTracks;
 
     public TrackState(TrackGroupArray tracks, boolean[] trackIsAudioVideoFlags) {
       this.tracks = tracks;
@@ -1395,26 +1656,13 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private static class ControlledTrackOutput extends ForwardingTrackOutput {
     private final SampleQueue sampleQueue;
     private final DiscardingTrackOutput discardingTrackOutput;
-    private final AtomicReference<OutputMode> outputMode;
-
-    /** The mode of operation for the controlled track output. */
-    static enum OutputMode {
-      /** Pass samples through to the downstream track output. */
-      PASS_THROUGH,
-      /**
-       * Pass samples through to the downstream track output, but discard after the next sample
-       * metadata is received.
-       */
-      DISCARD_AFTER_NEXT_SAMPLE_METADATA,
-      /** Discards all samples. */
-      DISCARDING,
-    };
+    private final AtomicBoolean isDiscarding;
 
     ControlledTrackOutput(SampleQueue sampleQueue) {
       super(sampleQueue);
       this.sampleQueue = sampleQueue;
       this.discardingTrackOutput = new DiscardingTrackOutput();
-      this.outputMode = new AtomicReference<>(OutputMode.PASS_THROUGH);
+      this.isDiscarding = new AtomicBoolean(false);
     }
 
     @Override
@@ -1448,10 +1696,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
         int offset,
         @Nullable CryptoData cryptoData) {
       getCurrentOutput().sampleMetadata(timeUs, flags, size, offset, cryptoData);
-      if (outputMode.get() == OutputMode.DISCARD_AFTER_NEXT_SAMPLE_METADATA) {
-        sampleQueue.reset();
-        outputMode.set(OutputMode.DISCARDING);
-      }
     }
 
     /**
@@ -1460,10 +1704,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
      * @param selected Whether the track is selected.
      */
     void updateSelectionState(boolean selected) {
-      // Since there could still be some samples within the internal SampleDataQueue, we will be
-      // confident about releasing them all after the next sample metadata is received.
-      outputMode.set(
-          selected ? OutputMode.PASS_THROUGH : OutputMode.DISCARD_AFTER_NEXT_SAMPLE_METADATA);
+      isDiscarding.set(!selected);
       // In case the existing samples are taking too much memory, preventing further load, release
       // them optimistically.
       if (!selected) {
@@ -1473,11 +1714,386 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     /** Returns whether the track is selected. */
     boolean isSelected() {
-      return outputMode.get() == OutputMode.PASS_THROUGH;
+      return !isDiscarding.get();
     }
 
     private TrackOutput getCurrentOutput() {
-      return outputMode.get() == OutputMode.DISCARDING ? discardingTrackOutput : sampleQueue;
+      return isDiscarding.get() ? discardingTrackOutput : sampleQueue;
+    }
+  }
+
+  /** State machine managing the loading state of a {@link ProgressiveMediaPeriod}. */
+  @VisibleForTesting
+  /* package */ static final class LoadingStateMachine {
+
+    /** State of the loading state machine. */
+    @Documented
+    @Target(ElementType.TYPE_USE)
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef({
+      STATE_IDLE,
+      STATE_LOADING,
+      STATE_CANCELING,
+      STATE_FINISHED,
+      STATE_DEFERRED_RETRY_PENDING,
+      STATE_ERROR,
+      STATE_CANCELING_FOR_CLIPPING,
+      STATE_CLIPPED_FINISHED,
+    })
+    public @interface State {}
+
+    /**
+     * The loader is idle (not currently extracting data), and no load error is pending deferred
+     * retry.
+     */
+    public static final int STATE_IDLE = 1;
+
+    /** An {@link ExtractingLoadable} is currently being loaded by the {@link Loader}. */
+    public static final int STATE_LOADING = 2;
+
+    /**
+     * A load is being canceled (e.g. due to an out-of-buffer seek or track deselection). Once the
+     * load is canceled, state will return to {@link #STATE_IDLE}.
+     */
+    public static final int STATE_CANCELING = 3;
+
+    /** Loading has finished because end-of-file (EOF) or the duration/end position was reached. */
+    public static final int STATE_FINISHED = 4;
+
+    /**
+     * A load error occurred on a live / unknown-length stream while buffered data remains.
+     * Re-loading is deferred until the buffered data is consumed.
+     */
+    public static final int STATE_DEFERRED_RETRY_PENDING = 5;
+
+    /** A fatal load error occurred that cannot be retried. */
+    public static final int STATE_ERROR = 6;
+
+    /**
+     * An active load is being canceled specifically to trim upstream buffers after the clip end
+     * position was shortened ({@code endPositionUs < oldEndPositionUs}).
+     */
+    public static final int STATE_CANCELING_FOR_CLIPPING = 7;
+
+    /**
+     * Loading finished because the clip end position ({@code endPositionUs}) was reached or the
+     * buffer was trimmed to the clip end position.
+     */
+    public static final int STATE_CLIPPED_FINISHED = 8;
+
+    private @State int state;
+
+    /**
+     * The last seek position in microseconds, or 0 if reset by a live-stream or deferred retry.
+     * Returned as the discontinuity position by {@link #readDiscontinuity(int)}.
+     */
+    private long lastSeekPositionUs;
+
+    private long pendingResetPositionUs;
+    private int extractedSamplesCountAtStartOfLoad;
+    private boolean notifyDiscontinuity;
+    private boolean pendingInitialDiscontinuity;
+    private boolean seenFirstTrackSelection;
+    private boolean usesStreamPrerollFlags;
+
+    /** Creates an instance. */
+    public LoadingStateMachine() {
+      state = STATE_IDLE;
+      pendingResetPositionUs = C.TIME_UNSET;
+    }
+
+    /** Returns the current {@link State}. */
+    @VisibleForTesting
+    public @State int getState() {
+      return state;
+    }
+
+    /** Returns whether loading has finished (e.g. EOF or end position reached). */
+    public boolean isFinished() {
+      return state == STATE_FINISHED || state == STATE_CLIPPED_FINISHED;
+    }
+
+    /** Returns whether loading has finished specifically due to clipping (end position reached). */
+    public boolean isClippedFinished() {
+      return state == STATE_CLIPPED_FINISHED;
+    }
+
+    /** Returns whether an active load is being canceled specifically for end position clipping. */
+    public boolean isCancelingForClipping() {
+      return state == STATE_CANCELING_FOR_CLIPPING;
+    }
+
+    /** Returns whether a load error is pending a deferred retry. */
+    public boolean isDeferredRetryPending() {
+      return state == STATE_DEFERRED_RETRY_PENDING;
+    }
+
+    /** Returns whether the given seek position matches the last requested seek position. */
+    public boolean isLastSeekPosition(long positionUs) {
+      return lastSeekPositionUs == positionUs;
+    }
+
+    /**
+     * Returns whether progress (more extracted samples) has been made since the current load task
+     * started.
+     *
+     * @param currentExtractedSamplesCount Current total sample count across all queues.
+     */
+    public boolean hasExtractedProgressSinceLoadStart(int currentExtractedSamplesCount) {
+      return currentExtractedSamplesCount > extractedSamplesCountAtStartOfLoad;
+    }
+
+    /**
+     * Returns whether a load reset (to {@link #getPendingResetPositionUs()}) is currently pending.
+     *
+     * <p>A reset is only pending while in {@link #STATE_IDLE} or {@link #STATE_CANCELING}, awaiting
+     * a new load task to start.
+     */
+    public boolean isPendingReset() {
+      return pendingResetPositionUs != C.TIME_UNSET;
+    }
+
+    /** Returns the pending reset position in microseconds, or {@link C#TIME_UNSET} if none. */
+    public long getPendingResetPositionUs() {
+      return pendingResetPositionUs;
+    }
+
+    /**
+     * Returns the last seek position in microseconds (or {@code 0} if reset by a live-stream or
+     * deferred retry).
+     */
+    public long getLastSeekPositionUs() {
+      return lastSeekPositionUs;
+    }
+
+    /** Returns the number of extracted samples recorded when the current load started. */
+    public int getExtractedSamplesCountAtStartOfLoad() {
+      return extractedSamplesCountAtStartOfLoad;
+    }
+
+    /** Configures whether sample streams manage their own preroll flags. */
+    public void setUsesStreamPrerollFlags() {
+      this.usesStreamPrerollFlags = true;
+    }
+
+    /** Returns whether track selection has occurred at least once for this period. */
+    public boolean hasSeenFirstTrackSelection() {
+      return seenFirstTrackSelection;
+    }
+
+    /**
+     * Returns whether sample reading should be suppressed due to pending reset or discontinuity.
+     */
+    public boolean suppressRead() {
+      return notifyDiscontinuity || isPendingReset();
+    }
+
+    /** Returns whether an active load is currently being canceled. */
+    public boolean isCanceling() {
+      return state == STATE_CANCELING || state == STATE_CANCELING_FOR_CLIPPING;
+    }
+
+    /** Returns whether the state machine is in a loading or canceling state. */
+    public boolean isLoading() {
+      return state == STATE_LOADING || isCanceling();
+    }
+
+    /** Returns whether seeking inside the sample queues buffer is permitted. */
+    public boolean canSeekInsideBuffer(@C.DataType int dataType) {
+      return !isPendingReset()
+          && dataType != C.DATA_TYPE_MEDIA_PROGRESSIVE_LIVE
+          && (isFinished()
+              || state == STATE_IDLE
+              || state == STATE_LOADING
+              || state == STATE_CANCELING_FOR_CLIPPING
+              || state == STATE_DEFERRED_RETRY_PENDING);
+    }
+
+    /** Returns whether loading can be started or continued by the caller. */
+    public boolean canContinueLoading(boolean isPreparedOrSingleTrack, int enabledTrackCount) {
+      return (state == STATE_IDLE || state == STATE_LOADING)
+          && (!isPreparedOrSingleTrack || enabledTrackCount > 0);
+    }
+
+    /** Evaluates and returns a pending discontinuity position, or {@link C#TIME_UNSET} if none. */
+    public long readDiscontinuity(int currentExtractedSamplesCount) {
+      if (!usesStreamPrerollFlags && pendingInitialDiscontinuity) {
+        pendingInitialDiscontinuity = false;
+        return lastSeekPositionUs;
+      }
+      if (notifyDiscontinuity
+          && (isFinished() || currentExtractedSamplesCount > extractedSamplesCountAtStartOfLoad)) {
+        notifyDiscontinuity = false;
+        return lastSeekPositionUs;
+      }
+      return C.TIME_UNSET;
+    }
+
+    // --- State Transitions & Events ---
+
+    /**
+     * Called when track selections are updated.
+     *
+     * @param hasPreroll Whether any selected track has preroll samples.
+     * @param enabledTrackCount Number of currently enabled tracks.
+     */
+    public void onTrackSelection(boolean hasPreroll, int enabledTrackCount) {
+      if (enabledTrackCount == 0) {
+        notifyDiscontinuity = false;
+        pendingInitialDiscontinuity = false;
+        if (state == STATE_LOADING
+            || state == STATE_CANCELING
+            || state == STATE_CANCELING_FOR_CLIPPING) {
+          state = STATE_CANCELING;
+        } else {
+          state = STATE_IDLE;
+        }
+      } else if (pendingInitialDiscontinuity || !seenFirstTrackSelection) {
+        pendingInitialDiscontinuity = hasPreroll;
+      }
+      seenFirstTrackSelection = true;
+    }
+
+    /** Configures initial reset position upon single-track period preparation. */
+    public void onPrepared(boolean isSingleTrack, long positionUs) {
+      if (isSingleTrack) {
+        pendingResetPositionUs = positionUs;
+      }
+    }
+
+    /**
+     * Called when a load attempt is initiated.
+     *
+     * @param isPrepared Whether the period is prepared.
+     * @param endPositionUs The clip end position in microseconds, or {@link C#TIME_END_OF_SOURCE}
+     *     if not clipped.
+     * @param durationUs The stream duration in microseconds, or {@link C#TIME_UNSET} if unknown.
+     * @param currentExtractedSamplesCount Current total sample count across all queues.
+     */
+    public void onStartLoading(
+        boolean isPrepared, long endPositionUs, long durationUs, int currentExtractedSamplesCount) {
+      if (isPrepared && isPendingReset()) {
+        boolean isClipped = endPositionUs != C.TIME_END_OF_SOURCE;
+        long maxLoadPositionUs = isClipped ? endPositionUs : durationUs;
+        if (maxLoadPositionUs != C.TIME_UNSET && pendingResetPositionUs > maxLoadPositionUs) {
+          pendingResetPositionUs = C.TIME_UNSET;
+          state = isClipped ? STATE_CLIPPED_FINISHED : STATE_FINISHED;
+          return;
+        }
+      }
+      extractedSamplesCountAtStartOfLoad = currentExtractedSamplesCount;
+      pendingResetPositionUs = C.TIME_UNSET;
+      state = STATE_LOADING;
+    }
+
+    /** Called when a load completes naturally (e.g. reaches EOF). */
+    public void onLoadCompleted() {
+      pendingResetPositionUs = C.TIME_UNSET;
+      state = STATE_FINISHED;
+    }
+
+    /** Called when an active load is canceled by the {@link Loader}. */
+    public void onLoadCanceled(boolean released, boolean haveSampleQueuesReachedEndTimeUs) {
+      if (!released) {
+        if (state == STATE_CANCELING_FOR_CLIPPING) {
+          state =
+              haveSampleQueuesReachedEndTimeUs && !isPendingReset()
+                  ? STATE_CLIPPED_FINISHED
+                  : STATE_IDLE;
+        } else if (state == STATE_CANCELING) {
+          state = STATE_IDLE;
+        }
+      }
+    }
+
+    /** Called when a fatal load error occurs and loading will not be retried. */
+    public void onFatalLoadError() {
+      state = STATE_ERROR;
+    }
+
+    /** Evaluates state transition upon load error. */
+    public void onLoadError(
+        boolean isLengthKnownOrHasDuration, boolean isPrepared, int currentExtractedSamplesCount) {
+      if (isLengthKnownOrHasDuration) {
+        // We're playing an on-demand stream. Resume the current loadable, which will
+        // request data starting from the point it left off.
+        extractedSamplesCountAtStartOfLoad = currentExtractedSamplesCount;
+        state = STATE_LOADING;
+      } else if (isPrepared && !suppressRead()) {
+        // We're playing a stream of unknown length and duration. Assume it's live, and therefore
+        // that the chance of the loadable managing to recover when retried immediately is low.
+        // Defer retrying until the buffer has been depleted.
+        state = STATE_DEFERRED_RETRY_PENDING;
+      } else {
+        // We're playing a stream of unknown length and duration, and the buffer is empty.
+        // Assume it's live, and that starting a new loadable (which will start from the
+        // beginning of the live stream) is the best option.
+        notifyDiscontinuity = isPrepared;
+        lastSeekPositionUs = 0;
+        extractedSamplesCountAtStartOfLoad = 0;
+        state = STATE_LOADING;
+      }
+    }
+
+    /** Called when a deferred retry is initiated upon buffer exhaustion. */
+    public void onDeferredRetryStarted() {
+      pendingResetPositionUs = 0;
+      notifyDiscontinuity = true;
+      lastSeekPositionUs = 0;
+      extractedSamplesCountAtStartOfLoad = 0;
+      state = STATE_IDLE;
+    }
+
+    /**
+     * Called when a seek is requested.
+     *
+     * @param positionUs The seek target position in microseconds.
+     * @param canSeekInsideBuffer Whether in-buffer seek succeeded on sample queues.
+     */
+    public void onSeek(long positionUs, boolean canSeekInsideBuffer) {
+      notifyDiscontinuity = false;
+      lastSeekPositionUs = positionUs;
+
+      if (isPendingReset()) {
+        pendingResetPositionUs = positionUs;
+        return;
+      }
+
+      if (canSeekInsideBuffer) {
+        return;
+      }
+
+      pendingResetPositionUs = positionUs;
+      pendingInitialDiscontinuity = false;
+      if (state == STATE_LOADING
+          || state == STATE_CANCELING
+          || state == STATE_CANCELING_FOR_CLIPPING) {
+        state = STATE_CANCELING;
+      } else {
+        state = STATE_IDLE;
+      }
+    }
+
+    /** Evaluates state transitions upon reaching the clip end position. */
+    public void onEndPositionReached() {
+      if (state == STATE_CANCELING
+          || state == STATE_CANCELING_FOR_CLIPPING
+          || state == STATE_ERROR
+          || isPendingReset()) {
+        return;
+      }
+      if (state == STATE_LOADING) {
+        state = STATE_CANCELING_FOR_CLIPPING;
+      } else {
+        state = STATE_CLIPPED_FINISHED;
+      }
+    }
+
+    /** Evaluates state transitions when the clip end position is extended. */
+    public void onEndPositionExtended() {
+      if (state == STATE_CLIPPED_FINISHED) {
+        state = STATE_IDLE;
+      }
     }
   }
 }

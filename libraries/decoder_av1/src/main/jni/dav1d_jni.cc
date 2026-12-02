@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
+#include <android/data_space.h>
+#include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <cassert>
@@ -46,6 +49,10 @@
 
 #include <jni.h>
 
+#if defined(__ARM_NEON) || defined(__aarch64__) || defined(__ARM_ARCH_7A__)
+#include <arm_neon.h>
+#endif
+
 #include <cstdint>
 #include <cstring>
 #include <mutex>  // NOLINT
@@ -57,33 +64,6 @@
 #define LOG_TAG "dav1d_jni"
 #define LOGE(...) \
   ((void)__android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__))
-
-#define DECODER_FUNC(RETURN_TYPE, NAME, ...)                                  \
-  extern "C" {                                                                \
-  JNIEXPORT RETURN_TYPE Java_androidx_media3_decoder_av1_Dav1dDecoder_##NAME( \
-      JNIEnv* env, jobject thiz, ##__VA_ARGS__);                              \
-  }                                                                           \
-  JNIEXPORT RETURN_TYPE Java_androidx_media3_decoder_av1_Dav1dDecoder_##NAME( \
-      JNIEnv* env, jobject thiz, ##__VA_ARGS__)
-
-// If ANDROID_NATIVE_LIB_MERGING is set, rename JNI_OnLoad to
-// JNI_OnLoad_libdav1dJNI. The suffix has to be the same as "lib<rule_name>"
-// where <rule_name> is the name of the android_jni_library target. This lets
-// apps merge native libraries and reduce the binary size. See go/android_onelib
-// for details.
-#ifdef ANDROID_NATIVE_LIB_MERGING
-jint JNI_OnLoad_libdav1dJNI
-#else
-jint JNI_OnLoad
-#endif
-    (JavaVM* vm, void* reserved) {
-  JNIEnv* env;
-  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-    return -1;
-  }
-  return JNI_VERSION_1_6;
-}
-
 namespace {
 
 // YUV plane indices.
@@ -92,9 +72,23 @@ const int kPlaneU = 1;
 const int kPlaneV = 2;
 const int kMaxPlanes = 3;
 
+// Bit-shift for aligning 10-bit to the MSB of a 16-bit P010 word.
+constexpr int kP010Shift = 6;
+
 // Android YUV format. See:
 // https://developer.android.com/reference/android/graphics/ImageFormat.html#YV12.
 const int kImageFormatYV12 = 0x32315659;
+
+// Android P010 format. See:
+// https://developer.android.com/reference/android/hardware/HardwareBuffer#AHARDWAREBUFFER_FORMAT_YCbCr_P010.
+const int kImageFormatP010 = 0x36;
+
+// Color range values for dav1d.
+const int kColorRangeStudio = 0;
+const int kColorRangeFull = 1;
+
+// Mid-gray pixel value for 8-bit YUV plane filling.
+const uint8_t kMidGray = 128;
 
 // LINT.IfChange
 // Output modes.
@@ -144,6 +138,8 @@ enum JniStatusCode {
   kJniStatusRenderNativeWindowNullError = -15,
   kJniStatusRenderPictureNullError = -16,
   kJniStatusRenderLockFailedError = -17,
+  kJniStatusInvalidBitDepthError = -18,
+  kJniStatusUnsupportedPixelLayoutError = -19,
 };
 
 const int kLibdav1dDecoderStatusOk = 0;
@@ -187,6 +183,10 @@ const char* GetJniErrorMessage(JniStatusCode error_code) {
       return "Picture unallocated null natively.";
     case kJniStatusRenderLockFailedError:
       return "ANativeWindow raw lock broke natively.";
+    case kJniStatusInvalidBitDepthError:
+      return "Invalid bit depth.";
+    case kJniStatusUnsupportedPixelLayoutError:
+      return "Unsupported pixel layout for 10-bit SurfaceYuv.";
     default:
       return "Unrecognized error code.";
   }
@@ -242,6 +242,19 @@ struct PictureAllocatorData {
   jobject direct_byte_buffer;
 };
 
+// Unrefs a Dav1dPicture on scope exit; clearing the picture makes unref a
+// no-op.
+class ScopedDav1dPictureUnref {
+ public:
+  explicit ScopedDav1dPictureUnref(Dav1dPicture* picture) : picture_(picture) {}
+  ScopedDav1dPictureUnref(const ScopedDav1dPictureUnref&) = delete;
+  ScopedDav1dPictureUnref& operator=(const ScopedDav1dPictureUnref&) = delete;
+  ~ScopedDav1dPictureUnref() { dav1d_picture_unref(picture_); }
+
+ private:
+  Dav1dPicture* const picture_;
+};
+
 struct JniContext {
   ~JniContext() {
     if (native_window) {
@@ -263,6 +276,8 @@ struct JniContext {
     }
     native_window_width = 0;
     native_window_height = 0;
+    native_window_format = kImageFormatYV12;
+    native_window_dataspace = ADATASPACE_UNKNOWN;
     if (new_surface == nullptr) {
       LOGE("MaybeAcquireNativeWindow: new_surface is null.");
       jni_status_code = kJniStatusRenderMaybeAcquireFailedError;
@@ -324,6 +339,8 @@ struct JniContext {
   jobject surface = nullptr;
   int native_window_width = 0;
   int native_window_height = 0;
+  int native_window_format = 0;
+  int native_window_dataspace = 0;
 
   JavaVM* jvm;
 };
@@ -354,6 +371,14 @@ void CopyPlane(const uint8_t* source, int source_stride, uint8_t* destination,
   }
 }
 
+void FillPlane(uint8_t value, uint8_t* destination, int destination_stride,
+               int width, int height) {
+  while (height--) {
+    std::memset(destination, value, width);
+    destination += destination_stride;
+  }
+}
+
 constexpr int GetColorSpace(Dav1dColorPrimaries primary) {
   switch (primary) {
     case DAV1D_COLOR_PRI_BT601:
@@ -366,6 +391,22 @@ constexpr int GetColorSpace(Dav1dColorPrimaries primary) {
       return kColorSpaceUnknown;
   }
 }
+
+int GetDataSpace(const Dav1dPicture* picture) {
+  if (picture->p.bpc == 8) {
+    return ADATASPACE_UNKNOWN;
+  }
+  bool full_range = picture->seq_hdr->color_range == kColorRangeFull;
+  switch (picture->seq_hdr->trc) {
+    case DAV1D_TRC_SMPTE2084:  // PQ
+      return full_range ? ADATASPACE_BT2020_PQ : ADATASPACE_BT2020_ITU_PQ;
+    case DAV1D_TRC_HLG:  // HLG
+      return full_range ? ADATASPACE_BT2020_HLG : ADATASPACE_BT2020_ITU_HLG;
+    default:
+      return ADATASPACE_UNKNOWN;
+  }
+}
+
 void Dav1dDataFreeCallback(const uint8_t* data, void* cookie) {
   Cookie* cookie_ptr = reinterpret_cast<Cookie*>(cookie);
   JniContext* const context =
@@ -465,10 +506,21 @@ static void release_picture_allocator(Dav1dPicture* p, void* cookie) {
       unused_picture_allocator_data_lock(
           context->unused_picture_allocator_data_mutex);
 
-  // TODO(b/443089644): Consider wrapping this in a try-catch (std::bad_alloc)
-  // to prevent resource leaks if emplace_back fails.
-  context->unused_picture_allocator_data.emplace_back(
+  auto allocator_data = std::unique_ptr<PictureAllocatorData>(
       reinterpret_cast<PictureAllocatorData*>(p->allocator_data));
+  try {
+    context->unused_picture_allocator_data.push_back(std::move(allocator_data));
+  } catch (const std::bad_alloc&) {
+    if (allocator_data) {
+      JNIEnv* env;
+      if (allocator_cookie->jvm->GetEnv(reinterpret_cast<void**>(&env),
+                                        JNI_VERSION_1_6) == JNI_OK) {
+        env->DeleteGlobalRef(allocator_data->direct_byte_buffer);
+      } else {
+        LOGE("Failed to get JNIEnv to clean up allocator data.");
+      }
+    }
+  }
 }
 
 void CleanUpAllocatorData(jlong jContext, JNIEnv* env) {
@@ -488,10 +540,156 @@ void CleanUpAllocatorData(jlong jContext, JNIEnv* env) {
     context->unused_picture_allocator_data.pop_back();
   }
 }
+
+void RenderFrame10Bit(const Dav1dPicture* dav1d_picture,
+                      ANativeWindow_Buffer& native_window_buffer,
+                      int32_t y_copy_width, int32_t y_copy_height) {
+  // Y plane
+  const uint16_t* __restrict src_y =
+      reinterpret_cast<const uint16_t*>(dav1d_picture->data[kPlaneY]);
+  uint16_t* __restrict dst_y =
+      reinterpret_cast<uint16_t*>(native_window_buffer.bits);
+
+  for (int h = 0; h < y_copy_height; h++) {
+    int w = 0;
+#if defined(__aarch64__)
+    for (; w <= y_copy_width - 16; w += 16) {
+      uint16x8x2_t y = {vld1q_u16(src_y + w), vld1q_u16(src_y + w + 8)};
+      y.val[0] = vshlq_n_u16(y.val[0], kP010Shift);
+      y.val[1] = vshlq_n_u16(y.val[1], kP010Shift);
+      vst1q_u16(dst_y + w, y.val[0]);
+      vst1q_u16(dst_y + w + 8, y.val[1]);
+    }
+#elif defined(__ARM_ARCH_7A__) || defined(__ARM_NEON)
+    for (; w <= y_copy_width - 8; w += 8) {
+      uint16x8_t y = vld1q_u16(src_y + w);
+      y = vshlq_n_u16(y, kP010Shift);
+      vst1q_u16(dst_y + w, y);
+    }
+#endif
+    for (; w < y_copy_width; w++) {
+      dst_y[w] = src_y[w] << kP010Shift;
+    }
+    src_y += dav1d_picture->stride[kPlaneY] / 2;
+    dst_y += native_window_buffer.stride;
+  }
+
+  const int32_t y_plane_size =
+      native_window_buffer.stride * native_window_buffer.height;
+  uint16_t* dst_uv =
+      reinterpret_cast<uint16_t*>(native_window_buffer.bits) + y_plane_size;
+  const int32_t uv_copy_height = (y_copy_height + 1) / 2;
+  const int32_t uv_copy_width = (y_copy_width + 1) / 2;
+
+  if (dav1d_picture->p.layout == DAV1D_PIXEL_LAYOUT_I400) {
+    for (int h = 0; h < uv_copy_height; h++) {
+      std::fill_n(dst_uv, uv_copy_width * 2, static_cast<uint16_t>(0x8000));
+      dst_uv += native_window_buffer.stride;
+    }
+  } else {
+    // interleave U and V Planes
+    const uint16_t* src_u =
+        reinterpret_cast<const uint16_t*>(dav1d_picture->data[kPlaneU]);
+    const uint16_t* src_v =
+        reinterpret_cast<const uint16_t*>(dav1d_picture->data[kPlaneV]);
+
+    for (int h = 0; h < uv_copy_height; h++) {
+      int w = 0;
+#if defined(__aarch64__)
+      for (; w <= uv_copy_width - 16; w += 16) {
+        // Process first 8 elements
+        uint16x8_t u0 = vld1q_u16(src_u + w);
+        uint16x8_t v0 = vld1q_u16(src_v + w);
+        u0 = vshlq_n_u16(u0, kP010Shift);
+        v0 = vshlq_n_u16(v0, kP010Shift);
+        uint16x8x2_t uv0 = {u0, v0};
+        vst2q_u16(dst_uv + w * 2, uv0);
+        // Process next 8 elements
+        uint16x8_t u1 = vld1q_u16(src_u + w + 8);
+        uint16x8_t v1 = vld1q_u16(src_v + w + 8);
+        u1 = vshlq_n_u16(u1, kP010Shift);
+        v1 = vshlq_n_u16(v1, kP010Shift);
+        uint16x8x2_t uv1 = {u1, v1};
+        vst2q_u16(dst_uv + w * 2 + 16, uv1);
+      }
+#elif defined(__ARM_ARCH_7A__) || defined(__ARM_NEON)
+      for (; w <= uv_copy_width - 8; w += 8) {
+        uint16x8x2_t uv;
+        uv.val[0] = vld1q_u16(src_u + w);
+        uv.val[1] = vld1q_u16(src_v + w);
+
+        uv.val[0] = vshlq_n_u16(uv.val[0], kP010Shift);
+        uv.val[1] = vshlq_n_u16(uv.val[1], kP010Shift);
+        vst2q_u16(dst_uv + w * 2, uv);
+      }
+#endif
+      for (; w < uv_copy_width; w++) {
+        dst_uv[w * 2] = src_u[w] << kP010Shift;
+        dst_uv[w * 2 + 1] = src_v[w] << kP010Shift;
+      }
+      src_u += dav1d_picture->stride[kPlaneU] / 2;
+      src_v += dav1d_picture->stride[kPlaneU] / 2;
+      dst_uv += native_window_buffer.stride;
+    }
+  }
+}
+
+void RenderFrame8Bit(const Dav1dPicture* dav1d_picture,
+                     ANativeWindow_Buffer& native_window_buffer,
+                     int32_t y_copy_width, int32_t y_copy_height) {
+  // 8-bit rendering (YV12 layout)
+  const int32_t y_plane_size =
+      native_window_buffer.stride * native_window_buffer.height;
+  const int32_t native_window_buffer_uv_height =
+      (native_window_buffer.height + 1) / 2;
+  const int32_t native_window_buffer_uv_stride =
+      AlignTo16(native_window_buffer.stride / 2);
+  const int32_t v_plane_size =
+      native_window_buffer_uv_height * native_window_buffer_uv_stride;
+
+  uint8_t* uv_base_ptr =
+      reinterpret_cast<uint8_t*>(native_window_buffer.bits) + y_plane_size;
+  // In YV12 format, V plane comes before U plane.
+  uint8_t* v_dest_ptr = uv_base_ptr;
+  uint8_t* u_dest_ptr = uv_base_ptr + v_plane_size;
+
+  const int32_t uv_copy_height = (y_copy_height + 1) / 2;
+  const int32_t uv_copy_width = (y_copy_width + 1) / 2;
+
+  // Y plane
+  CopyPlane(reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneY]),
+            dav1d_picture->stride[kPlaneY],
+            reinterpret_cast<uint8_t*>(native_window_buffer.bits),
+            native_window_buffer.stride, y_copy_width, y_copy_height);
+
+  // Handle monochrome videos
+  const Dav1dSequenceHeader* header = dav1d_picture->seq_hdr;
+  if (header->monochrome) {
+    // V Plane
+    // Set to 128 to make it gray
+    FillPlane(kMidGray, v_dest_ptr, native_window_buffer_uv_stride,
+              uv_copy_width, uv_copy_height);
+    // U Plane
+    FillPlane(kMidGray, u_dest_ptr, native_window_buffer_uv_stride,
+              uv_copy_width, uv_copy_height);
+  } else {
+    // V plane
+    // Since the format for ANativeWindow is YV12, V plane is being processed
+    // before U plane.
+    CopyPlane(reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneV]),
+              dav1d_picture->stride[kPlaneU], v_dest_ptr,
+              native_window_buffer_uv_stride, uv_copy_width, uv_copy_height);
+    // U plane
+    CopyPlane(reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneU]),
+              dav1d_picture->stride[kPlaneU], u_dest_ptr,
+              native_window_buffer_uv_stride, uv_copy_width, uv_copy_height);
+  }
+}
+
 }  // namespace
 
-DECODER_FUNC(jlong, dav1dInit, jint threads, jint max_frame_delay,
-             jboolean use_custom_allocator, jint num_input_buffers) {
+jlong dav1dInit(JNIEnv* env, jobject thiz, jint threads, jint max_frame_delay,
+                jboolean use_custom_allocator, jint num_input_buffers) {
   JniContext* context = new (std::nothrow) JniContext();
   if (context == nullptr) {
     return kStatusError;
@@ -655,7 +853,7 @@ DECODER_FUNC(jlong, dav1dInit, jint threads, jint max_frame_delay,
   return reinterpret_cast<jlong>(context);
 }
 
-DECODER_FUNC(void, dav1dClose, jlong jContext) {
+void dav1dClose(JNIEnv* env, jobject thiz, jlong jContext) {
   if (jContext == kStatusError) {
     return;
   }
@@ -695,9 +893,10 @@ DECODER_FUNC(void, dav1dClose, jlong jContext) {
   delete context;
 }
 
-DECODER_FUNC(jint, dav1dDecode, jlong jContext, jobject jInputBuffer,
-             jint bufferIndex, jint offset, jint length, jboolean decodeOnly,
-             jint flags, jlong timeUs, jint outputMode) {
+jint dav1dDecode(JNIEnv* env, jobject thiz, jlong jContext,
+                 jobject jInputBuffer, jint bufferIndex, jint offset,
+                 jint length, jboolean decodeOnly, jint flags, jlong timeUs,
+                 jint outputMode) {
   if (jContext == kStatusError) {
     return kStatusError;
   }
@@ -781,20 +980,18 @@ DECODER_FUNC(jint, dav1dDecode, jlong jContext, jobject jInputBuffer,
   return kStatusOk;
 }
 
-DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
+jint dav1dGetFrame(JNIEnv* env, jobject thiz, jlong jContext,
+                   jobject jOutputBuffer) {
   if (jContext == kStatusError) {
     return kStatusError;
   }
   JniContext* const context = reinterpret_cast<JniContext*>(jContext);
 
-  auto cleanup_dav1d_picture = [](Dav1dPicture* picture) {
-    dav1d_picture_unref(picture);
-    delete picture;
-  };
-  std::unique_ptr<Dav1dPicture, decltype(cleanup_dav1d_picture)> dav1d_picture(
-      new Dav1dPicture(), cleanup_dav1d_picture);
+  Dav1dPicture decoded_picture = {};
+  // Unrefs decoded_picture on every return path.
+  ScopedDav1dPictureUnref decoded_picture_unref(&decoded_picture);
   int libdav1d_status_code =
-      dav1d_get_picture(context->decoder, dav1d_picture.get());
+      dav1d_get_picture(context->decoder, &decoded_picture);
   {
     std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
         context->state_mutex);
@@ -808,7 +1005,7 @@ DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
     return kStatusEagain;
   }
   const UserDataCookie* returned_user_data =
-      reinterpret_cast<const UserDataCookie*>(dav1d_picture->m.user_data.data);
+      reinterpret_cast<const UserDataCookie*>(decoded_picture.m.user_data.data);
   env->CallVoidMethod(jOutputBuffer, context->set_flags_method,
                       returned_user_data->flags);
   if (ClearPendingException(env)) {
@@ -828,7 +1025,24 @@ DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
     context->jni_status_code = kJniStatusBufferInitError;
     return kStatusError;
   }
-  if (dav1d_picture->p.bpc != 8) {
+  int bpc = decoded_picture.p.bpc;
+  if (bpc != 8 && bpc != 10) {
+    std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
+        context->state_mutex);
+    context->jni_status_code = kJniStatusInvalidBitDepthError;
+    return kStatusError;
+  }
+  if (bpc == 10 && returned_user_data->output_mode == kOutputModeSurfaceYuv) {
+    // The current P010 rendering in dav1dRenderFrame assumes I420 or I400.
+    if (decoded_picture.p.layout != DAV1D_PIXEL_LAYOUT_I420 &&
+        decoded_picture.p.layout != DAV1D_PIXEL_LAYOUT_I400) {
+      std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
+          context->state_mutex);
+      context->jni_status_code = kJniStatusUnsupportedPixelLayoutError;
+      return kStatusError;
+    }
+  }
+  if (bpc != 8 && returned_user_data->output_mode == kOutputModeYuv) {
     std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
         context->state_mutex);
     context->jni_status_code = kJniStatusHighBitDepthNotSupportedWithYuv;
@@ -839,22 +1053,22 @@ DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
     if (context->use_custom_allocator) {
       PictureAllocatorData* allocator_data =
           reinterpret_cast<PictureAllocatorData*>(
-              dav1d_picture->allocator_data);
+              decoded_picture.allocator_data);
       env->SetObjectField(jOutputBuffer, context->data_field,
                           allocator_data->direct_byte_buffer);
       init_result = env->CallBooleanMethod(
           jOutputBuffer, context->init_for_offset_frames_method,
-          allocator_data->offset, dav1d_picture->p.w, dav1d_picture->p.h,
-          dav1d_picture->stride[kPlaneY], dav1d_picture->stride[kPlaneU],
-          GetColorSpace(dav1d_picture->seq_hdr->pri),
+          allocator_data->offset, decoded_picture.p.w, decoded_picture.p.h,
+          decoded_picture.stride[kPlaneY], decoded_picture.stride[kPlaneU],
+          GetColorSpace(decoded_picture.seq_hdr->pri),
           allocator_data->aligned_height);
       CleanUpAllocatorData(jContext, env);
     } else {
       init_result = env->CallBooleanMethod(
-          jOutputBuffer, context->init_for_yuv_frame_method, dav1d_picture->p.w,
-          dav1d_picture->p.h, dav1d_picture->stride[kPlaneY],
-          dav1d_picture->stride[kPlaneU],
-          GetColorSpace(dav1d_picture->seq_hdr->pri));
+          jOutputBuffer, context->init_for_yuv_frame_method,
+          decoded_picture.p.w, decoded_picture.p.h,
+          decoded_picture.stride[kPlaneY], decoded_picture.stride[kPlaneU],
+          GetColorSpace(decoded_picture.seq_hdr->pri));
     }
     if (!init_result) {
       std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
@@ -881,24 +1095,35 @@ DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
         LOGE("Failed to get direct buffer address for output data.");
         return kStatusError;
       }
-      CopyFrameToDataBuffer(dav1d_picture.get(), data);
+      CopyFrameToDataBuffer(&decoded_picture, data);
     }
   } else if (returned_user_data->output_mode == kOutputModeSurfaceYuv) {
-    // Dav1dPicture is cleaned up as part of dav1dReleaseFrame.
-    Dav1dPicture* dav1d_picture_raw_ptr = dav1d_picture.release();
-    env->SetLongField(jOutputBuffer, context->decoder_private_field,
-                      (uint64_t)dav1d_picture_raw_ptr);
+    // Initialize the Java buffer before allocating the native picture and
+    // setting the native pointer, to avoid a heap allocation and dangling
+    // pointers on failure.
+    env->CallVoidMethod(jOutputBuffer, context->init_for_private_frame_method,
+                        decoded_picture.p.w, decoded_picture.p.h);
     if (ClearPendingException(env)) {
-      // If an exception occurred, the long field might not have been set.
-      // To avoid leaking dav1d_picture_raw_ptr, we unref it here.
-      dav1d_picture_unref(dav1d_picture_raw_ptr);
-      delete dav1d_picture_raw_ptr;
       context->jni_status_code = kJniStatusBufferInitError;
       return kStatusError;
     }
-    env->CallVoidMethod(jOutputBuffer, context->init_for_private_frame_method,
-                        dav1d_picture_raw_ptr->p.w, dav1d_picture_raw_ptr->p.h);
+    // Dav1dPicture is cleaned up as part of dav1dRenderFrame or
+    // dav1dReleaseFrame.
+    Dav1dPicture* const dav1d_picture_ptr =
+        new (std::nothrow) Dav1dPicture(decoded_picture);
+    if (dav1d_picture_ptr == nullptr) {
+      LOGE("Failed to allocate Dav1dPicture.");
+      context->jni_status_code = kJniStatusOutOfMemory;
+      return kStatusError;
+    }
+    // Transfer the picture reference to the heap copy. Clearing the stack copy
+    // makes decoded_picture_unref a no-op.
+    decoded_picture = {};
+    env->SetLongField(jOutputBuffer, context->decoder_private_field,
+                      reinterpret_cast<jlong>(dav1d_picture_ptr));
     if (ClearPendingException(env)) {
+      dav1d_picture_unref(dav1d_picture_ptr);
+      delete dav1d_picture_ptr;
       context->jni_status_code = kJniStatusBufferInitError;
       return kStatusError;
     }
@@ -906,8 +1131,8 @@ DECODER_FUNC(jint, dav1dGetFrame, jlong jContext, jobject jOutputBuffer) {
   return kStatusOk;
 }
 
-DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
-             jobject jOutputBuffer) {
+jint dav1dRenderFrame(JNIEnv* env, jobject thiz, jlong jContext,
+                      jobject jSurface, jobject jOutputBuffer) {
   if (jContext == kStatusError) {
     LOGE("Failed to render frame. jContext is error.");
     return kStatusError;
@@ -938,6 +1163,12 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
     return kStatusError;
   }
 
+  if (dav1d_picture->p.bpc != 8 && dav1d_picture->p.bpc != 10) {
+    LOGE("Unsupported bit depth: %d", dav1d_picture->p.bpc);
+    context->jni_status_code = kJniStatusInvalidBitDepthError;
+    return kStatusError;
+  }
+
   // Get the display width and height metadata from the output buffer.
   int32_t width = env->GetIntField(jOutputBuffer, context->display_width_field);
   if (ClearPendingException(env)) {
@@ -950,16 +1181,43 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
     context->jni_status_code = kJniStatusANativeWindowError;
     return kStatusError;
   }
+
+  // Determine format and dataspace based on bit depth.
+  int32_t buffer_format = kImageFormatYV12;
+  int32_t dataspace = ADATASPACE_UNKNOWN;
+  if (dav1d_picture->p.bpc == 10) {
+    buffer_format = kImageFormatP010;
+    dataspace = GetDataSpace(dav1d_picture);
+  }
+
   if (context->native_window_width != width ||
-      context->native_window_height != height) {
+      context->native_window_height != height ||
+      context->native_window_format != buffer_format) {
     if (ANativeWindow_setBuffersGeometry(context->native_window, width, height,
-                                         kImageFormatYV12)) {
+                                         buffer_format)) {
       context->jni_status_code = kJniStatusBufferResizeError;
       LOGE("Failed to set buffers geometry.");
       return kStatusError;
     }
     context->native_window_width = width;
     context->native_window_height = height;
+    context->native_window_format = buffer_format;
+  }
+
+  if (context->native_window_dataspace != dataspace) {
+    if (__builtin_available(android 28, *)) {
+      typedef int32_t (*ANativeWindow_setBuffersDataSpaceFn)(ANativeWindow*,
+                                                             int32_t);
+      static auto setBuffersDataSpace =
+          reinterpret_cast<ANativeWindow_setBuffersDataSpaceFn>(
+              dlsym(RTLD_DEFAULT, "ANativeWindow_setBuffersDataSpace"));
+      if (setBuffersDataSpace != nullptr) {
+        if (setBuffersDataSpace(context->native_window, dataspace)) {
+          LOGE("Failed to set buffers dataspace.");
+        }
+      }
+    }
+    context->native_window_dataspace = dataspace;
   }
 
   ANativeWindow_Buffer native_window_buffer;
@@ -980,44 +1238,26 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
                                   (int32_t)native_window_buffer.stride);
   y_copy_width = std::min(y_copy_width, (int32_t)width);
 
-  // Y plane
-  CopyPlane(reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneY]),
-            dav1d_picture->stride[kPlaneY],
-            reinterpret_cast<uint8_t*>(native_window_buffer.bits),
-            native_window_buffer.stride, y_copy_width, y_copy_height);
+  if (dav1d_picture->p.bpc == 10) {
+    RenderFrame10Bit(dav1d_picture, native_window_buffer, y_copy_width,
+                     y_copy_height);
+  } else {
+    RenderFrame8Bit(dav1d_picture, native_window_buffer, y_copy_width,
+                    y_copy_height);
+  }
 
-  const int y_plane_size =
-      native_window_buffer.stride * native_window_buffer.height;
-  const int32_t native_window_buffer_uv_height =
-      (native_window_buffer.height + 1) / 2;
-  const int native_window_buffer_uv_stride =
-      AlignTo16(native_window_buffer.stride / 2);
+  const int32_t unlock_result =
+      ANativeWindow_unlockAndPost(context->native_window);
 
-  // UV planes
-  const int uv_copy_height = (y_copy_height + 1) / 2;
-  const int v_plane_size =
-      native_window_buffer_uv_height * native_window_buffer_uv_stride;
+  // Release the picture after unlocking the native window to limit the time
+  // the surface buffer is held. Always release it, even if unlocking failed,
+  // so that the picture is not leaked.
+  env->SetLongField(jOutputBuffer, context->decoder_private_field, 0);
+  ClearPendingException(env);
+  dav1d_picture_unref(dav1d_picture);
+  delete dav1d_picture;
 
-  const int uv_copy_width = (y_copy_width + 1) / 2;
-
-  // TODO(b/140606738): Handle monochrome videos.
-  // V plane
-  // Since the format for ANativeWindow is YV12, V plane is being processed
-  // before U plane.
-  CopyPlane(
-      reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneV]),
-      dav1d_picture->stride[kPlaneU],
-      reinterpret_cast<uint8_t*>(native_window_buffer.bits) + y_plane_size,
-      native_window_buffer_uv_stride, uv_copy_width, uv_copy_height);
-
-  // U plane
-  CopyPlane(reinterpret_cast<const uint8_t*>(dav1d_picture->data[kPlaneU]),
-            dav1d_picture->stride[kPlaneU],
-            reinterpret_cast<uint8_t*>(native_window_buffer.bits) +
-                y_plane_size + v_plane_size,
-            native_window_buffer_uv_stride, uv_copy_width, uv_copy_height);
-
-  if (ANativeWindow_unlockAndPost(context->native_window)) {
+  if (unlock_result) {
     context->jni_status_code = kJniStatusANativeWindowError;
     LOGE("Failed to unlock and post native window.");
     return kStatusError;
@@ -1025,7 +1265,8 @@ DECODER_FUNC(jint, dav1dRenderFrame, jlong jContext, jobject jSurface,
   return kStatusOk;
 }
 
-DECODER_FUNC(void, dav1dReleaseFrame, jlong jContext, jobject jOutputBuffer) {
+void dav1dReleaseFrame(JNIEnv* env, jobject thiz, jlong jContext,
+                       jobject jOutputBuffer) {
   if (jContext == kStatusError) {
     return;
   }
@@ -1046,7 +1287,7 @@ DECODER_FUNC(void, dav1dReleaseFrame, jlong jContext, jobject jOutputBuffer) {
   }
 }
 
-DECODER_FUNC(jstring, dav1dGetErrorMessage, jlong jContext) {
+jstring dav1dGetErrorMessage(JNIEnv* env, jobject thiz, jlong jContext) {
   if (jContext == kStatusError) {
     return env->NewStringUTF("Failed to initialize JNI context.");
   }
@@ -1073,7 +1314,7 @@ DECODER_FUNC(jstring, dav1dGetErrorMessage, jlong jContext) {
   return env->NewStringUTF("None.");
 }
 
-DECODER_FUNC(jint, dav1dGetLastErrorJniStatusCode, jlong jContext) {
+jint dav1dGetLastErrorJniStatusCode(JNIEnv* env, jobject thiz, jlong jContext) {
   if (jContext == kStatusError) {
     return kJniStatusOk;
   }
@@ -1081,7 +1322,7 @@ DECODER_FUNC(jint, dav1dGetLastErrorJniStatusCode, jlong jContext) {
   return context->jni_status_code;
 }
 
-DECODER_FUNC(jint, dav1dCheckError, jlong jContext) {
+jint dav1dCheckError(JNIEnv* env, jobject thiz, jlong jContext) {
   if (jContext == kStatusError) {
     return kStatusError;
   }
@@ -1094,7 +1335,7 @@ DECODER_FUNC(jint, dav1dCheckError, jlong jContext) {
              : kStatusOk;
 }
 
-DECODER_FUNC(void, dav1dFlush, jlong jContext) {
+void dav1dFlush(JNIEnv* env, jobject thiz, jlong jContext) {
   if (jContext == kStatusError) {
     return;
   }
@@ -1105,7 +1346,8 @@ DECODER_FUNC(void, dav1dFlush, jlong jContext) {
   }
 }
 
-DECODER_FUNC(void, releaseUnusedInputBuffers, jlong jContext, jobject decoder) {
+void releaseUnusedInputBuffers(JNIEnv* env, jobject thiz, jlong jContext,
+                               jobject decoder) {
   if (jContext == kStatusError) {
     return;
   }
@@ -1132,4 +1374,49 @@ DECODER_FUNC(void, releaseUnusedInputBuffers, jlong jContext, jobject decoder) {
   if (context->use_custom_allocator) {
     CleanUpAllocatorData(jContext, env);
   }
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
+  JNIEnv* env;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+    return -1;
+  }
+
+  jclass clazz = env->FindClass("androidx/media3/decoder/av1/Dav1dDecoder");
+  if (!clazz) {
+    LOGE("JNI_OnLoad: FindClass failed for Dav1dDecoder");
+    return -1;
+  }
+  static const JNINativeMethod kMethods[] = {
+      {"dav1dInit", "(IIZI)J", reinterpret_cast<void*>(dav1dInit)},
+      {"dav1dClose", "(J)V", reinterpret_cast<void*>(dav1dClose)},
+      {"dav1dDecode", "(JLandroidx/media3/decoder/DecoderInputBuffer;IIIZIJI)I",
+       reinterpret_cast<void*>(dav1dDecode)},
+      {"dav1dGetFrame",
+       "(JLandroidx/media3/decoder/VideoDecoderOutputBuffer;)I",
+       reinterpret_cast<void*>(dav1dGetFrame)},
+      {"dav1dRenderFrame",
+       "(JLandroid/view/Surface;Landroidx/media3/decoder/"
+       "VideoDecoderOutputBuffer;)I",
+       reinterpret_cast<void*>(dav1dRenderFrame)},
+      {"dav1dReleaseFrame",
+       "(JLandroidx/media3/decoder/VideoDecoderOutputBuffer;)V",
+       reinterpret_cast<void*>(dav1dReleaseFrame)},
+      {"dav1dGetErrorMessage", "(J)Ljava/lang/String;",
+       reinterpret_cast<void*>(dav1dGetErrorMessage)},
+      {"dav1dGetLastErrorJniStatusCode", "(J)I",
+       reinterpret_cast<void*>(dav1dGetLastErrorJniStatusCode)},
+      {"dav1dCheckError", "(J)I", reinterpret_cast<void*>(dav1dCheckError)},
+      {"dav1dFlush", "(J)V", reinterpret_cast<void*>(dav1dFlush)},
+      {"releaseUnusedInputBuffers",
+       "(JLandroidx/media3/decoder/av1/Dav1dDecoder;)V",
+       reinterpret_cast<void*>(releaseUnusedInputBuffers)},
+  };
+  if (env->RegisterNatives(clazz, kMethods,
+                           sizeof(kMethods) / sizeof(kMethods[0])) < 0) {
+    LOGE("JNI_OnLoad: RegisterNatives failed for Dav1dDecoder");
+    return -1;
+  }
+
+  return JNI_VERSION_1_6;
 }

@@ -15,6 +15,7 @@
  */
 package androidx.media3.transformer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -26,7 +27,6 @@ import android.media.ImageWriter;
 import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -41,11 +41,14 @@ import androidx.media3.common.video.SyncFenceWrapper;
 import java.io.IOException;
 import java.util.concurrent.Executor;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An implementation of {@link FrameWriter} that uses an {@link ImageWriter} to forward frames to a
  * {@linkplain DefaultCodec encoder} via {@link Surface}. Sets the {@link
  * HardwareBuffer#USAGE_VIDEO_ENCODE} flag on the buffers.
+ *
+ * <p>HDR output (using {@link HardwareBuffer#RGBA_1010102}) is supported from API 34.
  */
 @RequiresApi(33)
 @ExperimentalApi // TODO: b/498176910 - Remove once FrameWriter is production ready.
@@ -55,14 +58,27 @@ public class EncoderFrameWriter implements FrameWriter {
   public interface Listener {
 
     /**
-     * Called when configure is called.
+     * Called synchronously when {@link EncoderFrameWriter#configure(Format, long)} is called. The
+     * returned {@link Format} is used to create the encoder.
      *
-     * @return The {@link Format} used to configure the encoder.
+     * @deprecated Prepare the {@link Format} in the {@link Codec.EncoderFactory} passed to the
+     *     {@link EncoderFrameWriter} constructor instead, so {@link EncoderFrameWriter#getInfo()}
+     *     and {@link EncoderFrameWriter#configure(Format, long)} use the same {@link Format}.
      */
-    Format onConfigure(Format requestedFormat);
+    @Deprecated
+    default Format onConfigure(Format requestedFormat) {
+      return requestedFormat;
+    }
 
-    /** Called when the encoder is created so downstream components can receive its output. */
-    void onEncoderCreated(Codec encoder);
+    /**
+     * Called when the encoder is created so downstream components can receive its output.
+     *
+     * @deprecated Obtain the created {@link Codec} in {@link
+     *     Codec.EncoderFactory#createForVideoEncoding} on the factory passed to the {@link
+     *     EncoderFrameWriter} constructor instead.
+     */
+    @Deprecated
+    default void onEncoderCreated(Codec encoder) {}
 
     /** Called when the end of stream has been reached and is about to be signaled downstream. */
     void onEndOfStream();
@@ -77,14 +93,14 @@ public class EncoderFrameWriter implements FrameWriter {
   private final Listener listener;
   private final Executor listenerExecutor;
   private final Handler imageReleaseHandler;
-  @Nullable private final LogSessionId logSessionId;
+  private final @Nullable LogSessionId logSessionId;
 
   private int inUseCount;
   private @MonotonicNonNull Format configurationFormat;
-  @Nullable private ImageWriter imageWriter;
-  @Nullable private Codec encoder;
-  @Nullable private Executor wakeupExecutor;
-  @Nullable private Runnable wakeupListener;
+  private @Nullable ImageWriter imageWriter;
+  private @Nullable Codec encoder;
+  private @Nullable Executor wakeupExecutor;
+  private @Nullable Runnable wakeupListener;
 
   public EncoderFrameWriter(
       Codec.EncoderFactory encoderFactory,
@@ -101,14 +117,19 @@ public class EncoderFrameWriter implements FrameWriter {
 
   @Override
   public Info getInfo() {
-    return (format, usage) -> encoderFactory.isVideoFormatSupported(format);
+    return (format, usage) ->
+        isPixelFormatSupported(format) && encoderFactory.isVideoFormatSupported(format);
   }
 
   @SuppressLint("WrongConstant") // Using usage as @Usage constant.
+  @SuppressWarnings("deprecation") // Calling deprecated listener methods.
   @Override
   public void configure(Format format, @Usage long usage) {
     checkState(imageWriter == null);
     checkState(encoder == null);
+    checkArgument(
+        isPixelFormatSupported(format),
+        "HardwareBuffer.RGBA_1010102 is only supported from API 34.");
 
     Format encoderFormat = listener.onConfigure(format);
     try {
@@ -124,13 +145,7 @@ public class EncoderFrameWriter implements FrameWriter {
 
     this.configurationFormat = nonNullEncoder.getConfigurationFormat();
 
-    int pixelFormat = configurationFormat.pixelFormat;
-    if (pixelFormat == Format.NO_VALUE) {
-      pixelFormat =
-          ColorInfo.isTransferHdr(configurationFormat.colorInfo)
-              ? HardwareBuffer.RGBA_1010102
-              : HardwareBuffer.RGBA_8888;
-    }
+    int pixelFormat = getPixelFormat(configurationFormat);
 
     imageWriter =
         new ImageWriter.Builder(encoderInputSurface)
@@ -139,12 +154,11 @@ public class EncoderFrameWriter implements FrameWriter {
             .setUsage(Frame.USAGE_VIDEO_ENCODE | usage)
             .setMaxImages(CAPACITY)
             .build();
-    imageWriter.setOnImageReleasedListener((writer) -> onImageReleased(), imageReleaseHandler);
+    imageWriter.setOnImageReleasedListener(writer -> onImageReleased(), imageReleaseHandler);
   }
 
-  @Nullable
   @Override
-  public synchronized AsyncFrame dequeueInputFrame(
+  public synchronized @Nullable AsyncFrame dequeueInputFrame(
       Executor wakeupExecutor, Runnable wakeupListener) {
     checkState(imageWriter != null);
     if (inUseCount == CAPACITY) {
@@ -173,6 +187,7 @@ public class EncoderFrameWriter implements FrameWriter {
     checkState(imageWriter != null);
     checkArgument(frame instanceof DefaultHardwareBufferFrame);
     DefaultHardwareBufferFrame hardwareBufferFrame = (DefaultHardwareBufferFrame) frame;
+    hardwareBufferFrame.getHardwareBuffer().close();
     @Nullable Image image = (Image) hardwareBufferFrame.getInternalImage();
     checkArgument(image != null);
     // The downstream encoder uses the image timestamp as the presentation timestamp.
@@ -182,8 +197,12 @@ public class EncoderFrameWriter implements FrameWriter {
       try {
         image.setFence(writeCompleteFence.asSyncFence());
       } catch (IOException e) {
+        image.close();
         listenerExecutor.execute(() -> listener.onError(VideoFrameProcessingException.from(e)));
         return;
+      } finally {
+        // The image holds its own duplicate of the fence file descriptor.
+        writeCompleteFence.close();
       }
     }
     checkNotNull(imageWriter).queueInputImage(image);
@@ -221,5 +240,19 @@ public class EncoderFrameWriter implements FrameWriter {
       wakeupExecutor = null;
       wakeupListener = null;
     }
+  }
+
+  private static boolean isPixelFormatSupported(Format format) {
+    // ImageWriter only supports HardwareBuffer.RGBA_1010102 from API 34.
+    return SDK_INT >= 34 || getPixelFormat(format) != HardwareBuffer.RGBA_1010102;
+  }
+
+  private static int getPixelFormat(Format format) {
+    if (format.pixelFormat != Format.NO_VALUE) {
+      return format.pixelFormat;
+    }
+    return ColorInfo.isTransferHdr(format.colorInfo)
+        ? HardwareBuffer.RGBA_1010102
+        : HardwareBuffer.RGBA_8888;
   }
 }

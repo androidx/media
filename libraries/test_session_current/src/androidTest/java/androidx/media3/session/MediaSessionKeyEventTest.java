@@ -16,7 +16,6 @@
 package androidx.media3.session;
 
 import static android.os.Build.VERSION.SDK_INT;
-import static androidx.media.MediaSessionManager.RemoteUserInfo.LEGACY_CONTROLLER;
 import static androidx.media3.common.Player.STATE_ENDED;
 import static androidx.media3.session.MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION;
 import static androidx.media3.test.session.common.CommonConstants.SUPPORT_APP_PACKAGE_NAME;
@@ -33,7 +32,6 @@ import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.KeyEvent;
-import androidx.annotation.Nullable;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.Player;
 import androidx.media3.session.MediaSession.ControllerInfo;
@@ -51,6 +49,7 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.ClassRule;
@@ -101,56 +100,51 @@ public class MediaSessionKeyEventTest {
     // - SDK < 26: Player should be playing for receiving key events
     // - SDK >= 26: Play a media item in the same process of the session for receiving key events.
     if (SDK_INT < 26) {
-      handler.postAndSync(
-          () -> {
-            player.notifyPlayWhenReadyChanged(
-                /* playWhenReady= */ true,
-                Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-                Player.PLAYBACK_SUPPRESSION_REASON_NONE);
-            player.notifyPlaybackStateChanged(Player.STATE_READY);
-          });
+      handler.postAndSync(() -> {
+        player.notifyPlayWhenReadyChanged(
+            /* playWhenReady= */ true,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+            Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+        player.notifyPlaybackStateChanged(Player.STATE_READY);
+      });
     } else {
       CountDownLatch latch = new CountDownLatch(1);
-      handler.postAndSync(
-          () -> {
-            // Pick the shortest media to finish within the timeout.
-            mediaPlayer = MediaPlayer.create(context, R.raw.camera_click);
-            mediaPlayer.setOnCompletionListener(
-                player -> {
-                  if (mediaPlayer != null) {
-                    mediaPlayer.release();
-                    mediaPlayer = null;
-                    latch.countDown();
-                  }
-                });
-            mediaPlayer.start();
-          });
+      handler.postAndSync(() -> {
+        // Pick the shortest media to finish within the timeout.
+        mediaPlayer = MediaPlayer.create(context, R.raw.camera_click);
+        mediaPlayer.setOnCompletionListener(player -> {
+          if (mediaPlayer != null) {
+            mediaPlayer.release();
+            mediaPlayer = null;
+            latch.countDown();
+          }
+        });
+        mediaPlayer.start();
+      });
       assertThat(latch.await(LONG_TIMEOUT_MS, MILLISECONDS)).isTrue();
     }
   }
 
   @After
   public void tearDown() throws Exception {
-    handler.postAndSync(
-        () -> {
-          if (mediaPlayer != null) {
-            mediaPlayer.release();
-            mediaPlayer = null;
-          }
-        });
+    handler.postAndSync(() -> {
+      if (mediaPlayer != null) {
+        mediaPlayer.release();
+        mediaPlayer = null;
+      }
+    });
     session.release();
   }
 
   @Test
   public void playKeyEvent() throws Exception {
-    handler.postAndSync(
-        () -> {
-          // Update state to allow play event to be triggered.
-          player.notifyPlayWhenReadyChanged(
-              /* playWhenReady= */ false,
-              Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-              Player.PLAYBACK_SUPPRESSION_REASON_NONE);
-        });
+    handler.postAndSync(() -> {
+      // Update state to allow play event to be triggered.
+      player.notifyPlayWhenReadyChanged(
+          /* playWhenReady= */ false,
+          Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+          Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+    });
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_MEDIA_PLAY, false);
 
     player.awaitMethodCalled(MockPlayer.METHOD_PLAY, TIMEOUT_MS);
@@ -158,15 +152,14 @@ public class MediaSessionKeyEventTest {
 
   @Test
   public void pauseKeyEvent() throws Exception {
-    handler.postAndSync(
-        () -> {
-          // Update state to allow pause event to be triggered.
-          player.notifyPlayWhenReadyChanged(
-              /* playWhenReady= */ true,
-              Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-              Player.PLAYBACK_SUPPRESSION_REASON_NONE);
-          player.notifyPlaybackStateChanged(Player.STATE_READY);
-        });
+    handler.postAndSync(() -> {
+      // Update state to allow pause event to be triggered.
+      player.notifyPlayWhenReadyChanged(
+          /* playWhenReady= */ true,
+          Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+          Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+      player.notifyPlaybackStateChanged(Player.STATE_READY);
+    });
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_MEDIA_PAUSE, false);
 
     player.awaitMethodCalled(MockPlayer.METHOD_PAUSE, TIMEOUT_MS);
@@ -279,10 +272,9 @@ public class MediaSessionKeyEventTest {
   @Test
   public void playPauseKeyEvent_paused_play(@TestParameter PlayPauseEvent playPauseEvent)
       throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playbackState = Player.STATE_READY;
-        });
+    handler.postAndSync(() -> {
+      player.playbackState = Player.STATE_READY;
+    });
 
     dispatchMediaKeyEvent(playPauseEvent.keyCode, /* doubleTap= */ false);
 
@@ -295,10 +287,9 @@ public class MediaSessionKeyEventTest {
   @Test
   public void playPauseKeyEvent_fromIdle_prepareAndPlay(
       @TestParameter PlayPauseEvent playPauseEvent) throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playbackState = Player.STATE_IDLE;
-        });
+    handler.postAndSync(() -> {
+      player.playbackState = Player.STATE_IDLE;
+    });
 
     dispatchMediaKeyEvent(playPauseEvent.keyCode, /* doubleTap= */ false);
 
@@ -312,11 +303,10 @@ public class MediaSessionKeyEventTest {
   @Test
   public void playPauseKeyEvent_playWhenReadyAndEnded_seekAndPlay(
       @TestParameter PlayPauseEvent playPauseEvent) throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playWhenReady = true;
-          player.playbackState = STATE_ENDED;
-        });
+    handler.postAndSync(() -> {
+      player.playWhenReady = true;
+      player.playbackState = STATE_ENDED;
+    });
 
     dispatchMediaKeyEvent(playPauseEvent.keyCode, /* doubleTap= */ false);
 
@@ -326,11 +316,10 @@ public class MediaSessionKeyEventTest {
 
   @Test
   public void playPauseKeyEvent_playing_pause() throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playWhenReady = true;
-          player.playbackState = Player.STATE_READY;
-        });
+    handler.postAndSync(() -> {
+      player.playWhenReady = true;
+      player.playbackState = Player.STATE_READY;
+    });
 
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, /* doubleTap= */ false);
 
@@ -339,11 +328,10 @@ public class MediaSessionKeyEventTest {
 
   @Test
   public void headsetHookKeyEvent_playing_pause() throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playWhenReady = true;
-          player.playbackState = Player.STATE_READY;
-        });
+    handler.postAndSync(() -> {
+      player.playWhenReady = true;
+      player.playbackState = Player.STATE_READY;
+    });
 
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_HEADSETHOOK, /* doubleTap= */ false);
 
@@ -352,11 +340,10 @@ public class MediaSessionKeyEventTest {
 
   @Test
   public void playPauseKeyEvent_doubleTapOnPlayPause_seekNext() throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playWhenReady = true;
-          player.playbackState = Player.STATE_READY;
-        });
+    handler.postAndSync(() -> {
+      player.playWhenReady = true;
+      player.playbackState = Player.STATE_READY;
+    });
 
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, /* doubleTap= */ true);
 
@@ -365,11 +352,10 @@ public class MediaSessionKeyEventTest {
 
   @Test
   public void headsetHookKeyEvent_doubleTapOnPlayPause_seekNext() throws Exception {
-    handler.postAndSync(
-        () -> {
-          player.playWhenReady = true;
-          player.playbackState = Player.STATE_READY;
-        });
+    handler.postAndSync(() -> {
+      player.playWhenReady = true;
+      player.playbackState = Player.STATE_READY;
+    });
 
     dispatchMediaKeyEvent(KeyEvent.KEYCODE_HEADSETHOOK, /* doubleTap= */ true);
 
@@ -435,17 +421,16 @@ public class MediaSessionKeyEventTest {
   private MediaController connectMediaNotificationController() throws Exception {
     return threadTestRule
         .getHandler()
-        .postAndSync(
-            () -> {
-              Bundle connectionHints = new Bundle();
-              connectionHints.putBoolean(
-                  MediaController.KEY_MEDIA_NOTIFICATION_CONTROLLER_FLAG, /* value= */ true);
-              return new MediaController.Builder(
-                      ApplicationProvider.getApplicationContext(), session.getToken())
-                  .setConnectionHints(connectionHints)
-                  .buildAsync()
-                  .get();
-            });
+        .postAndSync(() -> {
+          Bundle connectionHints = new Bundle();
+          connectionHints.putBoolean(
+              MediaController.KEY_MEDIA_NOTIFICATION_CONTROLLER_FLAG, /* value= */ true);
+          return new MediaController.Builder(
+                  ApplicationProvider.getApplicationContext(), session.getToken())
+              .setConnectionHints(connectionHints)
+              .buildAsync()
+              .get();
+        });
   }
 
   private void dispatchMediaKeyEvent(int keyCode, boolean doubleTap) {
@@ -465,19 +450,16 @@ public class MediaSessionKeyEventTest {
     if (SDK_INT >= 28) {
       // Above API 28: package of the app using AudioManager.
       return SUPPORT_APP_PACKAGE_NAME;
-    } else if (SDK_INT >= 24) {
+    } else {
       // API 24 - 27: KeyEvent from system service has the package name "android".
       return "android";
-    } else {
-      // API 23: Fallback set by MediaSessionCompat#getCurrentControllerInfo
-      return LEGACY_CONTROLLER;
     }
   }
 
   private static class TestSessionCallback implements MediaSession.Callback {
 
     private final List<KeyEvent> mediaButtonKeyEvents;
-    @Nullable private CountDownLatch latch;
+    private @Nullable CountDownLatch latch;
 
     private TestSessionCallback() {
       mediaButtonKeyEvents = new ArrayList<>();

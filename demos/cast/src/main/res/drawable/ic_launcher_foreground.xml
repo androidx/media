@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 The Android Open Source Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <group
+      android:translateX="3.965"
+      android:translateY="4.500"
+      android:scaleX="0.38"
+      android:scaleY="0.38">
+    <group
+        android:translateX="91.2359"
+        android:translateY="110.7836"
+        android:scaleY="-1">
+      <path
+          android:fillColor="#FCB64E"
+          android:pathData="M0,0 C-1.459,1.259 -2.67,2.872 -3.493,4.807 -5.848,10.342 -4.026,16.923 0.843,20.454 7.261,25.107 16.099,23.076 19.927,16.386 20.683,15.065 21.18,13.667 21.437,12.251 21.753,10.51 23.603,9.59 25.201,10.181 L42.333,20.072 -3.502,46.535 C-9.567,50.037 -17.147,45.66 -17.147,38.657 V-14.113 L-0.508,-4.594 C1.175,-3.631 1.468,-1.267 0,0 Z" />
+    </group>
+    <group
+        android:translateX="112.6543"
+        android:translateY="151.6317"
+        android:scaleY="-1">
+      <path
+          android:fillColor="#56A0D7"
+          android:pathData="M0,0 C-0.354,-1.895 -1.137,-3.753 -2.395,-5.438 -5.992,-10.259 -12.595,-11.998 -18.097,-9.568 -25.348,-6.366 -28.043,2.293 -24.19,8.968 -23.429,10.287 -22.471,11.42 -21.377,12.355 -19.908,13.611 -20.189,15.969 -21.862,16.935 L-38.566,26.579 V-26.242 C-38.566,-33.245 -30.985,-37.621 -24.92,-34.12 L20.823,-7.71 4.225,1.874 C2.545,2.843 0.355,1.906 0,0 Z" />
+    </group>
+    <group
+        android:translateX="129.8726"
+        android:translateY="137.40271"
+        android:scaleY="-1">
+      <path
+          android:fillColor="#AE1E59"
+          android:pathData="M0,0 C-1.352,-0.476 -2.805,-0.736 -4.321,-0.736 -12.028,-0.736 -18.18,5.928 -17.328,13.809 -16.665,19.936 -11.683,24.817 -5.545,25.38 -3.585,25.559 -1.707,25.302 0.007,24.697 1.712,24.096 3.467,25.291 3.696,27.027 V46.691 L-13.436,36.8 C-15.034,36.209 -16.884,37.129 -17.2,38.87 -17.457,40.286 -17.954,41.684 -18.71,43.005 -22.538,49.696 -31.376,51.726 -37.793,47.073 -42.663,43.542 -44.484,36.961 -42.13,31.426 -41.307,29.491 -40.096,27.878 -38.637,26.619 -37.169,25.352 -37.461,22.988 -39.145,22.026 L-55.784,12.506 -39.081,2.706 C-37.407,1.74 -37.126,-0.618 -38.595,-1.874 -39.689,-2.809 -40.647,-3.942 -41.408,-5.261 -45.262,-11.936 -42.566,-20.595 -35.315,-23.797 -29.813,-26.227 -23.21,-24.488 -19.613,-19.667 -18.355,-17.982 -17.572,-16.124 -17.218,-14.229 -16.863,-12.323 -14.673,-11.386 -12.994,-12.355 L3.696,-21.991 V-2.331 C3.467,-0.592 1.709,0.602 0,0 Z" />
+    </group>
+    <group
+        android:translateX="179.4517"
+        android:translateY="117.17461"
+        android:scaleY="-1">
+      <path
+          android:fillColor="#EF5451"
+          android:pathData="M0,0 L-45.835,26.463 V7.172 C-45.837,7.043 -45.866,6.923 -45.883,6.799 -46.112,5.062 -47.867,3.868 -49.572,4.469 -51.286,5.074 -53.164,5.331 -55.124,5.151 -61.262,4.589 -66.244,-0.292 -66.907,-6.42 -67.759,-14.3 -61.607,-20.964 -53.9,-20.964 -52.384,-20.964 -50.931,-20.704 -49.579,-20.228 -47.87,-19.626 -46.112,-20.82 -45.883,-22.559 -45.866,-22.683 -45.837,-22.803 -45.837,-22.932 V-42.22 L0,-15.756 C6.064,-12.255 6.064,-3.501 0,0 Z" />
+    </group>
+  </group>
+  <path
+      android:fillColor="#FFFFFF"
+      android:pathData="M50.70,64.50 a13.80,13.80 0 1,0 27.60,0 a13.80,13.80 0 1,0 -27.60,0 Z" />
+  <path
+      android:fillColor="#1A73E8"
+      android:pathData="M53.10,64.50 a11.40,11.40 0 1,0 22.80,0 a11.40,11.40 0 1,0 -22.80,0 Z" />
+  <group
+      android:translateX="55.860"
+      android:translateY="55.860"
+      android:scaleX="0.72"
+      android:scaleY="0.72">
+    <path
+        android:pathData="M4,15.5 A4.5,4.5 0 0,1 8.5,20 L4,20 Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M4,11 A9,9 0 0,1 13,20"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="butt" />
+    <path
+        android:pathData="M4,6 A14,14 0 0,1 18,20"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="butt" />
+  </group>
+</vector>

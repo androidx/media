@@ -25,17 +25,16 @@ import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Pair;
 import android.util.Xml;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.DrmInitData.SchemeData;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Label;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
@@ -57,9 +56,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 import org.xml.sax.helpers.DefaultHandler;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
@@ -73,6 +74,12 @@ public class DashManifestParser extends DefaultHandler
     implements ParsingLoadable.Parser<DashManifest> {
 
   private static final String TAG = "MpdParser";
+
+  private static final String SCHEME_ID_URI_REPLACE_LEGACY =
+      "urn:mpeg:dash:event:alternative:replace:2025";
+  // Default value (2^51 - 1) of @maxDuration in the ISO/IEC 23009-1 clause 5.16.6 XML schema,
+  // representing an unbounded maximum duration.
+  private static final long ALTERNATIVE_MPD_MAX_DURATION_UNBOUNDED = 2251799813685247L;
 
   private static final Pattern FRAME_RATE_PATTERN = Pattern.compile("(\\d+)(?:/(\\d+))?");
 
@@ -144,7 +151,7 @@ public class DashManifestParser extends DefaultHandler
     long availabilityStartTime = parseDateTime(xpp, "availabilityStartTime", C.TIME_UNSET);
     long durationMs = parseDuration(xpp, "mediaPresentationDuration", C.TIME_UNSET);
     long minBufferTimeMs = parseDuration(xpp, "minBufferTime", C.TIME_UNSET);
-    String typeString = xpp.getAttributeValue(null, "type");
+    @Nullable String typeString = XmlPullParserUtil.getAttributeValue(xpp, "type");
     boolean dynamic = "dynamic".equals(typeString);
     long minUpdateTimeMs =
         dynamic ? parseDuration(xpp, "minimumUpdatePeriod", C.TIME_UNSET) : C.TIME_UNSET;
@@ -153,10 +160,11 @@ public class DashManifestParser extends DefaultHandler
     long suggestedPresentationDelayMs =
         dynamic ? parseDuration(xpp, "suggestedPresentationDelay", C.TIME_UNSET) : C.TIME_UNSET;
     long publishTimeMs = parseDateTime(xpp, "publishTime", C.TIME_UNSET);
-    ProgramInformation programInformation = null;
-    UtcTimingElement utcTiming = null;
+    @Nullable ProgramInformation programInformation = null;
+    @Nullable UtcTimingElement utcTiming = null;
     List<Location> locations = new ArrayList<>();
-    ServiceDescriptionElement serviceDescription = null;
+    @Nullable ServiceDescriptionElement serviceDescription = null;
+    @Nullable ContentSteering contentSteering = null;
     long baseUrlAvailabilityTimeOffsetUs = dynamic ? 0 : C.TIME_UNSET;
     String documentBaseUriString = documentBaseUri.toString();
     BaseUrl documentBaseUrl =
@@ -186,15 +194,18 @@ public class DashManifestParser extends DefaultHandler
       } else if (XmlPullParserUtil.isStartTag(xpp, "UTCTiming")) {
         utcTiming = parseUtcTiming(xpp);
       } else if (XmlPullParserUtil.isStartTag(xpp, "Location")) {
-        String serviceLocation = xpp.getAttributeValue(null, "serviceLocation");
-        String locationUrl = xpp.nextText();
-        String resolvedUrl = UriUtil.resolve(documentBaseUriString, locationUrl);
+        @Nullable String serviceLocation =
+            XmlPullParserUtil.getAttributeValue(xpp, "serviceLocation");
+        String locationUrlString = parseText(xpp, "Location").trim();
+        Uri resolvedUrl = Uri.parse(UriUtil.resolve(documentBaseUriString, locationUrlString));
         locations.add(
             serviceLocation != null
                 ? new Location(resolvedUrl, serviceLocation)
                 : new Location(resolvedUrl));
       } else if (XmlPullParserUtil.isStartTag(xpp, "ServiceDescription")) {
         serviceDescription = parseServiceDescription(xpp);
+      } else if (XmlPullParserUtil.isStartTag(xpp, "ContentSteering")) {
+        contentSteering = parseContentSteering(xpp, documentBaseUri);
       } else if (XmlPullParserUtil.isStartTag(xpp, "Period") && !seenEarlyAccessPeriod) {
         Pair<Period, Long> periodWithDurationMs =
             parsePeriod(
@@ -253,13 +264,14 @@ public class DashManifestParser extends DefaultHandler
         utcTiming,
         serviceDescription,
         periods,
-        locations);
+        locations,
+        contentSteering);
   }
 
   /**
    * @deprecated Use {@link #buildMediaPresentationDescription(long, long, long, boolean, long,
    *     long, long, long, ProgramInformation, UtcTimingElement, ServiceDescriptionElement, List,
-   *     List)} instead.
+   *     List, ContentSteering)} instead.
    */
   @Deprecated
   protected DashManifest buildMediaPresentationDescription(
@@ -289,11 +301,16 @@ public class DashManifestParser extends DefaultHandler
         utcTiming,
         serviceDescription,
         periods,
-        location == null
-            ? ImmutableList.of()
-            : ImmutableList.of(new Location(location.toString())));
+        location == null ? ImmutableList.of() : ImmutableList.of(new Location(location)),
+        /* contentSteering= */ null);
   }
 
+  /**
+   * @deprecated Use {@link #buildMediaPresentationDescription(long, long, long, boolean, long,
+   *     long, long, long, ProgramInformation, UtcTimingElement, ServiceDescriptionElement, List,
+   *     List, ContentSteering)} instead.
+   */
+  @Deprecated
   protected DashManifest buildMediaPresentationDescription(
       long availabilityStartTime,
       long durationMs,
@@ -321,13 +338,56 @@ public class DashManifestParser extends DefaultHandler
         utcTiming,
         serviceDescription,
         periods,
-        locations);
+        locations,
+        /* contentSteering= */ null);
   }
 
-  protected UtcTimingElement parseUtcTiming(XmlPullParser xpp) {
-    String schemeIdUri = xpp.getAttributeValue(null, "schemeIdUri");
-    String value = xpp.getAttributeValue(null, "value");
-    return buildUtcTimingElement(schemeIdUri, value);
+  protected DashManifest buildMediaPresentationDescription(
+      long availabilityStartTime,
+      long durationMs,
+      long minBufferTimeMs,
+      boolean dynamic,
+      long minUpdateTimeMs,
+      long timeShiftBufferDepthMs,
+      long suggestedPresentationDelayMs,
+      long publishTimeMs,
+      @Nullable ProgramInformation programInformation,
+      @Nullable UtcTimingElement utcTiming,
+      @Nullable ServiceDescriptionElement serviceDescription,
+      List<Period> periods,
+      List<Location> locations,
+      @Nullable ContentSteering contentSteering) {
+    return new DashManifest(
+        availabilityStartTime,
+        durationMs,
+        minBufferTimeMs,
+        dynamic,
+        minUpdateTimeMs,
+        timeShiftBufferDepthMs,
+        suggestedPresentationDelayMs,
+        publishTimeMs,
+        programInformation,
+        utcTiming,
+        serviceDescription,
+        periods,
+        locations,
+        contentSteering);
+  }
+
+  protected ContentSteering parseContentSteering(XmlPullParser xpp, Uri documentBaseUri)
+      throws XmlPullParserException, IOException {
+    String[] defaultServiceLocation =
+        parseCommaSeparatedList(xpp, "defaultServiceLocation", new String[0]);
+    boolean queryBeforeStart = parseBoolean(xpp, "queryBeforeStart", /* defaultValue= */ false);
+    String serverUriString = parseText(xpp, "ContentSteering").trim();
+    Uri serverUri = UriUtil.resolveToUri(documentBaseUri.toString(), serverUriString);
+    return new ContentSteering(serverUri, defaultServiceLocation, queryBeforeStart);
+  }
+
+  protected @Nullable UtcTimingElement parseUtcTiming(XmlPullParser xpp) {
+    @Nullable String schemeIdUri = XmlPullParserUtil.getAttributeValue(xpp, "schemeIdUri");
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "value");
+    return schemeIdUri != null && value != null ? buildUtcTimingElement(schemeIdUri, value) : null;
   }
 
   protected UtcTimingElement buildUtcTimingElement(String schemeIdUri, String value) {
@@ -365,7 +425,7 @@ public class DashManifestParser extends DefaultHandler
       long timeShiftBufferDepthMs,
       boolean dvbProfileDeclared)
       throws XmlPullParserException, IOException {
-    @Nullable String id = xpp.getAttributeValue(null, "id");
+    @Nullable String id = XmlPullParserUtil.getAttributeValue(xpp, "id");
     long startMs = parseDuration(xpp, "start", defaultStartMs);
     long periodStartUnixTimeMs =
         availabilityStartTimeMs != C.TIME_UNSET ? availabilityStartTimeMs + startMs : C.TIME_UNSET;
@@ -374,6 +434,7 @@ public class DashManifestParser extends DefaultHandler
     @Nullable Descriptor assetIdentifier = null;
     List<AdaptationSet> adaptationSets = new ArrayList<>();
     List<EventStream> eventStreams = new ArrayList<>();
+    List<AlternativeMpdEvent> alternativeMpdEvents = new ArrayList<>();
     ArrayList<BaseUrl> baseUrls = new ArrayList<>();
     boolean seenFirstBaseUrl = false;
     long segmentBaseAvailabilityTimeOffsetUs = C.TIME_UNSET;
@@ -399,7 +460,12 @@ public class DashManifestParser extends DefaultHandler
                 timeShiftBufferDepthMs,
                 dvbProfileDeclared));
       } else if (XmlPullParserUtil.isStartTag(xpp, "EventStream")) {
-        eventStreams.add(parseEventStream(xpp));
+        List<BaseUrl> periodBaseUrls = !baseUrls.isEmpty() ? baseUrls : parentBaseUrls;
+        String baseUri = !periodBaseUrls.isEmpty() ? periodBaseUrls.get(0).url : "";
+        Pair<EventStream, List<AlternativeMpdEvent>> parsedEventStream =
+            parseEventStream(xpp, baseUri);
+        eventStreams.add(parsedEventStream.first);
+        alternativeMpdEvents.addAll(parsedEventStream.second);
       } else if (XmlPullParserUtil.isStartTag(xpp, "SegmentBase")) {
         segmentBase = parseSegmentBase(xpp, /* parent= */ null);
       } else if (XmlPullParserUtil.isStartTag(xpp, "SegmentList")) {
@@ -435,7 +501,9 @@ public class DashManifestParser extends DefaultHandler
     } while (!XmlPullParserUtil.isEndTag(xpp, "Period"));
 
     return Pair.create(
-        buildPeriod(id, startMs, adaptationSets, eventStreams, assetIdentifier), durationMs);
+        buildPeriod(
+            id, startMs, adaptationSets, eventStreams, assetIdentifier, alternativeMpdEvents),
+        durationMs);
   }
 
   protected Period buildPeriod(
@@ -443,8 +511,10 @@ public class DashManifestParser extends DefaultHandler
       long startMs,
       List<AdaptationSet> adaptationSets,
       List<EventStream> eventStreams,
-      @Nullable Descriptor assetIdentifier) {
-    return new Period(id, startMs, adaptationSets, eventStreams, assetIdentifier);
+      @Nullable Descriptor assetIdentifier,
+      List<AlternativeMpdEvent> alternativeMpdEvents) {
+    return new Period(
+        id, startMs, adaptationSets, eventStreams, assetIdentifier, alternativeMpdEvents);
   }
 
   // AdaptationSet parsing.
@@ -463,26 +533,29 @@ public class DashManifestParser extends DefaultHandler
     long id = parseLong(xpp, "id", AdaptationSet.ID_UNSET);
     @C.TrackType int contentType = parseContentType(xpp);
 
-    String mimeType = xpp.getAttributeValue(null, "mimeType");
-    String codecs = xpp.getAttributeValue(null, "codecs");
-    String supplementalCodecs = xpp.getAttributeValue(null, "scte214:supplementalCodecs");
-    String supplementalProfiles = xpp.getAttributeValue(null, "scte214:supplementalProfiles");
+    @Nullable String mimeType = XmlPullParserUtil.getAttributeValue(xpp, "mimeType");
+    @Nullable String codecs = XmlPullParserUtil.getAttributeValue(xpp, "codecs");
+    @Nullable String supplementalCodecs =
+        XmlPullParserUtil.getAttributeValue(xpp, "scte214:supplementalCodecs");
+    @Nullable String supplementalProfiles =
+        XmlPullParserUtil.getAttributeValue(xpp, "scte214:supplementalProfiles");
     int width = parseInt(xpp, "width", Format.NO_VALUE);
     int height = parseInt(xpp, "height", Format.NO_VALUE);
     float frameRate = parseFrameRate(xpp, Format.NO_VALUE);
     int audioChannels = Format.NO_VALUE;
     int audioSamplingRate = parseInt(xpp, "audioSamplingRate", Format.NO_VALUE);
     int selectionPriority = parseInt(xpp, "selectionPriority", /* defaultValue= */ 1);
-    String language = xpp.getAttributeValue(null, "lang");
-    String label = xpp.getAttributeValue(null, "label");
+    @Nullable String language = XmlPullParserUtil.getAttributeValue(xpp, "lang");
+    @Nullable String label = XmlPullParserUtil.getAttributeValue(xpp, "label");
     List<Label> labels = new ArrayList<>();
-    String drmSchemeType = null;
+    @Nullable String drmSchemeType = null;
     ArrayList<SchemeData> drmSchemeDatas = new ArrayList<>();
     ArrayList<Descriptor> inbandEventStreams = new ArrayList<>();
     ArrayList<Descriptor> accessibilityDescriptors = new ArrayList<>();
     ArrayList<Descriptor> roleDescriptors = new ArrayList<>();
     ArrayList<Descriptor> essentialProperties = new ArrayList<>();
     ArrayList<Descriptor> supplementalProperties = new ArrayList<>();
+    ImmutableList.Builder<ProducerReferenceTime> producerReferenceTimes = ImmutableList.builder();
     List<RepresentationInfo> representationInfos = new ArrayList<>();
     ArrayList<BaseUrl> baseUrls = new ArrayList<>();
 
@@ -497,7 +570,8 @@ public class DashManifestParser extends DefaultHandler
         }
         baseUrls.addAll(parseBaseUrl(xpp, parentBaseUrls, dvbProfileDeclared));
       } else if (XmlPullParserUtil.isStartTag(xpp, "ContentProtection")) {
-        Pair<String, SchemeData> contentProtection = parseContentProtection(xpp);
+        Pair<@Nullable String, @Nullable SchemeData> contentProtection =
+            parseContentProtection(xpp);
         if (contentProtection.first != null) {
           drmSchemeType = contentProtection.first;
         }
@@ -505,7 +579,8 @@ public class DashManifestParser extends DefaultHandler
           drmSchemeDatas.add(contentProtection.second);
         }
       } else if (XmlPullParserUtil.isStartTag(xpp, "ContentComponent")) {
-        language = checkLanguageConsistency(language, xpp.getAttributeValue(null, "lang"));
+        language =
+            checkLanguageConsistency(language, XmlPullParserUtil.getAttributeValue(xpp, "lang"));
         contentType = checkContentTypeConsistency(contentType, parseContentType(xpp));
       } else if (XmlPullParserUtil.isStartTag(xpp, "Role")) {
         roleDescriptors.add(parseDescriptor(xpp, "Role"));
@@ -517,6 +592,8 @@ public class DashManifestParser extends DefaultHandler
         essentialProperties.add(parseDescriptor(xpp, "EssentialProperty"));
       } else if (XmlPullParserUtil.isStartTag(xpp, "SupplementalProperty")) {
         supplementalProperties.add(parseDescriptor(xpp, "SupplementalProperty"));
+      } else if (XmlPullParserUtil.isStartTag(xpp, "ProducerReferenceTime")) {
+        producerReferenceTimes.add(parseProducerReferenceTime(xpp));
       } else if (XmlPullParserUtil.isStartTag(xpp, "Representation")) {
         RepresentationInfo representationInfo =
             parseRepresentation(
@@ -603,7 +680,8 @@ public class DashManifestParser extends DefaultHandler
         representations,
         accessibilityDescriptors,
         essentialProperties,
-        supplementalProperties);
+        supplementalProperties,
+        producerReferenceTimes.build());
   }
 
   protected AdaptationSet buildAdaptationSet(
@@ -612,18 +690,68 @@ public class DashManifestParser extends DefaultHandler
       List<Representation> representations,
       List<Descriptor> accessibilityDescriptors,
       List<Descriptor> essentialProperties,
-      List<Descriptor> supplementalProperties) {
+      List<Descriptor> supplementalProperties,
+      ImmutableList<ProducerReferenceTime> producerReferenceTimes) {
     return new AdaptationSet(
         id,
         contentType,
         representations,
         accessibilityDescriptors,
         essentialProperties,
-        supplementalProperties);
+        supplementalProperties,
+        producerReferenceTimes);
+  }
+
+  protected ProducerReferenceTime parseProducerReferenceTime(XmlPullParser xpp)
+      throws XmlPullParserException, IOException {
+    long id = parseLong(xpp, "id", ProducerReferenceTime.ID_UNSET);
+    boolean inband = parseBoolean(xpp, "inband", /* defaultValue= */ false);
+    @ProducerReferenceTime.ProducerReferenceTimeType
+    int type = parseProducerReferenceTimeType(XmlPullParserUtil.getAttributeValue(xpp, "type"));
+    @Nullable String applicationScheme =
+        XmlPullParserUtil.getAttributeValue(xpp, "applicationScheme");
+    long wallClockTimeMs = parseDateTime(xpp, "wallClockTime", C.TIME_UNSET);
+    long presentationTime = parseLong(xpp, "presentationTime", C.TIME_UNSET);
+    @Nullable UtcTimingElement utcTiming = null;
+    do {
+      xpp.next();
+      if (XmlPullParserUtil.isStartTag(xpp, "UTCTiming")) {
+        utcTiming = parseUtcTiming(xpp);
+      } else {
+        maybeSkipTag(xpp);
+      }
+    } while (!XmlPullParserUtil.isEndTag(xpp, "ProducerReferenceTime"));
+
+    return buildProducerReferenceTime(
+        id, inband, type, applicationScheme, wallClockTimeMs, presentationTime, utcTiming);
+  }
+
+  protected @ProducerReferenceTime.ProducerReferenceTimeType int parseProducerReferenceTimeType(
+      @Nullable String type) {
+    if (type == null || Ascii.equalsIgnoreCase("encoder", type)) {
+      return ProducerReferenceTime.TYPE_ENCODER;
+    } else if (Ascii.equalsIgnoreCase("captured", type)) {
+      return ProducerReferenceTime.TYPE_CAPTURED;
+    } else if (Ascii.equalsIgnoreCase("application", type)) {
+      return ProducerReferenceTime.TYPE_APPLICATION;
+    }
+    return ProducerReferenceTime.TYPE_ENCODER;
+  }
+
+  protected ProducerReferenceTime buildProducerReferenceTime(
+      long id,
+      boolean inband,
+      @ProducerReferenceTime.ProducerReferenceTimeType int type,
+      @Nullable String applicationScheme,
+      long wallClockTimeMs,
+      long presentationTime,
+      @Nullable UtcTimingElement utcTiming) {
+    return new ProducerReferenceTime(
+        id, inband, type, applicationScheme, wallClockTimeMs, presentationTime, utcTiming);
   }
 
   protected @C.TrackType int parseContentType(XmlPullParser xpp) {
-    String contentType = xpp.getAttributeValue(null, "contentType");
+    @Nullable String contentType = XmlPullParserUtil.getAttributeValue(xpp, "contentType");
     return TextUtils.isEmpty(contentType)
         ? C.TRACK_TYPE_UNKNOWN
         : MimeTypes.BASE_TYPE_AUDIO.equals(contentType)
@@ -646,19 +774,20 @@ public class DashManifestParser extends DefaultHandler
    * @return The scheme type and/or {@link SchemeData} parsed from the ContentProtection element.
    *     Either or both may be null, depending on the ContentProtection element being parsed.
    */
-  protected Pair<@NullableType String, @NullableType SchemeData> parseContentProtection(
-      XmlPullParser xpp) throws XmlPullParserException, IOException {
-    String schemeType = null;
-    String licenseServerUrl = null;
-    byte[] data = null;
-    UUID uuid = null;
+  protected Pair<@Nullable String, @Nullable SchemeData> parseContentProtection(XmlPullParser xpp)
+      throws XmlPullParserException, IOException {
+    @Nullable String schemeType = null;
+    @Nullable String licenseServerUrl = null;
+    byte @Nullable [] data = null;
+    @Nullable UUID uuid = null;
 
-    String schemeIdUri = xpp.getAttributeValue(null, "schemeIdUri");
+    @Nullable String schemeIdUri = XmlPullParserUtil.getAttributeValue(xpp, "schemeIdUri");
     if (schemeIdUri != null) {
       switch (Ascii.toLowerCase(schemeIdUri)) {
         case "urn:mpeg:dash:mp4protection:2011":
-          schemeType = xpp.getAttributeValue(null, "value");
-          String defaultKid = XmlPullParserUtil.getAttributeValueIgnorePrefix(xpp, "default_KID");
+          schemeType = XmlPullParserUtil.getAttributeValue(xpp, "value");
+          @Nullable String defaultKid =
+              XmlPullParserUtil.getAttributeValueIgnorePrefix(xpp, "default_KID");
           if (!TextUtils.isEmpty(defaultKid)
               && !"00000000-0000-0000-0000-000000000000".equals(defaultKid)) {
             String[] defaultKidStrings = defaultKid.split("\\s+");
@@ -696,7 +825,7 @@ public class DashManifestParser extends DefaultHandler
           && xpp.next() == XmlPullParser.TEXT) {
         licenseServerUrl = xpp.getText();
       } else if (XmlPullParserUtil.isStartTag(xpp, "ms:laurl")) {
-        licenseServerUrl = xpp.getAttributeValue(null, "licenseUrl");
+        licenseServerUrl = XmlPullParserUtil.getAttributeValue(xpp, "licenseUrl");
       } else if (data == null
           && XmlPullParserUtil.isStartTagIgnorePrefix(xpp, "pssh")
           && xpp.next() == XmlPullParser.TEXT) {
@@ -766,22 +895,34 @@ public class DashManifestParser extends DefaultHandler
       long timeShiftBufferDepthMs,
       boolean dvbProfileDeclared)
       throws XmlPullParserException, IOException {
-    String id = xpp.getAttributeValue(null, "id");
+    @Nullable String id = XmlPullParserUtil.getAttributeValue(xpp, "id");
     int bandwidth = parseInt(xpp, "bandwidth", Format.NO_VALUE);
 
-    String mimeType = parseString(xpp, "mimeType", adaptationSetMimeType);
-    String codecs = parseString(xpp, "codecs", adaptationSetCodecs);
-    String supplementalCodecs =
-        parseString(xpp, "scte214:supplementalCodecs", adaptationSetSupplementalCodecs);
-    String supplementalProfiles =
-        parseString(xpp, "scte214:supplementalProfiles", adaptationSetSupplementalProfiles);
+    @Nullable String mimeType = XmlPullParserUtil.getAttributeValue(xpp, "mimeType");
+    if (mimeType == null) {
+      mimeType = adaptationSetMimeType;
+    }
+    @Nullable String codecs = XmlPullParserUtil.getAttributeValue(xpp, "codecs");
+    if (codecs == null) {
+      codecs = adaptationSetCodecs;
+    }
+    @Nullable String supplementalCodecs =
+        XmlPullParserUtil.getAttributeValue(xpp, "scte214:supplementalCodecs");
+    if (supplementalCodecs == null) {
+      supplementalCodecs = adaptationSetSupplementalCodecs;
+    }
+    @Nullable String supplementalProfiles =
+        XmlPullParserUtil.getAttributeValue(xpp, "scte214:supplementalProfiles");
+    if (supplementalProfiles == null) {
+      supplementalProfiles = adaptationSetSupplementalProfiles;
+    }
     int width = parseInt(xpp, "width", adaptationSetWidth);
     int height = parseInt(xpp, "height", adaptationSetHeight);
     float frameRate = parseFrameRate(xpp, adaptationSetFrameRate);
     int audioChannels = adaptationSetAudioChannels;
     int audioSamplingRate = parseInt(xpp, "audioSamplingRate", adaptationSetAudioSamplingRate);
     int selectionPriority = parseInt(xpp, "selectionPriority", adaptationSetSelectionPriority);
-    String drmSchemeType = null;
+    @Nullable String drmSchemeType = null;
     ArrayList<SchemeData> drmSchemeDatas = new ArrayList<>();
     ArrayList<Descriptor> inbandEventStreams = new ArrayList<>();
     ArrayList<Descriptor> essentialProperties = new ArrayList<>(adaptationSetEssentialProperties);
@@ -829,7 +970,8 @@ public class DashManifestParser extends DefaultHandler
                 segmentBaseAvailabilityTimeOffsetUs,
                 timeShiftBufferDepthMs);
       } else if (XmlPullParserUtil.isStartTag(xpp, "ContentProtection")) {
-        Pair<String, SchemeData> contentProtection = parseContentProtection(xpp);
+        Pair<@Nullable String, @Nullable SchemeData> contentProtection =
+            parseContentProtection(xpp);
         if (contentProtection.first != null) {
           drmSchemeType = contentProtection.first;
         }
@@ -916,6 +1058,10 @@ public class DashManifestParser extends DefaultHandler
       sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION;
       colorInfo = Util.getColorInfoForDolbyVision(codecs, supplementalCodecs, supplementalProfiles);
       codecs = supplementalCodecs != null ? supplementalCodecs : codecs;
+    }
+    if (colorInfo == null
+        && (MimeTypes.isVideo(sampleMimeType) || MimeTypes.isVideo(containerMimeType))) {
+      colorInfo = parseColorInfoFromProperties(essentialProperties, supplementalProperties);
     }
     @C.SelectionFlags int selectionFlags = parseSelectionFlagsFromRoleDescriptors(roleDescriptors);
     @C.RoleFlags int roleFlags = parseRoleFlagsFromRoleDescriptors(roleDescriptors);
@@ -1008,7 +1154,7 @@ public class DashManifestParser extends DefaultHandler
 
     long indexStart = parent != null ? parent.indexStart : 0;
     long indexLength = parent != null ? parent.indexLength : 0;
-    String indexRangeText = xpp.getAttributeValue(null, "indexRange");
+    @Nullable String indexRangeText = XmlPullParserUtil.getAttributeValue(xpp, "indexRange");
     if (indexRangeText != null) {
       String[] indexRange = indexRangeText.split("-");
       indexStart = Long.parseLong(indexRange[0]);
@@ -1030,7 +1176,7 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected SingleSegmentBase buildSingleSegmentBase(
-      RangedUri initialization,
+      @Nullable RangedUri initialization,
       long timescale,
       long presentationTimeOffset,
       long indexStart,
@@ -1059,9 +1205,9 @@ public class DashManifestParser extends DefaultHandler
         getFinalAvailabilityTimeOffset(
             baseUrlAvailabilityTimeOffsetUs, segmentBaseAvailabilityTimeOffsetUs);
 
-    RangedUri initialization = null;
-    List<SegmentTimelineElement> timeline = null;
-    List<RangedUri> segments = null;
+    @Nullable RangedUri initialization = null;
+    @Nullable List<SegmentTimelineElement> timeline = null;
+    @Nullable List<RangedUri> segments = null;
 
     do {
       xpp.next();
@@ -1099,7 +1245,7 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected SegmentList buildSegmentList(
-      RangedUri initialization,
+      @Nullable RangedUri initialization,
       long timescale,
       long presentationTimeOffset,
       long startNumber,
@@ -1144,14 +1290,14 @@ public class DashManifestParser extends DefaultHandler
         getFinalAvailabilityTimeOffset(
             baseUrlAvailabilityTimeOffsetUs, segmentBaseAvailabilityTimeOffsetUs);
 
-    UrlTemplate mediaTemplate =
+    @Nullable UrlTemplate mediaTemplate =
         parseUrlTemplate(xpp, "media", parent != null ? parent.mediaTemplate : null);
-    UrlTemplate initializationTemplate =
+    @Nullable UrlTemplate initializationTemplate =
         parseUrlTemplate(
             xpp, "initialization", parent != null ? parent.initializationTemplate : null);
 
-    RangedUri initialization = null;
-    List<SegmentTimelineElement> timeline = null;
+    @Nullable RangedUri initialization = null;
+    @Nullable List<SegmentTimelineElement> timeline = null;
 
     do {
       xpp.next();
@@ -1185,13 +1331,13 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected SegmentTemplate buildSegmentTemplate(
-      RangedUri initialization,
+      @Nullable RangedUri initialization,
       long timescale,
       long presentationTimeOffset,
       long startNumber,
       long endNumber,
       long duration,
-      List<SegmentTimelineElement> timeline,
+      @Nullable List<SegmentTimelineElement> timeline,
       long availabilityTimeOffsetUs,
       @Nullable UrlTemplate initializationTemplate,
       @Nullable UrlTemplate mediaTemplate,
@@ -1213,13 +1359,94 @@ public class DashManifestParser extends DefaultHandler
   }
 
   /**
+   * Parses an {@code EventStream} node in the manifest, also extracting any {@link
+   * AlternativeMpdEvent}s if the stream uses an Alternative MPD scheme.
+   *
+   * <p>If {@link Flags#FLAG_PARSE_DASH_ALTERNATIVE_MPD_EVENTS} is disabled, this method delegates
+   * to {@link #parseEventStream(XmlPullParser)} and returns an empty list of {@link
+   * AlternativeMpdEvent}s.
+   *
+   * @param xpp The current xml parser.
+   * @param baseUri The base URI used to resolve relative alternative MPD URIs.
+   * @return A pair of the parsed {@link EventStream} and the extracted {@link AlternativeMpdEvent}s
+   *     (empty if not an Alternative MPD scheme).
+   * @throws XmlPullParserException If there is any error parsing this node.
+   * @throws IOException If there is any error reading from the underlying input stream.
+   */
+  protected Pair<EventStream, List<AlternativeMpdEvent>> parseEventStream(
+      XmlPullParser xpp, String baseUri) throws XmlPullParserException, IOException {
+    if (!Flags.isEnabled(Flags.FLAG_PARSE_DASH_ALTERNATIVE_MPD_EVENTS)) {
+      return Pair.create(parseEventStream(xpp), ImmutableList.of());
+    }
+    String schemeIdUri = parseString(xpp, "schemeIdUri", "");
+    if (!isAlternativeMpdEventScheme(schemeIdUri)) {
+      return Pair.create(parseEventStream(xpp), ImmutableList.of());
+    }
+    @AlternativeMpdEvent.Type
+    int type =
+        schemeIdUri.equals(AlternativeMpdEvent.SCHEME_ID_URI_INSERT)
+            ? AlternativeMpdEvent.TYPE_INSERT
+            : AlternativeMpdEvent.TYPE_REPLACE;
+    String value = parseString(xpp, "value", "");
+    long timescale = parseLong(xpp, "timescale", 1);
+    long presentationTimeOffset = parseLong(xpp, "presentationTimeOffset", 0);
+    List<Pair<Long, EventMessage>> eventMessages = new ArrayList<>();
+    List<AlternativeMpdEvent> alternativeMpdEvents = new ArrayList<>();
+    ByteArrayOutputStream scratchOutputStream = new ByteArrayOutputStream(512);
+    do {
+      xpp.next();
+      if (XmlPullParserUtil.isStartTag(xpp, "Event")) {
+        Pair<Pair<Long, EventMessage>, @Nullable AlternativeMpdEvent> parsedEvent =
+            parseEventWithAlternativeMpdEvent(
+                xpp,
+                schemeIdUri,
+                type,
+                value,
+                timescale,
+                presentationTimeOffset,
+                baseUri,
+                scratchOutputStream);
+        eventMessages.add(parsedEvent.first);
+        if (parsedEvent.second != null) {
+          alternativeMpdEvents.add(parsedEvent.second);
+        }
+      } else {
+        maybeSkipTag(xpp);
+      }
+    } while (!XmlPullParserUtil.isEndTag(xpp, "EventStream"));
+
+    long[] presentationTimesUs = new long[eventMessages.size()];
+    EventMessage[] events = new EventMessage[eventMessages.size()];
+    for (int i = 0; i < eventMessages.size(); i++) {
+      Pair<Long, EventMessage> event = eventMessages.get(i);
+      presentationTimesUs[i] = event.first;
+      events[i] = event.second;
+    }
+    return Pair.create(
+        buildEventStream(schemeIdUri, value, timescale, presentationTimesUs, events),
+        alternativeMpdEvents);
+  }
+
+  /**
    * Parses a single EventStream node in the manifest.
+   *
+   * <p>When {@link Flags#FLAG_PARSE_DASH_ALTERNATIVE_MPD_EVENTS} is disabled, this method is called
+   * and used as before to parse all {@code EventStream} nodes.
+   *
+   * <p>When {@link Flags#FLAG_PARSE_DASH_ALTERNATIVE_MPD_EVENTS} is enabled, this method is still
+   * used by {@link #parseEventStream(XmlPullParser, String)} to parse {@code EventStream} nodes
+   * that do not use an Alternative MPD scheme, but it will be made private in the future. Apps must
+   * override {@link #parseEventStream(XmlPullParser, String)} instead, which parses {@code
+   * EventStream} nodes as before, but also parses Alternative MPD events into the typed {@link
+   * AlternativeMpdEvent} object model of {@link DashManifest}.
    *
    * @param xpp The current xml parser.
    * @return The {@link EventStream} parsed from this EventStream node.
    * @throws XmlPullParserException If there is any error parsing this node.
    * @throws IOException If there is any error reading from the underlying input stream.
+   * @deprecated Use {@link #parseEventStream(XmlPullParser, String)} instead.
    */
+  @Deprecated
   protected EventStream parseEventStream(XmlPullParser xpp)
       throws XmlPullParserException, IOException {
     String schemeIdUri = parseString(xpp, "schemeIdUri", "");
@@ -1248,6 +1475,12 @@ public class DashManifestParser extends DefaultHandler
       events[i] = event.second;
     }
     return buildEventStream(schemeIdUri, value, timescale, presentationTimesUs, events);
+  }
+
+  private static boolean isAlternativeMpdEventScheme(String schemeIdUri) {
+    return schemeIdUri.equals(AlternativeMpdEvent.SCHEME_ID_URI_INSERT)
+        || schemeIdUri.equals(AlternativeMpdEvent.SCHEME_ID_URI_REPLACE)
+        || schemeIdUri.equals(SCHEME_ID_URI_REPLACE_LEGACY);
   }
 
   protected EventStream buildEventStream(
@@ -1289,7 +1522,7 @@ public class DashManifestParser extends DefaultHandler
     long presentationTimesUs =
         Util.scaleLargeTimestamp(
             presentationTime - presentationTimeOffset, C.MICROS_PER_SECOND, timescale);
-    String messageData = parseString(xpp, "messageData", null);
+    @Nullable String messageData = XmlPullParserUtil.getAttributeValue(xpp, "messageData");
     byte[] eventObject = parseEventObject(xpp, scratchOutputStream);
     return Pair.create(
         presentationTimesUs,
@@ -1319,55 +1552,226 @@ public class DashManifestParser extends DefaultHandler
     // byte array.
     xpp.nextToken();
     while (!XmlPullParserUtil.isEndTag(xpp, "Event")) {
-      switch (xpp.getEventType()) {
-        case XmlPullParser.START_DOCUMENT:
-          xmlSerializer.startDocument(null, false);
-          break;
-        case XmlPullParser.END_DOCUMENT:
-          xmlSerializer.endDocument();
-          break;
-        case XmlPullParser.START_TAG:
-          xmlSerializer.startTag(xpp.getNamespace(), xpp.getName());
-          for (int i = 0; i < xpp.getAttributeCount(); i++) {
-            xmlSerializer.attribute(
-                xpp.getAttributeNamespace(i), xpp.getAttributeName(i), xpp.getAttributeValue(i));
-          }
-          break;
-        case XmlPullParser.END_TAG:
-          xmlSerializer.endTag(xpp.getNamespace(), xpp.getName());
-          break;
-        case XmlPullParser.TEXT:
-          xmlSerializer.text(xpp.getText());
-          break;
-        case XmlPullParser.CDSECT:
-          xmlSerializer.cdsect(xpp.getText());
-          break;
-        case XmlPullParser.ENTITY_REF:
-          xmlSerializer.entityRef(xpp.getText());
-          break;
-        case XmlPullParser.IGNORABLE_WHITESPACE:
-          xmlSerializer.ignorableWhitespace(xpp.getText());
-          break;
-        case XmlPullParser.PROCESSING_INSTRUCTION:
-          xmlSerializer.processingInstruction(xpp.getText());
-          break;
-        case XmlPullParser.COMMENT:
-          xmlSerializer.comment(xpp.getText());
-          break;
-        case XmlPullParser.DOCDECL:
-          xmlSerializer.docdecl(xpp.getText());
-          break;
-        default: // fall out
-      }
+      writeEventTokenToXmlSerializer(xpp, xmlSerializer);
       xpp.nextToken();
     }
     xmlSerializer.flush();
     return scratchOutputStream.toByteArray();
   }
 
+  private static void writeEventTokenToXmlSerializer(XmlPullParser xpp, XmlSerializer xmlSerializer)
+      throws XmlPullParserException, IOException {
+    switch (xpp.getEventType()) {
+      case XmlPullParser.START_DOCUMENT:
+        xmlSerializer.startDocument(null, false);
+        break;
+      case XmlPullParser.END_DOCUMENT:
+        xmlSerializer.endDocument();
+        break;
+      case XmlPullParser.START_TAG:
+        xmlSerializer.startTag(xpp.getNamespace(), xpp.getName());
+        for (int i = 0; i < xpp.getAttributeCount(); i++) {
+          xmlSerializer.attribute(
+              xpp.getAttributeNamespace(i), xpp.getAttributeName(i), xpp.getAttributeValue(i));
+        }
+        break;
+      case XmlPullParser.END_TAG:
+        xmlSerializer.endTag(xpp.getNamespace(), xpp.getName());
+        break;
+      case XmlPullParser.TEXT:
+        xmlSerializer.text(xpp.getText());
+        break;
+      case XmlPullParser.CDSECT:
+        xmlSerializer.cdsect(xpp.getText());
+        break;
+      case XmlPullParser.ENTITY_REF:
+        xmlSerializer.entityRef(xpp.getText());
+        break;
+      case XmlPullParser.IGNORABLE_WHITESPACE:
+        xmlSerializer.ignorableWhitespace(xpp.getText());
+        break;
+      case XmlPullParser.PROCESSING_INSTRUCTION:
+        xmlSerializer.processingInstruction(xpp.getText());
+        break;
+      case XmlPullParser.COMMENT:
+        xmlSerializer.comment(xpp.getText());
+        break;
+      case XmlPullParser.DOCDECL:
+        xmlSerializer.docdecl(xpp.getText());
+        break;
+      default: // fall out
+    }
+  }
+
   protected EventMessage buildEvent(
       String schemeIdUri, String value, long id, long durationMs, byte[] messageData) {
     return new EventMessage(schemeIdUri, value, durationMs, id, messageData);
+  }
+
+  private Pair<Pair<Long, EventMessage>, @Nullable AlternativeMpdEvent>
+      parseEventWithAlternativeMpdEvent(
+          XmlPullParser xpp,
+          String schemeIdUri,
+          @AlternativeMpdEvent.Type int type,
+          String eventStreamValue,
+          long timescale,
+          long presentationTimeOffset,
+          String baseUri,
+          ByteArrayOutputStream scratchOutputStream)
+          throws XmlPullParserException, IOException {
+    long rawId = parseLong(xpp, "id", C.INDEX_UNSET);
+    long id = rawId != C.INDEX_UNSET ? rawId : 0;
+    @Nullable String status = parseString(xpp, "status", null);
+    boolean isUpdate = type == AlternativeMpdEvent.TYPE_REPLACE && Objects.equals(status, "update");
+    long duration = parseLong(xpp, "duration", C.TIME_UNSET);
+    long presentationTime = parseLong(xpp, "presentationTime", 0);
+    long durationMs = Util.scaleLargeTimestamp(duration, C.MILLIS_PER_SECOND, timescale);
+    long durationUs =
+        duration != C.TIME_UNSET
+            ? Util.scaleLargeTimestamp(duration, C.MICROS_PER_SECOND, timescale)
+            : C.TIME_UNSET;
+    long presentationTimeUs =
+        Util.scaleLargeTimestamp(
+            presentationTime - presentationTimeOffset, C.MICROS_PER_SECOND, timescale);
+    @Nullable String messageData = parseString(xpp, "messageData", null);
+
+    scratchOutputStream.reset();
+    XmlSerializer xmlSerializer = Xml.newSerializer();
+    xmlSerializer.setOutput(scratchOutputStream, StandardCharsets.UTF_8.name());
+    String expectedTag =
+        type == AlternativeMpdEvent.TYPE_INSERT ? "InsertPresentation" : "ReplacePresentation";
+    boolean seenPresentation = false;
+    boolean insidePresentation = false;
+    int depth = 0;
+    AlternativeMpdEvent.@Nullable Builder builder = null;
+    List<Descriptor> supplementalProperties = new ArrayList<>();
+    xpp.nextToken();
+    while (depth > 0 || !XmlPullParserUtil.isEndTag(xpp, "Event")) {
+      writeEventTokenToXmlSerializer(xpp, xmlSerializer);
+      int eventType = xpp.getEventType();
+      if (eventType == XmlPullParser.START_TAG) {
+        depth++;
+        if (depth == 1 && !seenPresentation && xpp.getName().equals(expectedTag)) {
+          seenPresentation = true;
+          insidePresentation = true;
+          builder = parseAlternativeMpdPresentationAttributes(xpp, type, id, timescale, baseUri);
+        } else if (depth == 2
+            && insidePresentation
+            && xpp.getName().equals("SupplementalProperty")) {
+          supplementalProperties.add(
+              new Descriptor(
+                  parseString(xpp, "schemeIdUri", ""),
+                  parseString(xpp, "value", null),
+                  parseString(xpp, "id", null)));
+        }
+      } else if (eventType == XmlPullParser.END_TAG) {
+        if (depth == 1 && insidePresentation) {
+          insidePresentation = false;
+        }
+        depth--;
+      }
+      xpp.nextToken();
+    }
+    xmlSerializer.flush();
+    byte[] eventObject = scratchOutputStream.toByteArray();
+
+    EventMessage eventMessage =
+        buildEvent(
+            schemeIdUri,
+            eventStreamValue,
+            id,
+            durationMs,
+            messageData == null ? eventObject : Util.getUtf8Bytes(messageData));
+    Pair<Long, EventMessage> timedEventMessage = Pair.create(presentationTimeUs, eventMessage);
+
+    if (rawId == C.INDEX_UNSET) {
+      Log.w(TAG, "Skipping AlternativeMpdEvent without id");
+      return Pair.create(timedEventMessage, null);
+    }
+    if (!seenPresentation) {
+      Log.w(TAG, "Skipping AlternativeMpdEvent without " + expectedTag);
+      return Pair.create(timedEventMessage, null);
+    }
+    if (builder == null) {
+      return Pair.create(timedEventMessage, null);
+    }
+    AlternativeMpdEvent alternativeMpdEvent =
+        builder
+            .setIsUpdate(isUpdate)
+            .setEventStreamValue(eventStreamValue)
+            .setPresentationTimeUs(presentationTimeUs)
+            .setDurationUs(durationUs)
+            .setSupplementalProperties(supplementalProperties)
+            .build();
+    return Pair.create(timedEventMessage, alternativeMpdEvent);
+  }
+
+  private static AlternativeMpdEvent.@Nullable Builder parseAlternativeMpdPresentationAttributes(
+      XmlPullParser xpp,
+      @AlternativeMpdEvent.Type int type,
+      long id,
+      long timescale,
+      String baseUri) {
+    String tag = xpp.getName();
+    @Nullable String uriString = parseString(xpp, "uri", null);
+    if (TextUtils.isEmpty(uriString)) {
+      Log.w(TAG, "Skipping " + tag + " without uri");
+      return null;
+    }
+    double earliestResolutionTimeOffset =
+        parseDouble(xpp, "earliestResolutionTimeOffset", Double.NaN);
+    long earliestResolutionTimeOffsetUs =
+        Double.isNaN(earliestResolutionTimeOffset) || earliestResolutionTimeOffset < 0
+            ? AlternativeMpdEvent.DEFAULT_EARLIEST_RESOLUTION_TIME_OFFSET_US
+            : Math.round(earliestResolutionTimeOffset * C.MICROS_PER_SECOND / timescale);
+    @Nullable String serviceDescriptionId = parseString(xpp, "serviceDescriptionId", null);
+    long maxDuration = parseLong(xpp, "maxDuration", C.TIME_UNSET);
+    long maxDurationUs =
+        maxDuration == C.TIME_UNSET || maxDuration == ALTERNATIVE_MPD_MAX_DURATION_UNBOUNDED
+            ? C.TIME_UNSET
+            : Util.scaleLargeTimestamp(maxDuration, C.MICROS_PER_SECOND, timescale);
+    boolean executeOnce = parseBoolean(xpp, "executeOnce", false);
+    int rawNoJump = parseInt(xpp, "noJump", AlternativeMpdEvent.NO_JUMP_NONE);
+    @AlternativeMpdEvent.NoJumpMode int noJump;
+    switch (rawNoJump) {
+      case AlternativeMpdEvent.NO_JUMP_NONE:
+      case AlternativeMpdEvent.NO_JUMP_ALL:
+      case AlternativeMpdEvent.NO_JUMP_LATEST:
+        noJump = rawNoJump;
+        break;
+      default:
+        Log.w(TAG, "Ignoring unknown noJump mode: " + rawNoJump);
+        noJump = AlternativeMpdEvent.NO_JUMP_NONE;
+        break;
+    }
+    long skipAfterMs = parseDuration(xpp, "skipAfter", 0);
+    long skipAfterUs = skipAfterMs > 0 ? Util.msToUs(skipAfterMs) : 0;
+    long returnOffsetUs = C.TIME_UNSET;
+    boolean clip = true;
+    boolean startWithOffset = false;
+    if (type == AlternativeMpdEvent.TYPE_REPLACE) {
+      long returnOffset = parseLong(xpp, "returnOffset", C.TIME_UNSET);
+      if (returnOffset != C.TIME_UNSET) {
+        returnOffsetUs = Util.scaleLargeTimestamp(returnOffset, C.MICROS_PER_SECOND, timescale);
+      }
+      clip = parseBoolean(xpp, "clip", true);
+      startWithOffset =
+          XmlPullParserUtil.getAttributeValue(xpp, "startWithOffset") != null
+              ? parseBoolean(xpp, "startWithOffset", false)
+              : parseBoolean(xpp, "startAtOffset", false);
+    }
+
+    Uri resolvedUri = UriUtil.resolveToUri(baseUri, uriString);
+    return new AlternativeMpdEvent.Builder(type, id, resolvedUri)
+        .setEarliestResolutionTimeOffsetUs(earliestResolutionTimeOffsetUs)
+        .setServiceDescriptionId(serviceDescriptionId)
+        .setMaxDurationUs(maxDurationUs)
+        .setExecuteOnce(executeOnce)
+        .setNoJump(noJump)
+        .setSkipAfterUs(skipAfterUs)
+        .setReturnOffsetUs(returnOffsetUs)
+        .setClip(clip)
+        .setStartWithOffset(startWithOffset);
   }
 
   protected List<SegmentTimelineElement> parseSegmentTimeline(
@@ -1445,10 +1849,9 @@ public class DashManifestParser extends DefaultHandler
     return new SegmentTimelineElement(startTime, duration);
   }
 
-  @Nullable
-  protected UrlTemplate parseUrlTemplate(
+  protected @Nullable UrlTemplate parseUrlTemplate(
       XmlPullParser xpp, String name, @Nullable UrlTemplate defaultValue) {
-    String valueString = xpp.getAttributeValue(null, name);
+    @Nullable String valueString = XmlPullParserUtil.getAttributeValue(xpp, name);
     if (valueString != null) {
       return UrlTemplate.compile(valueString);
     }
@@ -1465,10 +1868,10 @@ public class DashManifestParser extends DefaultHandler
 
   protected RangedUri parseRangedUrl(
       XmlPullParser xpp, String urlAttribute, String rangeAttribute) {
-    String urlText = xpp.getAttributeValue(null, urlAttribute);
+    @Nullable String urlText = XmlPullParserUtil.getAttributeValue(xpp, urlAttribute);
     long rangeStart = 0;
     long rangeLength = C.LENGTH_UNSET;
-    String rangeText = xpp.getAttributeValue(null, rangeAttribute);
+    @Nullable String rangeText = XmlPullParserUtil.getAttributeValue(xpp, rangeAttribute);
     if (rangeText != null) {
       String[] rangeTextArray = rangeText.split("-");
       rangeStart = Long.parseLong(rangeTextArray[0]);
@@ -1479,17 +1882,18 @@ public class DashManifestParser extends DefaultHandler
     return buildRangedUri(urlText, rangeStart, rangeLength);
   }
 
-  protected RangedUri buildRangedUri(String urlText, long rangeStart, long rangeLength) {
+  protected RangedUri buildRangedUri(@Nullable String urlText, long rangeStart, long rangeLength) {
     return new RangedUri(urlText, rangeStart, rangeLength);
   }
 
   protected ProgramInformation parseProgramInformation(XmlPullParser xpp)
       throws IOException, XmlPullParserException {
-    String title = null;
-    String source = null;
-    String copyright = null;
-    String moreInformationURL = parseString(xpp, "moreInformationURL", null);
-    String lang = parseString(xpp, "lang", null);
+    @Nullable String title = null;
+    @Nullable String source = null;
+    @Nullable String copyright = null;
+    @Nullable String moreInformationUrl =
+        XmlPullParserUtil.getAttributeValue(xpp, "moreInformationURL");
+    @Nullable String lang = XmlPullParserUtil.getAttributeValue(xpp, "lang");
     do {
       xpp.next();
       if (XmlPullParserUtil.isStartTag(xpp, "Title")) {
@@ -1502,7 +1906,7 @@ public class DashManifestParser extends DefaultHandler
         maybeSkipTag(xpp);
       }
     } while (!XmlPullParserUtil.isEndTag(xpp, "ProgramInformation"));
-    return new ProgramInformation(title, source, copyright, moreInformationURL, lang);
+    return new ProgramInformation(title, source, copyright, moreInformationUrl, lang);
   }
 
   /**
@@ -1514,7 +1918,7 @@ public class DashManifestParser extends DefaultHandler
    * @return The parsed label.
    */
   protected Label parseLabel(XmlPullParser xpp) throws XmlPullParserException, IOException {
-    String lang = xpp.getAttributeValue(null, "lang");
+    @Nullable String lang = XmlPullParserUtil.getAttributeValue(xpp, "lang");
     String value = parseText(xpp, "Label");
     return new Label(lang, value);
   }
@@ -1532,15 +1936,15 @@ public class DashManifestParser extends DefaultHandler
   protected List<BaseUrl> parseBaseUrl(
       XmlPullParser xpp, List<BaseUrl> parentBaseUrls, boolean dvbProfileDeclared)
       throws XmlPullParserException, IOException {
-    @Nullable String priorityValue = xpp.getAttributeValue(null, "dvb:priority");
+    @Nullable String priorityValue = XmlPullParserUtil.getAttributeValue(xpp, "dvb:priority");
     int priority =
         priorityValue != null
             ? Integer.parseInt(priorityValue)
             : (dvbProfileDeclared ? DEFAULT_DVB_PRIORITY : PRIORITY_UNSET);
-    @Nullable String weightValue = xpp.getAttributeValue(null, "dvb:weight");
+    @Nullable String weightValue = XmlPullParserUtil.getAttributeValue(xpp, "dvb:weight");
     int weight = weightValue != null ? Integer.parseInt(weightValue) : DEFAULT_WEIGHT;
-    @Nullable String serviceLocation = xpp.getAttributeValue(null, "serviceLocation");
-    String baseUrl = parseText(xpp, "BaseURL");
+    @Nullable String serviceLocation = XmlPullParserUtil.getAttributeValue(xpp, "serviceLocation");
+    String baseUrl = parseText(xpp, "BaseURL").trim();
     if (UriUtil.isAbsolute(baseUrl)) {
       if (serviceLocation == null) {
         serviceLocation = baseUrl;
@@ -1575,7 +1979,7 @@ public class DashManifestParser extends DefaultHandler
    */
   protected long parseAvailabilityTimeOffsetUs(
       XmlPullParser xpp, long parentAvailabilityTimeOffsetUs) {
-    String value = xpp.getAttributeValue(/* namespace= */ null, "availabilityTimeOffset");
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "availabilityTimeOffset");
     if (value == null) {
       return parentAvailabilityTimeOffsetUs;
     }
@@ -1587,9 +1991,9 @@ public class DashManifestParser extends DefaultHandler
 
   // AudioChannelConfiguration parsing.
 
-  protected int parseAudioChannelConfiguration(XmlPullParser xpp, String codecs)
+  protected int parseAudioChannelConfiguration(XmlPullParser xpp, @Nullable String codecs)
       throws XmlPullParserException, IOException {
-    String schemeIdUri = parseString(xpp, "schemeIdUri", null);
+    String schemeIdUri = parseString(xpp, "schemeIdUri", "");
     int audioChannels;
     switch (schemeIdUri) {
       case "urn:mpeg:dash:23003:3:audio_channel_configuration:2011":
@@ -1747,11 +2151,7 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected String[] parseProfiles(XmlPullParser xpp, String attributeName, String[] defaultValue) {
-    @Nullable String attributeValue = xpp.getAttributeValue(/* namespace= */ null, attributeName);
-    if (attributeValue == null) {
-      return defaultValue;
-    }
-    return attributeValue.split(",");
+    return parseCommaSeparatedList(xpp, attributeName, defaultValue);
   }
 
   // Thumbnail tile information parsing
@@ -1763,8 +2163,7 @@ public class DashManifestParser extends DefaultHandler
    * @return A pair of Integer values, where the first is the count of horizontal tiles and the
    *     second is the count of vertical tiles, or null if no thumbnail tile information is found.
    */
-  @Nullable
-  protected Pair<Integer, Integer> parseTileCountFromProperties(
+  protected @Nullable Pair<Integer, Integer> parseTileCountFromProperties(
       List<Descriptor> essentialProperties) {
     for (int i = 0; i < essentialProperties.size(); i++) {
       Descriptor descriptor = essentialProperties.get(i);
@@ -1787,6 +2186,100 @@ public class DashManifestParser extends DefaultHandler
       }
     }
     return null;
+  }
+
+  /**
+   * Parses given descriptors for CICP color information (ISO/IEC 23091-2).
+   *
+   * @param essentialProperties List of essential property descriptors.
+   * @param supplementalProperties List of supplemental property descriptors.
+   * @return The parsed {@link ColorInfo}, or {@code null} if no CICP color information is found.
+   */
+  protected @Nullable ColorInfo parseColorInfoFromProperties(
+      List<Descriptor> essentialProperties, List<Descriptor> supplementalProperties) {
+    @C.ColorSpace int colorSpace = Format.NO_VALUE;
+    @C.ColorSpace int matrixColorSpace = Format.NO_VALUE;
+    @C.ColorTransfer int colorTransfer = Format.NO_VALUE;
+    @C.ColorRange int colorRange = Format.NO_VALUE;
+
+    int totalSize = supplementalProperties.size() + essentialProperties.size();
+    for (int i = 0; i < totalSize; i++) {
+      Descriptor descriptor =
+          i < supplementalProperties.size()
+              ? supplementalProperties.get(i)
+              : essentialProperties.get(i - supplementalProperties.size());
+      if (descriptor.value == null) {
+        continue;
+      }
+      switch (descriptor.schemeIdUri) {
+        case "urn:mpeg:mpegB:cicp:ColourPrimaries":
+          try {
+            int parsedColorSpace =
+                ColorInfo.isoColorPrimariesToColorSpace(Integer.parseInt(descriptor.value.trim()));
+            if (parsedColorSpace != Format.NO_VALUE) {
+              colorSpace = parsedColorSpace;
+            }
+          } catch (NumberFormatException e) {
+            // Ignore property if it's malformed.
+          }
+          break;
+        case "urn:mpeg:mpegB:cicp:TransferCharacteristics":
+          try {
+            int parsedColorTransfer =
+                ColorInfo.isoTransferCharacteristicsToColorTransfer(
+                    Integer.parseInt(descriptor.value.trim()));
+            if (parsedColorTransfer != Format.NO_VALUE) {
+              colorTransfer = parsedColorTransfer;
+            }
+          } catch (NumberFormatException e) {
+            // Ignore property if it's malformed.
+          }
+          break;
+        case "urn:mpeg:mpegB:cicp:MatrixCoefficients":
+          try {
+            int value = Integer.parseInt(descriptor.value.trim());
+            if (value == 1) {
+              matrixColorSpace = C.COLOR_SPACE_BT709;
+            } else if (value == 5 || value == 6) {
+              matrixColorSpace = C.COLOR_SPACE_BT601;
+            } else if (value == 9 || value == 10) {
+              matrixColorSpace = C.COLOR_SPACE_BT2020;
+            }
+          } catch (NumberFormatException e) {
+            // Ignore property if it's malformed.
+          }
+          break;
+        case "urn:mpeg:mpegB:cicp:VideoFullRangeFlag":
+          try {
+            int value = Integer.parseInt(descriptor.value.trim());
+            if (value == 0) {
+              colorRange = C.COLOR_RANGE_LIMITED;
+            } else if (value == 1) {
+              colorRange = C.COLOR_RANGE_FULL;
+            }
+          } catch (NumberFormatException e) {
+            // Ignore property if it's malformed.
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    if (colorSpace == Format.NO_VALUE) {
+      colorSpace = matrixColorSpace;
+    }
+    if (colorSpace == Format.NO_VALUE || colorTransfer == Format.NO_VALUE) {
+      return null;
+    }
+    if ((colorTransfer == C.COLOR_TRANSFER_ST2084 || colorTransfer == C.COLOR_TRANSFER_HLG)
+        && colorSpace != C.COLOR_SPACE_BT2020) {
+      return null;
+    }
+    return new ColorInfo.Builder()
+        .setColorSpace(colorSpace)
+        .setColorTransfer(colorTransfer)
+        .setColorRange(colorRange)
+        .build();
   }
 
   // Utility methods.
@@ -1864,8 +2357,7 @@ public class DashManifestParser extends DefaultHandler
    * @param codecs The codecs attribute.
    * @return The derived sample mimeType, or null if it could not be derived.
    */
-  @Nullable
-  private static String getSampleMimeType(
+  private static @Nullable String getSampleMimeType(
       @Nullable String containerMimeType, @Nullable String codecs) {
     if (MimeTypes.isAudio(containerMimeType)) {
       return MimeTypes.getAudioMediaMimeType(codecs);
@@ -1894,8 +2386,7 @@ public class DashManifestParser extends DefaultHandler
    * @param secondLanguage The second language.
    * @return The consistent language.
    */
-  @Nullable
-  private static String checkLanguageConsistency(
+  private static @Nullable String checkLanguageConsistency(
       @Nullable String firstLanguage, @Nullable String secondLanguage) {
     if (firstLanguage == null) {
       return secondLanguage;
@@ -1942,8 +2433,8 @@ public class DashManifestParser extends DefaultHandler
   protected static Descriptor parseDescriptor(XmlPullParser xpp, String tag)
       throws XmlPullParserException, IOException {
     String schemeIdUri = parseString(xpp, "schemeIdUri", "");
-    String value = parseString(xpp, "value", null);
-    String id = parseString(xpp, "id", null);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "value");
+    @Nullable String id = XmlPullParserUtil.getAttributeValue(xpp, "id");
     do {
       xpp.next();
     } while (!XmlPullParserUtil.isEndTag(xpp, tag));
@@ -1998,12 +2489,12 @@ public class DashManifestParser extends DefaultHandler
 
   protected static float parseFrameRate(XmlPullParser xpp, float defaultValue) {
     float frameRate = defaultValue;
-    String frameRateAttribute = xpp.getAttributeValue(null, "frameRate");
+    @Nullable String frameRateAttribute = XmlPullParserUtil.getAttributeValue(xpp, "frameRate");
     if (frameRateAttribute != null) {
       Matcher frameRateMatcher = FRAME_RATE_PATTERN.matcher(frameRateAttribute);
       if (frameRateMatcher.matches()) {
         int numerator = Integer.parseInt(frameRateMatcher.group(1));
-        String denominatorString = frameRateMatcher.group(2);
+        @Nullable String denominatorString = frameRateMatcher.group(2);
         if (!TextUtils.isEmpty(denominatorString)) {
           frameRate = (float) numerator / Integer.parseInt(denominatorString);
         } else {
@@ -2015,7 +2506,7 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected static long parseDuration(XmlPullParser xpp, String name, long defaultValue) {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     if (value == null) {
       return defaultValue;
     } else {
@@ -2025,7 +2516,7 @@ public class DashManifestParser extends DefaultHandler
 
   protected static long parseDateTime(XmlPullParser xpp, String name, long defaultValue)
       throws ParserException {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     if (value == null) {
       return defaultValue;
     } else {
@@ -2048,23 +2539,42 @@ public class DashManifestParser extends DefaultHandler
   }
 
   protected static int parseInt(XmlPullParser xpp, String name, int defaultValue) {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     return value == null ? defaultValue : Integer.parseInt(value);
   }
 
   protected static long parseLong(XmlPullParser xpp, String name, long defaultValue) {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     return value == null ? defaultValue : Long.parseLong(value);
   }
 
   protected static float parseFloat(XmlPullParser xpp, String name, float defaultValue) {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     return value == null ? defaultValue : Float.parseFloat(value);
   }
 
+  protected static double parseDouble(XmlPullParser xpp, String name, double defaultValue) {
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
+    return value == null ? defaultValue : Double.parseDouble(value);
+  }
+
   protected static String parseString(XmlPullParser xpp, String name, String defaultValue) {
-    String value = xpp.getAttributeValue(null, name);
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
     return value == null ? defaultValue : value;
+  }
+
+  protected static boolean parseBoolean(XmlPullParser xpp, String name, boolean defaultValue) {
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, name);
+    return value == null ? defaultValue : value.equals("true") || value.equals("1");
+  }
+
+  protected static String[] parseCommaSeparatedList(
+      XmlPullParser xpp, String attributeName, String[] defaultValue) {
+    @Nullable String attributeValue = XmlPullParserUtil.getAttributeValue(xpp, attributeName);
+    if (attributeValue == null) {
+      return defaultValue;
+    }
+    return attributeValue.split(",");
   }
 
   /**
@@ -2108,7 +2618,7 @@ public class DashManifestParser extends DefaultHandler
    *     not be parsed.
    */
   protected static int parseDtsxChannelConfiguration(XmlPullParser xpp) {
-    @Nullable String value = xpp.getAttributeValue(null, "value");
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "value");
     if (value == null) {
       return Format.NO_VALUE;
     }
@@ -2127,7 +2637,7 @@ public class DashManifestParser extends DefaultHandler
    *     not be parsed.
    */
   protected static int parseDolbyChannelConfiguration(XmlPullParser xpp) {
-    @Nullable String value = xpp.getAttributeValue(null, "value");
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "value");
     if (value == null) {
       return Format.NO_VALUE;
     }
@@ -2157,8 +2667,9 @@ public class DashManifestParser extends DefaultHandler
    * @return The parsed number of channels, or {@link Format#NO_VALUE} if the channel count could
    *     not be parsed.
    */
-  protected static int parseDolbyAC4ChannelConfiguration(XmlPullParser xpp, String codecs) {
-    @Nullable String value = xpp.getAttributeValue(null, "value");
+  protected static int parseDolbyAC4ChannelConfiguration(
+      XmlPullParser xpp, @Nullable String codecs) {
+    @Nullable String value = XmlPullParserUtil.getAttributeValue(xpp, "value");
     // The value attribute must be set to a six-digit uppercase hexadecimal string.
     if (value == null || value.length() != 6) {
       return Format.NO_VALUE;
@@ -2175,7 +2686,7 @@ public class DashManifestParser extends DefaultHandler
     return parseDolbyAc4ChannelBasedChannelConfiguration(ac4ChannelMask);
   }
 
-  private static int parseDolbyAc4ObjectBasedChannelConfiguration(String codecs) {
+  private static int parseDolbyAc4ObjectBasedChannelConfiguration(@Nullable String codecs) {
     String[] codecList = Util.splitCodecs(codecs);
     if (codecList.length == 0) {
       return Format.NO_VALUE;
@@ -2211,7 +2722,8 @@ public class DashManifestParser extends DefaultHandler
     for (int i = 0; i < supplementalProperties.size(); i++) {
       Descriptor descriptor = supplementalProperties.get(i);
       if (Ascii.equalsIgnoreCase(
-          "http://dashif.org/guidelines/last-segment-number", descriptor.schemeIdUri)) {
+              "http://dashif.org/guidelines/last-segment-number", descriptor.schemeIdUri)
+          && descriptor.value != null) {
         return Long.parseLong(descriptor.value);
       }
     }
@@ -2251,7 +2763,7 @@ public class DashManifestParser extends DefaultHandler
     public final Format format;
     public final ImmutableList<BaseUrl> baseUrls;
     public final SegmentBase segmentBase;
-    @Nullable public final String drmSchemeType;
+    public final @Nullable String drmSchemeType;
     public final ArrayList<SchemeData> drmSchemeDatas;
     public final ArrayList<Descriptor> inbandEventStreams;
     public final long revisionId;

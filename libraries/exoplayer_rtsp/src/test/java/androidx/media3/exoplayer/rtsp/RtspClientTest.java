@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.rtsp.RtspClient.PlaybackEventListener;
@@ -34,10 +33,12 @@ import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.SocketFactory;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLooper;
 
 /** Tests the {@link RtspClient} using the {@link RtspServer}. */
 @RunWith(AndroidJUnit4.class)
@@ -529,5 +530,151 @@ public final class RtspClientTest {
 
     RobolectricUtil.runMainLooperUntil(timelineRequestFailed::get);
     assertThat(rtspClient.getState()).isEqualTo(RtspClient.RTSP_STATE_UNINITIALIZED);
+  }
+
+  @Test
+  public void close_serverWithoutDescribeSupport_clearsPendingRequestAndPreventsError()
+      throws Exception {
+    AtomicBoolean optionsResponseSent = new AtomicBoolean();
+    AtomicBoolean onSessionTimelineRequestFailed = new AtomicBoolean();
+    rtspServer =
+        new RtspServer(() -> {
+          optionsResponseSent.set(true);
+          // Return an OPTIONS response that does NOT include DESCRIBE.
+          // If this is incorrectly processed after close(), it will trigger a failure.
+          return new RtspResponse(
+              /* status= */ 200,
+              new RtspHeaders.Builder().add(RtspHeaders.PUBLIC, "OPTIONS").build());
+        });
+    rtspClient =
+        new RtspClient(
+            new SessionInfoListener() {
+              @Override
+              public void onSessionTimelineUpdated(
+                  RtspSessionTiming timing, ImmutableList<RtspMediaTrack> tracks) {}
+
+              @Override
+              public void onSessionTimelineRequestFailed(
+                  String message, @Nullable Throwable cause) {
+                onSessionTimelineRequestFailed.set(true);
+              }
+            },
+            EMPTY_PLAYBACK_LISTENER,
+            /* userAgent= */ "ExoPlayer:RtspClientTest",
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    rtspClient.start();
+
+    RobolectricUtil.runMainLooperUntil(optionsResponseSent::get);
+    int maxWaitLoops = 5000;
+    while (ShadowLooper.shadowMainLooper().isIdle() && maxWaitLoops-- > 0) {
+      Thread.sleep(1);
+    }
+    rtspClient.close();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(onSessionTimelineRequestFailed.get()).isFalse();
+  }
+
+  @Test
+  public void setupSelectedTracks_withDelayedPlayResponse_clearsPendingRequestAndPreventsError()
+      throws Exception {
+    AtomicBoolean playResponseSent = new AtomicBoolean();
+    rtspServer =
+        new RtspServer(
+            new RtspServer.ResponseProvider() {
+              @Override
+              public RtspResponse getOptionsResponse() {
+                return new RtspResponse(
+                    200,
+                    new RtspHeaders.Builder()
+                        .add(RtspHeaders.PUBLIC, "OPTIONS, DESCRIBE, SETUP, PLAY")
+                        .build());
+              }
+
+              @Override
+              public RtspResponse getDescribeResponse(Uri requestedUri, RtspHeaders headers) {
+                return RtspTestUtils.newDescribeResponseWithSdpMessage(
+                    SESSION_DESCRIPTION, rtpPacketStreamDumps, requestedUri);
+              }
+
+              @Override
+              public RtspResponse getSetupResponse(Uri requestedUri, RtspHeaders headers) {
+                return new RtspResponse(
+                    200,
+                    new RtspHeaders.Builder()
+                        .add(RtspHeaders.SESSION, "12345678")
+                        .add(RtspHeaders.TRANSPORT, "RTP/AVP;unicast;client_port=65536-65537")
+                        .build());
+              }
+
+              @Override
+              public RtspResponse getPlayResponse() {
+                playResponseSent.set(true);
+                return new RtspResponse(
+                    200,
+                    new RtspHeaders.Builder()
+                        .add(
+                            RtspHeaders.RTP_INFO,
+                            RtspTestUtils.getRtpInfoForDumps(rtpPacketStreamDumps))
+                        .build());
+              }
+            });
+    Uri testUri = RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber());
+    AtomicBoolean onSessionTimelineRequestFailed = new AtomicBoolean();
+    AtomicReference<RtspPlaybackException> playbackError = new AtomicReference<>();
+    rtspClient =
+        new RtspClient(
+            new SessionInfoListener() {
+              @Override
+              public void onSessionTimelineUpdated(
+                  RtspSessionTiming timing, ImmutableList<RtspMediaTrack> tracks) {
+                rtspClient.setupSelectedTracks(
+                    ImmutableList.of(
+                        new RtspClient.TrackSetupInfo(
+                            tracks.get(0).uri, "RTP/AVP;unicast;client_port=65536-65537")));
+              }
+
+              @Override
+              public void onSessionTimelineRequestFailed(
+                  String message, @Nullable Throwable cause) {
+                onSessionTimelineRequestFailed.set(true);
+              }
+            },
+            new PlaybackEventListener() {
+              @Override
+              public void onRtspSetupCompleted() {
+                rtspClient.startPlayback(0);
+              }
+
+              @Override
+              public void onPlaybackStarted(
+                  long startPositionUs, ImmutableList<RtspTrackTiming> trackTimingList) {}
+
+              @Override
+              public void onPlaybackError(RtspPlaybackException error) {
+                playbackError.set(error);
+              }
+            },
+            "ExoPlayer:RtspClientTest",
+            testUri,
+            SocketFactory.getDefault(),
+            false);
+    rtspClient.start();
+
+    RobolectricUtil.runMainLooperUntil(playResponseSent::get);
+    rtspClient.setupSelectedTracks(
+        ImmutableList.of(
+            new RtspClient.TrackSetupInfo(
+                testUri.buildUpon().appendEncodedPath("track1").build(),
+                "RTP/AVP;unicast;client_port=65536-65537")));
+    RobolectricUtil.runMainLooperUntil(() ->
+        rtspClient.getState() == RtspClient.RTSP_STATE_READY
+            || playbackError.get() != null
+            || onSessionTimelineRequestFailed.get());
+
+    assertThat(onSessionTimelineRequestFailed.get()).isFalse();
+    assertThat(playbackError.get()).isNull();
   }
 }

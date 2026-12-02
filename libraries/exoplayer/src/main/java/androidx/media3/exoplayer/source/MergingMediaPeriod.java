@@ -18,12 +18,10 @@ package androidx.media3.exoplayer.source;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
@@ -36,6 +34,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Merges multiple {@link MediaPeriod}s. */
 /* package */ final class MergingMediaPeriod implements MediaPeriod, MediaPeriod.Callback {
@@ -47,8 +46,8 @@ import java.util.List;
   private final ArrayList<MediaPeriod> childrenPendingPreparation;
   private final HashMap<TrackGroup, TrackGroup> childTrackGroupByMergedTrackGroup;
 
-  @Nullable private Callback callback;
-  @Nullable private TrackGroupArray trackGroups;
+  private @Nullable Callback callback;
+  private @Nullable TrackGroupArray trackGroups;
   private MediaPeriod[] enabledPeriods;
   private SequenceableLoader compositeSequenceableLoader;
 
@@ -112,9 +111,9 @@ import java.util.List;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     // Map each selection and stream onto a child period index.
@@ -134,9 +133,9 @@ import java.util.List;
     }
     streamPeriodIndices.clear();
     // Select tracks for each child, copying the resulting streams back into a new streams array.
-    @NullableType SampleStream[] newStreams = new SampleStream[selections.length];
-    @NullableType SampleStream[] childStreams = new SampleStream[selections.length];
-    @NullableType ExoTrackSelection[] childSelections = new ExoTrackSelection[selections.length];
+    @Nullable SampleStream[] newStreams = new SampleStream[selections.length];
+    @Nullable SampleStream[] childStreams = new SampleStream[selections.length];
+    @Nullable ExoTrackSelection[] childSelections = new ExoTrackSelection[selections.length];
     ArrayList<MediaPeriod> enabledPeriodsList = new ArrayList<>(periods.length);
     for (int i = 0; i < periods.length; i++) {
       for (int j = 0; j < selections.length; j++) {
@@ -232,6 +231,16 @@ import java.util.List;
   }
 
   @Override
+  public boolean supportsStreamPrerollFlags() {
+    for (MediaPeriod period : periods) {
+      if (!period.supportsStreamPrerollFlags()) {
+        return false;
+      }
+    }
+    return periods.length > 0;
+  }
+
+  @Override
   public long readDiscontinuity() {
     long discontinuityUs = C.TIME_UNSET;
     for (MediaPeriod period : enabledPeriods) {
@@ -286,12 +295,15 @@ import java.util.List;
 
   @Override
   public long setEndPositionUs(long endPositionUs) {
-    boolean supported = true;
     for (MediaPeriod period : periods) {
-      long actualEndPositionUs = period.setEndPositionUs(endPositionUs);
-      supported &= actualEndPositionUs == endPositionUs;
+      if (period.setEndPositionUs(endPositionUs) != endPositionUs) {
+        for (MediaPeriod childPeriod : periods) {
+          long unused = childPeriod.setEndPositionUs(C.TIME_END_OF_SOURCE);
+        }
+        return C.TIME_END_OF_SOURCE;
+      }
     }
-    return supported ? endPositionUs : C.TIME_END_OF_SOURCE;
+    return endPositionUs;
   }
 
   // MediaPeriod.Callback implementation

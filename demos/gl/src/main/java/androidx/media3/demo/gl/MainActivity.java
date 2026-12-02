@@ -15,7 +15,6 @@
  */
 package androidx.media3.demo.gl;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.app.Activity;
@@ -26,7 +25,9 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.widget.FrameLayout;
 import android.widget.Toast;
-import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
@@ -47,6 +48,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.util.EventLogger;
 import androidx.media3.ui.PlayerView;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Activity that demonstrates playback of video to an {@link android.opengl.GLSurfaceView} with
@@ -64,15 +66,24 @@ public final class MainActivity extends Activity {
   private static final String DRM_SCHEME_EXTRA = "drm_scheme";
   private static final String DRM_LICENSE_URL_EXTRA = "drm_license_url";
 
-  @Nullable private PlayerView playerView;
-  @Nullable private VideoProcessingGLSurfaceView videoProcessingGLSurfaceView;
+  private @Nullable PlayerView playerView;
+  private @Nullable VideoProcessingGLSurfaceView videoProcessingGLSurfaceView;
 
-  @Nullable private ExoPlayer player;
+  private @Nullable ExoPlayer player;
 
   @Override
   protected void onCreate(@Nullable Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.main_activity);
+    ViewCompat.setOnApplyWindowInsetsListener(
+        findViewById(R.id.root),
+        (view, windowInsets) -> {
+          Insets insets =
+              windowInsets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+          view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          return WindowInsetsCompat.CONSUMED;
+        });
     playerView = findViewById(R.id.player_view);
 
     Context context = getApplicationContext();
@@ -101,45 +112,19 @@ public final class MainActivity extends Activity {
   @Override
   public void onStart() {
     super.onStart();
-    if (SDK_INT > 23) {
-      initializePlayer();
-      if (playerView != null) {
-        playerView.onResume();
-      }
-    }
-  }
-
-  @Override
-  public void onResume() {
-    super.onResume();
-    if (SDK_INT == 23 || player == null) {
-      initializePlayer();
-      if (playerView != null) {
-        playerView.onResume();
-      }
-    }
-  }
-
-  @Override
-  public void onPause() {
-    super.onPause();
-    if (SDK_INT == 23) {
-      if (playerView != null) {
-        playerView.onPause();
-      }
-      releasePlayer();
+    initializePlayer();
+    if (playerView != null) {
+      playerView.onResume();
     }
   }
 
   @Override
   public void onStop() {
     super.onStop();
-    if (SDK_INT > 23) {
-      if (playerView != null) {
-        playerView.onPause();
-      }
-      releasePlayer();
+    if (playerView != null) {
+      playerView.onPause();
     }
+    releasePlayer();
   }
 
   private void initializePlayer() {

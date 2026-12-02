@@ -19,17 +19,20 @@ import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
+import androidx.media3.common.Timeline;
+import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -40,6 +43,7 @@ import androidx.media3.extractor.metadata.MetadataInputBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.dataflow.qual.SideEffectFree;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A renderer for metadata.
@@ -62,16 +66,20 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
   private final MetadataDecoderFactory decoderFactory;
   private final MetadataOutput output;
-  @Nullable private final Handler outputHandler;
+  private final @Nullable Looper outputLooper;
   private final MetadataInputBuffer buffer;
   private final boolean outputMetadataEarly;
 
-  @Nullable private MetadataDecoder decoder;
+  private @Nullable HandlerWrapper outputHandler;
+  private @Nullable MetadataDecoder decoder;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
   private long subsampleOffsetUs;
-  @Nullable private Metadata pendingMetadata;
+  private @Nullable Metadata pendingMetadata;
   private long outputStreamOffsetUs;
+  private float playbackSpeed;
+  private long nextSourceReadPositionUs;
+  private boolean sourceReadPending;
 
   /**
    * Creates an instance that uses {@link MetadataDecoderFactory#DEFAULT} to create {@link
@@ -125,17 +133,32 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       boolean outputMetadataEarly) {
     super(C.TRACK_TYPE_METADATA);
     this.output = checkNotNull(output);
+    this.outputLooper = outputLooper;
     this.outputHandler =
-        outputLooper == null ? null : Util.createHandler(outputLooper, /* callback= */ this);
+        outputLooper == null
+            ? null
+            : Clock.DEFAULT.createHandler(outputLooper, /* callback= */ this);
     this.decoderFactory = checkNotNull(decoderFactory);
     this.outputMetadataEarly = outputMetadataEarly;
     buffer = new MetadataInputBuffer();
     outputStreamOffsetUs = C.TIME_UNSET;
+    playbackSpeed = 1f;
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = true;
   }
 
   @Override
   public String getName() {
     return TAG;
+  }
+
+  @Override
+  protected void onInit() {
+    if (outputLooper != null) {
+      // Replace the default handler created in the constructor so that output messages respect the
+      // player's Clock.
+      outputHandler = getClock().createHandler(outputLooper, /* callback= */ this);
+    }
   }
 
   @Override
@@ -146,6 +169,74 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
     } else {
       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE);
     }
+  }
+
+  @Override
+  public void setPlaybackSpeed(float currentPlaybackSpeed, float targetPlaybackSpeed) {
+    this.playbackSpeed = currentPlaybackSpeed;
+  }
+
+  @Override
+  public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+    if (!Flags.isEnabled(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS)
+        || getState() == STATE_DISABLED) {
+      return super.getDurationToProgressUs(positionUs, elapsedRealtimeUs);
+    }
+
+    boolean isStarted = getState() == STATE_STARTED;
+    if (outputStreamEnded) {
+      // If the metadata stream ended early in a period with a known end position, wake up at the
+      // end of the stream so period transition or playback completion is not delayed.
+      if (isStarted) {
+        long streamEndPositionUs = getStreamEndPositionUs();
+        if (streamEndPositionUs != C.TIME_UNSET) {
+          long streamEndRendererPositionUs = getStreamOffsetUs() + streamEndPositionUs;
+          if (positionUs < streamEndRendererPositionUs) {
+            return Util.calculateDurationToProgressUs(
+                positionUs, streamEndRendererPositionUs, playbackSpeed);
+          }
+        }
+      }
+      return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+    }
+
+    // If decoded metadata is pending output, wake when its presentation time is reached.
+    if (pendingMetadata != null) {
+      long targetPositionUs = pendingMetadata.presentationTimeUs + outputStreamOffsetUs;
+      if (outputMetadataEarly || positionUs >= targetPositionUs) {
+        return 0;
+      }
+      return isStarted
+          ? Util.calculateDurationToProgressUs(positionUs, targetPositionUs, playbackSpeed)
+          : DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+    }
+
+    if (nextSourceReadPositionUs == C.TIME_UNSET) {
+      // SampleStream cannot be read yet (e.g. before first render, still loading, or waiting for
+      // end-of-stream to become final), so poll at the default active rate unless the SampleStream
+      // will notify the renderer's wakeup listener when a sample becomes available.
+      if (sourceReadPending) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+      if (!isStarted) {
+        return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+      }
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      return wakeupRegistered
+          ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
+          : DEFAULT_DURATION_TO_PROGRESS_US;
+    }
+
+    // Wake when the next sample or end-of-stream signal enters the read-ahead window.
+    if (nextSourceReadPositionUs == C.TIME_END_OF_SOURCE) {
+      return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+    }
+    if (positionUs >= nextSourceReadPositionUs) {
+      return 0;
+    }
+    return isStarted
+        ? Util.calculateDurationToProgressUs(positionUs, nextSourceReadPositionUs, playbackSpeed)
+        : DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
   }
 
   @Override
@@ -161,6 +252,8 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
               pendingMetadata.presentationTimeUs + outputStreamOffsetUs - offsetUs);
     }
     outputStreamOffsetUs = offsetUs;
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = true;
   }
 
   @Override
@@ -169,10 +262,20 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
     pendingMetadata = null;
     inputStreamEnded = false;
     outputStreamEnded = false;
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = true;
+  }
+
+  @Override
+  protected void onTimelineChanged(Timeline timeline) {
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = true;
   }
 
   @Override
   public void render(long positionUs, long elapsedRealtimeUs) {
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = false;
     boolean working = true;
     while (working) {
       readMetadata(positionUs);
@@ -214,6 +317,8 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
     pendingMetadata = null;
     decoder = null;
     outputStreamOffsetUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
+    sourceReadPending = true;
   }
 
   @Override
@@ -224,6 +329,16 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   public boolean isReady() {
     return true;
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override
@@ -246,12 +361,20 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       int result =
           readSource(
               formatHolder, buffer, SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+      while (result == C.RESULT_FORMAT_READ) {
+        // Format reads are not repeated by a subsequent non-peek read, so handle it here.
+        subsampleOffsetUs = checkNotNull(formatHolder.format).subsampleOffsetUs;
+        result =
+            readSource(
+                formatHolder, buffer, SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+      }
       if (result == C.RESULT_NOTHING_READ && !buffer.isEndOfStream()) {
         // Nothing to consume yet.
         return;
       } else if (result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream()) {
         // New buffer available, only consume if close enough to the current position.
         if (!outputMetadataEarly && positionUs < buffer.timeUs - MAX_READ_AHEAD_DURATION_US) {
+          nextSourceReadPositionUs = buffer.timeUs - MAX_READ_AHEAD_DURATION_US;
           return;
         }
       } else if (result == C.RESULT_BUFFER_READ || result == C.RESULT_NOTHING_READ) {
@@ -260,6 +383,10 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
         long positionInPeriodUs = positionUs - getStreamOffsetUs();
         if (streamEndPositionUs == C.TIME_UNSET
             || positionInPeriodUs < streamEndPositionUs - MAX_READ_AHEAD_DURATION_US) {
+          nextSourceReadPositionUs =
+              streamEndPositionUs == C.TIME_UNSET
+                  ? C.TIME_END_OF_SOURCE
+                  : getStreamOffsetUs() + streamEndPositionUs - MAX_READ_AHEAD_DURATION_US;
           return;
         }
       }
@@ -282,8 +409,12 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
             }
           }
         }
+        if (!inputStreamEnded && pendingMetadata == null) {
+          nextSourceReadPositionUs = positionUs;
+        }
       } else if (result == C.RESULT_FORMAT_READ) {
         subsampleOffsetUs = checkNotNull(formatHolder.format).subsampleOffsetUs;
+        nextSourceReadPositionUs = positionUs;
       }
     }
   }

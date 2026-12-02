@@ -29,13 +29,17 @@ import java.util.Arrays;
 /** OGG packet class. */
 /* package */ final class OggPacket {
 
+  private static final int MIN_PACKET_BUFFER_LENGTH = 4096;
+
   private final OggPageHeader pageHeader = new OggPageHeader();
   private final ParsableByteArray packetArray =
-      new ParsableByteArray(new byte[OggPageHeader.MAX_PAGE_PAYLOAD], 0);
+      new ParsableByteArray(new byte[MIN_PACKET_BUFFER_LENGTH], 0);
 
   private int currentSegmentIndex = C.INDEX_UNSET;
   private int segmentCount;
   private boolean populated;
+  private boolean hasDiscardedPacketOnPage;
+  private long discardedPacketGranulePosition = C.INDEX_UNSET;
 
   /** Resets this reader. */
   public void reset() {
@@ -43,6 +47,8 @@ import java.util.Arrays;
     packetArray.reset(/* limit= */ 0);
     currentSegmentIndex = C.INDEX_UNSET;
     populated = false;
+    hasDiscardedPacketOnPage = false;
+    discardedPacketGranulePosition = C.INDEX_UNSET;
   }
 
   /**
@@ -62,6 +68,7 @@ import java.util.Arrays;
     if (populated) {
       populated = false;
       packetArray.reset(/* limit= */ 0);
+      discardedPacketGranulePosition = C.INDEX_UNSET;
     }
 
     while (!populated) {
@@ -72,11 +79,13 @@ import java.util.Arrays;
         }
         int segmentIndex = 0;
         int bytesToSkip = pageHeader.headerSize;
+        hasDiscardedPacketOnPage = false;
         if ((pageHeader.type & 0x01) == 0x01 && packetArray.limit() == 0) {
           // After seeking, the first packet may be the remainder
           // part of a continued packet which has to be discarded.
           bytesToSkip += calculatePacketSize(segmentIndex);
           segmentIndex += segmentCount;
+          hasDiscardedPacketOnPage = segmentCount > 0 && pageHeader.laces[segmentIndex - 1] != 255;
         }
         if (!skipFullyQuietly(input, bytesToSkip)) {
           return false;
@@ -87,18 +96,39 @@ import java.util.Arrays;
       int size = calculatePacketSize(currentSegmentIndex);
       int segmentIndex = currentSegmentIndex + segmentCount;
       if (size > 0) {
-        packetArray.ensureCapacity(packetArray.limit() + size);
+        int requiredCapacity = packetArray.limit() + size;
+        if (requiredCapacity > packetArray.capacity()) {
+          packetArray.ensureCapacity(max(packetArray.capacity() * 2, requiredCapacity));
+        }
         if (!readFullyQuietly(input, packetArray.getData(), packetArray.limit(), size)) {
           return false;
         }
         packetArray.setLimit(packetArray.limit() + size);
+      }
+      if (packetArray.limit() > 0 && segmentCount > 0) {
         populated = pageHeader.laces[segmentIndex - 1] != 255;
+      }
+      if (populated) {
+        hasDiscardedPacketOnPage = false;
+      } else if (hasDiscardedPacketOnPage
+          && segmentIndex == pageHeader.pageSegmentCount
+          && (pageHeader.type & 0x04) == 0
+          && pageHeader.granulePosition >= 0) {
+        discardedPacketGranulePosition = pageHeader.granulePosition;
       }
       // Advance now since we are sure reading didn't throw an exception.
       currentSegmentIndex =
           segmentIndex == pageHeader.pageSegmentCount ? C.INDEX_UNSET : segmentIndex;
     }
     return true;
+  }
+
+  /**
+   * Returns the {@code granulePosition} of the last continued page whose only completed packet was
+   * discarded during {@link #populate(ExtractorInput)}, or {@link C#INDEX_UNSET} if none.
+   */
+  public long getDiscardedPacketGranulePosition() {
+    return discardedPacketGranulePosition;
   }
 
   /**
@@ -122,13 +152,36 @@ import java.util.Arrays;
 
   /** Trims the packet data array. */
   public void trimPayload() {
-    if (packetArray.getData().length == OggPageHeader.MAX_PAGE_PAYLOAD) {
+    int currentLength = packetArray.getData().length;
+    if (currentLength <= MIN_PACKET_BUFFER_LENGTH) {
+      return;
+    }
+    int targetLength = max(MIN_PACKET_BUFFER_LENGTH, packetArray.limit());
+    if (currentLength == targetLength) {
       return;
     }
     packetArray.reset(
-        Arrays.copyOf(
-            packetArray.getData(), max(OggPageHeader.MAX_PAGE_PAYLOAD, packetArray.limit())),
-        /* limit= */ packetArray.limit());
+        Arrays.copyOf(packetArray.getData(), targetLength), /* limit= */ packetArray.limit());
+  }
+
+  /** Returns whether the populated packet is the last packet completed in the current page. */
+  public boolean isLastPacketInPage() {
+    if (!populated) {
+      return false;
+    }
+    if (currentSegmentIndex == C.INDEX_UNSET) {
+      return true;
+    }
+    boolean hasNonEmptySegment = false;
+    for (int i = currentSegmentIndex; i < pageHeader.pageSegmentCount; i++) {
+      if (pageHeader.laces[i] > 0) {
+        hasNonEmptySegment = true;
+      }
+      if (pageHeader.laces[i] < 255 && hasNonEmptySegment) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

@@ -20,25 +20,34 @@ import static androidx.media3.common.util.Util.usToMs;
 
 import android.content.Context;
 import android.hardware.DataSpace;
+import android.media.metrics.BundleSession;
 import android.media.metrics.EditingEndedEvent;
 import android.media.metrics.EditingSession;
 import android.media.metrics.LogSessionId;
 import android.media.metrics.MediaItemInfo;
 import android.media.metrics.MediaMetricsManager;
+import android.os.PersistableBundle;
 import android.util.Size;
 import android.util.SparseIntArray;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
+import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
+import androidx.media3.common.MetricsProvider;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.SystemClock;
+import androidx.media3.effect.TimestampWrapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A metrics collector that collects editing events and forwards them to {@link MetricsReporter}.
@@ -60,6 +69,9 @@ import java.util.List;
      * <p>The method should be called at most once.
      */
     void reportMetrics(EditingEndedEvent editingEndedEvent);
+
+    /** Reports effect metrics using a {@link PersistableBundle}. */
+    default void reportEffectMetrics(PersistableBundle bundle) {}
   }
 
   /**
@@ -87,13 +99,15 @@ import java.util.List;
     }
 
     /** The {@link EditingSession} to report collected metrics to. */
-    @Nullable private EditingSession editingSession;
+    private @Nullable EditingSession editingSession;
+
+    private final @Nullable MediaMetricsManager mediaMetricsManager;
 
     private boolean metricsReported;
+    private boolean effectMetricsReported;
 
     private DefaultMetricsReporter(Context context) {
-      @Nullable
-      MediaMetricsManager mediaMetricsManager =
+      mediaMetricsManager =
           (MediaMetricsManager) context.getSystemService(Context.MEDIA_METRICS_SERVICE);
       if (mediaMetricsManager != null) {
         editingSession = mediaMetricsManager.createEditingSession();
@@ -109,6 +123,19 @@ import java.util.List;
     }
 
     @Override
+    public void reportEffectMetrics(PersistableBundle bundle) {
+      if (!effectMetricsReported && mediaMetricsManager != null) {
+        bundle.putInt(BundleSession.KEY_STATSD_ATOM, STATSD_ATOM_MEDIA_PROCESSING_EVENT_REPORTED);
+        // TODO: b/571599468 - Report effect metrics via editingSession.reportBundleMetrics(bundle)
+        //  once available in the SDK.
+        try (BundleSession bundleSession = mediaMetricsManager.createBundleSession()) {
+          bundleSession.reportBundleMetrics(bundle);
+          effectMetricsReported = true;
+        }
+      }
+    }
+
+    @Override
     public void close() {
       if (editingSession != null) {
         editingSession.close();
@@ -120,14 +147,70 @@ import java.util.List;
      * Returns the {@link LogSessionId} associated with the current editing session, or {@code null}
      * if no {@link EditingSession} is active.
      */
-    @Nullable
-    public LogSessionId getLogSessionId() {
+    public @Nullable LogSessionId getLogSessionId() {
       if (editingSession != null) {
         return editingSession.getSessionId();
       }
       return null;
     }
   }
+
+  // Constants for Atom 1279 (MediaProcessingEventReported) and BundleSession keys.
+  @VisibleForTesting
+  /* package */ static final String KEY_PROCESSOR_NAME = "mediaprocessingevent-processor-name";
+
+  @VisibleForTesting /* package */ static final String KEY_EVENT = "mediaprocessingevent-event";
+
+  // TODO: b/571599468 - Remove KEY_STATUS once effect metrics are reported via
+  //  editingSession.reportBundleMetrics(bundle).
+  @VisibleForTesting /* package */ static final String KEY_STATUS = "mediaprocessingevent-status";
+
+  @VisibleForTesting
+  /* package */ static final String KEY_COMPONENTS = "mediaprocessingevent-components";
+
+  @VisibleForTesting
+  /* package */ static final String KEY_COMPONENT_SCOPES = "mediaprocessingevent-component-scopes";
+
+  @VisibleForTesting /* package */ static final String KEY_METRICS = "mediaprocessingevent-metrics";
+
+  @VisibleForTesting
+  /* package */ static final String KEY_METRIC_VALUES = "mediaprocessingevent-metric-values";
+
+  // Event and Status enums for Atom 1279.
+  @VisibleForTesting /* package */ static final int EVENT_SESSION_END = 6;
+  @VisibleForTesting /* package */ static final int STATUS_ERROR_UNKNOWN = 0;
+  @VisibleForTesting /* package */ static final int STATUS_NO_ERROR = 1;
+
+  // Media3 Component category enums for Atom 1279.
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_COLOR = 100;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_SPATIAL = 101;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_CONVOLUTION = 102;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_OVERLAY = 103;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_TEMPORAL = 104;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_BUFFER = 105;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_EFFECT_CUSTOM = 199;
+
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_AUDIO_SPEED_AND_PITCH = 200;
+
+  @VisibleForTesting
+  /* package */ static final int COMPONENT_MEDIA3_AUDIO_CHANNEL_MANIPULATION = 201;
+
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_AUDIO_TEMPORAL_TRIM = 202;
+  @VisibleForTesting /* package */ static final int COMPONENT_MEDIA3_AUDIO_PROCESSOR_CUSTOM = 299;
+
+  // Quantitative Metric keys for Atom 1279.
+  @VisibleForTesting /* package */ static final int METRIC_SPEED_MULTIPLIER = 300;
+  @VisibleForTesting /* package */ static final int METRIC_ROTATION_DEGREES = 301;
+  @VisibleForTesting /* package */ static final int METRIC_FILTER_SAMPLE_COUNT = 302;
+  @VisibleForTesting /* package */ static final int METRIC_OVERLAY_COUNT = 303;
+
+  // Metric key for versioning the effect and audio processor metrics schema in Atom 1279 (uses the
+  // top ID of the 300-399 Media3 Metric range in enums.proto).
+  @VisibleForTesting /* package */ static final int METRIC_SCHEMA_VERSION = 399;
+
+  // Current schema version value logged with METRIC_SCHEMA_VERSION. Increment whenever the way
+  // effect or audio processor metrics are collected, categorized, or encoded changes.
+  @VisibleForTesting /* package */ static final long CURRENT_METRICS_SCHEMA_VERSION = 1L;
 
   private static final String TAG = "EditingMetricsCollector";
   // TODO: b/386328723 - Add missing error codes to EditingEndedEvent.ErrorCode.
@@ -212,11 +295,13 @@ import java.util.List;
   }
 
   private static final int SUCCESS_PROGRESS_PERCENTAGE = 100;
+  private static final int STATSD_ATOM_MEDIA_PROCESSING_EVENT_REPORTED = 1279;
+
   private final long startTimeMs;
   private final boolean compositionHasAudioProcessors;
   private final boolean compositionHasVideoEffects;
   private final String exporterName;
-  @Nullable private final String muxerName;
+  private final @Nullable String muxerName;
   private final MetricsReporter metricsReporter;
 
   /**
@@ -250,9 +335,13 @@ import java.util.List;
   /**
    * Called when export completes with success.
    *
+   * @param composition The exported {@link Composition}.
    * @param exportResult The {@link ExportResult} of the export.
+   * @param isExportResumed Whether the export was resumed.
    */
-  public void onExportSuccess(ExportResult exportResult, boolean isExportResumed) {
+  public void onExportSuccess(
+      Composition composition, ExportResult exportResult, boolean isExportResumed) {
+    reportEffectMetrics(composition, STATUS_NO_ERROR);
     EditingEndedEvent.Builder editingEndedEventBuilder =
         createEditingEndedEventBuilder(EditingEndedEvent.FINAL_STATE_SUCCEEDED)
             .setFinalProgressPercent(SUCCESS_PROGRESS_PERCENTAGE);
@@ -277,16 +366,20 @@ import java.util.List;
   /**
    * Called when export completes with an error.
    *
+   * @param composition The exported {@link Composition}.
    * @param progressPercentage The progress of the export operation in percent. Value is {@link
    *     C#PERCENTAGE_UNSET} if unknown or between 0 and 100 inclusive.
    * @param exportException The {@link ExportException} describing the exception.
    * @param exportResult The {@link ExportResult} of the export.
+   * @param isExportResumed Whether the export was resumed.
    */
   public void onExportError(
+      Composition composition,
       int progressPercentage,
       ExportException exportException,
       ExportResult exportResult,
       boolean isExportResumed) {
+    reportEffectMetrics(composition, STATUS_ERROR_UNKNOWN);
     EditingEndedEvent.Builder editingEndedEventBuilder =
         createEditingEndedEventBuilder(EditingEndedEvent.FINAL_STATE_ERROR)
             .setErrorCode(getEditingEndedEventErrorCode(exportException.errorCode));
@@ -314,10 +407,14 @@ import java.util.List;
   /**
    * Called when export is cancelled.
    *
+   * @param composition The exported {@link Composition}.
    * @param progressPercentage The progress of the export operation in percent. Value is {@link
    *     C#PERCENTAGE_UNSET} if unknown or between 0 and 100 inclusive.
    */
-  public void onExportCancelled(int progressPercentage) {
+  public void onExportCancelled(Composition composition, int progressPercentage) {
+    // android.media.Status has no cancelled state; log STATUS_NO_ERROR as user-initiated
+    // cancellation is not an export error.
+    reportEffectMetrics(composition, STATUS_NO_ERROR);
     EditingEndedEvent.Builder editingEndedEventBuilder =
         createEditingEndedEventBuilder(EditingEndedEvent.FINAL_STATE_CANCELED);
     if (progressPercentage != C.PERCENTAGE_UNSET) {
@@ -514,6 +611,225 @@ import java.util.List;
     }
     if (compositionHasVideoEffects) {
       editingEndedEventBuilder.addOperationType(EditingEndedEvent.OPERATION_TYPE_VIDEO_EDIT);
+    }
+  }
+
+  /**
+   * Reports video effects and audio processors diagnostic metrics for the given {@link
+   * Composition}.
+   */
+  private void reportEffectMetrics(Composition composition, int status) {
+    ExtractedEffectMetrics metrics = extractEffectMetrics(composition);
+    if (metrics.components.isEmpty()) {
+      return;
+    }
+
+    PersistableBundle bundle = new PersistableBundle();
+    bundle.putString(KEY_PROCESSOR_NAME, exporterName);
+    bundle.putInt(KEY_EVENT, EVENT_SESSION_END);
+    bundle.putInt(KEY_STATUS, status);
+
+    int[] componentsArray = new int[metrics.components.size()];
+    int[] scopesArray = new int[metrics.scopes.size()];
+    for (int i = 0; i < metrics.components.size(); i++) {
+      componentsArray[i] = metrics.components.get(i);
+      scopesArray[i] = metrics.scopes.get(i);
+    }
+    bundle.putIntArray(KEY_COMPONENTS, componentsArray);
+    bundle.putIntArray(KEY_COMPONENT_SCOPES, scopesArray);
+
+    int metricsCount = metrics.metricKeys.size() + 1; // +1 for the schema version.
+    int[] metricsArray = new int[metricsCount];
+    long[] metricValuesArray = new long[metricsCount];
+    // Must be first: server-side predicates use FIRST(metrics) and FIRST(metric_values).
+    metricsArray[0] = METRIC_SCHEMA_VERSION;
+    metricValuesArray[0] = CURRENT_METRICS_SCHEMA_VERSION;
+    for (int i = 0; i < metrics.metricKeys.size(); i++) {
+      metricsArray[i + 1] = metrics.metricKeys.get(i);
+      metricValuesArray[i + 1] = metrics.metricValues.get(i);
+    }
+    bundle.putIntArray(KEY_METRICS, metricsArray);
+    bundle.putLongArray(KEY_METRIC_VALUES, metricValuesArray);
+
+    metricsReporter.reportEffectMetrics(bundle);
+  }
+
+  private static ExtractedEffectMetrics extractEffectMetrics(Composition composition) {
+    ImmutableList.Builder<Integer> componentListBuilder = ImmutableList.builder();
+    ImmutableList.Builder<Integer> scopeListBuilder = ImmutableList.builder();
+    ImmutableList.Builder<Integer> metricKeyListBuilder = ImmutableList.builder();
+    ImmutableList.Builder<Long> metricValueListBuilder = ImmutableList.builder();
+
+    Set<String> processedTuples = new HashSet<>();
+
+    // Scope 0: Composition level
+    extractFromEffects(
+        composition.effects.videoEffects,
+        composition.effects.audioProcessors,
+        /* scope= */ 0,
+        componentListBuilder,
+        scopeListBuilder,
+        metricKeyListBuilder,
+        metricValueListBuilder,
+        processedTuples);
+
+    // Scope 1..N: MediaItem level
+    int itemScope = 1;
+    for (EditedMediaItemSequence sequence : composition.sequences) {
+      for (EditedMediaItem item : sequence.editedMediaItems) {
+        extractFromEffects(
+            item.effects.videoEffects,
+            item.effects.audioProcessors,
+            itemScope++,
+            componentListBuilder,
+            scopeListBuilder,
+            metricKeyListBuilder,
+            metricValueListBuilder,
+            processedTuples);
+      }
+    }
+
+    return new ExtractedEffectMetrics(
+        componentListBuilder.build(),
+        scopeListBuilder.build(),
+        metricKeyListBuilder.build(),
+        metricValueListBuilder.build());
+  }
+
+  private static void extractFromEffects(
+      List<Effect> videoEffects,
+      List<AudioProcessor> audioProcessors,
+      int scope,
+      ImmutableList.Builder<Integer> componentListBuilder,
+      ImmutableList.Builder<Integer> scopeListBuilder,
+      ImmutableList.Builder<Integer> metricKeyListBuilder,
+      ImmutableList.Builder<Long> metricValueListBuilder,
+      Set<String> processedTuples) {
+    for (Effect effect : videoEffects) {
+      if (effect instanceof TimestampWrapper) {
+        effect = ((TimestampWrapper) effect).glEffect;
+      }
+      ComponentMetricConsumer consumer =
+          new ComponentMetricConsumer(
+              COMPONENT_MEDIA3_EFFECT_CUSTOM, metricKeyListBuilder, metricValueListBuilder);
+      if (effect instanceof MetricsProvider) {
+        ((MetricsProvider) effect).populateMetrics(consumer);
+      }
+      int componentEnum = consumer.getComponentCategory();
+      String tupleKey = componentEnum + ":" + scope;
+      if (processedTuples.add(tupleKey)) {
+        componentListBuilder.add(componentEnum);
+        scopeListBuilder.add(scope);
+      }
+    }
+    for (AudioProcessor audioProcessor : audioProcessors) {
+      ComponentMetricConsumer consumer =
+          new ComponentMetricConsumer(
+              COMPONENT_MEDIA3_AUDIO_PROCESSOR_CUSTOM,
+              metricKeyListBuilder,
+              metricValueListBuilder);
+      if (audioProcessor instanceof MetricsProvider) {
+        ((MetricsProvider) audioProcessor).populateMetrics(consumer);
+      }
+      int componentEnum = consumer.getComponentCategory();
+      String tupleKey = componentEnum + ":" + scope;
+      if (processedTuples.add(tupleKey)) {
+        componentListBuilder.add(componentEnum);
+        scopeListBuilder.add(scope);
+      }
+    }
+  }
+
+  private static int mapCategoryToComponentEnum(
+      @MetricsProvider.MetricConsumer.Category int category) {
+    switch (category) {
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_COLOR:
+        return COMPONENT_MEDIA3_EFFECT_COLOR;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_SPATIAL:
+        return COMPONENT_MEDIA3_EFFECT_SPATIAL;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_CONVOLUTION:
+        return COMPONENT_MEDIA3_EFFECT_CONVOLUTION;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_OVERLAY:
+        return COMPONENT_MEDIA3_EFFECT_OVERLAY;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_TEMPORAL:
+        return COMPONENT_MEDIA3_EFFECT_TEMPORAL;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_BUFFER:
+        return COMPONENT_MEDIA3_EFFECT_BUFFER;
+      case MetricsProvider.MetricConsumer.CATEGORY_EFFECT_CUSTOM:
+        return COMPONENT_MEDIA3_EFFECT_CUSTOM;
+      case MetricsProvider.MetricConsumer.CATEGORY_AUDIO_SPEED_AND_PITCH:
+        return COMPONENT_MEDIA3_AUDIO_SPEED_AND_PITCH;
+      case MetricsProvider.MetricConsumer.CATEGORY_AUDIO_CHANNEL_MANIPULATION:
+        return COMPONENT_MEDIA3_AUDIO_CHANNEL_MANIPULATION;
+      case MetricsProvider.MetricConsumer.CATEGORY_AUDIO_TEMPORAL_TRIM:
+        return COMPONENT_MEDIA3_AUDIO_TEMPORAL_TRIM;
+      case MetricsProvider.MetricConsumer.CATEGORY_AUDIO_PROCESSOR_CUSTOM:
+        return COMPONENT_MEDIA3_AUDIO_PROCESSOR_CUSTOM;
+      default:
+        throw new IllegalArgumentException("Unknown category: " + category);
+    }
+  }
+
+  private static int mapMetricKeyToId(@MetricsProvider.MetricConsumer.MetricKey int metricKey) {
+    switch (metricKey) {
+      case MetricsProvider.MetricConsumer.METRIC_SPEED_MULTIPLIER:
+        return METRIC_SPEED_MULTIPLIER;
+      case MetricsProvider.MetricConsumer.METRIC_ROTATION_DEGREES:
+        return METRIC_ROTATION_DEGREES;
+      case MetricsProvider.MetricConsumer.METRIC_FILTER_SAMPLE_COUNT:
+        return METRIC_FILTER_SAMPLE_COUNT;
+      case MetricsProvider.MetricConsumer.METRIC_OVERLAY_COUNT:
+        return METRIC_OVERLAY_COUNT;
+      default:
+        throw new IllegalArgumentException("Unknown metric key: " + metricKey);
+    }
+  }
+
+  private static final class ComponentMetricConsumer implements MetricsProvider.MetricConsumer {
+    private final ImmutableList.Builder<Integer> metricKeyListBuilder;
+    private final ImmutableList.Builder<Long> metricValueListBuilder;
+    private int componentCategory;
+
+    /* package */ ComponentMetricConsumer(
+        int defaultCategory,
+        ImmutableList.Builder<Integer> metricKeyListBuilder,
+        ImmutableList.Builder<Long> metricValueListBuilder) {
+      this.componentCategory = defaultCategory;
+      this.metricKeyListBuilder = metricKeyListBuilder;
+      this.metricValueListBuilder = metricValueListBuilder;
+    }
+
+    @Override
+    public void setCategory(@Category int category) {
+      this.componentCategory = mapCategoryToComponentEnum(category);
+    }
+
+    @Override
+    public void addMetric(@MetricKey int metricKey, long metricValue) {
+      metricKeyListBuilder.add(mapMetricKeyToId(metricKey));
+      metricValueListBuilder.add(metricValue);
+    }
+
+    /* package */ int getComponentCategory() {
+      return componentCategory;
+    }
+  }
+
+  private static final class ExtractedEffectMetrics {
+    /* package */ final ImmutableList<Integer> components;
+    /* package */ final ImmutableList<Integer> scopes;
+    /* package */ final ImmutableList<Integer> metricKeys;
+    /* package */ final ImmutableList<Long> metricValues;
+
+    /* package */ ExtractedEffectMetrics(
+        ImmutableList<Integer> components,
+        ImmutableList<Integer> scopes,
+        ImmutableList<Integer> metricKeys,
+        ImmutableList<Long> metricValues) {
+      this.components = components;
+      this.scopes = scopes;
+      this.metricKeys = metricKeys;
+      this.metricValues = metricValues;
     }
   }
 }

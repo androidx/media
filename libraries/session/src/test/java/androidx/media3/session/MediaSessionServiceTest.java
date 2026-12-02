@@ -16,30 +16,39 @@
 package androidx.media3.session;
 
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.NotificationManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Process;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.view.KeyEvent;
-import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,12 +57,15 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestParameterInjector;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowLooper;
 
 @RunWith(RobolectricTestParameterInjector.class)
@@ -350,19 +362,17 @@ public class MediaSessionServiceTest {
     service.addSession(session2);
     // Start the players so that we also create notifications for them.
     new Handler(thread1.getLooper())
-        .post(
-            () -> {
-              player1.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
-              player1.prepare();
-              player1.play();
-            });
+        .post(() -> {
+          player1.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
+          player1.prepare();
+          player1.play();
+        });
     new Handler(thread2.getLooper())
-        .post(
-            () -> {
-              player2.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
-              player2.prepare();
-              player2.play();
-            });
+        .post(() -> {
+          player2.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
+          player2.prepare();
+          player2.play();
+        });
     runMainLooperUntil(() -> notificationManager.getActiveNotifications().length == 2);
 
     assertThat(getStatusBarNotification(2001)).isNotNull();
@@ -945,8 +955,367 @@ public class MediaSessionServiceTest {
     serviceController.destroy();
   }
 
-  @Nullable
-  private StatusBarNotification getStatusBarNotification(int notificationId) {
+  @Test
+  public void
+      triggerNotificationUpdate_beforeMediaNotificationControllerConnected_updatesNotificationOnceConnected() {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    SettableFuture<MediaSession.ConnectionResult> connectionResultFuture = SettableFuture.create();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    if (session.isMediaNotificationController(controller)) {
+                      return connectionResultFuture;
+                    }
+                    return immediateFuture(
+                        new MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                            .build());
+                  }
+                })
+            .build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.setMediaNotificationProvider(
+        new DefaultMediaNotificationProvider(
+            service,
+            /* notificationIdProvider= */ unused -> 2000,
+            DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID,
+            DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID));
+    service.addSession(session);
+    player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
+    player.prepare();
+    ShadowLooper.idleMainLooper();
+
+    service.triggerNotificationUpdate();
+    ShadowLooper.idleMainLooper();
+    StatusBarNotification notificationBeforeConnected = getStatusBarNotification(2000);
+
+    connectionResultFuture.set(
+        MediaSession.ConnectionResult.accept(
+            MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS,
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS));
+    ShadowLooper.idleMainLooper();
+
+    StatusBarNotification notificationAfterConnected = getStatusBarNotification(2000);
+    assertThat(notificationBeforeConnected).isNull();
+    assertThat(notificationAfterConnected).isNotNull();
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_nullIntent_addsSessionFromOnGetSessionAndConnectsNotification()
+      throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+
+    int startResult = service.onStartCommand(/* intent= */ null, /* flags= */ 0, /* startId= */ 1);
+    ShadowLooper.idleMainLooper();
+    player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
+    player.prepare();
+    player.play();
+    runMainLooperUntil(service::isPlaybackOngoing);
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(service.onGetSessionCallers).hasSize(1);
+    MediaSession.ControllerInfo caller = service.onGetSessionCallers.get(0);
+    assertThat(caller.getPackageName())
+        .isEqualTo(MediaSession.ControllerInfo.FALLBACK_PACKAGE_NAME);
+    assertThat(
+            caller
+                .getConnectionHints()
+                .getString(MediaSessionService.CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE))
+        .isEqualTo(MediaSession.ControllerInfo.TYPE_CRASH_RECOVERY);
+    assertThat(
+            caller
+                .getConnectionHints()
+                .containsKey(MediaSessionService.CONNECTION_HINT_KEY_INTENT_EXTRAS))
+        .isFalse();
+    assertThat(
+            caller
+                .getConnectionHints()
+                .containsKey(MediaSessionService.CONNECTION_HINT_KEY_SESSION_ID))
+        .isFalse();
+    assertThat(service.getSessions()).containsExactly(session);
+    assertThat(session.getMediaNotificationControllerInfo()).isNotNull();
+    assertThat(service.isPlaybackOngoing()).isTrue();
+
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_nullIntentWithExistingSession_doesNotCallOnGetSession() {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+    service.addSession(session);
+
+    int startResult = service.onStartCommand(/* intent= */ null, /* flags= */ 0, /* startId= */ 1);
+    ShadowLooper.idleMainLooper();
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(service.onGetSessionCallers).isEmpty();
+    assertThat(service.getSessions()).containsExactly(session);
+
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_nullIntentWhenOnGetSessionReturnsNull_stopsService() {
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+
+    int startResult = service.onStartCommand(/* intent= */ null, /* flags= */ 0, /* startId= */ 1);
+    ShadowLooper.idleMainLooper();
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(service.onGetSessionCallers).hasSize(1);
+    MediaSession.ControllerInfo caller = service.onGetSessionCallers.get(0);
+    assertThat(caller.getPackageName())
+        .isEqualTo(MediaSession.ControllerInfo.FALLBACK_PACKAGE_NAME);
+    assertThat(
+            caller
+                .getConnectionHints()
+                .getString(MediaSessionService.CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE))
+        .isEqualTo(MediaSession.ControllerInfo.TYPE_CRASH_RECOVERY);
+    assertThat(service.getSessions()).isEmpty();
+    assertThat(Shadows.shadowOf(service).isStoppedBySelf()).isTrue();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void
+      legacyStubCreateControllerInfo_unresolvableEnabledNotificationListener_isTrustedAndVerified(
+          @TestParameter boolean isLibrarySession) {
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = createSession(player, isLibrarySession);
+    MediaSessionServiceLegacyStub legacyStub =
+        session
+            .getImpl()
+            .createLegacyBrowserService(
+                session.getImpl().getMediaSessionLegacyStub().getSessionCompat().getSessionToken());
+    RemoteUserInfo remoteUserInfo =
+        new RemoteUserInfo(notificationListenerPackage, /* pid= */ 1234, notificationListenerUid);
+
+    MediaSession.ControllerInfo controllerInfo =
+        legacyStub.createControllerInfo(remoteUserInfo, Bundle.EMPTY);
+
+    assertThat(controllerInfo.getPackageName()).isEqualTo(notificationListenerPackage);
+    assertThat(controllerInfo.isPackageNameVerified()).isTrue();
+    assertThat(controllerInfo.isTrusted()).isTrue();
+    legacyStub.onDestroy();
+    session.release();
+    player.release();
+  }
+
+  @Test
+  public void
+      legacyStubCreateControllerInfo_unresolvableEnabledNotificationListenerInDifferentUser_isUntrustedAndVerified(
+          @TestParameter boolean isLibrarySession) {
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    int otherUserUid = 10 * 100_000 + notificationListenerUid;
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = createSession(player, isLibrarySession);
+    MediaSessionServiceLegacyStub legacyStub =
+        session
+            .getImpl()
+            .createLegacyBrowserService(
+                session.getImpl().getMediaSessionLegacyStub().getSessionCompat().getSessionToken());
+    RemoteUserInfo remoteUserInfo =
+        new RemoteUserInfo(notificationListenerPackage, /* pid= */ 1234, otherUserUid);
+
+    MediaSession.ControllerInfo controllerInfo =
+        legacyStub.createControllerInfo(remoteUserInfo, Bundle.EMPTY);
+
+    assertThat(controllerInfo.getPackageName()).isEqualTo(notificationListenerPackage);
+    assertThat(controllerInfo.isPackageNameVerified()).isTrue();
+    assertThat(controllerInfo.isTrusted()).isFalse();
+    legacyStub.onDestroy();
+    session.release();
+    player.release();
+  }
+
+  @Test
+  public void
+      legacyStubCreateControllerInfo_unresolvableNonNotificationListener_isUntrustedAndVerified(
+          @TestParameter boolean isLibrarySession) {
+    int untrustedUid = Process.myUid() == 10303 ? 10304 : 10303;
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = createSession(player, isLibrarySession);
+    MediaSessionServiceLegacyStub legacyStub =
+        session
+            .getImpl()
+            .createLegacyBrowserService(
+                session.getImpl().getMediaSessionLegacyStub().getSessionCompat().getSessionToken());
+    RemoteUserInfo remoteUserInfo =
+        new RemoteUserInfo(
+            /* packageName= */ "com.example.untrusted", /* pid= */ 1234, untrustedUid);
+
+    MediaSession.ControllerInfo controllerInfo =
+        legacyStub.createControllerInfo(remoteUserInfo, Bundle.EMPTY);
+
+    assertThat(controllerInfo.getPackageName()).isEqualTo("com.example.untrusted");
+    assertThat(controllerInfo.isPackageNameVerified()).isTrue();
+    assertThat(controllerInfo.isTrusted()).isFalse();
+    legacyStub.onDestroy();
+    session.release();
+    player.release();
+  }
+
+  @Test
+  public void serviceBinderConnect_fromEnabledNotificationListener_isTrustedAndVerified(
+      @TestParameter boolean isLibrarySession, @TestParameter boolean isApplicationInfoResolvable)
+      throws Exception {
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    if (isApplicationInfoResolvable) {
+      installPackage(notificationListenerPackage, notificationListenerUid);
+    } else {
+      shadowOf(context.getPackageManager())
+          .setPackagesForUid(notificationListenerUid, notificationListenerPackage);
+    }
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = createSession(player, isLibrarySession);
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken())
+            .buildAsync()
+            .get(TIMEOUT_MS, MILLISECONDS);
+    IMediaController caller = controller.getBinder();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+    IBinder serviceIbinder =
+        checkNotNull(service.onBind(new Intent(MediaSessionService.SERVICE_INTERFACE)));
+    IMediaSessionService serviceBinder = IMediaSessionService.Stub.asInterface(serviceIbinder);
+    ShadowBinder.setCallingUid(notificationListenerUid);
+
+    try {
+      serviceBinder.connect(
+          caller,
+          new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ 1234,
+                  /* connectionHints= */ Bundle.EMPTY,
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+    }
+
+    assertThat(service.onGetSessionCallers).hasSize(1);
+    MediaSession.ControllerInfo callerInfo = service.onGetSessionCallers.get(0);
+    assertThat(callerInfo.getPackageName()).isEqualTo(notificationListenerPackage);
+    assertThat(callerInfo.getUid()).isEqualTo(notificationListenerUid);
+    assertThat(callerInfo.isPackageNameVerified()).isTrue();
+    assertThat(callerInfo.isTrusted()).isTrue();
+    controller.release();
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void
+      serviceBinderConnect_fromEnabledNotificationListenerInDifferentUser_isUntrustedAndVerified(
+          @TestParameter boolean isLibrarySession) throws Exception {
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    int otherUserUid = 10 * 100_000 + notificationListenerUid;
+    shadowOf(context.getPackageManager())
+        .setPackagesForUid(otherUserUid, notificationListenerPackage);
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = createSession(player, isLibrarySession);
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken())
+            .buildAsync()
+            .get(TIMEOUT_MS, MILLISECONDS);
+    IMediaController caller = controller.getBinder();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+    IBinder serviceIbinder =
+        checkNotNull(service.onBind(new Intent(MediaSessionService.SERVICE_INTERFACE)));
+    IMediaSessionService serviceBinder = IMediaSessionService.Stub.asInterface(serviceIbinder);
+    ShadowBinder.setCallingUid(otherUserUid);
+
+    try {
+      serviceBinder.connect(
+          caller,
+          new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ 1234,
+                  /* connectionHints= */ Bundle.EMPTY,
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+    }
+
+    assertThat(service.onGetSessionCallers).hasSize(1);
+    MediaSession.ControllerInfo callerInfo = service.onGetSessionCallers.get(0);
+    assertThat(callerInfo.getPackageName()).isEqualTo(notificationListenerPackage);
+    assertThat(callerInfo.getUid()).isEqualTo(otherUserUid);
+    assertThat(callerInfo.isPackageNameVerified()).isTrue();
+    assertThat(callerInfo.isTrusted()).isFalse();
+    controller.release();
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  private void installPackage(String packageName, int uid) {
+    ApplicationInfo applicationInfo = new ApplicationInfo();
+    applicationInfo.packageName = packageName;
+    applicationInfo.uid = uid;
+    PackageInfo packageInfo = new PackageInfo();
+    packageInfo.packageName = packageName;
+    packageInfo.applicationInfo = applicationInfo;
+    shadowOf(context.getPackageManager()).installPackage(packageInfo);
+  }
+
+  private MediaSession createSession(ExoPlayer player, boolean isLibrarySession) {
+    return isLibrarySession
+        ? new MediaLibraryService.MediaLibrarySession.Builder(
+                context, player, new MediaLibraryService.MediaLibrarySession.Callback() {})
+            .build()
+        : new MediaSession.Builder(context, player).build();
+  }
+
+  private @Nullable StatusBarNotification getStatusBarNotification(int notificationId) {
     for (StatusBarNotification notification : notificationManager.getActiveNotifications()) {
       if (notification.getId() == notificationId) {
         return notification;
@@ -956,10 +1325,13 @@ public class MediaSessionServiceTest {
   }
 
   private static final class TestService extends MediaSessionService {
-    @Nullable
+    private final List<MediaSession.ControllerInfo> onGetSessionCallers = new ArrayList<>();
+    private @Nullable MediaSession session;
+
     @Override
-    public MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
-      return null; // No need to support binding or pending intents for this test.
+    public @Nullable MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
+      onGetSessionCallers.add(controllerInfo);
+      return session;
     }
   }
 
@@ -968,7 +1340,7 @@ public class MediaSessionServiceTest {
     private final List<MediaSession.ControllerInfo> callers;
 
     private ImmutableList<MediaItem> mediaItems;
-    @Nullable private MediaSession session;
+    private @Nullable MediaSession session;
 
     public TestServiceWithPlaybackResumption() {
       callers = new ArrayList<>();
@@ -1018,9 +1390,8 @@ public class MediaSessionServiceTest {
               .build();
     }
 
-    @Nullable
     @Override
-    public MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
+    public @Nullable MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
       return session;
     }
 

@@ -30,6 +30,7 @@ import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Pair;
@@ -38,7 +39,6 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.annotation.CheckResult;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
@@ -62,12 +62,12 @@ import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ListenerSet;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.LegacyConversions.ConversionException;
 import androidx.media3.session.legacy.MediaBrowserCompat;
 import androidx.media3.session.legacy.MediaControllerCompat;
+import androidx.media3.session.legacy.MediaDescriptionCompat;
 import androidx.media3.session.legacy.MediaMetadataCompat;
 import androidx.media3.session.legacy.MediaSessionCompat;
 import androidx.media3.session.legacy.MediaSessionCompat.QueueItem;
@@ -85,6 +85,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.checkerframework.checker.initialization.qual.UnderInitialization;
+import org.jspecify.annotations.Nullable;
 
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
 /* package */ class MediaControllerImplLegacy implements MediaController.MediaControllerImpl {
@@ -99,13 +100,14 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   private final SessionToken token;
   private final ListenerSet<Listener> listeners;
   private final ControllerCompatCallback controllerCompatCallback;
+  private final InitializeLegacyPlaylistHandler initializeLegacyPlaylistHandler;
   private final BitmapLoader bitmapLoader;
   private final ImmutableList<CommandButton> commandButtonsForMediaItems;
   private final Bundle connectionHints;
   private final long platformSessionCallbackAggregationTimeoutMs;
 
-  @Nullable private MediaControllerCompat controllerCompat;
-  @Nullable private MediaBrowserCompat browserCompat;
+  private @Nullable MediaControllerCompat controllerCompat;
+  private @Nullable MediaBrowserCompat browserCompat;
   private boolean released;
   private boolean connected;
   private LegacyPlayerInfo legacyPlayerInfo;
@@ -114,7 +116,6 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   private ControllerInfo controllerInfo;
   private long currentPositionMs;
   private long lastSetPlayWhenReadyCalledTimeMs;
-  private boolean hasInitializedLegacyPlaylist;
 
   public MediaControllerImplLegacy(
       Context context,
@@ -138,6 +139,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     this.context = context;
     this.instance = instance;
     controllerCompatCallback = new ControllerCompatCallback(applicationLooper);
+    initializeLegacyPlaylistHandler = new InitializeLegacyPlaylistHandler(applicationLooper);
     this.token = token;
     this.connectionHints = connectionHints;
     this.bitmapLoader = bitmapLoader;
@@ -209,12 +211,13 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             controllerInfo.mediaButtonPreferences,
             controllerInfo.sessionExtras,
             /* sessionError= */ null);
+    // Flush pending playlist initialization and play/pause before masking state to STATE_IDLE.
+    initializeLegacyPlaylistHandler.handleStop();
     updateStateMaskedControllerInfo(
         maskedControllerInfo,
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
 
-    hasInitializedLegacyPlaylist = false;
     controllerCompat.getTransportControls().stop();
   }
 
@@ -223,6 +226,8 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     if (released) {
       return;
     }
+    // Flush pending playlist initialization and play/pause before tearing down controllerCompat.
+    initializeLegacyPlaylistHandler.release();
     released = true;
 
     if (browserCompat != null) {
@@ -239,8 +244,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   @Override
-  @Nullable
-  public SessionToken getConnectedToken() {
+  public @Nullable SessionToken getConnectedToken() {
     return connected ? token : null;
   }
 
@@ -276,14 +280,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             controllerInfo.mediaButtonPreferences,
             controllerInfo.sessionExtras,
             /* sessionError= */ null);
+    initializeLegacyPlaylistHandler.scheduleInitializeLegacyPlaylist();
     updateStateMaskedControllerInfo(
         maskedControllerInfo,
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
-
-    if (canInitializeLegacyPlaylist(controllerInfo)) {
-      initializeLegacyPlaylist();
-    }
   }
 
   @Override
@@ -310,19 +311,23 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     checkArgument(mediaItemIndex >= 0);
     int currentMediaItemIndex = getCurrentMediaItemIndex();
     Timeline currentTimeline = controllerInfo.playerInfo.timeline;
-    if ((!currentTimeline.isEmpty() && mediaItemIndex >= currentTimeline.getWindowCount())
+    // Allow mediaItemIndex == 0 on an empty timeline for seekTo(positionMs), but reject indices
+    // > 0 so the uninitialized-playlist branch below doesn't mask to an out-of-range index.
+    if ((mediaItemIndex > 0 && mediaItemIndex >= currentTimeline.getWindowCount())
         || isPlayingAd()) {
       return;
     }
     int newMediaItemIndex = currentMediaItemIndex;
-    @Nullable
     @Player.MediaItemTransitionReason
-    Integer mediaItemTransitionReason = null;
+    @Nullable Integer mediaItemTransitionReason = null;
     if (mediaItemIndex != currentMediaItemIndex) {
       QueueTimeline queueTimeline = (QueueTimeline) controllerInfo.playerInfo.timeline;
       long queueId = queueTimeline.getQueueId(mediaItemIndex);
-      if (queueId != QueueItem.UNKNOWN_ID) {
+      if (queueId != QueueItem.UNKNOWN_ID && queueId != QueueTimeline.FAKE_QUEUE_ID) {
         controllerCompat.getTransportControls().skipToQueueItem(queueId);
+        newMediaItemIndex = mediaItemIndex;
+        mediaItemTransitionReason = Player.MEDIA_ITEM_TRANSITION_REASON_SEEK;
+      } else if (!initializeLegacyPlaylistHandler.hasInitializedLegacyPlaylist()) {
         newMediaItemIndex = mediaItemIndex;
         mediaItemTransitionReason = Player.MEDIA_ITEM_TRANSITION_REASON_SEEK;
       } else {
@@ -333,16 +338,17 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
                 + mediaItemIndex);
       }
     }
-    @Nullable
     @Player.DiscontinuityReason
-    Integer discontinuityReason;
+    @Nullable Integer discontinuityReason;
     long currentPositionMs = getCurrentPosition();
     long newPositionMs;
     if (positionMs == C.TIME_UNSET) {
       newPositionMs = currentPositionMs;
       discontinuityReason = null;
     } else {
-      controllerCompat.getTransportControls().seekTo(positionMs);
+      if (initializeLegacyPlaylistHandler.hasInitializedLegacyPlaylist()) {
+        controllerCompat.getTransportControls().seekTo(positionMs);
+      }
       newPositionMs = positionMs;
       discontinuityReason = Player.DISCONTINUITY_REASON_SEEK;
     }
@@ -431,8 +437,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   @Override
-  @Nullable
-  public PendingIntent getSessionActivity() {
+  public @Nullable PendingIntent getSessionActivity() {
     return controllerCompat.getSessionActivity();
   }
 
@@ -452,8 +457,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   @Override
-  @Nullable
-  public PlaybackException getPlayerError() {
+  public @Nullable PlaybackException getPlayerError() {
     return controllerInfo.playerInfo.playerError;
   }
 
@@ -543,8 +547,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
   @Override
   public ListenableFuture<SessionResult> setRating(String mediaId, Rating rating) {
-    @Nullable
-    String currentMediaItemMediaId =
+    @Nullable String currentMediaItemMediaId =
         legacyPlayerInfo.mediaMetadataCompat.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID);
     if (mediaId.equals(currentMediaItemMediaId)) {
       controllerCompat
@@ -628,7 +631,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   public ListenableFuture<SessionResult> sendCustomCommand(
       SessionCommand command,
       Bundle args,
-      @Nullable MediaController.ProgressListener progressListener) {
+      MediaController.@Nullable ProgressListener progressListener) {
     return sendCustomCommand(command, args);
   }
 
@@ -697,13 +700,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             controllerInfo.mediaButtonPreferences,
             controllerInfo.sessionExtras,
             /* sessionError= */ null);
+    initializeLegacyPlaylistHandler.scheduleInitializeLegacyPlaylist();
     updateStateMaskedControllerInfo(
         maskedControllerInfo,
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
-    if (canInitializeLegacyPlaylist(controllerInfo)) {
-      initializeLegacyPlaylist();
-    }
   }
 
   @Override
@@ -767,7 +768,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
 
-    if (hasInitializedLegacyPlaylist) {
+    if (initializeLegacyPlaylistHandler.hasInitializedLegacyPlaylist()) {
       addQueueItems(mediaItems, index);
     }
   }
@@ -821,7 +822,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
 
-    if (hasInitializedLegacyPlaylist) {
+    if (initializeLegacyPlaylistHandler.hasInitializedLegacyPlaylist()) {
       for (int i = fromIndex; i < toIndex && i < legacyPlayerInfo.queue.size(); i++) {
         controllerCompat.removeQueueItem(legacyPlayerInfo.queue.get(i).getDescription());
       }
@@ -889,7 +890,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
 
-    if (hasInitializedLegacyPlaylist) {
+    if (initializeLegacyPlaylistHandler.hasInitializedLegacyPlaylist()) {
       ArrayList<QueueItem> moveItems = new ArrayList<>();
       for (int i = 0; i < (toIndex - fromIndex); i++) {
         moveItems.add(legacyPlayerInfo.queue.get(fromIndex));
@@ -1307,20 +1308,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             controllerInfo.mediaButtonPreferences,
             controllerInfo.sessionExtras,
             /* sessionError= */ null);
+    initializeLegacyPlaylistHandler.schedulePlayWhenReadyChange();
     updateStateMaskedControllerInfo(
         maskedControllerInfo,
         /* discontinuityReason= */ null,
         /* mediaItemTransitionReason= */ null);
-
-    if (hasInitializedLegacyPlaylist) {
-      if (playWhenReady) {
-        controllerCompat.getTransportControls().play();
-      } else {
-        controllerCompat.getTransportControls().pause();
-      }
-    } else if (canInitializeLegacyPlaylist(controllerInfo)) {
-      initializeLegacyPlaylist();
-    }
   }
 
   @Override
@@ -1386,14 +1378,12 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   @Override
-  @Nullable
-  public MediaBrowserCompat getBrowserCompat() {
+  public @Nullable MediaBrowserCompat getBrowserCompat() {
     return browserCompat;
   }
 
-  @Nullable
   @Override
-  public IMediaController getBinder() {
+  public @Nullable IMediaController getBinder() {
     return null;
   }
 
@@ -1417,15 +1407,14 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
   private void connectToSession(MediaSessionCompat.Token sessionCompatToken) {
     getInstance()
-        .runOnApplicationLooper(
-            () -> {
-              controllerCompat = new MediaControllerCompat(context, sessionCompatToken);
-              // Note: registerCallback() will invoke
-              // MediaControllerCompat.Callback#onSessionReady()
-              // if the controller is already ready.
-              controllerCompat.registerCallback(
-                  controllerCompatCallback, getInstance().applicationHandler);
-            });
+        .runOnApplicationLooper(() -> {
+          controllerCompat = new MediaControllerCompat(context, sessionCompatToken);
+          // Note: registerCallback() will invoke
+          // MediaControllerCompat.Callback#onSessionReady()
+          // if the controller is already ready.
+          controllerCompat.registerCallback(
+              controllerCompatCallback, getInstance().applicationHandler);
+        });
     // Post a delayed runnable to mark session as connected if we are working with a framework
     // session.
     getInstance()
@@ -1443,106 +1432,21 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
   private void connectToService() {
     getInstance()
-        .runOnApplicationLooper(
-            () -> {
-              // BrowserCompat can only be used on the thread that it's created.
-              // Create it on the application looper to respect that.
-              browserCompat =
-                  new MediaBrowserCompat(
-                      context,
-                      token.getComponentName(),
-                      new ConnectionCallback(),
-                      instance.getConnectionHints());
-              browserCompat.connect();
-            });
-  }
-
-  private static boolean canInitializeLegacyPlaylist(ControllerInfo controllerInfo) {
-    return controllerInfo.playerInfo.playbackState != Player.STATE_IDLE
-        && !controllerInfo.playerInfo.timeline.isEmpty()
-        && (controllerInfo.availablePlayerCommands.contains(Player.COMMAND_PREPARE)
-            || controllerInfo.playerInfo.playWhenReady);
-  }
-
-  private void initializeLegacyPlaylist() {
-    hasInitializedLegacyPlaylist = true;
-    Window window = new Window();
-    QueueTimeline queueTimeline = (QueueTimeline) controllerInfo.playerInfo.timeline;
-    // Set the current item first as these calls are expected to replace the current playlist.
-    int currentIndex = controllerInfo.playerInfo.sessionPositionInfo.positionInfo.mediaItemIndex;
-    MediaItem currentMediaItem = queueTimeline.getWindow(currentIndex, window).mediaItem;
-    if (queueTimeline.getQueueId(currentIndex) != QueueItem.UNKNOWN_ID) {
-      // Current item is already known to the session. Just prepare or play.
-      if (controllerInfo.playerInfo.playWhenReady) {
-        controllerCompat.getTransportControls().play();
-      } else {
-        controllerCompat.getTransportControls().prepare();
-      }
-    } else if (currentMediaItem.requestMetadata.mediaUri != null) {
-      if (controllerInfo.playerInfo.playWhenReady) {
-        controllerCompat
-            .getTransportControls()
-            .playFromUri(
-                currentMediaItem.requestMetadata.mediaUri,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      } else {
-        controllerCompat
-            .getTransportControls()
-            .prepareFromUri(
-                currentMediaItem.requestMetadata.mediaUri,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      }
-    } else if (currentMediaItem.requestMetadata.searchQuery != null) {
-      if (controllerInfo.playerInfo.playWhenReady) {
-        controllerCompat
-            .getTransportControls()
-            .playFromSearch(
-                currentMediaItem.requestMetadata.searchQuery,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      } else {
-        controllerCompat
-            .getTransportControls()
-            .prepareFromSearch(
-                currentMediaItem.requestMetadata.searchQuery,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      }
-    } else {
-      if (controllerInfo.playerInfo.playWhenReady) {
-        controllerCompat
-            .getTransportControls()
-            .playFromMediaId(
-                currentMediaItem.mediaId,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      } else {
-        controllerCompat
-            .getTransportControls()
-            .prepareFromMediaId(
-                currentMediaItem.mediaId,
-                getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
-      }
-    }
-    // Seek to non-zero start positon if needed.
-    if (controllerInfo.playerInfo.sessionPositionInfo.positionInfo.positionMs != 0) {
-      controllerCompat
-          .getTransportControls()
-          .seekTo(controllerInfo.playerInfo.sessionPositionInfo.positionInfo.positionMs);
-    }
-    // Add all other items to the playlist if supported.
-    if (getAvailableCommands().contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
-      List<MediaItem> adjustedMediaItems = new ArrayList<>();
-      for (int i = 0; i < queueTimeline.getWindowCount(); i++) {
-        if (i == currentIndex || queueTimeline.getQueueId(i) != QueueItem.UNKNOWN_ID) {
-          // Skip the current item (added above) and all items already known to the session.
-          continue;
-        }
-        adjustedMediaItems.add(queueTimeline.getWindow(/* windowIndex= */ i, window).mediaItem);
-      }
-      addQueueItems(adjustedMediaItems, /* startIndex= */ 0);
-    }
+        .runOnApplicationLooper(() -> {
+          // BrowserCompat can only be used on the thread that it's created.
+          // Create it on the application looper to respect that.
+          browserCompat =
+              new MediaBrowserCompat(
+                  context,
+                  token.getComponentName(),
+                  new ConnectionCallback(),
+                  instance.getConnectionHints());
+          browserCompat.connect();
+        });
   }
 
   private void addQueueItems(List<MediaItem> mediaItems, int startIndex) {
-    List<@NullableType ListenableFuture<Bitmap>> bitmapFutures = new ArrayList<>();
+    List<@Nullable ListenableFuture<Bitmap>> bitmapFutures = new ArrayList<>();
     final AtomicInteger resultCount = new AtomicInteger(0);
     Runnable handleBitmapFuturesTask =
         () -> {
@@ -1568,7 +1472,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   private void handleBitmapFuturesAllCompletedAndAddQueueItems(
-      List<@NullableType ListenableFuture<Bitmap>> bitmapFutures,
+      List<@Nullable ListenableFuture<Bitmap>> bitmapFutures,
       List<MediaItem> mediaItems,
       int startIndex) {
     if (released
@@ -1611,7 +1515,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             getInstance().getTimeDiffMs(),
             hasPendingExtrasChange,
             context);
-    Pair<@NullableType Integer, @NullableType Integer> reasons =
+    Pair<@Nullable Integer, @Nullable Integer> reasons =
         calculateDiscontinuityAndTransitionReason(
             legacyPlayerInfo,
             controllerInfo,
@@ -1628,16 +1532,15 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     if (hasPendingExtrasChange) {
       hasPendingExtrasChange = false;
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  listener.onExtrasChanged(getInstance(), newLegacyPlayerInfo.sessionExtras));
+          .notifyControllerListener(listener ->
+              listener.onExtrasChanged(getInstance(), newLegacyPlayerInfo.sessionExtras));
     }
   }
 
   private void updateStateMaskedControllerInfo(
       ControllerInfo newControllerInfo,
-      @Nullable @Player.DiscontinuityReason Integer discontinuityReason,
-      @Nullable @Player.MediaItemTransitionReason Integer mediaItemTransitionReason) {
+      @Player.DiscontinuityReason @Nullable Integer discontinuityReason,
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
     // Safe to pass legacyPlayerInfo without updating.
     // updateControllerInfo() takes LegacyPlayerInfo just to easily detect some changes in the
     // controller info, and LegacyPlayerInfo isn't used for values that state-masking may be
@@ -1658,17 +1561,14 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
       LegacyPlayerInfo newLegacyPlayerInfo,
       boolean hasNewLegacyPlayerInfo,
       ControllerInfo newControllerInfo,
-      @Nullable @Player.DiscontinuityReason Integer discontinuityReason,
-      @Nullable @Player.MediaItemTransitionReason Integer mediaItemTransitionReason) {
+      @Player.DiscontinuityReason @Nullable Integer discontinuityReason,
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
     LegacyPlayerInfo oldLegacyPlayerInfo = legacyPlayerInfo;
     ControllerInfo oldControllerInfo = controllerInfo;
     if (hasNewLegacyPlayerInfo) {
       legacyPlayerInfo = newLegacyPlayerInfo;
       pendingLegacyPlayerInfo = legacyPlayerInfo;
-      if (canInitializeLegacyPlaylist(newControllerInfo)) {
-        // New platform state already has initialized playlist.
-        hasInitializedLegacyPlaylist = true;
-      }
+      initializeLegacyPlaylistHandler.onNewLegacyControllerInfo(newControllerInfo);
     }
     controllerInfo = newControllerInfo;
 
@@ -1678,41 +1578,40 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
           newControllerInfo.mediaButtonPreferences)) {
         getInstance()
             .applicationHandler
-            .post(
-                () ->
-                    getInstance()
-                        .notifyControllerListener(
-                            listener -> {
-                              ignoreFuture(
-                                  listener.onSetCustomLayout(
-                                      getInstance(), newControllerInfo.mediaButtonPreferences));
-                              listener.onCustomLayoutChanged(
-                                  getInstance(), newControllerInfo.mediaButtonPreferences);
-                              listener.onMediaButtonPreferencesChanged(
-                                  getInstance(), newControllerInfo.mediaButtonPreferences);
-                            }));
+            .post(() ->
+                getInstance()
+                    .notifyControllerListener(listener -> {
+                      ignoreFuture(
+                          listener.onSetCustomLayout(
+                              getInstance(), newControllerInfo.mediaButtonPreferences));
+                      listener.onCustomLayoutChanged(
+                          getInstance(), newControllerInfo.mediaButtonPreferences);
+                      listener.onMediaButtonPreferencesChanged(
+                          getInstance(), newControllerInfo.mediaButtonPreferences);
+                    }));
       }
       return;
     }
     if (!oldControllerInfo.playerInfo.timeline.equals(newControllerInfo.playerInfo.timeline)) {
       listeners.queueEvent(
           Player.EVENT_TIMELINE_CHANGED,
-          (listener) ->
+          listener ->
               listener.onTimelineChanged(
                   newControllerInfo.playerInfo.timeline,
                   newControllerInfo.playerInfo.timelineChangeReason));
     }
 
-    if (!TextUtils.equals(oldLegacyPlayerInfo.queueTitle, newLegacyPlayerInfo.queueTitle)) {
+    if (!oldControllerInfo.playerInfo.playlistMetadata.equals(
+        newControllerInfo.playerInfo.playlistMetadata)) {
       listeners.queueEvent(
           Player.EVENT_PLAYLIST_METADATA_CHANGED,
-          (listener) ->
+          listener ->
               listener.onPlaylistMetadataChanged(newControllerInfo.playerInfo.playlistMetadata));
     }
     if (discontinuityReason != null) {
       listeners.queueEvent(
           Player.EVENT_POSITION_DISCONTINUITY,
-          (listener) ->
+          listener ->
               listener.onPositionDiscontinuity(
                   oldControllerInfo.playerInfo.sessionPositionInfo.positionInfo,
                   newControllerInfo.playerInfo.sessionPositionInfo.positionInfo,
@@ -1721,7 +1620,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     if (mediaItemTransitionReason != null) {
       listeners.queueEvent(
           Player.EVENT_MEDIA_ITEM_TRANSITION,
-          (listener) ->
+          listener ->
               listener.onMediaItemTransition(
                   newControllerInfo.playerInfo.getCurrentMediaItem(), mediaItemTransitionReason));
     }
@@ -1731,27 +1630,25 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
           LegacyConversions.convertToPlaybackException(
               newLegacyPlayerInfo.playbackStateCompat, context);
       listeners.queueEvent(
-          Player.EVENT_PLAYER_ERROR, (listener) -> listener.onPlayerErrorChanged(error));
+          Player.EVENT_PLAYER_ERROR, listener -> listener.onPlayerErrorChanged(error));
       if (error != null) {
-        listeners.queueEvent(
-            Player.EVENT_PLAYER_ERROR, (listener) -> listener.onPlayerError(error));
+        listeners.queueEvent(Player.EVENT_PLAYER_ERROR, listener -> listener.onPlayerError(error));
       }
     }
     if (oldLegacyPlayerInfo.mediaMetadataCompat != newLegacyPlayerInfo.mediaMetadataCompat) {
       listeners.queueEvent(
           Player.EVENT_MEDIA_METADATA_CHANGED,
-          (listener) -> listener.onMediaMetadataChanged(controllerInfo.playerInfo.mediaMetadata));
+          listener -> listener.onMediaMetadataChanged(controllerInfo.playerInfo.mediaMetadata));
     }
     if (oldControllerInfo.playerInfo.playbackState != newControllerInfo.playerInfo.playbackState) {
       listeners.queueEvent(
           Player.EVENT_PLAYBACK_STATE_CHANGED,
-          (listener) ->
-              listener.onPlaybackStateChanged(newControllerInfo.playerInfo.playbackState));
+          listener -> listener.onPlaybackStateChanged(newControllerInfo.playerInfo.playbackState));
     }
     if (oldControllerInfo.playerInfo.playWhenReady != newControllerInfo.playerInfo.playWhenReady) {
       listeners.queueEvent(
           Player.EVENT_PLAY_WHEN_READY_CHANGED,
-          (listener) ->
+          listener ->
               listener.onPlayWhenReadyChanged(
                   newControllerInfo.playerInfo.playWhenReady,
                   Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE));
@@ -1759,26 +1656,26 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     if (oldControllerInfo.playerInfo.isPlaying != newControllerInfo.playerInfo.isPlaying) {
       listeners.queueEvent(
           Player.EVENT_IS_PLAYING_CHANGED,
-          (listener) -> listener.onIsPlayingChanged(newControllerInfo.playerInfo.isPlaying));
+          listener -> listener.onIsPlayingChanged(newControllerInfo.playerInfo.isPlaying));
     }
     if (!oldControllerInfo.playerInfo.playbackParameters.equals(
         newControllerInfo.playerInfo.playbackParameters)) {
       listeners.queueEvent(
           Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
-          (listener) ->
+          listener ->
               listener.onPlaybackParametersChanged(
                   newControllerInfo.playerInfo.playbackParameters));
     }
     if (oldControllerInfo.playerInfo.repeatMode != newControllerInfo.playerInfo.repeatMode) {
       listeners.queueEvent(
           Player.EVENT_REPEAT_MODE_CHANGED,
-          (listener) -> listener.onRepeatModeChanged(newControllerInfo.playerInfo.repeatMode));
+          listener -> listener.onRepeatModeChanged(newControllerInfo.playerInfo.repeatMode));
     }
     if (oldControllerInfo.playerInfo.shuffleModeEnabled
         != newControllerInfo.playerInfo.shuffleModeEnabled) {
       listeners.queueEvent(
           Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
-          (listener) ->
+          listener ->
               listener.onShuffleModeEnabledChanged(
                   newControllerInfo.playerInfo.shuffleModeEnabled));
     }
@@ -1786,26 +1683,26 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         newControllerInfo.playerInfo.audioAttributes)) {
       listeners.queueEvent(
           Player.EVENT_AUDIO_ATTRIBUTES_CHANGED,
-          (listener) ->
+          listener ->
               listener.onAudioAttributesChanged(newControllerInfo.playerInfo.audioAttributes));
     }
     if (oldControllerInfo.playerInfo.audioSessionId
         != newControllerInfo.playerInfo.audioSessionId) {
       listeners.queueEvent(
           Player.EVENT_AUDIO_SESSION_ID,
-          (listener) ->
+          listener ->
               listener.onAudioSessionIdChanged(newControllerInfo.playerInfo.audioSessionId));
     }
     if (!oldControllerInfo.playerInfo.deviceInfo.equals(newControllerInfo.playerInfo.deviceInfo)) {
       listeners.queueEvent(
           Player.EVENT_DEVICE_INFO_CHANGED,
-          (listener) -> listener.onDeviceInfoChanged(newControllerInfo.playerInfo.deviceInfo));
+          listener -> listener.onDeviceInfoChanged(newControllerInfo.playerInfo.deviceInfo));
     }
     if (oldControllerInfo.playerInfo.deviceVolume != newControllerInfo.playerInfo.deviceVolume
         || oldControllerInfo.playerInfo.deviceMuted != newControllerInfo.playerInfo.deviceMuted) {
       listeners.queueEvent(
           Player.EVENT_DEVICE_VOLUME_CHANGED,
-          (listener) ->
+          listener ->
               listener.onDeviceVolumeChanged(
                   newControllerInfo.playerInfo.deviceVolume,
                   newControllerInfo.playerInfo.deviceMuted));
@@ -1814,30 +1711,27 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
         newControllerInfo.availablePlayerCommands)) {
       listeners.queueEvent(
           Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
-          (listener) ->
+          listener ->
               listener.onAvailableCommandsChanged(newControllerInfo.availablePlayerCommands));
     }
     if (!oldControllerInfo.availableSessionCommands.equals(
         newControllerInfo.availableSessionCommands)) {
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  listener.onAvailableSessionCommandsChanged(
-                      getInstance(), newControllerInfo.availableSessionCommands));
+          .notifyControllerListener(listener ->
+              listener.onAvailableSessionCommandsChanged(
+                  getInstance(), newControllerInfo.availableSessionCommands));
     }
     if (!oldControllerInfo.mediaButtonPreferences.equals(
         newControllerInfo.mediaButtonPreferences)) {
       getInstance()
-          .notifyControllerListener(
-              listener -> {
-                ignoreFuture(
-                    listener.onSetCustomLayout(
-                        getInstance(), newControllerInfo.mediaButtonPreferences));
-                listener.onCustomLayoutChanged(
-                    getInstance(), newControllerInfo.mediaButtonPreferences);
-                listener.onMediaButtonPreferencesChanged(
-                    getInstance(), newControllerInfo.mediaButtonPreferences);
-              });
+          .notifyControllerListener(listener -> {
+            ignoreFuture(
+                listener.onSetCustomLayout(
+                    getInstance(), newControllerInfo.mediaButtonPreferences));
+            listener.onCustomLayoutChanged(getInstance(), newControllerInfo.mediaButtonPreferences);
+            listener.onMediaButtonPreferencesChanged(
+                getInstance(), newControllerInfo.mediaButtonPreferences);
+          });
     }
     if (newControllerInfo.sessionError != null) {
       getInstance()
@@ -1878,7 +1772,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
       pendingChangesHandler =
           new Handler(
               applicationLooper,
-              (msg) -> {
+              msg -> {
                 if (msg.what == MSG_HANDLE_PENDING_UPDATES) {
                   handleNewLegacyParameters(/* notifyConnected= */ false, pendingLegacyPlayerInfo);
                 }
@@ -1923,11 +1817,10 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
       }
       Bundle nonNullExtras = extras == null ? Bundle.EMPTY : extras;
       getInstance()
-          .notifyControllerListener(
-              listener ->
-                  ignoreFuture(
-                      listener.onCustomCommand(
-                          getInstance(), new SessionCommand(event, nonNullExtras), nonNullExtras)));
+          .notifyControllerListener(listener ->
+              ignoreFuture(
+                  listener.onCustomCommand(
+                      getInstance(), new SessionCommand(event, nonNullExtras), nonNullExtras)));
     }
 
     @Override
@@ -1966,7 +1859,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     }
 
     @Override
-    public void onAudioInfoChanged(@Nullable MediaControllerCompat.PlaybackInfo newPlaybackInfo) {
+    public void onAudioInfoChanged(MediaControllerCompat.@Nullable PlaybackInfo newPlaybackInfo) {
       pendingLegacyPlayerInfo = pendingLegacyPlayerInfo.copyWithPlaybackInfoCompat(newPlaybackInfo);
       startWaitingForPendingChanges();
     }
@@ -1974,18 +1867,17 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     @Override
     public void onCaptioningEnabledChanged(boolean enabled) {
       getInstance()
-          .notifyControllerListener(
-              listener -> {
-                Bundle args = new Bundle();
-                args.putBoolean(MediaConstants.ARGUMENT_CAPTIONING_ENABLED, enabled);
-                ignoreFuture(
-                    listener.onCustomCommand(
-                        getInstance(),
-                        new SessionCommand(
-                            MediaConstants.SESSION_COMMAND_ON_CAPTIONING_ENABLED_CHANGED,
-                            /* extras= */ Bundle.EMPTY),
-                        args));
-              });
+          .notifyControllerListener(listener -> {
+            Bundle args = new Bundle();
+            args.putBoolean(MediaConstants.ARGUMENT_CAPTIONING_ENABLED, enabled);
+            ignoreFuture(
+                listener.onCustomCommand(
+                    getInstance(),
+                    new SessionCommand(
+                        MediaConstants.SESSION_COMMAND_ON_CAPTIONING_ENABLED_CHANGED,
+                        /* extras= */ Bundle.EMPTY),
+                    args));
+          });
     }
 
     @Override
@@ -2013,6 +1905,220 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     }
   }
 
+  /**
+   * Coalesces legacy playlist initialization and {@code play()}/{@code pause()} dispatch across all
+   * {@link Player} calls within a single {@link Looper} iteration into one {@link
+   * MediaControllerCompat.TransportControls} sequence via a front-of-queue message, flushing early
+   * on {@link #stop()} and {@link #release()}.
+   */
+  private final class InitializeLegacyPlaylistHandler {
+
+    private static final int MSG_INITIALIZE_LEGACY_PLAYLIST = 1;
+
+    private final Handler handler;
+    private boolean hasInitializedLegacyPlaylist;
+    private boolean hasPendingPlayWhenReadyChange;
+
+    private InitializeLegacyPlaylistHandler(Looper looper) {
+      handler = new Handler(looper, this::handleMessage);
+    }
+
+    private boolean hasInitializedLegacyPlaylist() {
+      return hasInitializedLegacyPlaylist;
+    }
+
+    private void onNewLegacyControllerInfo(ControllerInfo newControllerInfo) {
+      if (isLegacyPlaylistInitialized(newControllerInfo)) {
+        // New platform state already has initialized playlist.
+        hasInitializedLegacyPlaylist = true;
+      }
+    }
+
+    private void scheduleInitializeLegacyPlaylist() {
+      hasInitializedLegacyPlaylist = false;
+      sendInitializeLegacyPlaylistMessage();
+    }
+
+    private void schedulePlayWhenReadyChange() {
+      hasPendingPlayWhenReadyChange = !hasPendingPlayWhenReadyChange;
+      sendInitializeLegacyPlaylistMessage();
+    }
+
+    private void handleStop() {
+      flushIfPending();
+      hasInitializedLegacyPlaylist = false;
+    }
+
+    private void release() {
+      flushIfPending();
+      handler.removeCallbacksAndMessages(/* token= */ null);
+    }
+
+    private void sendInitializeLegacyPlaylistMessage() {
+      if (!released && !handler.hasMessages(MSG_INITIALIZE_LEGACY_PLAYLIST)) {
+        handler.sendMessageAtFrontOfQueue(handler.obtainMessage(MSG_INITIALIZE_LEGACY_PLAYLIST));
+      }
+    }
+
+    private void flushIfPending() {
+      if (handler.hasMessages(MSG_INITIALIZE_LEGACY_PLAYLIST)) {
+        handler.removeMessages(MSG_INITIALIZE_LEGACY_PLAYLIST);
+        handleInitializeLegacyPlaylist();
+      }
+    }
+
+    private boolean handleMessage(Message msg) {
+      if (msg.what == MSG_INITIALIZE_LEGACY_PLAYLIST) {
+        handleInitializeLegacyPlaylist();
+      }
+      return true;
+    }
+
+    private void handleInitializeLegacyPlaylist() {
+      boolean shouldDispatchPlayWhenReady = hasPendingPlayWhenReadyChange;
+      hasPendingPlayWhenReadyChange = false;
+      if (controllerCompat == null) {
+        return;
+      }
+      if (hasInitializedLegacyPlaylist) {
+        if (shouldDispatchPlayWhenReady) {
+          if (controllerInfo.playerInfo.playWhenReady) {
+            controllerCompat.getTransportControls().play();
+          } else {
+            controllerCompat.getTransportControls().pause();
+          }
+        }
+      } else {
+        if (shouldDispatchPlayWhenReady
+            && controllerInfo.playerInfo.playbackState != Player.STATE_IDLE
+            && !controllerInfo.playerInfo.playWhenReady) {
+          controllerCompat.getTransportControls().pause();
+        }
+        if (canInitializeLegacyPlaylist()) {
+          initializeLegacyPlaylist();
+        }
+      }
+    }
+
+    private boolean isLegacyPlaylistInitialized(ControllerInfo controllerInfo) {
+      if (controllerInfo.playerInfo.playbackState == Player.STATE_IDLE
+          || controllerInfo.playerInfo.timeline.isEmpty()) {
+        return false;
+      }
+      QueueTimeline queueTimeline = (QueueTimeline) controllerInfo.playerInfo.timeline;
+      int currentIndex = controllerInfo.playerInfo.sessionPositionInfo.positionInfo.mediaItemIndex;
+      return queueTimeline.getQueueId(currentIndex) != QueueItem.UNKNOWN_ID;
+    }
+
+    private boolean canInitializeLegacyPlaylist() {
+      if (controllerInfo.playerInfo.playbackState == Player.STATE_IDLE
+          || controllerInfo.playerInfo.timeline.isEmpty()) {
+        return false;
+      }
+      if (controllerInfo.playerInfo.playWhenReady) {
+        return true;
+      }
+      // When !playWhenReady, check whether the session supports the specific prepare action needed
+      // to eagerly initialize the playlist now (via prepare/prepareFrom*), or whether we must wait
+      // until playWhenReady becomes true to initialize via play/playFrom*.
+      @Nullable PlaybackStateCompat playbackStateCompat = legacyPlayerInfo.playbackStateCompat;
+      if (playbackStateCompat == null) {
+        return false;
+      }
+      long actions = playbackStateCompat.getActions();
+      QueueTimeline queueTimeline = (QueueTimeline) controllerInfo.playerInfo.timeline;
+      int currentIndex = controllerInfo.playerInfo.sessionPositionInfo.positionInfo.mediaItemIndex;
+      if (queueTimeline.getQueueId(currentIndex) != QueueItem.UNKNOWN_ID) {
+        return (actions & PlaybackStateCompat.ACTION_PREPARE) != 0;
+      }
+      MediaItem currentMediaItem = queueTimeline.getWindow(currentIndex, new Window()).mediaItem;
+      if (currentMediaItem.requestMetadata.mediaUri != null) {
+        return (actions & PlaybackStateCompat.ACTION_PREPARE_FROM_URI) != 0;
+      } else if (currentMediaItem.requestMetadata.searchQuery != null) {
+        return (actions & PlaybackStateCompat.ACTION_PREPARE_FROM_SEARCH) != 0;
+      } else {
+        return (actions & PlaybackStateCompat.ACTION_PREPARE_FROM_MEDIA_ID) != 0;
+      }
+    }
+
+    private void initializeLegacyPlaylist() {
+      hasInitializedLegacyPlaylist = true;
+      Window window = new Window();
+      QueueTimeline queueTimeline = (QueueTimeline) controllerInfo.playerInfo.timeline;
+      // Set the current item first as these calls are expected to replace the current playlist.
+      int currentIndex = controllerInfo.playerInfo.sessionPositionInfo.positionInfo.mediaItemIndex;
+      MediaItem currentMediaItem = queueTimeline.getWindow(currentIndex, window).mediaItem;
+      if (queueTimeline.getQueueId(currentIndex) != QueueItem.UNKNOWN_ID) {
+        // Current item is already known to the session. Just prepare or play.
+        if (controllerInfo.playerInfo.playWhenReady) {
+          controllerCompat.getTransportControls().play();
+        } else {
+          controllerCompat.getTransportControls().prepare();
+        }
+      } else if (currentMediaItem.requestMetadata.mediaUri != null) {
+        if (controllerInfo.playerInfo.playWhenReady) {
+          controllerCompat
+              .getTransportControls()
+              .playFromUri(
+                  currentMediaItem.requestMetadata.mediaUri,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        } else {
+          controllerCompat
+              .getTransportControls()
+              .prepareFromUri(
+                  currentMediaItem.requestMetadata.mediaUri,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        }
+      } else if (currentMediaItem.requestMetadata.searchQuery != null) {
+        if (controllerInfo.playerInfo.playWhenReady) {
+          controllerCompat
+              .getTransportControls()
+              .playFromSearch(
+                  currentMediaItem.requestMetadata.searchQuery,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        } else {
+          controllerCompat
+              .getTransportControls()
+              .prepareFromSearch(
+                  currentMediaItem.requestMetadata.searchQuery,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        }
+      } else {
+        if (controllerInfo.playerInfo.playWhenReady) {
+          controllerCompat
+              .getTransportControls()
+              .playFromMediaId(
+                  currentMediaItem.mediaId,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        } else {
+          controllerCompat
+              .getTransportControls()
+              .prepareFromMediaId(
+                  currentMediaItem.mediaId,
+                  getOrEmptyBundle(currentMediaItem.requestMetadata.extras));
+        }
+      }
+      // Seek to non-zero start positon if needed.
+      if (controllerInfo.playerInfo.sessionPositionInfo.positionInfo.positionMs != 0) {
+        controllerCompat
+            .getTransportControls()
+            .seekTo(controllerInfo.playerInfo.sessionPositionInfo.positionInfo.positionMs);
+      }
+      // Add all other items to the playlist if supported.
+      if (getAvailableCommands().contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+        List<MediaItem> adjustedMediaItems = new ArrayList<>();
+        for (int i = 0; i < queueTimeline.getWindowCount(); i++) {
+          if (i == currentIndex || queueTimeline.getQueueId(i) != QueueItem.UNKNOWN_ID) {
+            // Skip the current item (added above) and all items already known to the session.
+            continue;
+          }
+          adjustedMediaItems.add(queueTimeline.getWindow(/* windowIndex= */ i, window).mediaItem);
+        }
+        addQueueItems(adjustedMediaItems, /* startIndex= */ 0);
+      }
+    }
+  }
+
   private static ControllerInfo buildNewControllerInfo(
       boolean initialUpdate,
       LegacyPlayerInfo oldLegacyPlayerInfo,
@@ -2026,6 +2132,8 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
       boolean hasPendingExtrasChange,
       Context context) {
     QueueTimeline currentTimeline;
+    @Player.TimelineChangeReason
+    int timelineChangeReason = Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED;
     MediaMetadata mediaMetadata;
     int currentMediaItemIndex;
     MediaMetadata playlistMetadata;
@@ -2090,6 +2198,8 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
       } else if (currentMediaItemIndex != C.INDEX_UNSET) {
         currentTimeline = currentTimeline.copyWithClearedFakeMediaItem();
         if (hasMediaMetadataCompat) {
+          boolean hasNoQueueOrFakeItemChange =
+              !isQueueChanged && currentTimeline.equals(oldControllerInfo.playerInfo.timeline);
           MediaItem mediaItem =
               LegacyConversions.convertToMediaItem(
                   checkNotNull(currentTimeline.getMediaItemAt(currentMediaItemIndex)).mediaId,
@@ -2098,6 +2208,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
           currentTimeline =
               currentTimeline.copyWithNewMediaItem(
                   /* replaceIndex= */ currentMediaItemIndex, mediaItem, durationMs);
+          if (hasNoQueueOrFakeItemChange
+              && !currentTimeline.equals(oldControllerInfo.playerInfo.timeline)) {
+            // Only the active item has changed (eg. duration)
+            timelineChangeReason = Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE;
+          }
         }
       } else {
         // There's queue, but no valid queue item ID nor current media item metadata.
@@ -2124,10 +2239,23 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             sessionFlags,
             isSessionReady);
 
-    playlistMetadata =
-        oldLegacyPlayerInfo.queueTitle == newLegacyPlayerInfo.queueTitle
-            ? oldControllerInfo.playerInfo.playlistMetadata
-            : LegacyConversions.convertToMediaMetadata(newLegacyPlayerInfo.queueTitle);
+    if (!TextUtils.equals(oldLegacyPlayerInfo.queueTitle, newLegacyPlayerInfo.queueTitle)
+        || isMetadataCompatChanged
+        || isCurrentActiveQueueIdChanged
+        || isQueueChanged) {
+      int activeQueueIndex = findQueueItemIndex(newLegacyPlayerInfo.queue, newActiveQueueId);
+      @Nullable MediaDescriptionCompat currentDescriptionCompat =
+          activeQueueIndex != C.INDEX_UNSET
+              ? newLegacyPlayerInfo.queue.get(activeQueueIndex).getDescription()
+              : null;
+      playlistMetadata =
+          LegacyConversions.convertToPlaylistMetadata(
+              newLegacyPlayerInfo.queueTitle,
+              newLegacyPlayerInfo.mediaMetadataCompat,
+              currentDescriptionCompat);
+    } else {
+      playlistMetadata = oldControllerInfo.playerInfo.playlistMetadata;
+    }
     repeatMode = LegacyConversions.convertToRepeatMode(newLegacyPlayerInfo.repeatMode);
     shuffleModeEnabled =
         LegacyConversions.convertToShuffleModeEnabled(newLegacyPlayerInfo.shuffleMode);
@@ -2211,6 +2339,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
     return createControllerInfo(
         currentTimeline,
+        timelineChangeReason,
         mediaMetadata,
         currentMediaItemIndex,
         playlistMetadata,
@@ -2247,19 +2376,17 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
    *
    * <p>The returned reasons may be null if they can't be determined.
    */
-  private static Pair<@NullableType Integer, @NullableType Integer>
+  private static Pair<@Nullable Integer, @Nullable Integer>
       calculateDiscontinuityAndTransitionReason(
           LegacyPlayerInfo oldLegacyPlayerInfo,
           ControllerInfo oldControllerInfo,
           LegacyPlayerInfo newLegacyPlayerInfo,
           ControllerInfo newControllerInfo,
           long timeDiffMs) {
-    @Nullable
     @Player.DiscontinuityReason
-    Integer discontinuityReason;
-    @Nullable
+    @Nullable Integer discontinuityReason;
     @Player.MediaItemTransitionReason
-    Integer mediaItemTransitionReason;
+    @Nullable Integer mediaItemTransitionReason;
     boolean isOldTimelineEmpty = oldControllerInfo.playerInfo.timeline.isEmpty();
     boolean isNewTimelineEmpty = newControllerInfo.playerInfo.timeline.isEmpty();
     if (isOldTimelineEmpty && isNewTimelineEmpty) {
@@ -2316,12 +2443,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
   }
 
   private static List<QueueItem> convertToNonNullQueueItemList(
-      @Nullable List<@NullableType QueueItem> queue) {
+      @Nullable List<@Nullable QueueItem> queue) {
     return queue == null ? Collections.emptyList() : MediaUtils.removeNullElements(queue);
   }
 
-  @Nullable
-  private static PlaybackStateCompat convertToSafePlaybackStateCompat(
+  private static @Nullable PlaybackStateCompat convertToSafePlaybackStateCompat(
       @Nullable PlaybackStateCompat state) {
     if (state == null) {
       return null;
@@ -2381,6 +2507,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
   private static ControllerInfo createControllerInfo(
       QueueTimeline currentTimeline,
+      @Player.TimelineChangeReason int timelineChangeReason,
       MediaMetadata mediaMetadata,
       int currentMediaItemIndex,
       MediaMetadata playlistMetadata,
@@ -2440,7 +2567,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
             /* shuffleModeEnabled= */ shuffleModeEnabled,
             /* videoSize= */ VideoSize.UNKNOWN,
             /* timeline= */ currentTimeline,
-            /* timelineChangeReason= */ PlayerInfo.TIMELINE_CHANGE_REASON_DEFAULT,
+            /* timelineChangeReason= */ timelineChangeReason,
             /* playlistMetadata= */ playlistMetadata,
             /* volume= */ 1.0f,
             /* unmuteVolume= */ 1.0f,
@@ -2536,11 +2663,11 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
   private static final class LegacyPlayerInfo {
 
-    @Nullable public final MediaControllerCompat.PlaybackInfo playbackInfoCompat;
-    @Nullable public final PlaybackStateCompat playbackStateCompat;
-    @Nullable public final MediaMetadataCompat mediaMetadataCompat;
+    public final MediaControllerCompat.@Nullable PlaybackInfo playbackInfoCompat;
+    public final @Nullable PlaybackStateCompat playbackStateCompat;
+    public final @Nullable MediaMetadataCompat mediaMetadataCompat;
     public final List<QueueItem> queue;
-    @Nullable public final CharSequence queueTitle;
+    public final @Nullable CharSequence queueTitle;
     @PlaybackStateCompat.RepeatMode public final int repeatMode;
     @PlaybackStateCompat.ShuffleMode public final int shuffleMode;
     public final Bundle sessionExtras;
@@ -2557,7 +2684,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     }
 
     public LegacyPlayerInfo(
-        @Nullable MediaControllerCompat.PlaybackInfo playbackInfoCompat,
+        MediaControllerCompat.@Nullable PlaybackInfo playbackInfoCompat,
         @Nullable PlaybackStateCompat playbackStateCompat,
         @Nullable MediaMetadataCompat mediaMetadataCompat,
         List<QueueItem> queue,
@@ -2647,7 +2774,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
 
     @CheckResult
     public LegacyPlayerInfo copyWithPlaybackInfoCompat(
-        @Nullable MediaControllerCompat.PlaybackInfo playbackInfo) {
+        MediaControllerCompat.@Nullable PlaybackInfo playbackInfo) {
       return new LegacyPlayerInfo(
           playbackInfo,
           playbackStateCompat,
@@ -2706,7 +2833,7 @@ import org.checkerframework.checker.initialization.qual.UnderInitialization;
     public final Commands availablePlayerCommands;
     public final ImmutableList<CommandButton> mediaButtonPreferences;
     public final Bundle sessionExtras;
-    @Nullable public final SessionError sessionError;
+    public final @Nullable SessionError sessionError;
 
     public ControllerInfo() {
       playerInfo = PlayerInfo.DEFAULT.copyWithTimeline(QueueTimeline.DEFAULT);

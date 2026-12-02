@@ -23,7 +23,6 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.util.Pair;
 import androidx.annotation.CheckResult;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -61,6 +60,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoaderErrorThrower;
 import androidx.media3.extractor.ChunkIndex;
 import androidx.media3.extractor.text.SubtitleParser;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
@@ -68,6 +68,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.checkerframework.checker.initialization.qual.UnknownInitialization;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** A default {@link DashChunkSource} implementation. */
 @UnstableApi
@@ -129,15 +130,6 @@ public class DefaultDashChunkSource implements DashChunkSource {
       return this;
     }
 
-    @CanIgnoreReturnValue
-    @Override
-    public Factory experimentalSetCodecsToParseWithinGopSampleDependencies(
-        @C.VideoCodecFlags int codecsToParseWithinGopSampleDependencies) {
-      chunkExtractorFactory.experimentalSetCodecsToParseWithinGopSampleDependencies(
-          codecsToParseWithinGopSampleDependencies);
-      return this;
-    }
-
     @Override
     public DashChunkSource createDashChunkSource(
         LoaderErrorThrower manifestLoaderErrorThrower,
@@ -153,7 +145,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
         @Nullable PlayerTrackEmsgHandler playerEmsgHandler,
         @Nullable TransferListener transferListener,
         PlayerId playerId,
-        @Nullable CmcdConfiguration cmcdConfiguration) {
+        @Nullable CmcdConfiguration cmcdConfiguration,
+        @Nullable DashContentSteeringTracker contentSteeringTracker) {
       DataSource dataSource = dataSourceFactory.createDataSource();
       if (transferListener != null) {
         dataSource.addTransferListener(transferListener);
@@ -174,7 +167,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
           closedCaptionFormats,
           playerEmsgHandler,
           playerId,
-          cmcdConfiguration);
+          cmcdConfiguration,
+          contentSteeringTracker);
     }
 
     /**
@@ -196,16 +190,18 @@ public class DefaultDashChunkSource implements DashChunkSource {
   private final DataSource dataSource;
   private final long elapsedRealtimeOffsetMs;
   private final int maxSegmentsPerLoad;
-  @Nullable private final PlayerTrackEmsgHandler playerTrackEmsgHandler;
-  @Nullable private final CmcdConfiguration cmcdConfiguration;
+  private final @Nullable PlayerTrackEmsgHandler playerTrackEmsgHandler;
+  private final @Nullable CmcdConfiguration cmcdConfiguration;
+  private final @Nullable DashContentSteeringTracker contentSteeringTracker;
 
   protected final RepresentationHolder[] representationHolders;
 
   private ExoTrackSelection trackSelection;
   private DashManifest manifest;
   private int periodIndex;
-  @Nullable private IOException fatalError;
+  private @Nullable IOException fatalError;
   private boolean missingLastSegment;
+  private @Nullable BaseUrl selectedBaseUrl;
 
   /**
    * The time at which the last {@link #getNextChunk(LoadingInfo, long, List, ChunkHolder)} method
@@ -236,6 +232,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
    *     messages targeting the player. Maybe null if this is not necessary.
    * @param playerId The {@link PlayerId} of the player using this chunk source.
    * @param cmcdConfiguration The {@link CmcdConfiguration} for this chunk source.
+   * @param contentSteeringTracker The {@link DashContentSteeringTracker} to use for Content
+   *     Steering, or {@code null} if Content Steering is unavailable.
    */
   public DefaultDashChunkSource(
       ChunkExtractor.Factory chunkExtractorFactory,
@@ -253,7 +251,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
       List<Format> closedCaptionFormats,
       @Nullable PlayerTrackEmsgHandler playerTrackEmsgHandler,
       PlayerId playerId,
-      @Nullable CmcdConfiguration cmcdConfiguration) {
+      @Nullable CmcdConfiguration cmcdConfiguration,
+      @Nullable DashContentSteeringTracker contentSteeringTracker) {
     this.manifestLoaderErrorThrower = manifestLoaderErrorThrower;
     this.manifest = manifest;
     this.baseUrlExclusionList = baseUrlExclusionList;
@@ -266,6 +265,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
     this.maxSegmentsPerLoad = maxSegmentsPerLoad;
     this.playerTrackEmsgHandler = playerTrackEmsgHandler;
     this.cmcdConfiguration = cmcdConfiguration;
+    this.contentSteeringTracker = contentSteeringTracker;
     this.lastChunkRequestRealtimeMs = C.TIME_UNSET;
 
     long periodDurationUs = manifest.getPeriodDurationUs(periodIndex);
@@ -274,8 +274,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
     representationHolders = new RepresentationHolder[trackSelection.length()];
     for (int i = 0; i < representationHolders.length; i++) {
       Representation representation = representations.get(trackSelection.getIndexInTrackGroup(i));
-      @Nullable
-      BaseUrl selectedBaseUrl = baseUrlExclusionList.selectBaseUrl(representation.baseUrls);
+      @Nullable BaseUrl selectedBaseUrl =
+          baseUrlExclusionList.selectBaseUrl(representation.baseUrls);
       representationHolders[i] =
           new RepresentationHolder(
               periodDurationUs,
@@ -338,6 +338,11 @@ public class DefaultDashChunkSource implements DashChunkSource {
   @Override
   public void updateTrackSelection(ExoTrackSelection trackSelection) {
     this.trackSelection = trackSelection;
+  }
+
+  @Override
+  public @Nullable BaseUrl getSelectedBaseUrl() {
+    return selectedBaseUrl;
   }
 
   @Override
@@ -415,7 +420,11 @@ public class DefaultDashChunkSource implements DashChunkSource {
           representationHolder = updateSelectedBaseUrl(/* trackIndex= */ i);
           chunkIterators[i] =
               new RepresentationSegmentIterator(
-                  representationHolder, segmentNum, lastAvailableSegmentNum, nowPeriodTimeUs);
+                  representationHolder,
+                  segmentNum,
+                  lastAvailableSegmentNum,
+                  nowPeriodTimeUs,
+                  contentSteeringTracker);
         }
       }
     }
@@ -425,8 +434,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
         playbackPositionUs, bufferedDurationUs, availableLiveDurationUs, queue, chunkIterators);
     int selectedTrackIndex = trackSelection.getSelectedIndex();
 
-    @Nullable
-    CmcdData.Factory cmcdDataFactory =
+    CmcdData.@Nullable Factory cmcdDataFactory =
         cmcdConfiguration == null
             ? null
             : new CmcdData.Factory(cmcdConfiguration, CmcdData.STREAMING_FORMAT_DASH)
@@ -551,8 +559,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
       // from the stream. If the manifest defines an index then the stream shouldn't, but in cases
       // where it does we should ignore it.
       if (representationHolder.segmentIndex == null) {
-        @Nullable
-        ChunkIndex chunkIndex = checkNotNull(representationHolder.chunkExtractor).getChunkIndex();
+        @Nullable ChunkIndex chunkIndex =
+            checkNotNull(representationHolder.chunkExtractor).getChunkIndex();
         if (chunkIndex != null) {
           representationHolders[trackIndex] =
               representationHolder.copyWithNewSegmentIndex(
@@ -597,8 +605,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
 
     int trackIndex = trackSelection.indexOf(chunk.trackFormat);
     RepresentationHolder representationHolder = representationHolders[trackIndex];
-    @Nullable
-    BaseUrl newBaseUrl =
+    @Nullable BaseUrl newBaseUrl =
         baseUrlExclusionList.selectBaseUrl(representationHolder.representation.baseUrls);
     if (newBaseUrl != null && !representationHolder.selectedBaseUrl.equals(newBaseUrl)) {
       // The base URL has changed since the failing chunk was created. Request a replacement chunk,
@@ -607,13 +614,12 @@ public class DefaultDashChunkSource implements DashChunkSource {
     }
 
     LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
-        createFallbackOptions(trackSelection, representationHolder.representation.baseUrls);
+        createFallbackOptions(trackSelection, representationHolder);
     if (!fallbackOptions.isFallbackAvailable(LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK)
         && !fallbackOptions.isFallbackAvailable(LoadErrorHandlingPolicy.FALLBACK_TYPE_LOCATION)) {
       return false;
     }
-    @Nullable
-    LoadErrorHandlingPolicy.FallbackSelection fallbackSelection =
+    LoadErrorHandlingPolicy.@Nullable FallbackSelection fallbackSelection =
         loadErrorHandlingPolicy.getFallbackSelectionFor(fallbackOptions, loadErrorInfo);
     if (fallbackSelection == null || !fallbackOptions.isFallbackAvailable(fallbackSelection.type)) {
       // Policy indicated to not use any fallback or a fallback type that is not available.
@@ -646,22 +652,64 @@ public class DefaultDashChunkSource implements DashChunkSource {
   // Internal methods.
 
   private LoadErrorHandlingPolicy.FallbackOptions createFallbackOptions(
-      ExoTrackSelection trackSelection, List<BaseUrl> baseUrls) {
+      ExoTrackSelection trackSelection, RepresentationHolder representationHolder) {
     long nowMs = SystemClock.elapsedRealtime();
-    int numberOfTracks = trackSelection.length();
-    int numberOfExcludedTracks = 0;
-    for (int i = 0; i < numberOfTracks; i++) {
-      if (trackSelection.isTrackExcluded(i, nowMs)) {
-        numberOfExcludedTracks++;
+    ImmutableList<BaseUrl> baseUrls = representationHolder.representation.baseUrls;
+
+    if (contentSteeringTracker != null && contentSteeringTracker.isActive()) {
+      int numberOfTracks = 0;
+      int numberOfExcludedTracks = 0;
+      String serviceLocation = representationHolder.selectedBaseUrl.serviceLocation;
+      for (int i = 0; i < trackSelection.length(); i++) {
+        if (!hasBaseUrlForServiceLocation(
+            representationHolders[i].representation.baseUrls, serviceLocation)) {
+          // Track i does not have a base URL for the current service location. In the Content
+          // Steering case, we do not count this track as an option for track fallback, as we should
+          // stay on the current service location.
+          continue;
+        }
+        numberOfTracks++;
+        if (trackSelection.isTrackExcluded(i, nowMs)) {
+          numberOfExcludedTracks++;
+        }
+      }
+      int numberOfLocations = BaseUrlExclusionList.getServiceLocationCount(baseUrls);
+      int numberOfExcludedLocations =
+          numberOfLocations - baseUrlExclusionList.getServiceLocationCountAfterExclusion(baseUrls);
+      return new LoadErrorHandlingPolicy.FallbackOptions(
+          numberOfLocations,
+          numberOfExcludedLocations,
+          numberOfTracks,
+          numberOfExcludedTracks,
+          /* locationSteeringActive= */ true);
+    } else {
+      int numberOfTracks = trackSelection.length();
+      int numberOfExcludedTracks = 0;
+      for (int i = 0; i < numberOfTracks; i++) {
+        if (trackSelection.isTrackExcluded(i, nowMs)) {
+          numberOfExcludedTracks++;
+        }
+      }
+      int numberOfLocations = BaseUrlExclusionList.getPriorityCount(baseUrls);
+      int numberOfExcludedLocations =
+          numberOfLocations - baseUrlExclusionList.getPriorityCountAfterExclusion(baseUrls);
+      return new LoadErrorHandlingPolicy.FallbackOptions(
+          numberOfLocations,
+          numberOfExcludedLocations,
+          numberOfTracks,
+          numberOfExcludedTracks,
+          /* locationSteeringActive= */ false);
+    }
+  }
+
+  private static boolean hasBaseUrlForServiceLocation(
+      ImmutableList<BaseUrl> baseUrls, String serviceLocation) {
+    for (int i = 0; i < baseUrls.size(); i++) {
+      if (serviceLocation.equals(baseUrls.get(i).serviceLocation)) {
+        return true;
       }
     }
-    int priorityCount = BaseUrlExclusionList.getPriorityCount(baseUrls);
-    return new LoadErrorHandlingPolicy.FallbackOptions(
-        /* numberOfLocations= */ priorityCount,
-        /* numberOfExcludedLocations= */ priorityCount
-            - baseUrlExclusionList.getPriorityCountAfterExclusion(baseUrls),
-        numberOfTracks,
-        numberOfExcludedTracks);
+    return false;
   }
 
   private long getSegmentNum(
@@ -731,7 +779,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
       @Nullable Object trackSelectionData,
       @Nullable RangedUri initializationUri,
       @Nullable RangedUri indexUri,
-      @Nullable CmcdData.Factory cmcdDataFactory) {
+      CmcdData.@Nullable Factory cmcdDataFactory) {
     Representation representation = representationHolder.representation;
     RangedUri requestUri;
     if (initializationUri != null) {
@@ -748,7 +796,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
     DataSpec dataSpec =
         DashUtil.buildDataSpec(
             representation,
-            representationHolder.selectedBaseUrl.url,
+            representationHolder.selectedBaseUrl,
             requestUri,
             /* flags= */ 0,
             /* httpRequestHeaders= */ ImmutableMap.of());
@@ -781,7 +829,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
       int maxSegmentCount,
       long seekTimeUs,
       long nowPeriodTimeUs,
-      @Nullable CmcdData.Factory cmcdDataFactory) {
+      CmcdData.@Nullable Factory cmcdDataFactory) {
     Representation representation = representationHolder.representation;
     long startTimeUs = representationHolder.getSegmentStartTimeUs(firstSegmentNum);
     RangedUri segmentUri = representationHolder.getSegmentUrl(firstSegmentNum);
@@ -795,14 +843,13 @@ public class DefaultDashChunkSource implements DashChunkSource {
       DataSpec dataSpec =
           DashUtil.buildDataSpec(
               representation,
-              representationHolder.selectedBaseUrl.url,
+              representationHolder.selectedBaseUrl,
               segmentUri,
               flags,
               /* httpRequestHeaders= */ ImmutableMap.of());
       if (cmcdDataFactory != null) {
         cmcdDataFactory.setChunkDurationUs(endTimeUs - startTimeUs);
-        @Nullable
-        Pair<String, String> nextObjectAndRangeRequest =
+        @Nullable Pair<String, String> nextObjectAndRangeRequest =
             getNextObjectAndRangeRequest(firstSegmentNum, segmentUri, representationHolder);
         if (nextObjectAndRangeRequest != null) {
           cmcdDataFactory
@@ -828,8 +875,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
       int segmentCount = 1;
       for (int i = 1; i < maxSegmentCount; i++) {
         RangedUri nextSegmentUri = representationHolder.getSegmentUrl(firstSegmentNum + i);
-        @Nullable
-        RangedUri mergedSegmentUri =
+        @Nullable RangedUri mergedSegmentUri =
             segmentUri.attemptMerge(nextSegmentUri, representationHolder.selectedBaseUrl.url);
         if (mergedSegmentUri == null) {
           // Unable to merge segment fetches because the URIs do not merge.
@@ -852,14 +898,13 @@ public class DefaultDashChunkSource implements DashChunkSource {
       DataSpec dataSpec =
           DashUtil.buildDataSpec(
               representation,
-              representationHolder.selectedBaseUrl.url,
+              representationHolder.selectedBaseUrl,
               segmentUri,
               flags,
               /* httpRequestHeaders= */ ImmutableMap.of());
       if (cmcdDataFactory != null) {
         cmcdDataFactory.setChunkDurationUs(endTimeUs - startTimeUs);
-        @Nullable
-        Pair<String, String> nextObjectAndRangeRequest =
+        @Nullable Pair<String, String> nextObjectAndRangeRequest =
             getNextObjectAndRangeRequest(firstSegmentNum, segmentUri, representationHolder);
         if (nextObjectAndRangeRequest != null) {
           cmcdDataFactory
@@ -869,10 +914,10 @@ public class DefaultDashChunkSource implements DashChunkSource {
         CmcdData cmcdData = cmcdDataFactory.createCmcdData();
         dataSpec = cmcdData.addToDataSpec(dataSpec);
       }
-      long sampleOffsetUs = -representation.presentationTimeOffsetUs;
-      if (MimeTypes.isImage(trackFormat.sampleMimeType)) {
-        sampleOffsetUs += startTimeUs;
-      }
+      long sampleOffsetUs =
+          MimeTypes.isImage(trackFormat.sampleMimeType)
+              ? startTimeUs
+              : -representation.presentationTimeOffsetUs;
       return new ContainerMediaChunk(
           dataSource,
           dataSpec,
@@ -890,8 +935,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
     }
   }
 
-  @Nullable
-  private Pair<String, String> getNextObjectAndRangeRequest(
+  private @Nullable Pair<String, String> getNextObjectAndRangeRequest(
       long segmentNum, RangedUri segmentUri, RepresentationHolder representationHolder) {
     if (segmentNum + 1 >= representationHolder.getSegmentCount()) {
       return null;
@@ -910,12 +954,14 @@ public class DefaultDashChunkSource implements DashChunkSource {
 
   private RepresentationHolder updateSelectedBaseUrl(int trackIndex) {
     RepresentationHolder representationHolder = representationHolders[trackIndex];
-    @Nullable
-    BaseUrl selectedBaseUrl =
+    @Nullable BaseUrl selectedBaseUrl =
         baseUrlExclusionList.selectBaseUrl(representationHolder.representation.baseUrls);
-    if (selectedBaseUrl != null && !selectedBaseUrl.equals(representationHolder.selectedBaseUrl)) {
-      representationHolder = representationHolder.copyWithNewSelectedBaseUrl(selectedBaseUrl);
-      representationHolders[trackIndex] = representationHolder;
+    if (selectedBaseUrl != null) {
+      if (!selectedBaseUrl.equals(representationHolder.selectedBaseUrl)) {
+        representationHolder = representationHolder.copyWithNewSelectedBaseUrl(selectedBaseUrl);
+        representationHolders[trackIndex] = representationHolder;
+      }
+      this.selectedBaseUrl = selectedBaseUrl;
     }
     return representationHolder;
   }
@@ -927,6 +973,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
 
     private final RepresentationHolder representationHolder;
     private final long nowPeriodTimeUs;
+    private final @Nullable DashContentSteeringTracker contentSteeringTracker;
 
     /**
      * Creates iterator.
@@ -936,15 +983,32 @@ public class DefaultDashChunkSource implements DashChunkSource {
      * @param lastAvailableSegmentNum The number of the last available segment.
      * @param nowPeriodTimeUs The current time in microseconds since the start of the period used
      *     for calculating if segments are available at full network speed.
+     * @param contentSteeringTracker The {@link DashContentSteeringTracker}, or {@code null}.
      */
     public RepresentationSegmentIterator(
         RepresentationHolder representation,
         long firstAvailableSegmentNum,
         long lastAvailableSegmentNum,
-        long nowPeriodTimeUs) {
+        long nowPeriodTimeUs,
+        @Nullable DashContentSteeringTracker contentSteeringTracker) {
       super(/* fromIndex= */ firstAvailableSegmentNum, /* toIndex= */ lastAvailableSegmentNum);
       this.representationHolder = representation;
       this.nowPeriodTimeUs = nowPeriodTimeUs;
+      this.contentSteeringTracker = contentSteeringTracker;
+    }
+
+    @Override
+    public int getLocationSteeringPriorityIndex() {
+      if (contentSteeringTracker == null) {
+        return Integer.MAX_VALUE;
+      }
+      @Nullable ImmutableList<String> priorityList =
+          contentSteeringTracker.getCurrentServiceLocationPriority();
+      if (priorityList == null) {
+        return Integer.MAX_VALUE;
+      }
+      int index = priorityList.indexOf(representationHolder.selectedBaseUrl.serviceLocation);
+      return index != -1 ? index : Integer.MAX_VALUE;
     }
 
     @Override
@@ -958,7 +1022,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
               : DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED;
       return DashUtil.buildDataSpec(
           representationHolder.representation,
-          representationHolder.selectedBaseUrl.url,
+          representationHolder.selectedBaseUrl,
           segmentUri,
           flags,
           /* httpRequestHeaders= */ ImmutableMap.of());
@@ -980,11 +1044,11 @@ public class DefaultDashChunkSource implements DashChunkSource {
   /** Holds information about a snapshot of a single {@link Representation}. */
   protected static final class RepresentationHolder {
 
-    @Nullable /* package */ final ChunkExtractor chunkExtractor;
+    /* package */ final @Nullable ChunkExtractor chunkExtractor;
 
     public final Representation representation;
     public final BaseUrl selectedBaseUrl;
-    @Nullable public final DashSegmentIndex segmentIndex;
+    public final @Nullable DashSegmentIndex segmentIndex;
 
     private final long periodDurationUs;
     private final long segmentNumShift;
@@ -1011,19 +1075,12 @@ public class DefaultDashChunkSource implements DashChunkSource {
       @Nullable DashSegmentIndex oldIndex = representation.getIndex();
       @Nullable DashSegmentIndex newIndex = newRepresentation.getIndex();
 
-      if (oldIndex == null) {
-        // Segment numbers cannot shift if the index isn't defined by the manifest.
-        return new RepresentationHolder(
-            newPeriodDurationUs,
-            newRepresentation,
-            selectedBaseUrl,
-            chunkExtractor,
-            segmentNumShift,
-            oldIndex);
-      }
-
-      if (!oldIndex.isExplicit()) {
-        // Segment numbers cannot shift if the index isn't explicit.
+      if (oldIndex == null
+          || newIndex == null
+          || !oldIndex.isExplicit()
+          || oldIndex.getSegmentCount(newPeriodDurationUs) == 0
+          || newIndex.getSegmentCount(newPeriodDurationUs) == 0) {
+        // Segment numbers cannot shift if an index is missing, non-explicit, or empty.
         return new RepresentationHolder(
             newPeriodDurationUs,
             newRepresentation,
@@ -1034,19 +1091,6 @@ public class DefaultDashChunkSource implements DashChunkSource {
       }
 
       long oldIndexSegmentCount = oldIndex.getSegmentCount(newPeriodDurationUs);
-      if (oldIndexSegmentCount == 0) {
-        // Segment numbers cannot shift if the old index was empty.
-        return new RepresentationHolder(
-            newPeriodDurationUs,
-            newRepresentation,
-            selectedBaseUrl,
-            chunkExtractor,
-            segmentNumShift,
-            newIndex);
-      }
-
-      checkNotNull(newIndex);
-
       long oldIndexFirstSegmentNum = oldIndex.getFirstSegmentNum();
       long oldIndexStartTimeUs = oldIndex.getTimeUs(oldIndexFirstSegmentNum);
       long oldIndexLastSegmentNum = oldIndexFirstSegmentNum + oldIndexSegmentCount - 1;

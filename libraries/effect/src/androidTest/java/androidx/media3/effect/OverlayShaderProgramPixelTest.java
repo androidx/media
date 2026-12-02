@@ -18,6 +18,7 @@ package androidx.media3.effect;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createArgb8888BitmapFromFocusedGlFramebuffer;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createGlTextureFromBitmap;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
@@ -275,6 +276,11 @@ public class OverlayShaderProgramPixelTest {
     StaticOverlaySettings overlaySettings =
         new StaticOverlaySettings.Builder().setAlphaScale(0f).build();
     overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    overlayText.setSpan(
         new ForegroundColorSpan(Color.GRAY),
         /* start= */ 0,
         /* end= */ 4,
@@ -302,6 +308,11 @@ public class OverlayShaderProgramPixelTest {
   public void drawFrame_textOverlay_blendsTextIntoFrame() throws Exception {
     SpannableString overlayText = new SpannableString(/* source= */ "Text styling");
     overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    overlayText.setSpan(
         new ForegroundColorSpan(Color.GRAY),
         /* start= */ 0,
         /* end= */ 4,
@@ -327,6 +338,11 @@ public class OverlayShaderProgramPixelTest {
   @Test
   public void drawFrame_textOverlayWithRelativeScaleSpan_blendsTextIntoFrame() throws Exception {
     SpannableString overlayText = new SpannableString(/* source= */ "helllllloooo!!!");
+    overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     overlayText.setSpan(
         new RelativeSizeSpan(2f),
         /* start= */ 0,
@@ -354,6 +370,11 @@ public class OverlayShaderProgramPixelTest {
   public void drawFrame_anchoredTextOverlay_blendsTextIntoTheTopRightQuadrantOfFrame()
       throws Exception {
     SpannableString overlayText = new SpannableString(/* source= */ "Text styling");
+    overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     overlayText.setSpan(
         new ForegroundColorSpan(Color.GRAY),
         /* start= */ 0,
@@ -383,6 +404,11 @@ public class OverlayShaderProgramPixelTest {
   @Test
   public void drawFrame_multipleOverlays_blendsBothIntoFrame() throws Exception {
     SpannableString overlayText = new SpannableString(/* source= */ "Overlay 1");
+    overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     overlayText.setSpan(
         new ForegroundColorSpan(Color.GRAY),
         /* start= */ 0,
@@ -415,6 +441,11 @@ public class OverlayShaderProgramPixelTest {
   @Test
   public void drawFrame_overlappingOverlays_blendsOnFifoOrder() throws Exception {
     SpannableString overlayText = new SpannableString(/* source= */ "Overlapping text");
+    overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     overlayText.setSpan(
         new ForegroundColorSpan(Color.WHITE),
         /* start= */ 0,

@@ -18,8 +18,8 @@ package androidx.media3.decoder.av1;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_YES_WITHOUT_RECONFIGURATION;
 
 import android.os.Handler;
+import android.os.Process;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -32,17 +32,24 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.video.DecoderVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
+import org.jspecify.annotations.Nullable;
 
 /** Decodes and renders video using libdav1d decoder. */
 @UnstableApi
 public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
 
+  // LINT.IfChange(thread_count_constants)
   // Attempts to use as many threads as is the default for the dav1d library.
   public static final int THREAD_COUNT_DECODER_DEFAULT = 0;
   // Current default: # of performance cores.
   public static final int THREAD_COUNT_PERFORMACE_CORES = -1;
   // Current experimental: # of cores / 2.
   public static final int THREAD_COUNT_EXPERIMENTAL = -2;
+
+  // LINT.ThenChange(
+  //     ../../../../../jni/dav1d_jni.cc,
+  //     Dav1dCodecAdapter.java:thread_count_constants
+  // )
 
   private static final String TAG = "Libdav1dVideoRenderer";
   private static final int DEFAULT_NUM_OF_INPUT_BUFFERS = 4;
@@ -71,7 +78,9 @@ public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
 
   private final boolean useCustomAllocator;
 
-  @Nullable private Dav1dDecoder decoder;
+  private final int threadPriority;
+
+  private @Nullable Dav1dDecoder decoder;
 
   /**
    * Creates a new instance.
@@ -98,7 +107,8 @@ public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
         DEFAULT_MAX_FRAME_DELAY,
         DEFAULT_NUM_OF_INPUT_BUFFERS,
         DEFAULT_NUM_OF_OUTPUT_BUFFERS,
-        /* useCustomAllocator= */ false);
+        /* useCustomAllocator= */ false,
+        C.THREAD_PRIORITY_NO_OP);
   }
 
   /**
@@ -121,6 +131,11 @@ public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
    * @param numInputBuffers Number of input buffers.
    * @param numOutputBuffers Number of output buffers.
    * @param useCustomAllocator Whether to use a custom allocator for libdav1d.
+   * @param threadPriority The thread priority for the decode thread and native worker threads.
+   *     {@link Process#setThreadPriority} expects a value between [-20, 19] or if the value is
+   *     {@link C#THREAD_PRIORITY_NO_OP}, then the thread priority will not be set. Values beyond
+   *     this range will be clamped to the nearest value in the range. Specific values can be found
+   *     in {@link Process} with the prefix {@code THREAD_PRIORITY_*}.
    */
   public Libdav1dVideoRenderer(
       long allowedJoiningTimeMs,
@@ -131,13 +146,15 @@ public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
       int maxFrameDelay,
       int numInputBuffers,
       int numOutputBuffers,
-      boolean useCustomAllocator) {
+      boolean useCustomAllocator,
+      int threadPriority) {
     super(allowedJoiningTimeMs, eventHandler, eventListener, maxDroppedFramesToNotify);
     this.threads = threads;
     this.numInputBuffers = numInputBuffers;
     this.numOutputBuffers = numOutputBuffers;
     this.maxFrameDelay = maxFrameDelay;
     this.useCustomAllocator = useCustomAllocator;
+    this.threadPriority = threadPriority;
   }
 
   @Override
@@ -171,7 +188,8 @@ public class Libdav1dVideoRenderer extends DecoderVideoRenderer {
             initialInputBufferSize,
             threads,
             maxFrameDelay,
-            useCustomAllocator);
+            useCustomAllocator,
+            threadPriority);
     this.decoder = decoder;
     TraceUtil.endSection();
     return decoder;

@@ -20,7 +20,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.JsonReader
 import androidx.core.net.toUri
-import androidx.core.util.Preconditions.checkState
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -103,6 +102,7 @@ private fun readEntry(reader: JsonReader, insidePlaylist: Boolean): PlaylistHold
   var subtitleUri: Uri? = null
   var subtitleMimeType: String? = null
   var subtitleLanguage: String? = null
+  var adTagUri: Uri? = null
 
   val mediaItem = MediaItem.Builder()
   reader.beginObject()
@@ -116,8 +116,9 @@ private fun readEntry(reader: JsonReader, insidePlaylist: Boolean): PlaylistHold
       "subtitle_uri" -> subtitleUri = reader.nextString().toUri()
       "subtitle_mime_type" -> subtitleMimeType = reader.nextString()
       "subtitle_language" -> subtitleLanguage = reader.nextString()
+      "ad_tag_uri" -> adTagUri = reader.nextString().toUri()
       "playlist" -> {
-        checkState(!insidePlaylist, "Invalid nesting of playlists")
+        check(!insidePlaylist) { "Invalid nesting of playlists" }
         children = mutableListOf()
         reader.beginArray()
         while (reader.hasNext()) {
@@ -141,6 +142,7 @@ private fun readEntry(reader: JsonReader, insidePlaylist: Boolean): PlaylistHold
     artworkUri?.let { metadata.setArtworkUri(it) }
 
     mediaItem.setUri(uri).setMediaMetadata(metadata.build())
+    adTagUri?.let { mediaItem.setAdsConfiguration(MediaItem.AdsConfiguration.Builder(it).build()) }
 
     if (subtitleUri != null && subtitleMimeType == null) {
       Log.w("parser", "Subtitle URI provided but MIME type is missing for item: $title")
@@ -157,6 +159,7 @@ private fun readEntry(reader: JsonReader, insidePlaylist: Boolean): PlaylistHold
         MediaItem.SubtitleConfiguration.Builder(subtitleUri)
           .setMimeType(subtitleMimeType)
           .setLanguage(subtitleLanguage)
+          .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
           .build()
       mediaItem.setSubtitleConfigurations(listOf(subtitleConfig))
     }

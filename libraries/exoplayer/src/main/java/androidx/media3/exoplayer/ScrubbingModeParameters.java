@@ -20,15 +20,15 @@ import static com.google.common.base.Preconditions.checkArgument;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import androidx.annotation.FloatRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.C.TrackType;
+import androidx.media3.common.Flags;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Objects;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Parameters to control the behavior of {@linkplain ExoPlayer#setScrubbingModeEnabled scrubbing
@@ -49,8 +49,8 @@ public final class ScrubbingModeParameters {
    */
   public static final class Builder {
     private ImmutableSet<@TrackType Integer> disabledTrackTypes;
-    @Nullable private Double fractionalSeekToleranceBefore;
-    @Nullable private Double fractionalSeekToleranceAfter;
+    private @Nullable Double fractionalSeekToleranceBefore;
+    private @Nullable Double fractionalSeekToleranceAfter;
     private boolean shouldIncreaseCodecOperatingRate;
     private boolean allowSkippingMediaCodecFlush;
     private boolean allowSkippingKeyFrameReset;
@@ -117,8 +117,8 @@ public final class ScrubbingModeParameters {
      */
     @CanIgnoreReturnValue
     public Builder setFractionalSeekTolerance(
-        @Nullable @FloatRange(from = 0, to = 1) Double toleranceBefore,
-        @Nullable @FloatRange(from = 0, to = 1) Double toleranceAfter) {
+        @FloatRange(from = 0, to = 1) @Nullable Double toleranceBefore,
+        @FloatRange(from = 0, to = 1) @Nullable Double toleranceAfter) {
       checkArgument((toleranceBefore == null) == (toleranceAfter == null));
       checkArgument(toleranceBefore == null || (toleranceBefore >= 0 && toleranceBefore <= 1));
       checkArgument(toleranceAfter == null || (toleranceAfter >= 0 && toleranceAfter <= 1));
@@ -145,16 +145,14 @@ public final class ScrubbingModeParameters {
     }
 
     /**
-     * Sets whether ExoPlayer's {@linkplain
-     * ExoPlayer.Builder#experimentalSetDynamicSchedulingEnabled(boolean) dynamic scheduling} should
+     * Sets whether ExoPlayer's {@linkplain Flags#FLAG_DYNAMIC_SCHEDULING dynamic scheduling} should
      * be enabled in scrubbing mode.
      *
      * <p>When used with {@link MediaCodec} in async mode, this can result in available output
      * buffers being handled more quickly when seeking.
      *
-     * <p>If dynamic scheduling is enabled for all playback in {@link ExoPlayer.Builder} (which may
-     * become the default in a future release), this method is a no-op (i.e. you cannot disable
-     * dynamic scheduling when scrubbing using this method).
+     * <p>If dynamic scheduling is enabled for all playback (which is the default), this method is a
+     * no-op (i.e. you cannot disable dynamic scheduling when scrubbing using this method).
      *
      * <p>Defaults to {@code true} (this may change in a future release).
      *
@@ -223,10 +221,9 @@ public final class ScrubbingModeParameters {
      * signalling that the decoded output of buffers between the previous keyframe and the target
      * frame is not needed by the player.
      *
-     * <p>If the decode-only flag is {@linkplain
-     * MediaCodecVideoRenderer.Builder#experimentalSetEnableMediaCodecBufferDecodeOnlyFlag enabled}
-     * (which may become the default in a future release), this method is a no-op (i.e. you cannot
-     * disable usage of the decode-only flag when scrubbing using this method).
+     * <p>If the decode-only flag is {@linkplain Flags#FLAG_ENABLE_MEDIACODEC_BUFFER_DECODE_ONLY
+     * enabled} (which may become the default in a future release), this method is a no-op (i.e. you
+     * cannot disable usage of the decode-only flag when scrubbing using this method).
      *
      * <p>Defaults to {@code true} (this may change in a future release).
      */
@@ -252,9 +249,8 @@ public final class ScrubbingModeParameters {
    * <p>If this is {@code null} or the media duration is not known then the {@linkplain
    * ExoPlayer#getSeekParameters()} non-scrubbing seek parameters} are used.
    */
-  @Nullable
   @FloatRange(from = 0, to = 1)
-  public final Double fractionalSeekToleranceBefore;
+  public final @Nullable Double fractionalSeekToleranceBefore;
 
   /**
    * The fraction of the media duration to use for {@link SeekParameters#toleranceAfterUs} when
@@ -263,9 +259,8 @@ public final class ScrubbingModeParameters {
    * <p>If this is {@code null} or the media duration is not known then the {@linkplain
    * ExoPlayer#getSeekParameters()} non-scrubbing seek parameters} are used.
    */
-  @Nullable
   @FloatRange(from = 0, to = 1)
-  public final Double fractionalSeekToleranceAfter;
+  public final @Nullable Double fractionalSeekToleranceAfter;
 
   /**
    * Whether the codec operating rate should be increased in scrubbing mode.
@@ -289,8 +284,7 @@ public final class ScrubbingModeParameters {
   public final boolean allowSkippingMediaCodecFlush;
 
   /**
-   * Whether to enable ExoPlayer's {@linkplain
-   * ExoPlayer.Builder#experimentalSetDynamicSchedulingEnabled(boolean) dynamic scheduling} in
+   * Whether to enable ExoPlayer's {@linkplain Flags#FLAG_DYNAMIC_SCHEDULING dynamic scheduling} in
    * scrubbing mode.
    */
   public final boolean shouldEnableDynamicScheduling;

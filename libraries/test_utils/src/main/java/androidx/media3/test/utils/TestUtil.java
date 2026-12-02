@@ -20,6 +20,7 @@ import static androidx.media3.common.util.Util.putInt24;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assume.assumeFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -27,14 +28,18 @@ import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.graphics.Bitmap;
+import android.graphics.Bitmap.Config;
 import android.graphics.Color;
 import android.media.MediaCodec;
 import android.net.Uri;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.Parcel;
 import android.view.SurfaceView;
-import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -44,14 +49,16 @@ import androidx.media3.common.StreamKey;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.audio.AudioProcessor;
-import androidx.media3.common.util.NullableType;
+import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.database.DatabaseProvider;
 import androidx.media3.database.DefaultDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.extractor.DefaultExtractorInput;
@@ -67,12 +74,12 @@ import com.google.common.collect.BoundType;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
-import com.google.common.collect.Ordering;
 import com.google.common.collect.Range;
 import com.google.common.io.ByteStreams;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.UnsignedBytes;
 import com.google.common.truth.Correspondence;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -92,6 +99,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Queue;
@@ -101,7 +109,8 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.checkerframework.checker.nullness.qual.NonNull;
+import org.jspecify.annotations.Nullable;
+import org.junit.AssumptionViolatedException;
 import org.junit.function.ThrowingRunnable;
 import org.mockito.Mockito;
 
@@ -156,6 +165,15 @@ public class TestUtil {
     float[] source = new float[length];
     for (int i = 0; i < length; i++) {
       source[i] = (random.nextFloat() * 2f) - 1f;
+    }
+    return source;
+  }
+
+  /** Returns an array of random doubles between {@code [-1; 1]} with the specified length. */
+  public static double[] buildDoubleTestSamples(int length, Random random) {
+    double[] source = new double[length];
+    for (int i = 0; i < length; i++) {
+      source[i] = (random.nextDouble() * 2.0) - 1.0;
     }
     return source;
   }
@@ -234,7 +252,7 @@ public class TestUtil {
   /** Creates a {@link ByteBuffer} containing the {@code data}. */
   public static ByteBuffer createByteBuffer(float[] data) {
     ByteBuffer buffer =
-        ByteBuffer.allocateDirect(data.length * C.BYTES_PER_FLOAT).order(ByteOrder.nativeOrder());
+        ByteBuffer.allocateDirect(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
     buffer.asFloatBuffer().put(data);
     return buffer;
   }
@@ -242,28 +260,31 @@ public class TestUtil {
   /** Creates a {@link ByteBuffer} containing the {@code data}. */
   public static ByteBuffer createByteBuffer(double[] data) {
     ByteBuffer buffer =
-        ByteBuffer.allocateDirect(data.length * Double.SIZE / 8).order(ByteOrder.nativeOrder());
+        ByteBuffer.allocateDirect(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
     buffer.asDoubleBuffer().put(data);
     return buffer;
   }
 
   /** Creates a {@link ByteBuffer} containing the {@code data}. */
   public static ByteBuffer createByteBuffer(int[] data) {
-    ByteBuffer buffer = ByteBuffer.allocateDirect(data.length * 4).order(ByteOrder.nativeOrder());
+    ByteBuffer buffer =
+        ByteBuffer.allocateDirect(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
     buffer.asIntBuffer().put(data);
     return buffer;
   }
 
   /** Creates a {@link ByteBuffer} containing the {@code data}. */
   public static ByteBuffer createByteBuffer(long[] data) {
-    ByteBuffer buffer = ByteBuffer.allocateDirect(data.length * 8).order(ByteOrder.nativeOrder());
+    ByteBuffer buffer =
+        ByteBuffer.allocateDirect(data.length * Long.BYTES).order(ByteOrder.nativeOrder());
     buffer.asLongBuffer().put(data);
     return buffer;
   }
 
   /** Creates a {@link ByteBuffer} containing the {@code data}. */
   public static ByteBuffer createByteBuffer(short[] data) {
-    ByteBuffer buffer = ByteBuffer.allocateDirect(data.length * 2).order(ByteOrder.nativeOrder());
+    ByteBuffer buffer =
+        ByteBuffer.allocateDirect(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
     buffer.asShortBuffer().put(data);
     return buffer;
   }
@@ -440,6 +461,51 @@ public class TestUtil {
   }
 
   /**
+   * Asserts whether actual FP16 bitmap is very similar to the expected FP16 bitmap at some quality
+   * level.
+   *
+   * <p>This is defined as their PSNR value is greater than or equal to the threshold. The higher
+   * the threshold, the more similar they are.
+   *
+   * @param expectedBitmap The expected FP16 bitmap.
+   * @param actualBitmap The actual FP16 bitmap.
+   * @param psnrThresholdDb The PSNR threshold (in dB), at or above which bitmaps are considered
+   *     very similar.
+   */
+  @RequiresApi(29)
+  public static void assertFp16BitmapsAreSimilar(
+      Bitmap expectedBitmap, Bitmap actualBitmap, double psnrThresholdDb) {
+    assertThat(getPsnrFloat(expectedBitmap, actualBitmap)).isAtLeast(psnrThresholdDb);
+  }
+
+  @RequiresApi(29)
+  private static double getPsnrFloat(Bitmap firstBitmap, Bitmap secondBitmap) {
+    assertThat(firstBitmap.getWidth()).isEqualTo(secondBitmap.getWidth());
+    assertThat(firstBitmap.getHeight()).isEqualTo(secondBitmap.getHeight());
+    assertThat(firstBitmap.getConfig()).isEqualTo(Config.RGBA_F16);
+    assertThat(secondBitmap.getConfig()).isEqualTo(Config.RGBA_F16);
+    int width = firstBitmap.getWidth();
+    int height = firstBitmap.getHeight();
+    double mse = 0.0;
+
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        Color firstColor = firstBitmap.getColor(x, y);
+        Color secondColor = secondBitmap.getColor(x, y);
+
+        float dr = firstColor.red() - secondColor.red();
+        float dg = firstColor.green() - secondColor.green();
+        float db = firstColor.blue() - secondColor.blue();
+
+        mse += (dr * dr) + (dg * dg) + (db * db);
+      }
+    }
+
+    double normalizedMse = mse / (width * height * 3);
+    return 10.0 * Math.log10(1.0 / normalizedMse);
+  }
+
+  /**
    * Calculates the Peak-Signal-to-Noise-Ratio value for 2 bitmaps.
    *
    * <p>This is the logarithmic decibel(dB) value of the average mean-squared-error of normalized
@@ -574,6 +640,7 @@ public class TestUtil {
    * @throws IOException If an error occurred reading from the input, or if the extractor finishes
    *     reading from input without extracting any {@link SeekMap}.
    */
+  @CanIgnoreReturnValue
   public static FakeExtractorOutput extractAllSamplesFromFile(
       Extractor extractor, Context context, String fileName) throws IOException {
     byte[] data = TestUtil.getByteArray(context, fileName);
@@ -780,10 +847,9 @@ public class TestUtil {
    * an instance of {@code forwardingType} results in the call being forwarded to the {@code
    * superType} delegate.
    */
-  public static <T extends @NonNull Object, F extends T>
-      void assertForwardingClassForwardsAllMethods(
-          Class<T> superType, Function<T, F> forwardingInstanceFactory)
-          throws InvocationTargetException, IllegalAccessException {
+  public static <T, F extends T> void assertForwardingClassForwardsAllMethods(
+      Class<T> superType, Function<T, F> forwardingInstanceFactory)
+      throws InvocationTargetException, IllegalAccessException {
     assertForwardingClassForwardsAllMethodsExcept(
         superType, forwardingInstanceFactory, /* excludedMethods= */ ImmutableSet.of());
   }
@@ -799,17 +865,16 @@ public class TestUtil {
   // non-null parameters. See also
   // https://github.com/typetools/checker-framework/blob/c26bb695ebc572fac1e9cd2e331fc5b9d3953ec0/checker/jdk/nullness/src/java/lang/reflect/Method.java#L109
   @SuppressWarnings("nullness:argument.type.incompatible")
-  public static <T extends @NonNull Object, F extends T>
-      void assertForwardingClassForwardsAllMethodsExcept(
-          Class<T> superType, Function<T, F> forwardingInstanceFactory, Set<String> excludedMethods)
-          throws InvocationTargetException, IllegalAccessException {
+  public static <T, F extends T> void assertForwardingClassForwardsAllMethodsExcept(
+      Class<T> superType, Function<T, F> forwardingInstanceFactory, Set<String> excludedMethods)
+      throws InvocationTargetException, IllegalAccessException {
     for (Method method : getPublicOverridableMethods(superType)) {
       if (excludedMethods.contains(method.getName())) {
         continue;
       }
       T delegate = mock(superType);
       F forwardingInstance = forwardingInstanceFactory.apply(delegate);
-      @NullableType Object[] parameters = new Object[method.getParameterCount()];
+      @Nullable Object[] parameters = new Object[method.getParameterCount()];
       for (int i = 0; i < method.getParameterCount(); i++) {
         parameters[i] = tryCreateMockInstance(method.getParameterTypes()[i]);
       }
@@ -828,8 +893,7 @@ public class TestUtil {
    * instead.
    */
   @SuppressWarnings("unchecked")
-  @Nullable
-  private static <T> T tryCreateMockInstance(Class<T> clazz) {
+  private static <T extends @Nullable Object> @Nullable T tryCreateMockInstance(Class<T> clazz) {
     if (clazz.isPrimitive()) {
       // Get a default value of the right primitive type by creating a single-element array.
       return (T) Array.get(Array.newInstance(clazz, 1), 0);
@@ -855,11 +919,10 @@ public class TestUtil {
   // The nullness checker is deliberately over-conservative and doesn't permit passing a null
   // parameter to Constructor.newInstance(), even if the real constructor does accept null.
   @SuppressWarnings({"unchecked", "nullness:argument.type.incompatible"})
-  @Nullable
-  private static <T> T tryCreateInstance(Class<T> clazz) {
+  private static <T extends @Nullable Object> @Nullable T tryCreateInstance(Class<T> clazz) {
     Constructor<T>[] constructors = (Constructor<T>[]) clazz.getConstructors();
     // Start with the constructor with fewest parameters.
-    Arrays.sort(constructors, Ordering.natural().onResultOf(c -> c.getParameterTypes().length));
+    Arrays.sort(constructors, Comparator.comparingInt(c -> c.getParameterTypes().length));
     for (Constructor<T> constructor : constructors) {
       try {
         return constructor.newInstance(createParameters(constructor.getParameterTypes()));
@@ -871,7 +934,7 @@ public class TestUtil {
     // We didn't find a usable constructor, so look for a static factory method instead.
     Method[] methods = clazz.getMethods();
     // Start with the method with fewest parameters.
-    Arrays.sort(methods, Ordering.natural().onResultOf(m -> m.getParameterTypes().length));
+    Arrays.sort(methods, Comparator.comparingInt(m -> m.getParameterTypes().length));
     for (Method method : methods) {
       if (!Modifier.isStatic(method.getModifiers())
           || !clazz.isAssignableFrom(method.getReturnType())) {
@@ -900,8 +963,8 @@ public class TestUtil {
     return null;
   }
 
-  private static @NullableType Object[] createParameters(Class<?>[] parameterTypes) {
-    @NullableType Object[] parameters = new Object[parameterTypes.length];
+  private static @Nullable Object[] createParameters(Class<?>[] parameterTypes) {
+    @Nullable Object[] parameters = new Object[parameterTypes.length];
     for (int i = 0; i < parameters.length; i++) {
       parameters[i] = tryCreateMockInstance(parameterTypes[i]);
     }
@@ -911,8 +974,7 @@ public class TestUtil {
   /**
    * Returns an inner class of {@code clazz} called {@code className} if it exists, otherwise null.
    */
-  @Nullable
-  public static Class<?> getInnerClass(Class<?> clazz, String className) {
+  public static @Nullable Class<?> getInnerClass(Class<?> clazz, String className) {
     for (Class<?> innerClass : clazz.getDeclaredClasses()) {
       if (innerClass.getSimpleName().equals(className)) {
         return innerClass;
@@ -1062,6 +1124,29 @@ public class TestUtil {
     InstrumentationRegistry.getInstrumentation()
         .runOnMainSync(() -> surfaceView.set(new SurfaceView(context)));
     return surfaceView.get();
+  }
+
+  /**
+   * Returns a native sync fence created on a temporary EGL context.
+   *
+   * <p>The calling thread has no current EGL context after this method returns.
+   *
+   * @throws AssumptionViolatedException If native sync fences are not supported.
+   */
+  public static SyncFenceWrapper createSyncFence() throws GlUtil.GlException {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface eglSurface = GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    try {
+      ImmutableList<SyncFenceWrapper> fences =
+          GlUtil.createSyncFences(/* count= */ 1, HardwareBufferJni.INSTANCE);
+      assumeFalse("Native sync fences are not supported.", fences.isEmpty());
+      return fences.get(0);
+    } finally {
+      // The fence stays valid after the EGL surface and context are destroyed.
+      GlUtil.destroyEglSurface(eglDisplay, eglSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
   }
 
   /**

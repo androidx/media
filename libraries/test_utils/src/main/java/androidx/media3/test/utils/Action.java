@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Looper;
 import android.view.Surface;
-import androidx.annotation.Nullable;
 import androidx.annotation.Size;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -46,6 +45,7 @@ import androidx.media3.test.utils.ActionSchedule.PlayerRunnable;
 import androidx.media3.test.utils.ActionSchedule.PlayerTarget;
 import java.util.Arrays;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Base class for actions to perform during playback tests. */
 @UnstableApi
@@ -54,7 +54,7 @@ public abstract class Action {
   @Size(max = 23)
   private final String tag;
 
-  @Nullable private final String description;
+  private final @Nullable String description;
 
   /**
    * @param tag A tag to use for logging.
@@ -128,7 +128,7 @@ public abstract class Action {
   /** Calls {@link Player#seekTo(long)} or {@link Player#seekTo(int, long)}. */
   public static final class Seek extends Action {
 
-    @Nullable private final Integer mediaItemIndex;
+    private final @Nullable Integer mediaItemIndex;
     private final long positionMs;
     private final boolean catchIllegalSeekException;
 
@@ -650,10 +650,9 @@ public abstract class Action {
     protected void doActionImpl(
         ExoPlayer player, DefaultTrackSelector trackSelector, @Nullable Surface surface) {
       player
-          .createMessage(
-              (messageType, payload) -> {
-                throw exception;
-              })
+          .createMessage((messageType, payload) -> {
+            throw exception;
+          })
           .send();
     }
   }
@@ -694,33 +693,30 @@ public abstract class Action {
       // Schedule a message on the playback thread to ensure the player is paused immediately.
       Looper applicationLooper = Util.getCurrentOrMainLooper();
       player
-          .createMessage(
-              (messageType, payload) -> {
-                // Block playback thread until pause command has been sent from test thread.
-                ConditionVariable blockPlaybackThreadCondition = new ConditionVariable();
-                player
-                    .getClock()
-                    .createHandler(applicationLooper, /* callback= */ null)
-                    .post(
-                        () -> {
-                          player.pause();
-                          blockPlaybackThreadCondition.open();
-                        });
-                try {
-                  player.getClock().onThreadBlocked();
-                  blockPlaybackThreadCondition.block();
-                } catch (InterruptedException e) {
-                  // Ignore.
-                }
-              })
+          .createMessage((messageType, payload) -> {
+            // Block playback thread until pause command has been sent from test thread.
+            ConditionVariable blockPlaybackThreadCondition = new ConditionVariable();
+            player
+                .getClock()
+                .createHandler(applicationLooper, /* callback= */ null)
+                .post(() -> {
+                  player.pause();
+                  blockPlaybackThreadCondition.open();
+                });
+            try {
+              player.getClock().onThreadBlocked();
+              blockPlaybackThreadCondition.block();
+            } catch (InterruptedException e) {
+              // Ignore.
+            }
+          })
           .setPosition(mediaItemIndex, positionMs)
           .send();
       if (nextAction != null) {
         // Schedule another message on this test thread to continue action schedule.
         player
-            .createMessage(
-                (messageType, payload) ->
-                    nextAction.schedule(player, trackSelector, surface, handler))
+            .createMessage((messageType, payload) ->
+                nextAction.schedule(player, trackSelector, surface, handler))
             .setPosition(mediaItemIndex, positionMs)
             .setLooper(applicationLooper)
             .send();
@@ -732,7 +728,7 @@ public abstract class Action {
   /** Waits for {@link Player.Listener#onTimelineChanged(Timeline, int)}. */
   public static final class WaitForTimelineChanged extends Action {
 
-    @Nullable private final Timeline expectedTimeline;
+    private final @Nullable Timeline expectedTimeline;
     private final boolean ignoreExpectedReason;
     private final @Player.TimelineChangeReason int expectedReason;
 

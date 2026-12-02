@@ -15,14 +15,33 @@
  */
 package androidx.media3.cast
 
+import android.app.Application
+import android.app.UiModeManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
 import android.view.ContextThemeWrapper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.media3.cast.test.R as TestR
 import androidx.mediarouter.media.MediaRouteSelector
+import androidx.mediarouter.media.MediaRouter
+import androidx.mediarouter.media.MediaRouterParams
+import androidx.mediarouter.testing.MediaRouterTestHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.android.gms.cast.framework.CastContext
@@ -37,18 +56,34 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.mockito.Mock
 import org.mockito.Mockito.`when` as whenever
 import org.mockito.junit.MockitoJUnit
 import org.mockito.junit.MockitoRule
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLooper
 
 /** Unit test for [MediaRouteButton]. */
 @RunWith(AndroidJUnit4::class)
 class MediaRouteButtonTest {
 
   @get:Rule val mocks: MockitoRule = MockitoJUnit.rule()
-  @get:Rule val composeTestRule = createComposeRule()
+  val composeTestRule = createComposeRule()
+  private val mediaRouterResetRule =
+    object : TestWatcher() {
+      override fun finished(description: Description?) {
+        MediaRouterTestHelper.resetMediaRouter()
+      }
+    }
+  // Ensures the active composition is disposed of and its MediaRouter callbacks are removed before
+  // MediaRouterTestHelper resets the static state between tests.
+  @get:Rule val ruleChain = RuleChain.outerRule(mediaRouterResetRule).around(composeTestRule)
 
   @Mock private lateinit var mockCastContext: CastContext
   @Mock private lateinit var mockSessionManager: SessionManager
@@ -86,10 +121,31 @@ class MediaRouteButtonTest {
   }
 
   @Test
-  fun initializeMediaRouteButton_notInitialized_notThrowsException() = runTest {
+  fun initializeMediaRouteButton_leavesCompositionBeforeCastInitialization_unregistersMediaRouteSelectorListener() =
+    runTest {
+      cast.initialize(mockCastContextInitializer)
+      var isComposed by mutableStateOf(true)
+
+      composeTestRule.setContent {
+        if (isComposed) {
+          MediaRouteButtonContainer {}
+        }
+      }
+      composeTestRule.waitForIdle()
+
+      assertThat(cast.hasPendingMediaRouteSelectorListeners()).isTrue()
+
+      isComposed = false
+      composeTestRule.waitForIdle()
+
+      assertThat(cast.hasPendingMediaRouteSelectorListeners()).isFalse()
+    }
+
+  @Test
+  fun initializeMediaRouteButton_asyncInitializationPending_contentIsNotComposed() = runTest {
     cast.initialize(mockCastContextInitializer)
     val isContentComposed = AtomicBoolean(false)
-    val content: @Composable MediaRouteButtonState.() -> Unit = { isContentComposed.set(true) }
+    val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
 
     composeTestRule.setContent { MediaRouteButtonContainer(content) }
     composeTestRule.waitForIdle()
@@ -101,7 +157,7 @@ class MediaRouteButtonTest {
   fun initializeMediaRouteButton_alreadyInitialized_contentIsComposed() = runTest {
     cast = Cast.getSingletonInstance(mockCastContext)
     val isContentComposed = AtomicBoolean(false)
-    val content: @Composable MediaRouteButtonState.() -> Unit = { isContentComposed.set(true) }
+    val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
 
     composeTestRule.setContent { MediaRouteButtonContainer(content) }
     composeTestRule.waitForIdle()
@@ -114,7 +170,7 @@ class MediaRouteButtonTest {
     cast.initialize(mockCastContextInitializer)
     castContextTaskCompletionSource.setResult(mockCastContext)
     val isContentComposed = AtomicBoolean(false)
-    val content: @Composable MediaRouteButtonState.() -> Unit = { isContentComposed.set(true) }
+    val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
 
     composeTestRule.setContent { MediaRouteButtonContainer(content) }
     composeTestRule.waitForIdle()
@@ -123,25 +179,201 @@ class MediaRouteButtonTest {
   }
 
   @Test
-  fun initializeMediaRouteButton_withFailedInit_contentIsNotComposed() = runTest {
+  fun initializeMediaRouteButton_withFailedInit_onPhone_contentIsComposed() = runTest {
     cast.initialize(mockCastContextInitializer)
     val exception = RuntimeException("Failed to load")
     castContextTaskCompletionSource.setException(exception)
     val isContentComposed = AtomicBoolean(false)
-    val content: @Composable MediaRouteButtonState.() -> Unit = { isContentComposed.set(true) }
+    val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
 
     composeTestRule.setContent { MediaRouteButtonContainer(content) }
     composeTestRule.waitForIdle()
 
     assertThat(cast.castContextLoadFailure).isEqualTo(exception)
-    assertThat(isContentComposed.get()).isFalse()
+    assertThat(isContentComposed.get()).isTrue()
+  }
+
+  @Test
+  fun initializeMediaRouteButton_asyncInitFailsAfterComposition_recomposesToErrorState() {
+    cast.initialize(mockCastContextInitializer)
+    val buttonContentDescription = context.getString(R.string.media_route_button_error)
+    composeTestRule.setContent { MediaRouteButton() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).assertDoesNotExist()
+    val exception = RuntimeException("Failed to load")
+
+    castContextTaskCompletionSource.setException(exception)
+    ShadowLooper.idleMainLooper()
+    composeTestRule.waitForIdle()
+
+    assertThat(cast.castContextLoadFailure).isEqualTo(exception)
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).assertIsDisplayed()
+  }
+
+  @Test
+  fun initializeMediaRouteButton_withFailedInit_onTv_contentIsNotComposed() = runTest {
+    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+    shadowOf(uiModeManager).setCurrentModeType(Configuration.UI_MODE_TYPE_TELEVISION)
+    try {
+      cast.initialize(mockCastContextInitializer)
+      val exception = RuntimeException("Failed to load")
+      castContextTaskCompletionSource.setException(exception)
+      val isContentComposed = AtomicBoolean(false)
+      val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
+
+      composeTestRule.setContent { MediaRouteButtonContainer(content) }
+      composeTestRule.waitForIdle()
+
+      assertThat(cast.castContextLoadFailure).isEqualTo(exception)
+      assertThat(isContentComposed.get()).isFalse()
+    } finally {
+      shadowOf(uiModeManager).setCurrentModeType(Configuration.UI_MODE_TYPE_NORMAL)
+    }
+  }
+
+  @Test
+  fun initializeMediaRouteButton_withFailedInit_onAutomotive_contentIsNotComposed() = runTest {
+    val pm = context.packageManager
+    shadowOf(pm).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, true)
+    try {
+      cast.initialize(mockCastContextInitializer)
+      val exception = RuntimeException("Failed to load")
+      castContextTaskCompletionSource.setException(exception)
+      val isContentComposed = AtomicBoolean(false)
+      val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
+
+      composeTestRule.setContent { MediaRouteButtonContainer(content) }
+      composeTestRule.waitForIdle()
+
+      assertThat(cast.castContextLoadFailure).isEqualTo(exception)
+      assertThat(isContentComposed.get()).isFalse()
+    } finally {
+      shadowOf(pm).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, false)
+    }
+  }
+
+  @Test
+  fun initializeMediaRouteButton_withFailedInit_onWear_contentIsNotComposed() = runTest {
+    val pm = context.packageManager
+    shadowOf(pm).setSystemFeature(PackageManager.FEATURE_WATCH, true)
+    try {
+      cast.initialize(mockCastContextInitializer)
+      val exception = RuntimeException("Failed to load")
+      castContextTaskCompletionSource.setException(exception)
+      val isContentComposed = AtomicBoolean(false)
+      val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
+
+      composeTestRule.setContent { MediaRouteButtonContainer(content) }
+      composeTestRule.waitForIdle()
+
+      assertThat(cast.castContextLoadFailure).isEqualTo(exception)
+      assertThat(isContentComposed.get()).isFalse()
+    } finally {
+      shadowOf(pm).setSystemFeature(PackageManager.FEATURE_WATCH, false)
+    }
+  }
+
+  @Test
+  fun initializeMediaRouteButton_withFailedInit_onPhone_showsErrorButtonAndDialog() {
+    cast.initialize(mockCastContextInitializer)
+    castContextTaskCompletionSource.setException(RuntimeException("Failed to load"))
+    val buttonContentDescription = context.getString(R.string.media_route_button_error)
+    val state = MediaRouteButtonState()
+
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).assertIsDisplayed()
+    assertThat(state.isPickerVisible).isFalse()
+
+    // Clicking the button opens the CastErrorDialog
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isTrue()
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_title))
+      .assertIsDisplayed()
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_message))
+      .assertIsDisplayed()
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_learn_more))
+      .assertIsDisplayed()
+    val okButton =
+      composeTestRule.onNodeWithText(context.getString(R.string.media_route_button_error_dialog_ok))
+    okButton.assertIsDisplayed()
+
+    // Clicking OK dismisses the dialog
+    okButton.performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isFalse()
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_title))
+      .assertDoesNotExist()
+  }
+
+  @Test
+  fun initializeMediaRouteButton_withFailedInit_clickLearnMore_startsIntent() {
+    cast.initialize(mockCastContextInitializer)
+    castContextTaskCompletionSource.setException(RuntimeException("Failed to load"))
+    val buttonContentDescription = context.getString(R.string.media_route_button_error)
+    val state = MediaRouteButtonState()
+
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+    assertThat(state.isPickerVisible).isTrue()
+
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_learn_more))
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isFalse()
+    composeTestRule
+      .onNodeWithText(context.getString(R.string.media_route_button_error_dialog_title))
+      .assertDoesNotExist()
+
+    val shadowApplication = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+    val startedIntent: Intent? = shadowApplication.nextStartedActivity
+    assertThat(startedIntent).isNotNull()
+    assertThat(startedIntent?.action).isEqualTo(Intent.ACTION_VIEW)
+    assertThat(startedIntent?.data)
+      .isEqualTo(Uri.parse("https://support.google.com/googleplay/answer/9037938"))
+  }
+
+  @Test
+  fun initializeMediaRouteButton_uninitialized_throwsException() {
+    var caughtException: Throwable? = null
+    try {
+      composeTestRule.setContent { MediaRouteButton() }
+    } catch (e: Throwable) {
+      caughtException = e
+    }
+
+    assertThat(caughtException).isNotNull()
+    var isExpectedException = false
+    var current: Throwable? = caughtException
+    while (current != null) {
+      if (
+        current is IllegalStateException &&
+          current.message?.contains("Must initialize Cast prior to using it") == true
+      ) {
+        isExpectedException = true
+        break
+      }
+      current = current.cause
+    }
+    assertThat(isExpectedException).isTrue()
   }
 
   @Test
   fun initializeMediaRouteButton_onBackgroundThread_throwsException() = runTest {
     cast = Cast.getSingletonInstance(mockCastContext)
     val isContentComposed = AtomicBoolean(false)
-    val content: @Composable MediaRouteButtonState.() -> Unit = { isContentComposed.set(true) }
+    val content: @Composable MediaRouterState.() -> Unit = { isContentComposed.set(true) }
     var caughtException: Throwable? = null
 
     val job =
@@ -211,5 +443,119 @@ class MediaRouteButtonTest {
     val theme = resolveDialogTheme(themedContext)
 
     assertThat(theme).isEqualTo(R.style.AppThemeDialog)
+  }
+
+  @Test
+  fun rememberMediaRouteButtonState_returnsInitialState() {
+    lateinit var state: MediaRouteButtonState
+
+    composeTestRule.setContent { state = rememberMediaRouteButtonState() }
+
+    assertThat(state.isPickerVisible).isFalse()
+  }
+
+  @Test
+  fun mediaRouteButton_click_updatesDialogStateToTrue() {
+    cast = Cast.getSingletonInstance(mockCastContext)
+    val buttonContentDescription = context.getString(R.string.media_route_button_disconnected)
+    val state = MediaRouteButtonState()
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+    assertThat(state.isPickerVisible).isFalse()
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isTrue()
+    val dialog = ShadowDialog.getLatestDialog()
+    dialog?.dismiss()
+    composeTestRule.waitForIdle()
+  }
+
+  @Test
+  fun mediaRouteButton_clickAndDismiss_updatesDialogState() {
+    cast = Cast.getSingletonInstance(mockCastContext)
+    val buttonContentDescription = context.getString(R.string.media_route_button_disconnected)
+    val state = MediaRouteButtonState()
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+    val dialog = ShadowDialog.getLatestDialog()
+    assertThat(dialog).isNotNull()
+    dialog.dismiss()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isFalse()
+  }
+
+  @Test
+  @Config(sdk = [Build.VERSION_CODES.TIRAMISU])
+  fun mediaRouteButton_clickWithOutputSwitcherAndMediaTransferEnabled_launchesOutputSwitcher() {
+    cast = Cast.getSingletonInstance(mockCastContext)
+    registerSystemOutputSwitcherReceiver()
+    MediaRouter.getInstance(context).routerParams =
+      MediaRouterParams.Builder()
+        .setOutputSwitcherEnabled(true)
+        .setMediaTransferReceiverEnabled(true)
+        .build()
+    val buttonContentDescription = context.getString(R.string.media_route_button_disconnected)
+    val state = MediaRouteButtonState()
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isFalse()
+    assertThat(ShadowDialog.getLatestDialog()).isNull()
+    val broadcastIntents = shadowOf(context as Application).broadcastIntents
+    assertThat(broadcastIntents.map { it.action })
+      .contains("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+  }
+
+  @Test
+  @Config(sdk = [Build.VERSION_CODES.TIRAMISU])
+  fun mediaRouteButton_clickWithOutputSwitcherEnabledAndMediaTransferDisabled_showsInAppDialog() {
+    cast = Cast.getSingletonInstance(mockCastContext)
+    registerSystemOutputSwitcherReceiver()
+    MediaRouter.getInstance(context).routerParams =
+      MediaRouterParams.Builder()
+        .setOutputSwitcherEnabled(true)
+        .setMediaTransferReceiverEnabled(false)
+        .build()
+    val buttonContentDescription = context.getString(R.string.media_route_button_disconnected)
+    val state = MediaRouteButtonState()
+    composeTestRule.setContent { MediaRouteButton(state = state) }
+
+    composeTestRule.onNodeWithContentDescription(buttonContentDescription).performClick()
+    composeTestRule.waitForIdle()
+
+    assertThat(state.isPickerVisible).isTrue()
+    val dialog = ShadowDialog.getLatestDialog()
+    assertThat(dialog).isNotNull()
+    assertThat(shadowOf(context as Application).broadcastIntents).isEmpty()
+    dialog.dismiss()
+    composeTestRule.waitForIdle()
+  }
+
+  private fun registerSystemOutputSwitcherReceiver() {
+    val shadowPackageManager = shadowOf(context.packageManager)
+    val componentName =
+      ComponentName("com.android.systemui", "com.android.systemui.MediaOutputDialogReceiver")
+    val applicationInfo =
+      ApplicationInfo().apply {
+        packageName = "com.android.systemui"
+        flags = ApplicationInfo.FLAG_SYSTEM
+      }
+    val activityInfo =
+      ActivityInfo().apply {
+        packageName = componentName.packageName
+        name = componentName.className
+        this.applicationInfo = applicationInfo
+      }
+    shadowPackageManager.addOrUpdateReceiver(activityInfo)
+    shadowPackageManager.addIntentFilterForReceiver(
+      componentName,
+      IntentFilter("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG"),
+    )
   }
 }

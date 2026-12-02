@@ -16,11 +16,18 @@
 package androidx.media3.session;
 
 import static androidx.media3.test.utils.TestUtil.getThrowingBundle;
+import static com.google.common.truth.Truth.assertThat;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Process;
+import android.provider.Settings;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.BundleListRetriever;
 import androidx.media3.common.HeartRating;
@@ -29,14 +36,22 @@ import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.MediaSessionStub.UidMappingTimeline;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.ListenableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowBinder;
+import org.robolectric.shadows.ShadowLooper;
 
 /** Unit test for {@link MediaSessionStub}. */
 @RunWith(AndroidJUnit4.class)
@@ -534,5 +549,398 @@ public class MediaSessionStubTest {
                 /* connectionHints= */ new Bundle(),
                 /* maxCommandsForMediaItems= */ 0)
             .toBundle());
+  }
+
+  @Test
+  public void
+      binderConnectRequest_withUnverifiedUidSpoofingInstalledNotificationListenerPackage_isRejected()
+          throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = 10101;
+    int untrustedInvisibleUid = 10999;
+    ApplicationInfo applicationInfo = new ApplicationInfo();
+    applicationInfo.packageName = notificationListenerPackage;
+    applicationInfo.uid = notificationListenerUid;
+    PackageInfo packageInfo = new PackageInfo();
+    packageInfo.packageName = notificationListenerPackage;
+    packageInfo.applicationInfo = applicationInfo;
+    shadowOf(context.getPackageManager()).installPackage(packageInfo);
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("spoofTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public MediaSession.ConnectionResult onConnect(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnect(session, controller);
+                  }
+                })
+            .build();
+    IMediaSession binder = (IMediaSession) session.getToken().getBinder();
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    IMediaController caller = controller.getBinder();
+    connectedControllerRef.set(null);
+    ShadowBinder.setCallingUid(untrustedInvisibleUid);
+
+    try {
+      binder.connect(
+          caller,
+          /* seq= */ 0,
+          /* connectionRequest= */ new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ -1,
+                  /* connectionHints= */ new Bundle(),
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+      controller.release();
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNull();
+  }
+
+  @Test
+  public void binderConnectRequest_fromInstalledEnabledNotificationListener_isTrustedAndVerified()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    ApplicationInfo applicationInfo = new ApplicationInfo();
+    applicationInfo.packageName = notificationListenerPackage;
+    applicationInfo.uid = notificationListenerUid;
+    PackageInfo packageInfo = new PackageInfo();
+    packageInfo.packageName = notificationListenerPackage;
+    packageInfo.applicationInfo = applicationInfo;
+    shadowOf(context.getPackageManager()).installPackage(packageInfo);
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("installedNotificationListenerTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnectAsync(session, controller);
+                  }
+                })
+            .build();
+    IMediaSession binder = (IMediaSession) session.getToken().getBinder();
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    IMediaController caller = controller.getBinder();
+    connectedControllerRef.set(null);
+    ShadowBinder.setCallingUid(notificationListenerUid);
+
+    try {
+      binder.connect(
+          caller,
+          /* seq= */ 0,
+          /* connectionRequest= */ new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ -1,
+                  /* connectionHints= */ new Bundle(),
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+      controller.release();
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNotNull();
+    assertThat(connectedControllerRef.get().getPackageName())
+        .isEqualTo(notificationListenerPackage);
+    assertThat(connectedControllerRef.get().getUid()).isEqualTo(notificationListenerUid);
+    assertThat(connectedControllerRef.get().isPackageNameVerified()).isTrue();
+    assertThat(connectedControllerRef.get().isTrusted()).isTrue();
+  }
+
+  @Test
+  public void
+      binderConnectRequest_fromUnresolvableEnabledNotificationListener_isNotTrustedAndUnverified()
+          throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("unresolvableNotificationListenerTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnectAsync(session, controller);
+                  }
+                })
+            .build();
+    IMediaSession binder = (IMediaSession) session.getToken().getBinder();
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    IMediaController caller = controller.getBinder();
+    connectedControllerRef.set(null);
+    ShadowBinder.setCallingUid(notificationListenerUid);
+
+    try {
+      binder.connect(
+          caller,
+          /* seq= */ 0,
+          /* connectionRequest= */ new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ -1,
+                  /* connectionHints= */ new Bundle(),
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+      controller.release();
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNotNull();
+    assertThat(connectedControllerRef.get().getPackageName())
+        .isEqualTo(notificationListenerPackage);
+    assertThat(connectedControllerRef.get().getUid()).isEqualTo(notificationListenerUid);
+    assertThat(connectedControllerRef.get().isPackageNameVerified()).isFalse();
+    assertThat(connectedControllerRef.get().isTrusted()).isFalse();
+  }
+
+  @Test
+  public void
+      binderConnectRequest_fromUidVerifiedUnresolvableEnabledNotificationListener_isTrustedAndVerified()
+          throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    shadowOf(context.getPackageManager())
+        .setPackagesForUid(notificationListenerUid, notificationListenerPackage);
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("uidVerifiedUnresolvableNotificationListenerTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnectAsync(session, controller);
+                  }
+                })
+            .build();
+    IMediaSession binder = (IMediaSession) session.getToken().getBinder();
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    IMediaController caller = controller.getBinder();
+    connectedControllerRef.set(null);
+    ShadowBinder.setCallingUid(notificationListenerUid);
+
+    try {
+      binder.connect(
+          caller,
+          /* seq= */ 0,
+          /* connectionRequest= */ new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ -1,
+                  /* connectionHints= */ new Bundle(),
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+      controller.release();
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNotNull();
+    assertThat(connectedControllerRef.get().getPackageName())
+        .isEqualTo(notificationListenerPackage);
+    assertThat(connectedControllerRef.get().getUid()).isEqualTo(notificationListenerUid);
+    assertThat(connectedControllerRef.get().isPackageNameVerified()).isTrue();
+    assertThat(connectedControllerRef.get().isTrusted()).isTrue();
+  }
+
+  @Test
+  public void
+      binderConnectRequest_fromEnabledNotificationListenerInDifferentUser_isNotTrustedAndVerified()
+          throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    String notificationListenerPackage = "com.example.notificationlistener";
+    int notificationListenerUid = Process.myUid() == 10101 ? 10111 : 10101;
+    int otherUserUid = 10 * 100_000 + notificationListenerUid;
+    shadowOf(context.getPackageManager())
+        .setPackagesForUid(otherUserUid, notificationListenerPackage);
+    Settings.Secure.putString(
+        context.getContentResolver(),
+        "enabled_notification_listeners",
+        new ComponentName(notificationListenerPackage, "ListenerService").flattenToString());
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("differentUserNotificationListenerTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnectAsync(session, controller);
+                  }
+                })
+            .build();
+    IMediaSession binder = (IMediaSession) session.getToken().getBinder();
+    MediaController controller =
+        new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    IMediaController caller = controller.getBinder();
+    connectedControllerRef.set(null);
+    ShadowBinder.setCallingUid(otherUserUid);
+
+    try {
+      binder.connect(
+          caller,
+          /* seq= */ 0,
+          /* connectionRequest= */ new ConnectionRequest(
+                  notificationListenerPackage,
+                  /* pid= */ -1,
+                  /* connectionHints= */ new Bundle(),
+                  /* maxCommandsForMediaItems= */ 0)
+              .toBundle());
+      ShadowLooper.idleMainLooper();
+    } finally {
+      ShadowBinder.reset();
+      controller.release();
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNotNull();
+    assertThat(connectedControllerRef.get().getPackageName())
+        .isEqualTo(notificationListenerPackage);
+    assertThat(connectedControllerRef.get().getUid()).isEqualTo(otherUserUid);
+    assertThat(connectedControllerRef.get().isPackageNameVerified()).isTrue();
+    assertThat(connectedControllerRef.get().isTrusted()).isFalse();
+  }
+
+  @Test
+  public void connect_inProcessWithMismatchedPackageManagerUid_connectsAsTrustedAndVerified()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ApplicationInfo applicationInfo = new ApplicationInfo();
+    applicationInfo.packageName = context.getPackageName();
+    PackageInfo packageInfo = new PackageInfo();
+    packageInfo.packageName = context.getPackageName();
+    packageInfo.applicationInfo = applicationInfo;
+    shadowOf(context.getPackageManager()).installPackage(packageInfo);
+    AtomicReference<MediaSession.ControllerInfo> connectedControllerRef = new AtomicReference<>();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session =
+        new MediaSession.Builder(context, player)
+            .setId("mismatchedOwnUidTest")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, MediaSession.ControllerInfo controller) {
+                    connectedControllerRef.set(controller);
+                    return MediaSession.Callback.super.onConnectAsync(session, controller);
+                  }
+                })
+            .build();
+    MediaController controller = null;
+
+    try {
+      controller = new MediaController.Builder(context, session.getToken()).buildAsync().get();
+    } finally {
+      if (controller != null) {
+        controller.release();
+      }
+      session.release();
+      player.release();
+    }
+
+    assertThat(connectedControllerRef.get()).isNotNull();
+    assertThat(connectedControllerRef.get().isPackageNameVerified()).isTrue();
+    assertThat(connectedControllerRef.get().isTrusted()).isTrue();
+  }
+
+  @Test
+  public void uidMappingTimeline_mapsUidsCorrectly() {
+    Timeline rawTimeline = new FakeTimeline(/* windowCount= */ 2);
+    Object windowUid0 = rawTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window()).uid;
+    Object windowUid1 = rawTimeline.getWindow(/* windowIndex= */ 1, new Timeline.Window()).uid;
+    Object periodUid0 =
+        rawTimeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true).uid;
+    Object periodUid1 =
+        rawTimeline.getPeriod(/* periodIndex= */ 1, new Timeline.Period(), /* setIds= */ true).uid;
+    Object periodId0 =
+        rawTimeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true).id;
+
+    ImmutableBiMap<Object, String> windowUidMap =
+        ImmutableBiMap.of(windowUid0, "mapped_window_0", windowUid1, "mapped_window_1");
+    ImmutableBiMap<Object, String> periodUidMap =
+        ImmutableBiMap.of(
+            periodUid0, "mapped_period_0",
+            periodUid1, "mapped_period_1",
+            periodId0, "mapped_period_id");
+
+    UidMappingTimeline mappingTimeline =
+        new UidMappingTimeline(rawTimeline, windowUidMap, periodUidMap);
+
+    assertThat(mappingTimeline.getWindow(0, new Timeline.Window()).uid)
+        .isEqualTo("mapped_window_0");
+    assertThat(mappingTimeline.getWindow(1, new Timeline.Window()).uid)
+        .isEqualTo("mapped_window_1");
+    assertThat(mappingTimeline.getPeriod(0, new Timeline.Period(), /* setIds= */ true).uid)
+        .isEqualTo("mapped_period_0");
+    assertThat(mappingTimeline.getPeriod(1, new Timeline.Period(), /* setIds= */ true).uid)
+        .isEqualTo("mapped_period_1");
+    assertThat(mappingTimeline.getPeriod(0, new Timeline.Period(), /* setIds= */ true).id)
+        .isEqualTo("mapped_period_id");
+    assertThat(mappingTimeline.getPeriod(1, new Timeline.Period(), /* setIds= */ true).id)
+        .isEqualTo("mapped_period_id");
+    assertThat(mappingTimeline.getIndexOfPeriod("mapped_period_0")).isEqualTo(0);
+    assertThat(mappingTimeline.getIndexOfPeriod("mapped_period_1")).isEqualTo(1);
+    assertThat(mappingTimeline.getIndexOfPeriod(periodUid0)).isEqualTo(0);
+    assertThat(mappingTimeline.getUidOfPeriod(0)).isEqualTo("mapped_period_0");
+    assertThat(mappingTimeline.getUidOfPeriod(1)).isEqualTo("mapped_period_1");
   }
 }

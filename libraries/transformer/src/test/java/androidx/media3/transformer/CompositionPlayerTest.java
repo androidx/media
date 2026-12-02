@@ -20,13 +20,19 @@ import static androidx.media3.common.Player.STATE_ENDED;
 import static androidx.media3.common.Player.STATE_IDLE;
 import static androidx.media3.common.Player.STATE_READY;
 import static androidx.media3.common.util.Util.usToMs;
+import static androidx.media3.effect.DefaultGlFrameProcessor.BT709_SRGB;
+import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_FRAME_DISCONTINUITY_NUMBER;
+import static androidx.media3.test.utils.AssetInfo.JPG_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_12_5FPS;
 import static androidx.media3.test.utils.AssetInfo.MP4_15FPS;
+import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
+import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S;
 import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
 import static androidx.media3.test.utils.TestUtil.createByteCountingAudioProcessor;
 import static androidx.media3.test.utils.TestUtil.getCommandsAsList;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AV1;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AVC;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_RAW;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
@@ -36,12 +42,23 @@ import static androidx.media3.transformer.TestUtil.ASSET_URI_PREFIX;
 import static androidx.media3.transformer.TestUtil.FILE_AUDIO_RAW;
 import static androidx.media3.transformer.TestUtil.FILE_AUDIO_RAW_STEREO_48000KHZ;
 import static androidx.media3.transformer.TestUtil.FILE_PNG;
+import static androidx.media3.transformer.TestUtil.FPS_10;
+import static androidx.media3.transformer.TestUtil.FPS_30;
+import static androidx.media3.transformer.TestUtil.FPS_60;
+import static androidx.media3.transformer.TestUtil.FPS_HALF;
+import static androidx.media3.transformer.TestUtil.assertTimestampsMatchFrameRate;
 import static androidx.media3.transformer.TestUtil.createTestCompositionPlayer;
 import static androidx.media3.transformer.TestUtil.createTestCompositionPlayerBuilder;
 import static androidx.media3.transformer.TestUtil.createTestHardwareBufferCompositionPlayerBuilder;
+import static androidx.media3.transformer.TestUtil.getIt35SampleDataByTimeUs;
+import static androidx.media3.transformer.TestUtil.getQueuedContentTimesUs;
+import static androidx.media3.transformer.TestUtil.setupAndPrepareHardwareBufferPlayer;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.Iterables.getLast;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -54,31 +71,41 @@ import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.util.Rational;
 import android.view.Surface;
 import android.view.TextureView;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.VideoCompositorSettings;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.SpeedChangingAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
+import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.AlphaScale;
+import androidx.media3.effect.ColorConversion;
 import androidx.media3.effect.DebugTraceUtil;
+import androidx.media3.effect.DefaultGlFrameProcessor;
 import androidx.media3.effect.SpeedChangeEffect;
 import androidx.media3.effect.TimestampAdjustment;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -87,21 +114,35 @@ import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.audio.ForwardingAudioSink;
 import androidx.media3.exoplayer.audio.TrimmingAudioProcessor;
+import androidx.media3.exoplayer.video.VideoFrameReleaseControl.FrameTimingEvaluator;
+import androidx.media3.test.utils.CapturingFrameProcessor;
+import androidx.media3.test.utils.CapturingFrameProcessor.EosEvent;
+import androidx.media3.test.utils.CapturingFrameProcessor.FramesEvent;
+import androidx.media3.test.utils.EditedMediaItemAssetInfo;
+import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeFrameProcessor;
+import androidx.media3.test.utils.Media3FlagsRule;
+import androidx.media3.test.utils.SequenceAssetInfo;
 import androidx.media3.test.utils.TestSpeedProvider;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper;
+import androidx.test.filters.SdkSuppress;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
+import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -111,6 +152,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.robolectric.RobolectricTestParameterInjector;
+import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 /** Unit tests for {@link CompositionPlayer}. */
@@ -119,7 +161,7 @@ public class CompositionPlayerTest {
   @Rule
   public ShadowMediaCodecConfig shadowMediaCodecConfig =
       ShadowMediaCodecConfig.withCodecs(
-          /* decoders= */ ImmutableList.of(CODEC_INFO_AVC),
+          /* decoders= */ ImmutableList.of(CODEC_INFO_AVC, CODEC_INFO_AV1),
           /* encoders= */ ImmutableList.of(CODEC_INFO_RAW));
 
   private static final long TEST_TIMEOUT_MS = 1_000;
@@ -412,13 +454,17 @@ public class CompositionPlayerTest {
           /* expectedDurationMs= */ 900,
           "AUDIO_ITEM_WITH_CLIPPED_START_AND_END_WITH_SET_HALF_SPEED");
 
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
+
   @MonotonicNonNull CompositionPlayer player;
-  private FakeFrameProcessor.Factory frameProcessorFactory;
+
+  private CapturingFrameProcessor.Factory frameProcessorFactory;
 
   @Before
   public void setUp() {
     frameProcessorFactory =
-        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true);
+        new CapturingFrameProcessor.Factory(
+            new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true));
   }
 
   @After
@@ -439,20 +485,19 @@ public class CompositionPlayerTest {
 
   @Test
   public void builder_buildCalledOnNonHandlerThread_throws() throws InterruptedException {
-    AtomicReference<@NullableType Exception> exception = new AtomicReference<>();
+    AtomicReference<@Nullable Exception> exception = new AtomicReference<>();
     ConditionVariable conditionVariable = new ConditionVariable();
 
     Thread thread =
-        new Thread(
-            () -> {
-              try {
-                new Composition.Builder(getApplicationContext()).build();
-              } catch (Exception e) {
-                exception.set(e);
-              } finally {
-                conditionVariable.open();
-              }
-            });
+        new Thread(() -> {
+          try {
+            new Composition.Builder(getApplicationContext()).build();
+          } catch (Exception e) {
+            exception.set(e);
+          } finally {
+            conditionVariable.open();
+          }
+        });
     thread.start();
 
     conditionVariable.block();
@@ -464,22 +509,21 @@ public class CompositionPlayerTest {
   @Test
   public void instance_accessedByWrongThread_throws() throws InterruptedException {
     player = createTestCompositionPlayer();
-    AtomicReference<@NullableType RuntimeException> exception = new AtomicReference<>();
+    AtomicReference<@Nullable RuntimeException> exception = new AtomicReference<>();
     ConditionVariable conditionVariable = new ConditionVariable();
     HandlerThread handlerThread = new HandlerThread("test");
     handlerThread.start();
 
     new Handler(handlerThread.getLooper())
-        .post(
-            () -> {
-              try {
-                player.setComposition(buildComposition());
-              } catch (RuntimeException e) {
-                exception.set(e);
-              } finally {
-                conditionVariable.open();
-              }
-            });
+        .post(() -> {
+          try {
+            player.setComposition(buildComposition());
+          } catch (RuntimeException e) {
+            exception.set(e);
+          } finally {
+            conditionVariable.open();
+          }
+        });
     conditionVariable.block();
     player.release();
     handlerThread.quit();
@@ -511,22 +555,20 @@ public class CompositionPlayerTest {
           }
         });
 
-    applicationThreadHandler.post(
-        () -> {
-          player.setComposition(buildComposition());
-          player.prepare();
-        });
+    applicationThreadHandler.post(() -> {
+      player.setComposition(buildComposition());
+      player.prepare();
+    });
     if (!eventsArrived.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException();
     }
     // Use a separate condition variable to releasing the player to avoid race conditions
     // with the condition variable used for the callback.
     ConditionVariable released = new ConditionVariable();
-    applicationThreadHandler.post(
-        () -> {
-          player.release();
-          released.open();
-        });
+    applicationThreadHandler.post(() -> {
+      player.release();
+      released.open();
+    });
     if (!released.block(TEST_TIMEOUT_MS)) {
       throw new TimeoutException();
     }
@@ -538,10 +580,30 @@ public class CompositionPlayerTest {
   }
 
   @Test
-  public void release_onNewlyCreateInstance() {
+  public void release_onNewlyCreatedInstance_releasesPlaybackThread() throws Exception {
     player = createTestCompositionPlayer();
+    Thread playbackThread = player.getPlaybackLooper().getThread();
 
     player.release();
+    playbackThread.join(TEST_TIMEOUT_MS);
+
+    assertThat(playbackThread.isAlive()).isFalse();
+  }
+
+  @Test
+  public void
+      release_onNewlyCreatedInstanceWithFrameProcessor_releasesPlaybackThreadAndFrameProcessor()
+          throws Exception {
+    FakeFrameProcessor.Factory fakeFrameProcessorFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true);
+    player = createTestHardwareBufferCompositionPlayerBuilder(fakeFrameProcessorFactory).build();
+    Thread playbackThread = player.getPlaybackLooper().getThread();
+
+    player.release();
+    playbackThread.join(TEST_TIMEOUT_MS);
+
+    assertThat(playbackThread.isAlive()).isFalse();
+    assertThat(fakeFrameProcessorFactory.createdProcessor.closed.get()).isTrue();
   }
 
   @Test
@@ -570,10 +632,9 @@ public class CompositionPlayerTest {
         .e(
             eq("CompPlayerInternal"),
             eq("error while releasing the player"),
-            argThat(
-                throwable ->
-                    throwable instanceof RuntimeException
-                        && throwable.getMessage().contains("AudioSink release error")));
+            argThat(throwable ->
+                throwable instanceof RuntimeException
+                    && throwable.getMessage().contains("AudioSink release error")));
   }
 
   @Test
@@ -1340,14 +1401,14 @@ public class CompositionPlayerTest {
 
     player.setComposition(composition1);
     player.prepare();
-    advance(player).untilState(STATE_READY);
+    advance(player).withTimeoutMs(TEST_TIMEOUT_MS).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs()).containsExactly(ImmutableList.of(0L, 0L));
 
     player.setComposition(composition2);
-    advance(player).untilState(STATE_READY);
+    advance(player).withTimeoutMs(TEST_TIMEOUT_MS).untilState(STATE_READY);
     runMainLooperUntilContentTimesUs(frameProcessor, ImmutableList.of(0L, 0L, 0L));
 
     assertThat(frameProcessor.getQueuedContentTimesUs())
@@ -1355,13 +1416,74 @@ public class CompositionPlayerTest {
         .inOrder();
 
     player.setComposition(composition3);
-    advance(player).untilState(STATE_READY);
+    advance(player).withTimeoutMs(TEST_TIMEOUT_MS).untilState(STATE_READY);
     runMainLooperUntilContentTimesUs(frameProcessor, ImmutableList.of(0L));
 
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactly(
             ImmutableList.of(0L, 0L), ImmutableList.of(0L, 0L, 0L), ImmutableList.of(0L))
         .inOrder();
+  }
+
+  @Test
+  public void frameProcessor_setCompositionWithImageVideo_rendersFirstFrameBeforeStarted()
+      throws PlaybackException, TimeoutException {
+    Composition composition1 =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        EditedMediaItemAssetInfo.IMAGE.getEditedMediaItem(),
+                        EditedMediaItemAssetInfo.VIDEO.getEditedMediaItem())))
+            .build();
+    MaxPositionAudioSink customAudioSink =
+        new MaxPositionAudioSink(new DefaultAudioSink.Builder(getApplicationContext()).build());
+    customAudioSink.maxPositionUs.set(0);
+    player =
+        createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory)
+            .setAudioSink(customAudioSink)
+            .build();
+    player.setComposition(composition1);
+    player.prepare();
+
+    advance(player).withTimeoutMs(TEST_TIMEOUT_MS).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    assertThat(frameProcessor.getQueuedContentTimesUs()).containsExactly(ImmutableList.of(0L));
+  }
+
+  @Test
+  public void frameProcessor_setComposition_withLowFrameRate_rendersFirstFrame()
+      throws PlaybackException, TimeoutException {
+    MediaItem clippedMediaItem =
+        new MediaItem.Builder()
+            .setUri(MP4_SIMPLE_ASSET.uri)
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(430)
+                    .setEndPositionMs(460)
+                    .build())
+            .build();
+
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(clippedMediaItem)
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .setFrameRate(1)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    assertThat(getQueuedContentTimesUs(frameProcessor)).containsExactly(3766L);
   }
 
   @Test
@@ -1393,7 +1515,7 @@ public class CompositionPlayerTest {
     player.seekTo(/* positionMs= */ 500);
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactly(ImmutableList.of(500_000L, 500_500L));
@@ -1407,6 +1529,129 @@ public class CompositionPlayerTest {
         .containsExactly(
             ImmutableList.of(500_000L, 500_500L), ImmutableList.of(500_000L, 500_000L, 500_500L))
         .inOrder();
+  }
+
+  @Test
+  public void frameProcessor_playbackAt5xSpeedAt30Fps_dropsFramesAtRegularIntervals()
+      throws PlaybackException, TimeoutException {
+    TestSpeedProvider speedProvider =
+        TestSpeedProvider.createWithStartTimes(new long[] {0}, new float[] {5.0f});
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_090_000L)
+                            .setSpeed(speedProvider)
+                            .setFrameRate(30)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    // Output should be a 2s long, 30fps video, because the frameRate is set on the EditedMediaItem.
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsExactly(
+            ImmutableList.of(0L),
+            ImmutableList.of(33_367L),
+            ImmutableList.of(66_733L),
+            ImmutableList.of(100_100L),
+            ImmutableList.of(133_467L),
+            ImmutableList.of(166_833L),
+            ImmutableList.of(193_527L),
+            ImmutableList.of(C.TIME_UNSET))
+        .inOrder();
+  }
+
+  @Test
+  public void frameProcessor_playbackAt5xSpeedUnsetFrameRate_doesNotDropFrames()
+      throws PlaybackException, TimeoutException {
+    TestSpeedProvider speedProvider =
+        TestSpeedProvider.createWithStartTimes(new long[] {0}, new float[] {5.0f});
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_090_000L)
+                            .setSpeed(speedProvider)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    // Output should be a 2s long, 30fps video, because the frameRate is set on the EditedMediaItem.
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsExactly(
+            ImmutableList.of(0L),
+            ImmutableList.of(6_673L),
+            ImmutableList.of(13_347L),
+            ImmutableList.of(20_020L),
+            ImmutableList.of(26_693L),
+            ImmutableList.of(33_367L),
+            ImmutableList.of(40_040L),
+            ImmutableList.of(46_713L),
+            ImmutableList.of(53_387L),
+            ImmutableList.of(60_060L),
+            ImmutableList.of(66_733L),
+            ImmutableList.of(73_407L),
+            ImmutableList.of(80_080L),
+            ImmutableList.of(86_753L),
+            ImmutableList.of(93_427L),
+            ImmutableList.of(100_100L),
+            ImmutableList.of(106_773L),
+            ImmutableList.of(113_447L),
+            ImmutableList.of(120_120L),
+            ImmutableList.of(126_793L),
+            ImmutableList.of(133_467L),
+            ImmutableList.of(140_140L),
+            ImmutableList.of(146_813L),
+            ImmutableList.of(153_487L),
+            ImmutableList.of(160_160L),
+            ImmutableList.of(166_833L),
+            ImmutableList.of(173_507L),
+            ImmutableList.of(180_180L),
+            ImmutableList.of(186_853L),
+            ImmutableList.of(193_527L),
+            ImmutableList.of(C.TIME_UNSET))
+        .inOrder();
+  }
+
+  @Test
+  public void frameProcessor_startPlaybackAfterZero_dropsFirstFrame() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    // Seek to 1ms (1000 us) before preparing. This should cause the frame at 0L to be dropped.
+    player.seekTo(/* positionMs= */ 1);
+    player.prepare();
+
+    play(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+
+    // The frame at 0L should be dropped because the start position is 1000L.
+    assertThat(frameProcessor.getQueuedContentTimesUs().get(0)).containsExactly(33_366L);
   }
 
   @Test
@@ -1440,7 +1685,7 @@ public class CompositionPlayerTest {
     player.seekTo(/* positionMs= */ 500);
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactly(ImmutableList.of(500_000L, 500_500L));
@@ -1452,6 +1697,40 @@ public class CompositionPlayerTest {
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactly(ImmutableList.of(500_000L, 500_500L), ImmutableList.of(1_223_466L))
         .inOrder();
+  }
+
+  @Test
+  @Config(maxSdk = 27)
+  public void frameProcessor_playbackBelowApi28_queuesImagePlanesFramesAndEnds() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(ImmutableList.of(getImageItem())),
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+
+    play(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor =
+        checkNotNull(frameProcessorFactory.getCreatedProcessor());
+    int queuedFrameCount = 0;
+    for (CapturingFrameProcessor.Event event : frameProcessor.getQueuedEvents()) {
+      if (!(event instanceof FramesEvent)) {
+        continue;
+      }
+      for (AsyncFrame asyncFrame : ((FramesEvent) event).frames) {
+        queuedFrameCount++;
+        assertThat(asyncFrame.frame).isInstanceOf(DefaultImagePlanesFrame.class);
+      }
+    }
+    assertThat(queuedFrameCount).isGreaterThan(0);
+    assertThat(frameProcessor.isEnded()).isTrue();
   }
 
   @Test
@@ -1489,7 +1768,7 @@ public class CompositionPlayerTest {
 
     play(player).untilState(STATE_ENDED);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactlyElementsIn(expectedTimestampsUs.build())
@@ -1522,7 +1801,7 @@ public class CompositionPlayerTest {
 
     play(player).untilState(STATE_ENDED);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactlyElementsIn(expectedTimestampsUs.build())
@@ -1554,10 +1833,376 @@ public class CompositionPlayerTest {
 
     play(player).untilState(STATE_ENDED);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     assertThat(frameProcessor.getQueuedContentTimesUs())
         .containsExactlyElementsIn(expectedTimestamps)
+        .inOrder();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
+  public void frameProcessor_playback_populatesRequiredMetadataFields() throws Exception {
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .setEffects(
+                new Effects(
+                    /* audioProcessors= */ ImmutableList.of(),
+                    /* videoEffects= */ ImmutableList.of(new AlphaScale(0.5f))))
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
+            .setEffects(
+                new Effects(
+                    /* audioProcessors= */ ImmutableList.of(),
+                    /* videoEffects= */ ImmutableList.of(new AlphaScale(0.8f))))
+            .setVideoCompositorSettings(VideoCompositorSettings.DEFAULT)
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    play(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    FramesEvent framesEvent = (FramesEvent) frameProcessor.getQueuedEvents().get(0);
+    Frame frame = framesEvent.frames.get(0).frame;
+    ImmutableMap<String, Object> metadata = frame.getMetadata();
+
+    assertThat(metadata.get(Composition.KEY_COMPOSITION).toString())
+        .isEqualTo(composition.toString());
+    assertThat(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX)).isEqualTo(0);
+    assertThat(metadata.get(Composition.KEY_COMPOSITION_ITEM_INDEX)).isEqualTo(0);
+    assertThat(metadata.get(DefaultGlFrameProcessor.KEY_ITEM_EFFECTS))
+        .isEqualTo(editedMediaItem.effects.videoEffects);
+    assertThat(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITOR_SETTINGS))
+        .isEqualTo(composition.videoCompositorSettings);
+    assertThat(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_EFFECTS))
+        .isEqualTo(composition.effects.videoEffects);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
+  public void
+      play_withFrameProcessorAndHdrModeToneMapUsingOpenGl_populatesSdrColorConversionInCompositionEffects()
+          throws Exception {
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    play(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    FramesEvent framesEvent = (FramesEvent) frameProcessor.getQueuedEvents().get(0);
+    Frame frame = framesEvent.frames.get(0).frame;
+    ImmutableMap<String, Object> metadata = frame.getMetadata();
+    assertThat(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_EFFECTS))
+        .isEqualTo(ImmutableList.of(ColorConversion.create(BT709_SRGB)));
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
+  public void
+      setComposition_withFrameProcessorAndHdrModeToneMapUsingMediaCodec_throwsIllegalStateException() {
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(editedMediaItem)))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC)
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    assertThrows(IllegalStateException.class, () -> player.setComposition(composition));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(EditedMediaItemAssetInfo.VIDEO, EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(assetInfos, /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(EditedMediaItemAssetInfo.VIDEO, EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(assetInfos, /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(EditedMediaItemAssetInfo.IMAGE, EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(assetInfos, /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(EditedMediaItemAssetInfo.IMAGE, EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(assetInfos, /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoVideoVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoVideoImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoImageVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_videoImageImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageVideoVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageVideoImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageImageVideoAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.VIDEO);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void
+      frameProcessorWithAutomaticFrameOutput_imageImageImageAndPlayToEndOfFirstItem_outputsAllFramesFromFirstAndSecondItems()
+          throws Exception {
+    ImmutableList<EditedMediaItemAssetInfo> assetInfos =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.IMAGE,
+            EditedMediaItemAssetInfo.IMAGE);
+    long playToPositionUs =
+        assetInfos.get(0).getEditedMediaItem().getPresentationDurationUs() - 200_000;
+    runFrameProcessorWithAutomaticFrameOutputTest(
+        assetInfos,
+        playToPositionUs,
+        /* expectedTimestampsAtPlayToPositionUs= */ getTimestamps(
+            assetInfos.subList(0, 2), /* withEos= */ false),
+        /* expectedTimestampsAtEnd= */ getTimestamps(assetInfos, /* withEos= */ true));
+  }
+
+  @Test
+  public void frameProcessor_videoVideoImage_seekBackToFirstVideo_playsToEnd() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        EditedMediaItemAssetInfo.VIDEO.getEditedMediaItem(),
+                        EditedMediaItemAssetInfo.VIDEO.getEditedMediaItem(),
+                        EditedMediaItemAssetInfo.IMAGE.getEditedMediaItem())))
+            .build();
+    Flags.enableFlag(Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION);
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    play(player).untilState(STATE_ENDED);
+
+    player.setScrubbingModeEnabled(true);
+    player.seekTo(/* positionMs= */ 544);
+    player.setScrubbingModeEnabled(false);
+
+    advance(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+
+    // Construct expected timestamps
+    ImmutableList.Builder<ImmutableList<Long>> expectedTimestampsBuilder = ImmutableList.builder();
+    // First play: Video 1 (full), Video 2 (full), Image 1 (full)
+    ImmutableList<EditedMediaItemAssetInfo> firstPlayAssets =
+        ImmutableList.of(
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.VIDEO,
+            EditedMediaItemAssetInfo.IMAGE);
+    expectedTimestampsBuilder.addAll(
+        SequenceAssetInfo.getExpectedVideoTimestampsUs(firstPlayAssets, /* offsetUs= */ 0).stream()
+            .map(ImmutableList::of)
+            .collect(toImmutableList()));
+    expectedTimestampsBuilder.add(ImmutableList.of(C.TIME_UNSET)); // EOS from first play
+
+    // Second play: Video 1 (partial, >= 544.5ms), Video 2 (full), Image 1 (full)
+    // Video 1 partial:
+    for (long t : EditedMediaItemAssetInfo.VIDEO.videoTimestampsUs) {
+      if (t >= 544_500L) {
+        expectedTimestampsBuilder.add(ImmutableList.of(t));
+      }
+    }
+    // Video 2 and Image 1:
+    ImmutableList<EditedMediaItemAssetInfo> postSeekRemainingAssets =
+        ImmutableList.of(EditedMediaItemAssetInfo.VIDEO, EditedMediaItemAssetInfo.IMAGE);
+    long video1DurationUs =
+        EditedMediaItemAssetInfo.VIDEO.getEditedMediaItem().getPresentationDurationUs();
+    expectedTimestampsBuilder.addAll(
+        SequenceAssetInfo.getExpectedVideoTimestampsUs(
+                postSeekRemainingAssets, /* offsetUs= */ video1DurationUs)
+            .stream()
+            .map(ImmutableList::of)
+            .collect(toImmutableList()));
+    expectedTimestampsBuilder.add(ImmutableList.of(C.TIME_UNSET)); // EOS from second play
+
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsExactlyElementsIn(expectedTimestampsBuilder.build())
         .inOrder();
   }
 
@@ -1577,7 +2222,7 @@ public class CompositionPlayerTest {
     player.seekTo(/* positionMs= */ 500);
     play(player).untilState(STATE_ENDED);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
     // 1 initial frame + 15 frames from 500ms + 1 EOS.
     assertThat(frameProcessor.getQueuedEvents()).hasSize(1 + 15 + 1);
@@ -1596,7 +2241,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1652,7 +2297,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1708,7 +2353,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1758,7 +2403,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1809,7 +2454,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1858,7 +2503,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1908,7 +2553,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -1959,7 +2604,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -2011,7 +2656,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     player.setScrubbingModeEnabled(true);
@@ -2045,7 +2690,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     player.setScrubbingModeEnabled(true);
@@ -2082,7 +2727,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -2134,7 +2779,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -2181,7 +2826,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -2232,7 +2877,7 @@ public class CompositionPlayerTest {
 
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     // Seek forwards
@@ -2283,7 +2928,7 @@ public class CompositionPlayerTest {
     player.setScrubbingModeEnabled(false);
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     player.play();
@@ -2329,7 +2974,7 @@ public class CompositionPlayerTest {
     player.setScrubbingModeEnabled(false);
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
     player.play();
@@ -2351,7 +2996,7 @@ public class CompositionPlayerTest {
 
   @Test
   public void
-      frameProcessor_twoVideoSequencesMismatchedFrameRates_seek_decodesExtraSecondaryFrames()
+      frameProcessor_twoVideoSequencesMismatchedFrameRates_seek_outputsClosestSecondaryFrame()
           throws Exception {
 
     Composition composition =
@@ -2373,11 +3018,11 @@ public class CompositionPlayerTest {
     player.prepare();
     advance(player).untilState(STATE_READY);
 
-    FakeFrameProcessor frameProcessor = frameProcessorFactory.createdProcessor;
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
     assertThat(frameProcessor).isNotNull();
 
-    // Seek to 466ms, primary will resolve to 480_000, secondary will resolve to 466_667, then
-    // decode an extra frame and output 533_333.
+    // Seek to 466ms, primary will resolve to 480_000, secondary will output the closer frame
+    // 466_666.
     player.setScrubbingModeEnabled(true);
     player.seekTo(466);
     player.setScrubbingModeEnabled(false);
@@ -2385,10 +3030,10 @@ public class CompositionPlayerTest {
     // Because extra frames need to be decoded, advancing until the player is ready is not enough,
     // we need to wait until the FrameProcessor receives the new frames.
     advance(player).untilState(STATE_READY);
-    runMainLooperUntilContentTimesUs(frameProcessor, ImmutableList.of(480_000L, 533_333L));
+    runMainLooperUntilContentTimesUs(frameProcessor, ImmutableList.of(480_000L, 466_666L));
 
     assertThat(frameProcessor.getQueuedContentTimesUs())
-        .containsExactly(ImmutableList.of(0L, 0L), ImmutableList.of(480_000L, 533_333L))
+        .containsExactly(ImmutableList.of(0L, 0L), ImmutableList.of(480_000L, 466_666L))
         .inOrder();
   }
 
@@ -2449,6 +3094,993 @@ public class CompositionPlayerTest {
     assertThat(verifyThreadCalls.get()).isGreaterThan(0);
   }
 
+  @Test
+  public void experimentalRedrawLastFrame_onFirstFramePaused_queuesFrameAgain() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    // First frame is rendered on prepare (playback is paused).
+    ImmutableList<ImmutableList<Long>> queuedContentTimes =
+        frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(1);
+    long firstFrameTimeUs = queuedContentTimes.get(0).get(0);
+
+    player.experimentalRedrawLastFrame();
+    runMainLooperUntil(() -> frameProcessor.getQueuedContentTimesUs().size() > 1);
+
+    queuedContentTimes = frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(2);
+    assertThat(queuedContentTimes.get(1).get(0)).isEqualTo(firstFrameTimeUs);
+  }
+
+  @Test
+  public void experimentalRedrawLastFrame_afterPlayEnds_queuesLastFrame() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    play(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+
+    int videoFrameCount = MP4_SIMPLE_ASSET.videoFrameCount;
+    long lastFrameTimeUs = getLast(MP4_SIMPLE_ASSET.videoTimestampsUs);
+
+    player.experimentalRedrawLastFrame();
+    // FakeFrameProcessor counts EOS as one frame, so we'll end up having two more frames, one EOS
+    // and one redraw.
+    runMainLooperUntil(() -> frameProcessor.getQueuedContentTimesUs().size() > videoFrameCount + 1);
+
+    ImmutableList<ImmutableList<Long>> queuedContentTimes =
+        frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(videoFrameCount + 2);
+    assertThat(getLast(queuedContentTimes).get(0)).isEqualTo(lastFrameTimeUs);
+  }
+
+  @Test
+  public void experimentalRedrawLastFrame_afterSeek_queuesLastFrame() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    player.seekTo(500);
+    advance(player).untilState(STATE_READY);
+
+    ImmutableList<ImmutableList<Long>> queuedContentTimes =
+        frameProcessor.getQueuedContentTimesUs();
+    int initialQueuedCount = queuedContentTimes.size();
+    long lastFrameTimeUs = getLast(queuedContentTimes).get(0);
+
+    player.experimentalRedrawLastFrame();
+    runMainLooperUntil(() -> frameProcessor.getQueuedContentTimesUs().size() > initialQueuedCount);
+
+    queuedContentTimes = frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(initialQueuedCount + 1);
+    assertThat(queuedContentTimes.get(initialQueuedCount).get(0)).isEqualTo(lastFrameTimeUs);
+  }
+
+  @Test
+  public void experimentalRedrawLastFrame_whenPlaying_isIgnored() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+    player.play();
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    runMainLooperUntil(() -> frameProcessor.getQueuedContentTimesUs().size() >= 3);
+    player.experimentalRedrawLastFrame();
+
+    play(player).untilState(STATE_ENDED);
+
+    ImmutableList<ImmutableList<Long>> queuedContentTimes =
+        frameProcessor.getQueuedContentTimesUs();
+    for (int i = 0; i < queuedContentTimes.size() - 1; i++) {
+      // Skip the last one timestamp that is TIME_UNSET, to signal EOS.
+      assertThat(queuedContentTimes.get(i).get(0))
+          .isEqualTo(MP4_SIMPLE_ASSET.videoTimestampsUs.get(i));
+    }
+  }
+
+  @Test
+  public void
+      experimentalRedrawLastFrame_withMultipleVideoImageSequences_queuesFramesFromAllSequences()
+          throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())),
+                EditedMediaItemSequence.withVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_15FPS.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())),
+                EditedMediaItemSequence.withVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(JPG_ASSET.uri))
+                            .setDurationUs(1_000_000L)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    ImmutableList<ImmutableList<Long>> queuedContentTimes =
+        frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(1);
+    assertThat(queuedContentTimes.get(0)).hasSize(3);
+    long firstFrameTimeSeq0 = queuedContentTimes.get(0).get(0);
+    long firstFrameTimeSeq1 = queuedContentTimes.get(0).get(1);
+    long firstFrameTimeSeq2 = queuedContentTimes.get(0).get(2);
+
+    player.experimentalRedrawLastFrame();
+    runMainLooperUntil(() -> frameProcessor.getQueuedContentTimesUs().size() > 1);
+
+    queuedContentTimes = frameProcessor.getQueuedContentTimesUs();
+    assertThat(queuedContentTimes).hasSize(2);
+    assertThat(queuedContentTimes.get(1))
+        .containsExactly(firstFrameTimeSeq0, firstFrameTimeSeq1, firstFrameTimeSeq2)
+        .inOrder();
+    assertThat(queuedContentTimes.get(1).get(0)).isEqualTo(firstFrameTimeSeq0);
+    assertThat(queuedContentTimes.get(1).get(1)).isEqualTo(firstFrameTimeSeq1);
+    assertThat(queuedContentTimes.get(1).get(2)).isEqualTo(firstFrameTimeSeq2);
+  }
+
+  @Test
+  public void seek_doesNotCloseInFlightHardwareBuffer() throws Exception {
+    FakeFrameProcessor.Factory fakeFrameProcessorFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ false);
+    CapturingFrameProcessor.Factory capturingFrameProcessorFactory =
+        new CapturingFrameProcessor.Factory(fakeFrameProcessorFactory);
+    player =
+        createTestHardwareBufferCompositionPlayerBuilder(capturingFrameProcessorFactory).build();
+
+    player.setComposition(
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build());
+    player.prepare();
+
+    // Advance to READY. The first frame should be queued but not completed.
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = capturingFrameProcessorFactory.getCreatedProcessor();
+    ImmutableList<CapturingFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+    FramesEvent framesEvent = (FramesEvent) events.get(0);
+    AsyncFrame preSeekFrame = framesEvent.frames.get(0);
+
+    assertThat(preSeekFrame.frame).isInstanceOf(HardwareBufferFrame.class);
+    HardwareBufferFrame commonFrame = (HardwareBufferFrame) preSeekFrame.frame;
+    HardwareBuffer preSeekBuffer = commonFrame.getHardwareBuffer();
+    assertThat(preSeekBuffer.isClosed()).isFalse();
+
+    // Trigger seek to flush the player.
+    player.seekTo(1000); // Seek to 1s
+
+    // Advance player to handle seek.
+    advance(player).untilState(STATE_READY);
+
+    ImmutableList<CapturingFrameProcessor.Event> postSeekEvents = frameProcessor.getQueuedEvents();
+    AsyncFrame postSeekFrame =
+        ((FramesEvent) postSeekEvents.get(postSeekEvents.size() - 1)).frames.get(0);
+    assertThat((int) postSeekFrame.frame.getMetadata().get(KEY_FRAME_DISCONTINUITY_NUMBER))
+        .isGreaterThan((int) preSeekFrame.frame.getMetadata().get(KEY_FRAME_DISCONTINUITY_NUMBER));
+
+    // Verify that the pre-seek buffer is still NOT closed because we haven't released it.
+    assertThat(preSeekBuffer.isClosed()).isFalse();
+    // TODO: b/518679527 - Implement FakeFrameProcessor.close and close the underlying
+    // HardwareBuffer instances.
+  }
+
+  @Test
+  public void setComposition_doesNotCloseInFlightHardwareBufferOfPreviousComposition()
+      throws Exception {
+    FakeFrameProcessor.Factory fakeFrameProcessorFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ false);
+    CapturingFrameProcessor.Factory capturingFrameProcessorFactory =
+        new CapturingFrameProcessor.Factory(fakeFrameProcessorFactory);
+    player =
+        createTestHardwareBufferCompositionPlayerBuilder(capturingFrameProcessorFactory).build();
+
+    Composition firstComposition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build();
+    player.setComposition(firstComposition);
+    player.prepare();
+
+    // Advance to READY. The first frame should be queued but not completed.
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = capturingFrameProcessorFactory.getCreatedProcessor();
+    ImmutableList<CapturingFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+    FramesEvent firstFramesEvent = (FramesEvent) events.get(0);
+    AsyncFrame firstFrame = firstFramesEvent.frames.get(0);
+    HardwareBuffer firstBuffer = ((HardwareBufferFrame) firstFrame.frame).getHardwareBuffer();
+    assertThat(firstBuffer.isClosed()).isFalse();
+
+    Composition firstCompositionFromMetadata =
+        (Composition) firstFrame.frame.getMetadata().get("KEY_COMPOSITION");
+    assertThat(firstCompositionFromMetadata.toString()).isEqualTo(firstComposition.toString());
+
+    // Set a different composition.
+    Composition secondComposition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_15FPS.uri))
+                            .setDurationUs(MP4_15FPS.videoDurationUs)
+                            .build())))
+            .build();
+    player.setComposition(secondComposition);
+
+    // Advance player to handle the new composition.
+    advance(player).untilState(STATE_READY);
+
+    // Verify we got a frame from the second composition.
+    events = frameProcessor.getQueuedEvents();
+    FramesEvent secondFramesEvent = (FramesEvent) events.getLast();
+    AsyncFrame secondFrame = secondFramesEvent.frames.get(0);
+    Composition secondCompositionFromMetadata =
+        (Composition) secondFrame.frame.getMetadata().get("KEY_COMPOSITION");
+    assertThat(secondCompositionFromMetadata.toString()).isEqualTo(secondComposition.toString());
+    // Verify that the buffer from the first composition is still NOT closed.
+    assertThat(firstBuffer.isClosed()).isFalse();
+  }
+
+  @Test
+  public void playback_withAggregationFpsLowerThanIntrinsic_downsamplesFrames() throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_SIMPLE_ASSET)), FPS_10);
+
+    runPlaybackAndAssertFps(composition, FPS_10);
+  }
+
+  @Test
+  public void playback_withAggregationIntervalLongerThanDuration_outputsSingleFrame()
+      throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_SIMPLE_ASSET)), FPS_HALF);
+
+    // The aggregation interval (2 seconds) is longer than the composition duration (~1.09
+    // seconds). We expect only the first frame (at 0 us) to be output, as the playback ends before
+    // the next interval boundary is reached.
+    runPlaybackAndAssert(composition, FPS_HALF, /* expectSingleFrame= */ true);
+  }
+
+  @Test
+  public void playback_withAggregationFpsLowerThan1Fps_downsamplesFrames() throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(
+            ImmutableList.of(
+                ImmutableList.of(MP4_SIMPLE_ASSET, MP4_SIMPLE_ASSET, MP4_SIMPLE_ASSET)),
+            FPS_HALF);
+
+    runPlaybackAndAssertFps(composition, FPS_HALF);
+  }
+
+  @Test
+  public void playback_withAggregationFpsHigherThanIntrinsic_upsamplesFrames() throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_SIMPLE_ASSET)), FPS_60);
+
+    runPlaybackAndAssertFps(composition, FPS_60);
+  }
+
+  @Test
+  public void playback_withAggregationFpsMatchingIntrinsic_matchesIntrinsicFps() throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_SIMPLE_ASSET)), FPS_30);
+
+    runPlaybackAndAssertFps(composition, FPS_30);
+  }
+
+  @Test
+  public void playback_withAggregationFpsAndVaryingFpsInMultiSequence_outputsFramesAtTargetFps()
+      throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(
+            ImmutableList.of(
+                ImmutableList.of(MP4_15FPS), // 15 FPS
+                ImmutableList.of(MP4_SIMPLE_ASSET), // 29.97 FPS
+                ImmutableList.of(MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S)), // 60 FPS
+            FPS_30);
+
+    runPlaybackAndAssertFps(composition, FPS_30);
+  }
+
+  @Test
+  public void playback_withAggregationFpsAndVaryingFpsInSingleSequence_outputsFramesAtTargetFps()
+      throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(
+            ImmutableList.of(
+                ImmutableList.of(
+                    MP4_15FPS, // 15 FPS
+                    MP4_SIMPLE_ASSET, // 29.97 FPS
+                    MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S)), // 60 FPS
+            FPS_30);
+
+    runPlaybackAndAssertFps(composition, FPS_30);
+  }
+
+  @Test
+  public void playback_withAggregationFpsHigherThanIntrinsicAndBFrame_outputsTargetFps()
+      throws Exception {
+    Composition composition =
+        TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_ADVANCED_ASSET)), FPS_60);
+
+    runPlaybackAndAssertFps(composition, FPS_60);
+  }
+
+  @Test
+  public void playback_withLoopingSecondarySequence_wrapsItemIndexInFrameMetadata()
+      throws Exception {
+    EditedMediaItemSequence primarySequence =
+        EditedMediaItemSequence.withVideoFrom(
+            ImmutableList.of(
+                new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                    .setDurationUs(1_000_000L)
+                    .build()));
+    EditedMediaItemSequence loopingSecondarySequence =
+        new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_VIDEO))
+            .addItem(
+                new EditedMediaItem.Builder(MediaItem.fromUri(JPG_ASSET.uri))
+                    .setDurationUs(200_000L)
+                    .setFrameRate(30)
+                    .build())
+            .setIsLooping(true)
+            .build();
+    Composition composition =
+        new Composition.Builder(primarySequence, loopingSecondarySequence).build();
+
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    int secondarySequenceFrameCount = 0;
+    for (CapturingFrameProcessor.Event event : frameProcessor.getQueuedEvents()) {
+      if (event instanceof FramesEvent) {
+        for (AsyncFrame asyncFrame : ((FramesEvent) event).frames) {
+          ImmutableMap<String, Object> metadata = asyncFrame.frame.getMetadata();
+          Integer sequenceIndex =
+              (Integer) metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX);
+          if (sequenceIndex != null && sequenceIndex == 1) {
+            secondarySequenceFrameCount++;
+            assertThat(metadata.get(Composition.KEY_COMPOSITION_ITEM_INDEX)).isEqualTo(0);
+          }
+        }
+      }
+    }
+    assertThat(secondarySequenceFrameCount).isGreaterThan(10);
+  }
+
+  @Test
+  public void
+      playback_withVideoFrameAggregationParametersAndNextItemStartClipped_matchesFramesFromActiveItemAroundBoundary()
+          throws Exception {
+    EditedMediaItem firstItem =
+        new EditedMediaItem.Builder(
+                new MediaItem.Builder()
+                    .setUri(MP4_15FPS.uri)
+                    .setClippingConfiguration(
+                        new MediaItem.ClippingConfiguration.Builder()
+                            .setEndPositionUs(110_000L)
+                            .build())
+                    .build())
+            .setDurationUs(MP4_15FPS.videoDurationUs)
+            .build();
+    EditedMediaItem secondItem =
+        new EditedMediaItem.Builder(
+                new MediaItem.Builder()
+                    .setUri(MP4_15FPS.uri)
+                    .setClippingConfiguration(
+                        new MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionUs(200_000L)
+                            .setEndPositionUs(500_000L)
+                            .build())
+                    .build())
+            .setDurationUs(MP4_15FPS.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(ImmutableList.of(firstItem, secondItem)))
+            .setVideoFrameAggregationParameters(
+                new VideoFrameAggregationParameters.Builder().setFrameRate(FPS_10).build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    ImmutableList<Frame> frames = getQueuedFrames(frameProcessor, /* sequenceIndex= */ 0);
+    // At tick 100_000us (still within firstItem [0, 110_000us)), firstItem's last frame at 66_666us
+    // is further from 100_000us than secondItem's first clipped frame at 110_000us, but the output
+    // frame at 100_000us must still match firstItem (itemIndex = 0).
+    assertThat(frames.stream().map(Frame::getContentTimeUs))
+        .containsExactly(0L, 100_000L, 200_000L, 300_000L)
+        .inOrder();
+    assertThat(
+            frames.stream()
+                .map(frame -> frame.getMetadata().get(Composition.KEY_COMPOSITION_ITEM_INDEX)))
+        .containsExactly(0, 0, 1, 1)
+        .inOrder();
+  }
+
+  @Test
+  public void
+      playback_withVideoFrameAggregationParametersAndSingleItemLoopingSequence_matchesFramesFromActiveLoopIteration()
+          throws Exception {
+    EditedMediaItem primaryItem =
+        new EditedMediaItem.Builder(
+                new MediaItem.Builder()
+                    .setUri(MP4_15FPS.uri)
+                    .setClippingConfiguration(
+                        new MediaItem.ClippingConfiguration.Builder()
+                            .setEndPositionUs(350_000L)
+                            .build())
+                    .build())
+            .setDurationUs(MP4_15FPS.videoDurationUs)
+            .build();
+    EditedMediaItem loopingItem =
+        new EditedMediaItem.Builder(
+                new MediaItem.Builder()
+                    .setUri(MP4_15FPS.uri)
+                    .setClippingConfiguration(
+                        new MediaItem.ClippingConfiguration.Builder()
+                            .setEndPositionUs(110_000L)
+                            .build())
+                    .build())
+            .setDurationUs(MP4_15FPS.videoDurationUs)
+            .build();
+    EditedMediaItemSequence loopingSecondarySequence =
+        new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_VIDEO))
+            .addItem(loopingItem)
+            .setIsLooping(true)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(ImmutableList.of(primaryItem)),
+                loopingSecondarySequence)
+            .setVideoFrameAggregationParameters(
+                new VideoFrameAggregationParameters.Builder().setFrameRate(FPS_10).build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    ImmutableList<Frame> secondaryFrames = getQueuedFrames(frameProcessor, /* sequenceIndex= */ 1);
+    // Loop iterations start at 0us, 110_000us, and 220_000us. Ticks at 100_000us (in iteration 0)
+    // and 200_000us (in iteration 1) must match the active iteration's frame at item-relative
+    // 66_666us (retimed to 100_000us and 90_000us) rather than the next iteration's closer frame at
+    // item-relative 0us (which would retime to -10_000us and -20_000us).
+    assertThat(secondaryFrames.stream().map(Frame::getContentTimeUs))
+        .containsExactly(0L, 100_000L, 200_000L, 300_000L)
+        .inOrder();
+    assertThat(
+            secondaryFrames.stream()
+                .map(frame -> frame.getMetadata().get(Frame.KEY_PRESENTATION_TIME_US)))
+        .containsExactly(0L, 100_000L, 90_000L, 80_000L)
+        .inOrder();
+  }
+
+  @Test
+  public void playback_withFrameProcessorAndGapAtStartInAudioVideoSequence_queuesExpectedFrames()
+      throws Exception {
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addGap(/* durationUs= */ 1_000_000L)
+                    .addItem(videoItem)
+                    .addItem(videoItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            30, MP4_SIMPLE_ASSET.videoFrameCount, MP4_SIMPLE_ASSET.videoFrameCount),
+        /* expectedItemIsGap= */ ImmutableList.of(true, false, false));
+  }
+
+  @Test
+  public void playback_withFrameProcessorAndGapInMiddleInAudioVideoSequence_queuesExpectedFrames()
+      throws Exception {
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addItem(videoItem)
+                    .addGap(/* durationUs= */ 1_000_000L)
+                    .addItem(videoItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            MP4_SIMPLE_ASSET.videoFrameCount, 30, MP4_SIMPLE_ASSET.videoFrameCount),
+        /* expectedItemIsGap= */ ImmutableList.of(false, true, false));
+  }
+
+  @Test
+  public void playback_withFrameProcessorAndGapAtEndInAudioVideoSequence_queuesExpectedFrames()
+      throws Exception {
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addItem(videoItem)
+                    .addItem(videoItem)
+                    .addGap(/* durationUs= */ 1_000_000L)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            MP4_SIMPLE_ASSET.videoFrameCount, MP4_SIMPLE_ASSET.videoFrameCount, 30),
+        /* expectedItemIsGap= */ ImmutableList.of(false, false, true));
+  }
+
+  @Test
+  public void
+      playback_withFrameProcessorAndAudioOnlyItemAtStartInAudioVideoSequence_queuesExpectedFrames()
+          throws Exception {
+    EditedMediaItem audioOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
+            .setDurationUs(1_000_000L)
+            .build();
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addItem(audioOnlyItem)
+                    .addItem(videoItem)
+                    .addItem(videoItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            30, MP4_SIMPLE_ASSET.videoFrameCount, MP4_SIMPLE_ASSET.videoFrameCount),
+        /* expectedItemIsGap= */ ImmutableList.of(true, false, false));
+  }
+
+  @Test
+  public void
+      playback_withFrameProcessorAndAudioOnlyItemInMiddleInAudioVideoSequence_queuesExpectedFrames()
+          throws Exception {
+    EditedMediaItem audioOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
+            .setDurationUs(1_000_000L)
+            .build();
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addItem(videoItem)
+                    .addItem(audioOnlyItem)
+                    .addItem(videoItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            MP4_SIMPLE_ASSET.videoFrameCount, 30, MP4_SIMPLE_ASSET.videoFrameCount),
+        /* expectedItemIsGap= */ ImmutableList.of(false, true, false));
+  }
+
+  @Test
+  public void
+      playback_withFrameProcessorAndAudioOnlyItemAtEndInAudioVideoSequence_queuesExpectedFrames()
+          throws Exception {
+    EditedMediaItem audioOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
+            .setDurationUs(1_000_000L)
+            .build();
+    EditedMediaItem videoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(
+                        ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                    .addItem(videoItem)
+                    .addItem(videoItem)
+                    .addItem(audioOnlyItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(
+            MP4_SIMPLE_ASSET.videoFrameCount, MP4_SIMPLE_ASSET.videoFrameCount, 30),
+        /* expectedItemIsGap= */ ImmutableList.of(false, false, true));
+  }
+
+  @Test
+  public void playback_withFrameProcessorAndGapInVideoOnlySequence_queuesExpectedFrames()
+      throws Exception {
+    EditedMediaItem videoOnlyItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .setRemoveAudio(true)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_VIDEO))
+                    .addGap(/* durationUs= */ 1_000_000L)
+                    .addItem(videoOnlyItem)
+                    .build())
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    assertPrimarySequenceFrames(
+        frameProcessor,
+        /* expectedItemFrameCounts= */ ImmutableList.of(30, MP4_SIMPLE_ASSET.videoFrameCount),
+        /* expectedItemIsGap= */ ImmutableList.of(true, false));
+  }
+
+  @Test
+  public void playback_withFrameProcessorAndGapInSecondarySequence_queuesExpectedFrames()
+      throws Exception {
+    EditedMediaItem primaryVideoItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+            .build();
+    EditedMediaItemSequence primarySequence =
+        EditedMediaItemSequence.withAudioAndVideoFrom(ImmutableList.of(primaryVideoItem));
+    EditedMediaItemSequence secondarySequence =
+        new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_VIDEO))
+            .addGap(/* durationUs= */ 500_000L)
+            .addItem(getImageItem())
+            .build();
+    Composition composition = new Composition.Builder(primarySequence, secondarySequence).build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(frameProcessor.isEnded()).isTrue();
+    ImmutableList<CapturingFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+    // All primary video frames + EOS.
+    assertThat(events).hasSize(MP4_SIMPLE_ASSET.videoFrameCount + 1);
+    int secondaryGapFrames = 0;
+    int secondaryImageFrames = 0;
+    for (int i = 0; i < events.size() - 1; i++) {
+      FramesEvent framesEvent = (FramesEvent) events.get(i);
+      assertWithMessage("frameIndex=%s", i).that(framesEvent.frames).hasSize(2);
+      Frame secondaryFrame = framesEvent.frames.get(1).frame;
+      assertWithMessage("frameIndex=%s", i)
+          .that(secondaryFrame)
+          .isInstanceOf(HardwareBufferFrame.class);
+      ImmutableMap<String, Object> metadata = secondaryFrame.getMetadata();
+      assertWithMessage("frameIndex=%s", i)
+          .that(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX))
+          .isEqualTo(1);
+      int itemIndex = (int) metadata.get(Composition.KEY_COMPOSITION_ITEM_INDEX);
+      Format format = secondaryFrame.getFormat();
+      if (secondaryFrame.getContentTimeUs() < 500_000L) {
+        secondaryGapFrames++;
+        assertWithMessage("frameIndex=%s", i).that(itemIndex).isEqualTo(0);
+        assertWithMessage("frameIndex=%s", i)
+            .that(format.sampleMimeType)
+            .isEqualTo(MimeTypes.IMAGE_RAW);
+        assertWithMessage("frameIndex=%s", i).that(format.width).isEqualTo(16);
+        assertWithMessage("frameIndex=%s", i).that(format.height).isEqualTo(16);
+      } else {
+        secondaryImageFrames++;
+        assertWithMessage("frameIndex=%s", i).that(itemIndex).isEqualTo(1);
+        assertWithMessage("frameIndex=%s", i)
+            .that(format.sampleMimeType)
+            .isEqualTo(MimeTypes.IMAGE_RAW);
+        assertWithMessage("frameIndex=%s", i).that(format.width).isGreaterThan(16);
+        assertWithMessage("frameIndex=%s", i).that(format.height).isGreaterThan(16);
+      }
+    }
+    assertThat(secondaryGapFrames).isGreaterThan(0);
+    assertThat(secondaryImageFrames).isGreaterThan(0);
+  }
+
+  private static void assertPrimarySequenceFrames(
+      CapturingFrameProcessor frameProcessor,
+      ImmutableList<Integer> expectedItemFrameCounts,
+      ImmutableList<Boolean> expectedItemIsGap) {
+    ImmutableList<CapturingFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+    int totalExpectedFrames = expectedItemFrameCounts.stream().mapToInt(Integer::intValue).sum();
+    // All frames + 1 EOS event.
+    assertThat(events).hasSize(totalExpectedFrames + 1);
+    int eventIndex = 0;
+    for (int itemIndex = 0; itemIndex < expectedItemFrameCounts.size(); itemIndex++) {
+      int itemFrameCount = expectedItemFrameCounts.get(itemIndex);
+      boolean isGap = expectedItemIsGap.get(itemIndex);
+      for (int i = 0; i < itemFrameCount; i++) {
+        FramesEvent framesEvent = (FramesEvent) events.get(eventIndex++);
+        assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+            .that(framesEvent.frames)
+            .hasSize(1);
+        Frame frame = framesEvent.frames.get(0).frame;
+        assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+            .that(frame)
+            .isInstanceOf(HardwareBufferFrame.class);
+        ImmutableMap<String, Object> metadata = frame.getMetadata();
+        assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+            .that(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX))
+            .isEqualTo(0);
+        assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+            .that(metadata.get(Composition.KEY_COMPOSITION_ITEM_INDEX))
+            .isEqualTo(itemIndex);
+        Format format = frame.getFormat();
+        if (isGap) {
+          assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+              .that(format.sampleMimeType)
+              .isEqualTo(MimeTypes.IMAGE_RAW);
+          assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+              .that(format.width)
+              .isEqualTo(16);
+          assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+              .that(format.height)
+              .isEqualTo(16);
+        } else {
+          assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+              .that(format.width)
+              .isEqualTo(MP4_SIMPLE_ASSET.videoFormat.width);
+          assertWithMessage("itemIndex=%s, frameIndex=%s", itemIndex, i)
+              .that(format.height)
+              .isEqualTo(MP4_SIMPLE_ASSET.videoFormat.height);
+        }
+      }
+    }
+  }
+
+  @Test
+  @Config(minSdk = 37) // HAGC tracks are only merged into the video samples from API 37.
+  public void play_hardwareBufferPlayerWithHagcTrack_attachesPayloadOfMatchingSample()
+      throws Exception {
+    String it35FilePath = "mp4/sample_with_it35_track.mp4";
+    EditedMediaItem editedMediaItem =
+        new EditedMediaItem.Builder(MediaItem.fromUri(ASSET_URI_PREFIX + it35FilePath))
+            .setDurationUs(1_003_000)
+            .build();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withVideoFrom(
+                    ImmutableList.of(editedMediaItem, editedMediaItem)))
+            .build();
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    play(player).untilState(STATE_ENDED);
+
+    ImmutableMap<Long, byte[]> it35SampleDataByTimeUs =
+        getIt35SampleDataByTimeUs("media/" + it35FilePath);
+    int frameCount = 0;
+    for (CapturingFrameProcessor.Event event : frameProcessor.getQueuedEvents()) {
+      if (!(event instanceof FramesEvent)) {
+        continue;
+      }
+      for (AsyncFrame asyncFrame : ((FramesEvent) event).frames) {
+        if (asyncFrame.frame.getContentTimeUs() == C.TIME_END_OF_SOURCE) {
+          continue;
+        }
+        ImmutableMap<String, Object> metadata = asyncFrame.frame.getMetadata();
+        long itemTimeUs = (Long) metadata.get(Frame.KEY_PRESENTATION_TIME_US);
+        assertWithMessage("HAGC payload of the frame at %s us mismatches", itemTimeUs)
+            .that(metadata.get(Frame.KEY_HDR_ST2094_50_INFO))
+            .isEqualTo(it35SampleDataByTimeUs.get(itemTimeUs));
+        frameCount++;
+      }
+    }
+    assertThat(frameCount).isGreaterThan(0);
+  }
+
+  /**
+   * Plays {@link CompositionPlayer} to {@code playToPositionUs}, verifies the expected timestamps,
+   * then plays to the end.
+   */
+  private void runFrameProcessorWithAutomaticFrameOutputTest(
+      ImmutableList<EditedMediaItemAssetInfo> assetInfos,
+      long playToPositionUs,
+      ImmutableList<ImmutableList<Long>> expectedTimestampsAtPlayToPositionUs,
+      ImmutableList<ImmutableList<Long>> expectedTimestampsAtEnd)
+      throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    assetInfos.stream()
+                        .map(asset -> asset.getEditedMediaItem())
+                        .collect(toImmutableList())))
+            .build();
+    // Allow manually setting the audio position to control which frames are output from the
+    // release control.
+    MaxPositionAudioSink customAudioSink =
+        new MaxPositionAudioSink(new DefaultAudioSink.Builder(getApplicationContext()).build());
+    customAudioSink.maxPositionUs.set(0);
+    // Control the position of the clock to avoid deadlocks when the FakeClock increments time
+    // before frames are output.
+    ManualPositionClock clock = new ManualPositionClock(new FakeClock(/* isAutoAdvancing= */ true));
+    // Force release every frame.
+    AutomaticOutputFrameTimingEvaluator frameTimingEvaluator =
+        new AutomaticOutputFrameTimingEvaluator();
+    Flags.enableFlag(Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION);
+    player =
+        createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory)
+            .setAudioSink(customAudioSink)
+            .setClock(clock)
+            .setFrameTimingEvaluator(frameTimingEvaluator)
+            .build();
+
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    advance(player)
+        .untilBackgroundThreadCondition(() -> !frameProcessor.getQueuedContentTimesUs().isEmpty());
+
+    assertThat(frameProcessor.getQueuedContentTimesUs()).containsExactly(ImmutableList.of(0L));
+
+    assertThat(player.getCurrentPosition()).isEqualTo(0);
+
+    // Start playback and wait until the player is actually playing and pending commands are handled
+    // so the internal media clock is deterministically started.
+    player.play();
+    advance(player).untilBackgroundThreadCondition(player::isPlaying);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    // Advance position to playToPositionUs.
+    customAudioSink.maxPositionUs.set(playToPositionUs);
+    clock.advanceElapsedRealtime(playToPositionUs / 1000);
+
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            frameProcessor.getQueuedContentTimesUs().size()
+                >= expectedTimestampsAtPlayToPositionUs.size());
+
+    // All frames should be rendered because FrameTimingEvaluator will ignore audio position and
+    // output all available decoded frames.
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsAtLeastElementsIn(expectedTimestampsAtPlayToPositionUs)
+        .inOrder();
+
+    // Allow the player to play to the end.
+    customAudioSink.maxPositionUs.set(C.TIME_UNSET);
+    clock.setManualMode(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            frameProcessor.getQueuedContentTimesUs().size() >= expectedTimestampsAtEnd.size());
+    advance(player).untilState(STATE_ENDED);
+
+    // There should be no more frames output when the player ends.
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsExactlyElementsIn(expectedTimestampsAtEnd)
+        .inOrder();
+  }
+
   private static EditedMediaItem getImageItem() {
     return new EditedMediaItem.Builder(
             new MediaItem.Builder()
@@ -2458,6 +4090,29 @@ public class CompositionPlayerTest {
         .setDurationUs(1_000_000L)
         .setFrameRate(30)
         .build();
+  }
+
+  private void runPlaybackAndAssertFps(Composition composition, Rational expectedFps)
+      throws Exception {
+    runPlaybackAndAssert(composition, expectedFps, /* expectSingleFrame= */ false);
+  }
+
+  private void runPlaybackAndAssert(
+      Composition composition, Rational expectedFps, boolean expectSingleFrame) throws Exception {
+    player = setupAndPrepareHardwareBufferPlayer(composition, frameProcessorFactory);
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    ImmutableList<Long> queuedTimestampsUs = getQueuedContentTimesUs(frameProcessor);
+    assertThat(queuedTimestampsUs).isNotEmpty();
+    assertThat(queuedTimestampsUs.get(0)).isEqualTo(0L);
+    if (expectSingleFrame) {
+      assertThat(queuedTimestampsUs).hasSize(1);
+    } else {
+      assertTimestampsMatchFrameRate(queuedTimestampsUs, expectedFps);
+    }
   }
 
   private static Composition buildComposition() {
@@ -2481,20 +4136,56 @@ public class CompositionPlayerTest {
    * frameProcessor}.
    */
   private static void runMainLooperUntilContentTimesUs(
-      FakeFrameProcessor frameProcessor, ImmutableList<Long> timestamps) throws TimeoutException {
-    runMainLooperUntil(
-        () -> {
-          List<AsyncFrame> lastFrames = frameProcessor.lastFrames;
-          if (lastFrames == null || lastFrames.size() != timestamps.size()) {
-            return false;
-          }
-          for (int i = 0; i < timestamps.size(); i++) {
-            if (lastFrames.get(i).frame.getContentTimeUs() != timestamps.get(i)) {
-              return false;
-            }
-          }
-          return true;
-        });
+      CapturingFrameProcessor frameProcessor, ImmutableList<Long> timestamps)
+      throws TimeoutException {
+    runMainLooperUntil(() -> {
+      ImmutableList<CapturingFrameProcessor.Event> events = frameProcessor.getQueuedEvents();
+      if (events.isEmpty()) {
+        return false;
+      }
+      CapturingFrameProcessor.Event lastEvent = events.get(events.size() - 1);
+      if (!(lastEvent instanceof FramesEvent)) {
+        return false;
+      }
+      ImmutableList<AsyncFrame> lastFrames = ((FramesEvent) lastEvent).frames;
+      if (lastFrames.size() != timestamps.size()) {
+        return false;
+      }
+      for (int i = 0; i < timestamps.size(); i++) {
+        if (lastFrames.get(i).frame.getContentTimeUs() != timestamps.get(i)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  private static ImmutableList<Frame> getQueuedFrames(
+      CapturingFrameProcessor frameProcessor, int sequenceIndex) {
+    return frameProcessor.getQueuedEvents().stream()
+        .filter(event -> !(event instanceof EosEvent))
+        .flatMap(event -> ((FramesEvent) event).frames.stream())
+        .map(asyncFrame -> asyncFrame.frame)
+        .filter(frame ->
+            Objects.equals(
+                frame.getMetadata().get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX),
+                sequenceIndex))
+        .collect(toImmutableList());
+  }
+
+  private static ImmutableList<ImmutableList<Long>> getTimestamps(
+      ImmutableList<EditedMediaItemAssetInfo> assetInfos, boolean withEos) {
+    ImmutableList.Builder<ImmutableList<Long>> contentTimesUsBuilder =
+        new ImmutableList.Builder<ImmutableList<Long>>()
+            .addAll(
+                SequenceAssetInfo.getExpectedVideoTimestampsUs(assetInfos, /* offsetUs= */ 0)
+                    .stream()
+                    .map(ImmutableList::of)
+                    .collect(ImmutableList.toImmutableList()));
+    if (withEos) {
+      contentTimesUsBuilder.add(ImmutableList.of(C.TIME_UNSET));
+    }
+    return contentTimesUsBuilder.build();
   }
 
   private static final class CustomLoadControl extends DefaultLoadControl {
@@ -2617,12 +4308,11 @@ public class CompositionPlayerTest {
     public boolean queue(List<AsyncFrame> frames) {
       verifyThread();
       queueCalls.incrementAndGet();
-      listenerExecutor.execute(
-          () -> {
-            for (AsyncFrame asyncFrame : frames) {
-              listener.onFrameProcessed(asyncFrame.frame, /* onCompleteFence= */ null);
-            }
-          });
+      listenerExecutor.execute(() -> {
+        for (AsyncFrame asyncFrame : frames) {
+          listener.onFrameProcessed(asyncFrame.frame, /* onCompleteFence= */ null);
+        }
+      });
       return true;
     }
 
@@ -2644,6 +4334,164 @@ public class CompositionPlayerTest {
       if (Looper.myLooper() != playbackLooper.get()) {
         threadViolations.incrementAndGet();
       }
+    }
+  }
+
+  /** An {@link AudioSink} that only allows buffers up to a set position to be consumed. */
+  private static class MaxPositionAudioSink extends ForwardingAudioSink {
+
+    private final AudioSink sink;
+    private final AtomicLong maxPositionUs;
+
+    MaxPositionAudioSink(AudioSink sink) {
+      super(sink);
+      this.sink = sink;
+      maxPositionUs = new AtomicLong(C.TIME_UNSET);
+    }
+
+    @Override
+    public boolean handleBuffer(
+        ByteBuffer buffer, long presentationTimeUs, int encodedAccessUnitCount)
+        throws InitializationException, WriteException {
+      long maxPositionUs = this.maxPositionUs.get();
+      if (maxPositionUs != C.TIME_UNSET && presentationTimeUs >= maxPositionUs) {
+        return false;
+      }
+      return sink.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount);
+    }
+  }
+
+  /** A {@link FrameTimingEvaluator} that always force releases frames. */
+  private static final class AutomaticOutputFrameTimingEvaluator implements FrameTimingEvaluator {
+    @Override
+    public boolean shouldForceReleaseFrame(long earlyUs, long elapsedSinceLastReleaseUs) {
+      return true;
+    }
+
+    @Override
+    public boolean shouldDropFrame(long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+      return false;
+    }
+
+    @Override
+    public boolean shouldIgnoreFrame(
+        long earlyUs,
+        long positionUs,
+        long elapsedRealtimeUs,
+        boolean isLastFrame,
+        boolean treatDroppedBuffersAsSkipped) {
+      return false;
+    }
+  }
+
+  // TODO: b/545016809 - Consider moving this functionality into FakeClock.
+  /**
+   * A {@link Clock} implementation that allows manual control of the elapsed realtime, while
+   * delegating other clock operations to a {@link FakeClock}.
+   *
+   * <p>It can operate in either manual mode or auto-advancing mode.
+   *
+   * <ul>
+   *   <li>In manual mode, elapsed realtime only advances when explicitly requested via {@link
+   *       #advanceElapsedRealtime(long)}.
+   *   <li>In auto-advancing mode, elapsed realtime advances in sync with the underlying {@link
+   *       FakeClock}.
+   * </ul>
+   */
+  public static final class ManualPositionClock implements Clock {
+    private final FakeClock delegate;
+    private boolean isManualMode;
+    private long manualElapsedRealtimeMs;
+    private long delegateElapsedRealtimeAtSync;
+
+    /**
+     * Creates a new {@code ManualPositionClock} in manual mode.
+     *
+     * @param delegate The underlying {@link FakeClock} to delegate to.
+     */
+    public ManualPositionClock(FakeClock delegate) {
+      this(delegate, /* isManualMode= */ true);
+    }
+
+    /**
+     * Creates a new {@code ManualPositionClock}.
+     *
+     * @param delegate The underlying {@link FakeClock} to delegate to.
+     * @param isManualMode Whether the clock should start in manual mode.
+     */
+    public ManualPositionClock(FakeClock delegate, boolean isManualMode) {
+      this.delegate = delegate;
+      this.isManualMode = isManualMode;
+      this.manualElapsedRealtimeMs = delegate.elapsedRealtime();
+      this.delegateElapsedRealtimeAtSync = delegate.elapsedRealtime();
+    }
+
+    @Override
+    public synchronized long elapsedRealtime() {
+      if (isManualMode) {
+        return manualElapsedRealtimeMs;
+      }
+      return manualElapsedRealtimeMs + (delegate.elapsedRealtime() - delegateElapsedRealtimeAtSync);
+    }
+
+    @Override
+    public synchronized long nanoTime() {
+      return elapsedRealtime() * 1_000_000L;
+    }
+
+    @Override
+    public long uptimeMillis() {
+      return delegate.uptimeMillis();
+    }
+
+    @Override
+    public long currentTimeMillis() {
+      return delegate.currentTimeMillis();
+    }
+
+    @Override
+    public HandlerWrapper createHandler(Looper looper, Handler.@Nullable Callback callback) {
+      return delegate.createHandler(looper, callback);
+    }
+
+    @Override
+    public void onThreadBlocked() {
+      delegate.onThreadBlocked();
+    }
+
+    /**
+     * Advances the elapsed realtime by the specified duration.
+     *
+     * <p>This also advances the underlying {@link FakeClock} by the same duration.
+     *
+     * @param timeDiffMs The duration to advance by, in milliseconds.
+     */
+    public synchronized void advanceElapsedRealtime(long timeDiffMs) {
+      manualElapsedRealtimeMs += timeDiffMs;
+      delegate.advanceTime(timeDiffMs);
+    }
+
+    /**
+     * Sets whether the clock should operate in manual mode.
+     *
+     * <p>When switching from manual to auto-advancing mode, the current time of the delegate clock
+     * is recorded to sync future time advancement.
+     *
+     * <p>When switching from auto-advancing to manual mode, the manual elapsed realtime is updated
+     * to the current elapsed realtime.
+     *
+     * @param isManualMode Whether to enable manual mode.
+     */
+    public synchronized void setManualMode(boolean isManualMode) {
+      if (this.isManualMode == isManualMode) {
+        return;
+      }
+      if (!isManualMode) {
+        delegateElapsedRealtimeAtSync = delegate.elapsedRealtime();
+      } else {
+        manualElapsedRealtimeMs = elapsedRealtime();
+      }
+      this.isManualMode = isManualMode;
     }
   }
 }

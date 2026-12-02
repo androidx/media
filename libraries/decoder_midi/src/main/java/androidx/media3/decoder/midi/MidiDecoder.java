@@ -19,10 +19,10 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.content.Context;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaLibraryInfo;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.SimpleDecoder;
@@ -35,9 +35,11 @@ import com.jsyn.util.MultiChannelSynthesizer;
 import java.nio.ByteBuffer;
 import org.checkerframework.checker.initialization.qual.UnknownInitialization;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Decodes MIDI commands into PCM. */
-/* package */ final class MidiDecoder
+@UnstableApi
+public final class MidiDecoder
     extends SimpleDecoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, MidiDecoderException> {
 
   static {
@@ -131,10 +133,9 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
   }
 
   @Override
-  @Nullable
   @SuppressWarnings(
       "ByteBufferBackingArray") // ByteBuffers are created using allocate. See createInputBuffer().
-  protected MidiDecoderException decode(
+  protected @Nullable MidiDecoderException decode(
       DecoderInputBuffer inputBuffer, SimpleDecoderOutputBuffer outputBuffer, boolean reset) {
     ByteBuffer inputBufferData = checkNotNull(inputBuffer.data);
     if (reset) {
@@ -148,7 +149,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
     if (lastReceivedTimestampUs == C.TIME_UNSET) {
       outputTimeUs = inputBuffer.timeUs;
     }
-    boolean isDecodeOnly = !isAtLeastOutputStartTimeUs(inputBuffer.timeUs);
+    boolean isDecodeOnly = outputBuffer.shouldBeSkipped;
     try {
       if (!isDecodeOnly) {
         // Yield the thread to the Synthesizer to produce PCM samples up to this buffer's timestamp.

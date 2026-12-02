@@ -18,8 +18,10 @@
 
   <uses-sdk/>
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
   <application
+      android:name=".DemoComposeApplication"
       android:allowBackup="false"
       android:icon="@mipmap/ic_launcher"
       android:label="@string/app_name"
@@ -27,11 +29,18 @@
 
     <activity
         android:name="androidx.media3.demo.compose.MainActivity"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
         android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+
+    <!-- Artwork provider for content:// URIs -->
+    <provider
+      android:name=".BitmapContentProvider"
+      android:authorities="androidx.media3.demo.compose"
+      android:exported="false" />
   </application>
 </manifest>

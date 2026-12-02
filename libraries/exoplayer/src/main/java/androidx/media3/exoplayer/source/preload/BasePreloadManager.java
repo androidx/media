@@ -23,7 +23,6 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.ListenerSet;
 import androidx.media3.common.util.UnstableApi;
@@ -35,6 +34,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A base implementation of a preload manager, which maintains the lifecycle of {@linkplain
@@ -81,8 +81,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   private int indexForSourceHolderToClear;
 
   @GuardedBy("lock")
-  @Nullable
-  private PreloadStatusT targetPreloadStatusOfCurrentPreloadingSource;
+  private @Nullable PreloadStatusT targetPreloadStatusOfCurrentPreloadingSource;
 
   // It's safe to use "this" because the invalidationListener of rankingDataComparator shouldn't be
   // triggered before exiting this (or subclass's) constructor.
@@ -227,8 +226,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * @return The source for the given {@code mediaItem} if it is managed by the preload manager,
    *     null otherwise.
    */
-  @Nullable
-  public final MediaSource getMediaSource(MediaItem mediaItem) {
+  public final @Nullable MediaSource getMediaSource(MediaItem mediaItem) {
     if (!mediaSourceHolderMap.containsKey(mediaItem)) {
       return null;
     }
@@ -347,39 +345,35 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   /** Called when the given {@link MediaSource} completes preloading. */
   protected final void onCompleted(
       MediaSource mediaSource, Predicate<PreloadStatusT> shouldNotifyListenerAndAdvancePredicate) {
-    applicationHandler.post(
-        () -> {
-          PreloadStatusT targetPreloadStatus =
-              getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
-          if (targetPreloadStatus == null) {
-            return;
-          }
+    applicationHandler.post(() -> {
+      PreloadStatusT targetPreloadStatus = getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
+      if (targetPreloadStatus == null) {
+        return;
+      }
 
-          MediaSourceHolder mediaSourceHolder = checkNotNull(mediaSourceHolderMap.get(mediaSource));
-          if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
-            listeners.sendEvent(listener -> listener.onCompleted(mediaSourceHolder.mediaItem));
-            maybeAdvanceToNextMediaSourceHolder();
-          }
-        });
+      MediaSourceHolder mediaSourceHolder = checkNotNull(mediaSourceHolderMap.get(mediaSource));
+      if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
+        listeners.sendEvent(listener -> listener.onCompleted(mediaSourceHolder.mediaItem));
+        maybeAdvanceToNextMediaSourceHolder();
+      }
+    });
   }
 
   /** Called when the given {@link MediaItem} completes preloading. */
   protected final void onCompleted(
       MediaItem mediaItem, Predicate<PreloadStatusT> shouldNotifyListenerAndAdvancePredicate) {
-    applicationHandler.post(
-        () -> {
-          PreloadStatusT targetPreloadStatus =
-              getTargetPreloadStatusIfCurrentlyPreloading(mediaItem);
-          if (targetPreloadStatus == null) {
-            return;
-          }
+    applicationHandler.post(() -> {
+      PreloadStatusT targetPreloadStatus = getTargetPreloadStatusIfCurrentlyPreloading(mediaItem);
+      if (targetPreloadStatus == null) {
+        return;
+      }
 
-          MediaSourceHolder mediaSourceHolder = checkNotNull(mediaSourceHolderMap.get(mediaItem));
-          if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
-            listeners.sendEvent(listener -> listener.onCompleted(mediaSourceHolder.mediaItem));
-            maybeAdvanceToNextMediaSourceHolder();
-          }
-        });
+      MediaSourceHolder mediaSourceHolder = checkNotNull(mediaSourceHolderMap.get(mediaItem));
+      if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
+        listeners.sendEvent(listener -> listener.onCompleted(mediaSourceHolder.mediaItem));
+        maybeAdvanceToNextMediaSourceHolder();
+      }
+    });
   }
 
   /** Called when an error occurs. */
@@ -387,19 +381,17 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       PreloadException error,
       MediaSource mediaSource,
       Predicate<PreloadStatusT> shouldNotifyListenerAndAdvancePredicate) {
-    applicationHandler.post(
-        () -> {
-          PreloadStatusT targetPreloadStatus =
-              getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
-          if (targetPreloadStatus == null) {
-            return;
-          }
+    applicationHandler.post(() -> {
+      PreloadStatusT targetPreloadStatus = getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
+      if (targetPreloadStatus == null) {
+        return;
+      }
 
-          if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
-            listeners.sendEvent(listener -> listener.onError(error));
-            maybeAdvanceToNextMediaSourceHolder();
-          }
-        });
+      if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
+        listeners.sendEvent(listener -> listener.onError(error));
+        maybeAdvanceToNextMediaSourceHolder();
+      }
+    });
   }
 
   /** Called when an error occurs. */
@@ -407,19 +399,17 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       PreloadException error,
       MediaItem mediaItem,
       Predicate<PreloadStatusT> shouldNotifyListenerAndAdvancePredicate) {
-    applicationHandler.post(
-        () -> {
-          PreloadStatusT targetPreloadStatus =
-              getTargetPreloadStatusIfCurrentlyPreloading(mediaItem);
-          if (targetPreloadStatus == null) {
-            return;
-          }
+    applicationHandler.post(() -> {
+      PreloadStatusT targetPreloadStatus = getTargetPreloadStatusIfCurrentlyPreloading(mediaItem);
+      if (targetPreloadStatus == null) {
+        return;
+      }
 
-          if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
-            listeners.sendEvent(listener -> listener.onError(error));
-            maybeAdvanceToNextMediaSourceHolder();
-          }
-        });
+      if (shouldNotifyListenerAndAdvancePredicate.apply(targetPreloadStatus)) {
+        listeners.sendEvent(listener -> listener.onError(error));
+        maybeAdvanceToNextMediaSourceHolder();
+      }
+    });
   }
 
   /** Called when the given {@link MediaSource} has been skipped before completing preloading. */
@@ -460,6 +450,9 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
           PreloadStatusT targetPreloadStatus =
               getTargetPreloadStatusIfCurrentlyPreloading(mediaItem);
           if (targetPreloadStatus == null) {
+            if (mediaSourceHolderMap.get(updatedMediaSource) == null) {
+              releaseSourceInternal(updatedMediaSource);
+            }
             return;
           }
           MediaSourceHolder sourceHolder = checkNotNull(mediaSourceHolderMap.get(mediaItem));
@@ -479,16 +472,14 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   }
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaSourceHolder getCurrentlyPreloadingMediaSourceHolder() {
+  private @Nullable MediaSourceHolder getCurrentlyPreloadingMediaSourceHolder() {
     if (indexForSourceHolderToPreload >= sourceHolderPriorityList.size()) {
       return null;
     }
     return sourceHolderPriorityList.get(indexForSourceHolderToPreload);
   }
 
-  @Nullable
-  protected MediaSourceHolder getMediaSourceHolderToClear() {
+  protected @Nullable MediaSourceHolder getMediaSourceHolderToClear() {
     synchronized (lock) {
       if (indexForSourceHolderToPreload >= indexForSourceHolderToClear) {
         return null;
@@ -497,8 +488,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
     }
   }
 
-  @Nullable
-  protected final PreloadStatusT getTargetPreloadStatusIfCurrentlyPreloading(
+  protected final @Nullable PreloadStatusT getTargetPreloadStatusIfCurrentlyPreloading(
       MediaSource mediaSource) {
     synchronized (lock) {
       MediaSourceHolder currentMediaHolder = getCurrentlyPreloadingMediaSourceHolder();
@@ -509,8 +499,8 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
     }
   }
 
-  @Nullable
-  protected final PreloadStatusT getTargetPreloadStatusIfCurrentlyPreloading(MediaItem mediaItem) {
+  protected final @Nullable PreloadStatusT getTargetPreloadStatusIfCurrentlyPreloading(
+      MediaItem mediaItem) {
     synchronized (lock) {
       MediaSourceHolder currentMediaHolder = getCurrentlyPreloadingMediaSourceHolder();
       if (currentMediaHolder == null || !mediaItem.equals(currentMediaHolder.mediaItem)) {
@@ -556,15 +546,28 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   /**
    * Releases the given {@link MediaSourceHolder}.
    *
+   * <p>The default implementation marks the holder as released and calls {@link
+   * #releaseSourceInternal(MediaSource)} on its media source.
+   *
    * @param mediaSourceHolder The {@link MediaSourceHolder} to remove.
    */
   @CallSuper
   protected void releaseMediaSourceHolderInternal(MediaSourceHolder mediaSourceHolder) {
     mediaSourceHolder.release();
+    releaseSourceInternal(mediaSourceHolder.getMediaSource());
   }
 
   /** Releases the preload manager, see {@link #release()}. */
   protected void releaseInternal() {}
+
+  /**
+   * Releases the given {@link MediaSource}.
+   *
+   * <p>Called when a {@link MediaSourceHolder} is released, when its {@link MediaSource} is
+   * replaced, or when an updated {@link MediaSource} passed to {@link #onMediaSourceUpdated} is
+   * unused.
+   */
+  protected void releaseSourceInternal(MediaSource mediaSource) {}
 
   /**
    * Starts to preload the {@link MediaSource} at the head of the priority list.
@@ -621,8 +624,17 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       return mediaSource;
     }
 
-    public synchronized void setMediaSource(MediaSource mediaSource) {
-      this.mediaSource = mediaSource;
+    public void setMediaSource(MediaSource mediaSource) {
+      @Nullable MediaSource oldMediaSource = null;
+      synchronized (this) {
+        if (this.mediaSource != mediaSource) {
+          oldMediaSource = this.mediaSource;
+        }
+        this.mediaSource = mediaSource;
+      }
+      if (oldMediaSource != null) {
+        releaseSourceInternal(oldMediaSource);
+      }
     }
 
     @Override
@@ -666,13 +678,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       return mediaItemToMediaSourceHolder.containsKey(mediaItem);
     }
 
-    @Nullable
-    public synchronized MediaSourceHolder get(MediaItem mediaItem) {
+    public synchronized @Nullable MediaSourceHolder get(MediaItem mediaItem) {
       return mediaItemToMediaSourceHolder.get(mediaItem);
     }
 
-    @Nullable
-    public synchronized MediaSourceHolder get(MediaSource mediaSource) {
+    public synchronized @Nullable MediaSourceHolder get(MediaSource mediaSource) {
       MediaItem mediaItem = mediaSourceToMediaItem.get(mediaSource);
       if (mediaItem != null) {
         return checkNotNull(mediaItemToMediaSourceHolder.get(mediaItem));

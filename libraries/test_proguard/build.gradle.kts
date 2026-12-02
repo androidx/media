@@ -36,6 +36,7 @@ android {
 
 dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs)
+  implementation(project(":lib-effect"))
   implementation(project(":lib-exoplayer"))
   implementation(project(":lib-exoplayer-dash"))
   implementation(project(":lib-exoplayer-hls"))
@@ -43,6 +44,7 @@ dependencies {
   implementation(project(":lib-exoplayer-smoothstreaming"))
   implementation(project(":lib-transformer"))
   implementation(project(":lib-ui"))
+  implementation(project(":lib-ui-compose-material3"))
   implementation(project(":lib-datasource-rtmp"))
   implementation(project(":lib-decoder-vp9"))
   implementation(project(":lib-decoder-opus"))

@@ -18,12 +18,14 @@ package androidx.media3.ui.compose.state
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Remember the value of [ShuffleButtonState] created based on the passed [Player] and launch a
@@ -47,6 +49,7 @@ fun rememberShuffleButtonState(player: Player?): ShuffleButtonState {
  * @property[shuffleOn] true if [player] is not `null` and
  *   [player's shuffle mode][Player.shuffleModeEnabled] is enabled.
  */
+@Stable
 @UnstableApi
 class ShuffleButtonState(private val player: Player?) {
   var isEnabled by mutableStateOf(false)
@@ -86,8 +89,9 @@ class ShuffleButtonState(private val player: Player?) {
    *   [Player.getShuffleModeEnabled].
    * * [Player.EVENT_AVAILABLE_COMMANDS_CHANGED] in order to determine whether the button should be
    *   enabled, i.e. respond to user input.
+   *
+   * @return Nothing This function never returns normally. It will either continue indefinitely or
+   *   terminate due to an exception or cancellation, also when the player is `null`.
    */
-  suspend fun observe() {
-    playerStateObserver?.observe()
-  }
+  suspend fun observe(): Nothing = (playerStateObserver ?: awaitCancellation()).observe()
 }

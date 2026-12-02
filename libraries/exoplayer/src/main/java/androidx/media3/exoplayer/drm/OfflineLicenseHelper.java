@@ -24,12 +24,10 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Pair;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.exoplayer.analytics.PlayerId;
@@ -39,6 +37,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import com.google.common.util.concurrent.SettableFuture;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import org.jspecify.annotations.Nullable;
 
 /** Helper class to download, renew and release offline licenses. */
 @UnstableApi
@@ -73,6 +72,7 @@ public final class OfflineLicenseHelper {
     return newWidevineInstance(
         checkNotNull(drmConfiguration.licenseUri).toString(),
         drmConfiguration.forceDefaultLicenseUri,
+        drmConfiguration.forceSoftwareCrypto,
         drmConfiguration.licenseRequestHeaders,
         dataSourceFactory,
         /* optionalKeyRequestParameters= */ null,
@@ -149,6 +149,7 @@ public final class OfflineLicenseHelper {
     return newWidevineInstance(
         defaultLicenseUrl,
         forceDefaultLicenseUrl,
+        /* forceSoftwareCrypto= */ false,
         /* optionalKeyRequestHeaders= */ null,
         dataSourceFactory,
         optionalKeyRequestParameters,
@@ -158,6 +159,7 @@ public final class OfflineLicenseHelper {
   private static OfflineLicenseHelper newWidevineInstance(
       String defaultLicenseUrl,
       boolean forceDefaultLicenseUrl,
+      boolean forceSoftwareCrypto,
       @Nullable Map<String, String> optionalKeyRequestHeaders,
       DataSource.Factory dataSourceFactory,
       @Nullable Map<String, String> optionalKeyRequestParameters,
@@ -172,6 +174,7 @@ public final class OfflineLicenseHelper {
     return new OfflineLicenseHelper(
         new DefaultDrmSessionManager.Builder()
             .setKeyRequestParameters(optionalKeyRequestParameters)
+            .setForceSoftwareCrypto(forceSoftwareCrypto)
             .build(httpDrmCallback),
         eventDispatcher);
   }
@@ -289,17 +292,16 @@ public final class OfflineLicenseHelper {
     }
 
     SettableFuture<Pair<Long, Long>> licenseDurationRemainingSec = SettableFuture.create();
-    handler.post(
-        () -> {
-          try {
-            licenseDurationRemainingSec.set(
-                checkNotNull(WidevineUtil.getLicenseDurationRemainingSec(drmSession)));
-          } catch (Throwable e) {
-            licenseDurationRemainingSec.setException(e);
-          } finally {
-            drmSession.release(eventDispatcher);
-          }
-        });
+    handler.post(() -> {
+      try {
+        licenseDurationRemainingSec.set(
+            checkNotNull(WidevineUtil.getLicenseDurationRemainingSec(drmSession)));
+      } catch (Throwable e) {
+        licenseDurationRemainingSec.setException(e);
+      } finally {
+        drmSession.release(eventDispatcher);
+      }
+    });
     try {
       return licenseDurationRemainingSec.get();
     } catch (ExecutionException | InterruptedException e) {
@@ -322,22 +324,21 @@ public final class OfflineLicenseHelper {
    * DrmSession} instances needed.
    */
   private byte[] acquireSessionAndGetOfflineLicenseKeySetIdOnHandlerThread(
-      @Mode int licenseMode, @Nullable byte[] offlineLicenseKeySetId, Format format)
+      @Mode int licenseMode, byte @Nullable [] offlineLicenseKeySetId, Format format)
       throws DrmSessionException {
     DrmSession drmSession =
         acquireFirstSessionOnHandlerThread(licenseMode, offlineLicenseKeySetId, format);
 
-    SettableFuture<byte @NullableType []> keySetId = SettableFuture.create();
-    handler.post(
-        () -> {
-          try {
-            keySetId.set(drmSession.getOfflineLicenseKeySetId());
-          } catch (Throwable e) {
-            keySetId.setException(e);
-          } finally {
-            drmSession.release(eventDispatcher);
-          }
-        });
+    SettableFuture<byte @Nullable []> keySetId = SettableFuture.create();
+    handler.post(() -> {
+      try {
+        keySetId.set(drmSession.getOfflineLicenseKeySetId());
+      } catch (Throwable e) {
+        keySetId.setException(e);
+      } finally {
+        drmSession.release(eventDispatcher);
+      }
+    });
 
     try {
       return checkNotNull(keySetId.get());
@@ -370,28 +371,27 @@ public final class OfflineLicenseHelper {
    * </ul>
    */
   private DrmSession acquireFirstSessionOnHandlerThread(
-      @Mode int licenseMode, @Nullable byte[] offlineLicenseKeySetId, Format format)
+      @Mode int licenseMode, byte @Nullable [] offlineLicenseKeySetId, Format format)
       throws DrmSessionException {
     checkNotNull(format.drmInitData);
     SettableFuture<DrmSession> drmSessionFuture = SettableFuture.create();
     drmListenerConditionVariable.close();
-    handler.post(
-        () -> {
-          try {
-            drmSessionManager.setPlayer(checkNotNull(Looper.myLooper()), PlayerId.UNSET);
-            drmSessionManager.prepare();
-            try {
-              drmSessionManager.setMode(licenseMode, offlineLicenseKeySetId);
-              drmSessionFuture.set(
-                  checkNotNull(drmSessionManager.acquireSession(eventDispatcher, format)));
-            } catch (Throwable e) {
-              drmSessionManager.release();
-              throw e;
-            }
-          } catch (Throwable e) {
-            drmSessionFuture.setException(e);
-          }
-        });
+    handler.post(() -> {
+      try {
+        drmSessionManager.setPlayer(checkNotNull(Looper.myLooper()), PlayerId.UNSET);
+        drmSessionManager.prepare();
+        try {
+          drmSessionManager.setMode(licenseMode, offlineLicenseKeySetId);
+          drmSessionFuture.set(
+              checkNotNull(drmSessionManager.acquireSession(eventDispatcher, format)));
+        } catch (Throwable e) {
+          drmSessionManager.release();
+          throw e;
+        }
+      } catch (Throwable e) {
+        drmSessionFuture.setException(e);
+      }
+    });
 
     DrmSession drmSession;
     try {
@@ -405,22 +405,21 @@ public final class OfflineLicenseHelper {
     // (drmSession.state == STATE_ERROR).
     drmListenerConditionVariable.block();
 
-    SettableFuture<@NullableType DrmSessionException> drmSessionError = SettableFuture.create();
-    handler.post(
-        () -> {
-          try {
-            DrmSessionException error = drmSession.getError();
-            if (drmSession.getState() == DrmSession.STATE_ERROR) {
-              drmSession.release(eventDispatcher);
-              drmSessionManager.release();
-            }
-            drmSessionError.set(error);
-          } catch (Throwable e) {
-            drmSessionError.setException(e);
-            drmSession.release(eventDispatcher);
-            drmSessionManager.release();
-          }
-        });
+    SettableFuture<@Nullable DrmSessionException> drmSessionError = SettableFuture.create();
+    handler.post(() -> {
+      try {
+        DrmSessionException error = drmSession.getError();
+        if (drmSession.getState() == DrmSession.STATE_ERROR) {
+          drmSession.release(eventDispatcher);
+          drmSessionManager.release();
+        }
+        drmSessionError.set(error);
+      } catch (Throwable e) {
+        drmSessionError.setException(e);
+        drmSession.release(eventDispatcher);
+        drmSessionManager.release();
+      }
+    });
     try {
       if (drmSessionError.get() != null) {
         throw drmSessionError.get();
@@ -438,15 +437,14 @@ public final class OfflineLicenseHelper {
    */
   private void releaseManagerOnHandlerThread() {
     SettableFuture<Void> result = SettableFuture.create();
-    handler.post(
-        () -> {
-          try {
-            drmSessionManager.release();
-            result.set(null);
-          } catch (Throwable e) {
-            result.setException(e);
-          }
-        });
+    handler.post(() -> {
+      try {
+        drmSessionManager.release();
+        result.set(null);
+      } catch (Throwable e) {
+        result.setException(e);
+      }
+    });
     try {
       result.get();
     } catch (InterruptedException | ExecutionException e) {

@@ -16,6 +16,7 @@
 package androidx.media3.demo.compose.shortform
 
 import android.content.Context
+import androidx.annotation.GuardedBy
 import androidx.annotation.MainThread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -31,7 +32,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlayerPool
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.NoOpCacheEvictor
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -58,22 +59,13 @@ internal class ShortFormState(
 
   private var playerCounter = 0
 
-  private val cacheDelegate = lazy {
-    val downloadDirectory = context.getExternalFilesDir(null) ?: context.filesDir
-    SimpleCache(
-      /* cacheDir = */ File(downloadDirectory, "precache"),
-      /* evictor = */ NoOpCacheEvictor(),
-      /* databaseProvider = */ StandaloneDatabaseProvider(context),
-    )
-  }
-  private val cache: Cache by cacheDelegate
-
   private val targetPreloadStatusControl =
     object : TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> {
       var currentPlayingIndex = C.INDEX_UNSET
 
       override fun getTargetPreloadStatus(rankingData: Int) =
         when (abs(rankingData - currentPlayingIndex)) {
+          0,
           1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(/* durationMs= */ 3000L)
           in 2..playerPoolCapacity ->
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(/* durationMs= */ 1000L)
@@ -99,7 +91,7 @@ internal class ShortFormState(
     val preloadManagerBuilder =
       DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
         .setLoadControl(loadControl)
-        .setCache(cache)
+        .setCache(getDownloadCache(context))
 
     playerPool =
       PlayerPool(playerPoolCapacity) {
@@ -149,6 +141,31 @@ internal class ShortFormState(
     if (::preloadManager.isInitialized) preloadManager.release()
     if (::playerPool.isInitialized) playerPool.release()
     isReady = false
+  }
+
+  private companion object {
+    private const val PRECACHE_CONTENT_DIRECTORY = "precache"
+    private const val MAX_CACHE_SIZE_BYTES = 100L * 1024 * 1024
+    private val lock = Any()
+
+    @GuardedBy("lock") private var downloadCache: Cache? = null
+
+    private fun getDownloadCache(context: Context): Cache =
+      synchronized(lock) {
+        downloadCache
+          ?: run {
+            val appContext = context.applicationContext
+            val downloadDirectory =
+              appContext.getExternalFilesDir(/* type= */ null) ?: appContext.filesDir
+            val downloadContentDirectory = File(downloadDirectory, PRECACHE_CONTENT_DIRECTORY)
+            SimpleCache(
+                downloadContentDirectory,
+                LeastRecentlyUsedCacheEvictor(MAX_CACHE_SIZE_BYTES),
+                StandaloneDatabaseProvider(appContext),
+              )
+              .also { downloadCache = it }
+          }
+      }
   }
 }
 

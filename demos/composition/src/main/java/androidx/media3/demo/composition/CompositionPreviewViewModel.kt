@@ -20,7 +20,7 @@ import android.net.Uri
 import android.os.Build.VERSION.SDK_INT
 import android.os.SystemClock
 import android.provider.OpenableColumns
-import android.view.SurfaceView
+import android.util.Rational
 import androidx.annotation.GuardedBy
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -36,13 +36,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.SpeedParameters
 import androidx.media3.common.VideoCompositorSettings
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.Util
 import androidx.media3.common.util.Util.usToMs
+import androidx.media3.common.video.FrameProcessor
 import androidx.media3.demo.composition.MatrixTransformationFactory.createDizzyCropEffect
 import androidx.media3.demo.composition.data.CompositionPreviewState
 import androidx.media3.demo.composition.data.ExportState
@@ -53,19 +56,15 @@ import androidx.media3.demo.composition.data.MediaState
 import androidx.media3.demo.composition.data.OutputSettingsState
 import androidx.media3.demo.composition.data.Preset
 import androidx.media3.effect.DebugTraceUtil
-import androidx.media3.effect.DefaultHardwareBufferEffectsPipeline
-import androidx.media3.effect.HardwareBufferFrame
+import androidx.media3.effect.DefaultGlFrameProcessor
 import androidx.media3.effect.LanczosResample
 import androidx.media3.effect.MultipleInputVideoGraph
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbFilter
 import androidx.media3.effect.StaticOverlaySettings
-import androidx.media3.effect.ndk.HardwareBufferJni
-import androidx.media3.effect.ndk.NdkCompositionPlayerBuilder
-import androidx.media3.effect.ndk.NdkTransformerBuilder
+import androidx.media3.effect.playservices.EnhancementSessionDecorator
 import androidx.media3.inspector.MetadataRetriever
 import androidx.media3.transformer.Composition
-import androidx.media3.transformer.CompositionFrameMetadata
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -76,6 +75,7 @@ import androidx.media3.transformer.InAppFragmentedMp4Muxer
 import androidx.media3.transformer.InAppMp4Muxer
 import androidx.media3.transformer.JsonUtil
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoFrameAggregationParameters
 import com.google.common.base.Stopwatch
 import com.google.common.base.Ticker
 import java.io.File
@@ -99,20 +99,48 @@ import org.json.JSONException
 @OptIn(ExperimentalApi::class)
 class CompositionPreviewViewModel(application: Application) : AndroidViewModel(application) {
 
-  val compositionLayouts = listOf(Preset.SEQUENCE, Preset.GRID, Preset.PIP)
+  private val effectOptions: Map<String, Effect> = buildMap {
+    put(
+      application.resources.getString(R.string.effect_name_grayscale),
+      RgbFilter.createGrayscaleFilter(),
+    )
+    put(application.resources.getString(R.string.effect_name_dizzy_crop), createDizzyCropEffect())
+  }
 
-  private val _uiState = MutableStateFlow(createInitialState())
+  private val presetItems: List<Media> = buildList {
+    // Load media items
+    val titles = application.resources.getStringArray(/* id= */ R.array.preset_descriptions)
+    val uris = application.resources.getStringArray(/* id= */ R.array.preset_uris)
+    val durations = application.resources.getIntArray(/* id= */ R.array.preset_durations)
+    for (i in titles.indices) {
+      add(Media(durationUs = durations[i].toLong(), title = titles[i], uri = uris[i]))
+    }
+    add(
+      Media(
+        durationUs = 59_000_000L,
+        title = application.resources.getString(R.string.background_audio_track),
+        uri = AUDIO_URI,
+      )
+    )
+  }
+  val compositionLayouts: List<Preset> = listOf(Preset.SEQUENCE, Preset.GRID, Preset.PIP)
+
+  private val _uiState =
+    MutableStateFlow(createInitialState(presetItems, effectOptions.keys.toList()))
   val uiState: StateFlow<CompositionPreviewState> = _uiState.asStateFlow()
 
-  var compositionPlayer by mutableStateOf(createCompositionPlayer())
-  val EXPORT_ERROR_MESSAGE = application.resources.getString(R.string.export_error)
-  val EXPORT_STARTED_MESSAGE = application.resources.getString(R.string.export_started)
-  val FAILED_LOAD_MEDIA_MESSAGE = application.resources.getString(R.string.failed_load_media)
-  val FAILED_GET_DURATION_MESSAGE = application.resources.getString(R.string.failed_get_duration)
-  val API_33_REQUIRED_MESSAGE =
-    application.resources.getString(R.string.api_33_required_packet_consumer)
-  internal var frameConsumerEnabled: Boolean = false
-  internal var surfaceView: SurfaceView? = null
+  var compositionPlayer: CompositionPlayer by mutableStateOf(createCompositionPlayer())
+  val EXPORT_ERROR_MESSAGE: String = application.resources.getString(R.string.export_error)
+  val EXPORT_STARTED_MESSAGE: String = application.resources.getString(R.string.export_started)
+  val FAILED_LOAD_MEDIA_MESSAGE: String =
+    application.resources.getString(R.string.failed_load_media)
+  val FAILED_GET_DURATION_MESSAGE: String =
+    application.resources.getString(R.string.failed_get_duration)
+  private val API_28_REQUIRED_WEBGPU_MESSAGE =
+    application.resources.getString(R.string.api_28_required_webgpu)
+  private val API_33_REQUIRED_GMS_VIDEO_ENHANCEMENT_MESSAGE =
+    application.resources.getString(R.string.api_33_required_gms_video_enhancement)
+  internal var frameProcessorEnabled: Boolean = false
   private var transformer: Transformer? = null
   private var outputFile: File? = null
   private var preparedComposition: Composition? = null
@@ -129,26 +157,25 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
       }
     )
 
-  private val effectOptions: Map<String, Effect> by lazy {
-    buildMap {
-      put(
-        application.resources.getString(R.string.effect_name_grayscale),
-        RgbFilter.createGrayscaleFilter(),
-      )
-      put(application.resources.getString(R.string.effect_name_dizzy_crop), createDizzyCropEffect())
-    }
-  }
-
-  private fun createInitialState(): CompositionPreviewState {
+  private fun createInitialState(
+    initialItems: List<Media>,
+    initialEffects: List<String>,
+  ): CompositionPreviewState {
     return CompositionPreviewState(
       sequenceTrackTypes = listOf(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)),
-      mediaState = MediaState(selectedItemsBySequence = listOf(emptyList())),
+      mediaState =
+        MediaState(
+          availableItems = initialItems,
+          selectedItemsBySequence = listOf(List(4) { initialItems.first().copy() }),
+          availableEffects = initialEffects,
+        ),
       outputSettingsState =
         OutputSettingsState(
           resolutionHeight = SAME_AS_INPUT_OPTION,
           hdrMode = Composition.HDR_MODE_KEEP_HDR,
           audioMimeType = SAME_AS_INPUT_OPTION,
           videoMimeType = SAME_AS_INPUT_OPTION,
+          frameAggregationFps = UNSET_OPTION,
           muxerOption = MUXER_OPTIONS[0],
         ),
       exportState = ExportState(),
@@ -157,48 +184,8 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     )
   }
 
-  init {
-    // Load media items
-    val initialMediaItems = mutableListOf<Media>()
-    val titles = application.resources.getStringArray(/* id= */ R.array.preset_descriptions)
-    val uris = application.resources.getStringArray(/* id= */ R.array.preset_uris)
-    val durations = application.resources.getIntArray(/* id= */ R.array.preset_durations)
-    for (i in titles.indices) {
-      initialMediaItems.add(
-        Media(
-          durationUs = durations[i].toLong(),
-          title = titles[i],
-          uri = uris[i],
-          selectedEffects = emptySet(),
-        )
-      )
-    }
-    initialMediaItems.add(
-      Media(
-        durationUs = 59_000_000L,
-        title = application.resources.getString(R.string.background_audio_track),
-        uri = AUDIO_URI,
-        selectedEffects = emptySet(),
-      )
-    )
-
-    _uiState.update { currentState ->
-      val numSequences = 1
-      val firstItem = initialMediaItems.firstOrNull()
-      currentState.copy(
-        mediaState =
-          currentState.mediaState.copy(
-            availableItems = initialMediaItems,
-            selectedItemsBySequence = List(numSequences) { List(4) { firstItem!!.copy() } },
-            availableEffects = effectOptions.keys.toList(),
-          )
-      )
-    }
-  }
-
   override fun onCleared() {
-    super.onCleared()
-    releaseAndRecreatePlayer()
+    releasePlayer()
     cancelExport()
     exportStopwatch.reset()
   }
@@ -221,20 +208,12 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
           if (i < currentTrackTypes.size) currentTrackTypes[i]
           else setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
         }
-      val firstItem = currentState.mediaState.availableItems.firstOrNull()?.copy()
+      val firstItem = presetItems.first()
       val newItemsBySequence: List<List<Item>> =
         when (preset) {
-          Preset.GRID -> {
-            List(4) { if (firstItem != null) listOf(firstItem.copy()) else emptyList() }
-          }
-          Preset.PIP -> {
-            List(2) {
-              if (firstItem != null) listOf(firstItem.copy(), firstItem.copy()) else emptyList()
-            }
-          }
-          Preset.SEQUENCE -> {
-            List(1) { if (firstItem != null) List(4) { firstItem.copy() } else emptyList() }
-          }
+          Preset.GRID -> List(4) { listOf(firstItem.copy()) }
+          Preset.PIP -> List(2) { listOf(firstItem.copy(), firstItem.copy()) }
+          Preset.SEQUENCE -> listOf(List(4) { firstItem.copy() })
           Preset.CUSTOM -> {
             val currentItemsBySequence = currentState.mediaState.selectedItemsBySequence
             List(numSequences) { i -> currentItemsBySequence[i] }
@@ -269,10 +248,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     _uiState.update { currentState ->
       val newTrackTypes =
         currentState.sequenceTrackTypes + listOf(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-      val firstAvailableItem = currentState.mediaState.availableItems.firstOrNull()
-      val newSequenceItems =
-        if (firstAvailableItem is Media) listOf(firstAvailableItem.copy())
-        else if (firstAvailableItem != null) listOf(firstAvailableItem) else emptyList()
+      val newSequenceItems = listOf(presetItems.first().copy())
       val newItemsBySequence =
         currentState.mediaState.selectedItemsBySequence + listOf(newSequenceItems)
       currentState.copy(
@@ -322,13 +298,64 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     DebugTraceUtil.enableTracing = enable
   }
 
-  fun onFrameConsumerEnabledChanged(isEnabled: Boolean) {
+  fun onFrameProcessorEnabledChanged(isEnabled: Boolean) {
     _uiState.update {
       it.copy(
-        outputSettingsState = it.outputSettingsState.copy(frameConsumerEnabled = isEnabled),
+        outputSettingsState = it.outputSettingsState.copy(frameProcessorEnabled = isEnabled),
         isCompositionSet = false,
       )
     }
+    playerPrepared = false
+  }
+
+  fun onWebGpuEnabledChanged(isEnabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(webGpuEnabled = isEnabled),
+        isCompositionSet = false,
+      )
+    }
+    playerPrepared = false
+  }
+
+  fun onGmsVideoEnhancementEnabledChanged(isEnabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(gmsVideoEnhancementEnabled = isEnabled),
+        isCompositionSet = false,
+      )
+    }
+    playerPrepared = false
+  }
+
+  fun onGmsTonemappingEnabledChanged(isEnabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(gmsTonemappingEnabled = isEnabled),
+        isCompositionSet = false,
+      )
+    }
+    playerPrepared = false
+  }
+
+  fun onGmsDeblurAndDenoiseEnabledChanged(isEnabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(gmsDeblurAndDenoiseEnabled = isEnabled),
+        isCompositionSet = false,
+      )
+    }
+    playerPrepared = false
+  }
+
+  fun onGmsUpscaleVideoEnabledChanged(isEnabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(gmsUpscaleVideoEnabled = isEnabled),
+        isCompositionSet = false,
+      )
+    }
+    playerPrepared = false
   }
 
   fun onIncludeBackgroundAudioChanged(isEnabled: Boolean) {
@@ -385,6 +412,15 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     }
   }
 
+  fun onFrameAggregationFpsChanged(fps: String) {
+    _uiState.update {
+      it.copy(
+        outputSettingsState = it.outputSettingsState.copy(frameAggregationFps = fps),
+        isCompositionSet = false,
+      )
+    }
+  }
+
   fun onRenderSizeChanged(newSize: geometrySize) {
     _uiState.update {
       it.copy(
@@ -396,12 +432,10 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
 
   fun addItem(sequenceIndex: Int, itemIndex: Int) {
     _uiState.update { currentState ->
-      val item = currentState.mediaState.availableItems[itemIndex]
-      val itemToAdd = item.copy()
       val currentItemsBySequence = currentState.mediaState.selectedItemsBySequence.toMutableList()
       if (sequenceIndex < currentItemsBySequence.size) {
         val updatedItems = currentItemsBySequence[sequenceIndex].toMutableList()
-        updatedItems.add(itemToAdd)
+        updatedItems.add(presetItems[itemIndex].copy())
         currentItemsBySequence[sequenceIndex] = updatedItems
       }
       currentState.copy(
@@ -537,7 +571,12 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     }
   }
 
-  fun updateEffectsForItem(sequenceIndex: Int, itemIndex: Int, newEffects: Set<String>) {
+  fun updateMediaItem(
+    sequenceIndex: Int,
+    itemIndex: Int,
+    newEffects: Set<String>,
+    newSpeed: Float,
+  ) {
     _uiState.update { currentState ->
       val currentItemsBySequence = currentState.mediaState.selectedItemsBySequence.toMutableList()
       if (sequenceIndex < currentItemsBySequence.size) {
@@ -545,7 +584,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
         if (itemIndex < updatedItems.size) {
           val item = updatedItems[itemIndex]
           if (item is Media) {
-            updatedItems[itemIndex] = item.copy(selectedEffects = newEffects)
+            updatedItems[itemIndex] = item.copy(selectedEffects = newEffects, speed = newSpeed)
             currentItemsBySequence[sequenceIndex] = updatedItems
           }
         }
@@ -559,13 +598,19 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
   }
 
   fun setComposition() {
-    val isFrameConsumerEnabled =
-      frameConsumerEnabled && uiState.value.outputSettingsState.frameConsumerEnabled
-    // Recreate the player if it isn't prepared or if the FrameProcessor is disabled.
-    if (!playerPrepared || !isFrameConsumerEnabled) {
+    val composition = prepareComposition() ?: return
+    val settings = uiState.value.outputSettingsState
+    // CompositionPlayer only supports updating the Composition on a prepared player when
+    // FrameProcessor is enabled. Also recreate the player when GMS Video Enhancement is enabled
+    // because EnhancementSessionDecorator locks in the input frame format on the first frame.
+    val canReusePlayer =
+      playerPrepared &&
+        frameProcessorEnabled &&
+        settings.frameProcessorEnabled &&
+        !settings.gmsVideoEnhancementEnabled
+    if (!canReusePlayer) {
       releaseAndRecreatePlayer()
     }
-    val composition = prepareComposition()
     preparedComposition = composition
     // Maintain the current position when updating the Composition.
     compositionPlayer.setComposition(
@@ -588,6 +633,9 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     val composition =
       if (uiState.value.isCompositionSet) preparedComposition ?: prepareComposition()
       else prepareComposition()
+    if (composition == null) {
+      return
+    }
     val settings = uiState.value.outputSettingsState
 
     try {
@@ -608,21 +656,15 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     val filePath = outputFile!!.absolutePath
 
     val transformerBuilder =
-      if (uiState.value.outputSettingsState.frameConsumerEnabled) {
-        if (SDK_INT < 33) {
-          _uiState.update {
-            it.copy(snackbarMessage = API_33_REQUIRED_MESSAGE, isCompositionSet = false)
-          }
-          return
+      if (settings.frameProcessorEnabled) {
+        if (settings.gmsVideoEnhancementEnabled) {
+          // Google Play services only allows one active EnhancementSession at a time
+          // (MAX_SESSIONS_REACHED). Release any prepared preview player before starting export.
+          releaseAndRecreatePlayer()
+          _uiState.update { it.copy(isCompositionSet = false) }
         }
-        NdkTransformerBuilder.create(getApplication())
-          .setHardwareBufferEffectsPipeline(
-            DefaultHardwareBufferEffectsPipeline.create(
-              getApplication(),
-              hardwareBufferJniWrapper = HardwareBufferJni,
-              overlaySettingsProvider = CompositionPreviewViewModel::getOverlaySettings,
-            )
-          )
+        Transformer.Builder(getApplication())
+          .setFrameProcessorFactory(createFrameProcessorFactory())
       } else {
         Transformer.Builder(/* context= */ getApplication())
       }
@@ -662,7 +704,12 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
 
               _uiState.update {
                 it.copy(
-                  exportState = it.exportState.copy(isExporting = false, exportResultInfo = details)
+                  exportState =
+                    it.exportState.copy(
+                      isExporting = false,
+                      exportResultInfo = details,
+                      outputFilePath = filePath,
+                    )
                 )
               }
 
@@ -695,6 +742,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
                     it.exportState.copy(
                       isExporting = false,
                       exportResultInfo = EXPORT_ERROR_MESSAGE,
+                      outputFilePath = null,
                     ),
                 )
               }
@@ -708,7 +756,11 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     _uiState.update {
       it.copy(
         exportState =
-          it.exportState.copy(isExporting = true, exportResultInfo = EXPORT_STARTED_MESSAGE)
+          it.exportState.copy(
+            isExporting = true,
+            exportResultInfo = EXPORT_STARTED_MESSAGE,
+            outputFilePath = null,
+          )
       )
     }
     exportStopwatch.reset()
@@ -726,7 +778,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     _uiState.update { it.copy(exportState = ExportState()) }
   }
 
-  private fun prepareComposition(): Composition {
+  private fun prepareComposition(): Composition? {
     val settings = uiState.value.outputSettingsState
     var compositionHasVideo = false
 
@@ -771,16 +823,24 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
               effectOptions[effectName]?.let { effect -> effectsForItem.add(effect) }
             }
             val finalVideoEffects = globalVideoEffects + effectsForItem
+            val speedProvider =
+              object : SpeedProvider {
+                override fun getSpeed(timeUs: Long): Float = item.speed
+
+                override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+              }
+            val speedParameters = SpeedParameters(speedProvider, /* shouldMaintainPitch= */ true)
+
             val itemBuilder =
               EditedMediaItem.Builder(mediaItem)
                 .setEffects(
                   Effects(/* audioProcessors= */ emptyList(), /* videoEffects= */ finalVideoEffects)
                 )
+                .setSpeed(speedParameters)
                 // Required for image inputs. For video inputs, it sets the target FPS.
                 .setFrameRate(DEFAULT_FRAME_RATE_FPS)
                 // Setting duration explicitly is only required for preview with CompositionPlayer,
-                // and
-                // is not needed for export with Transformer.
+                // and is not needed for export with Transformer.
                 .setDurationUs(item.durationUs)
             sequenceBuilder.addItem(itemBuilder.build())
           }
@@ -809,6 +869,30 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     }
 
     val compositionBuilder = Composition.Builder(sequences).setHdrMode(settings.hdrMode)
+    if (settings.frameProcessorEnabled) {
+      val frameAggregationFpsStr = settings.frameAggregationFps.trim()
+      if (frameAggregationFpsStr.isNotEmpty()) {
+        val frameAggregationFps = frameAggregationFpsStr.toDoubleOrNull()
+        val numerator = frameAggregationFps?.let { (it * 1000).roundToInt() }
+        if (numerator != null && numerator > 0) {
+          compositionBuilder.setVideoFrameAggregationParameters(
+            VideoFrameAggregationParameters.Builder()
+              .setFrameRate(Rational(numerator, 1000))
+              .build()
+          )
+        } else {
+          _uiState.update {
+            it.copy(
+              snackbarMessage =
+                getApplication<Application>()
+                  .resources
+                  .getString(R.string.error_invalid_frame_aggregation_fps)
+            )
+          }
+          return null
+        }
+      }
+    }
 
     if (compositionHasVideo) {
       compositionBuilder
@@ -837,8 +921,14 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     val totalVideoSlots = videoEnabledUIIndices.size
     if (totalVideoSlots >= 3) {
       return object : VideoCompositorSettings {
+        var outputSize: Size? = null
+
         override fun getOutputSize(inputSizes: List<Size>): Size {
-          return inputSizes[0]
+          // Use a constant compositing size to avoid sudden layout shifts.
+          if (outputSize == null) {
+            outputSize = inputSizes[0]
+          }
+          return outputSize!!
         }
 
         override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
@@ -898,16 +988,11 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
 
   private fun createCompositionPlayer(): CompositionPlayer {
     val playerBuilder: CompositionPlayer.Builder
-    frameConsumerEnabled = uiState.value.outputSettingsState.frameConsumerEnabled
-    if (uiState.value.outputSettingsState.frameConsumerEnabled && SDK_INT >= 28) {
-      playerBuilder = NdkCompositionPlayerBuilder.create(getApplication())
-      playerBuilder.setHardwareBufferEffectsPipeline(
-        DefaultHardwareBufferEffectsPipeline.create(
-          getApplication(),
-          hardwareBufferJniWrapper = HardwareBufferJni,
-          overlaySettingsProvider = CompositionPreviewViewModel::getOverlaySettings,
-        )
-      )
+    frameProcessorEnabled = uiState.value.outputSettingsState.frameProcessorEnabled
+    if (uiState.value.outputSettingsState.frameProcessorEnabled) {
+      playerBuilder =
+        CompositionPlayer.Builder(getApplication())
+          .setFrameProcessorFactory(createFrameProcessorFactory())
     } else {
       playerBuilder = CompositionPlayer.Builder(getApplication())
       if (uiState.value.sequenceTrackTypes.size > 1) {
@@ -958,9 +1043,39 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     return player
   }
 
-  private fun releaseAndRecreatePlayer() {
+  private fun createFrameProcessorFactory(): FrameProcessor.Factory {
+    val settings = uiState.value.outputSettingsState
+    val baseFactory =
+      if (settings.webGpuEnabled) {
+        if (SDK_INT < 28) {
+          throw UnsupportedOperationException(API_28_REQUIRED_WEBGPU_MESSAGE)
+        }
+        // Experimental: WebGPUHardwareBufferEffectsPipeline does not yet apply video effects or
+        // rotation.
+        WebGPUHardwareBufferEffectsPipeline.Factory()
+      } else {
+        DefaultGlFrameProcessor.Factory.Builder(/* context= */ getApplication()).build()
+      }
+    if (!settings.gmsVideoEnhancementEnabled) {
+      return baseFactory
+    }
+    if (SDK_INT < 33) {
+      throw UnsupportedOperationException(API_33_REQUIRED_GMS_VIDEO_ENHANCEMENT_MESSAGE)
+    }
+    return EnhancementSessionDecorator.Builder(getApplication(), baseFactory)
+      .setTonemappingEnabled(settings.gmsTonemappingEnabled)
+      .setDeblurAndDenoiseVideoEnabled(settings.gmsDeblurAndDenoiseEnabled)
+      .setUpscaleVideoEnabled(settings.gmsUpscaleVideoEnabled)
+      .build()
+  }
+
+  private fun releasePlayer() {
     compositionPlayer.stop()
     compositionPlayer.release()
+  }
+
+  private fun releaseAndRecreatePlayer() {
+    releasePlayer()
     compositionPlayer = createCompositionPlayer()
     playerPrepared = false
   }
@@ -984,6 +1099,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
   }
 
   companion object {
+    const val UNSET_OPTION = ""
     const val SAME_AS_INPUT_OPTION = "same as input"
     private const val TAG = "CompPreviewVM"
     private const val AUDIO_URI = "https://storage.googleapis.com/exoplayer-test-media-0/play.mp3"
@@ -993,7 +1109,7 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
     private const val FPS_TRACKING_DURATION_MS = 3000L
     private const val DEFAULT_IMAGE_DURATION_US = 1_000_000L
     val MEDIA_TYPES = arrayOf("video/*", "image/*", "audio/*")
-    val HDR_MODE_DESCRIPTIONS =
+    val HDR_MODE_DESCRIPTIONS: Map<String, Int> =
       mapOf(
         Pair("Keep HDR", Composition.HDR_MODE_KEEP_HDR),
         Pair(
@@ -1006,10 +1122,26 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
           Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR,
         ),
       )
-    val RESOLUTION_HEIGHTS =
+    val RESOLUTION_HEIGHTS: List<String> =
       listOf(SAME_AS_INPUT_OPTION, "144", "240", "360", "480", "720", "1080", "1440", "2160")
     val MUXER_OPTIONS =
       listOf("Use Platform MediaMuxer", "Use Media3 Mp4Muxer", "Use Media3 FragmentedMp4Muxer")
+    val FRAME_AGGREGATION_FPS_OPTIONS: List<String> =
+      listOf(
+        UNSET_OPTION,
+        "0.5",
+        "1",
+        "15",
+        "23.976",
+        "24",
+        "25",
+        "29.97",
+        "30",
+        "48",
+        "50",
+        "59.94",
+        "60",
+      )
 
     fun getAudioBackgroundSequence(): EditedMediaItemSequence {
       val audioMediaItem: MediaItem = MediaItem.Builder().setUri(AUDIO_URI).build()
@@ -1018,14 +1150,6 @@ class CompositionPreviewViewModel(application: Application) : AndroidViewModel(a
         .addItem(audioItem)
         .setIsLooping(true)
         .build()
-    }
-
-    fun getOverlaySettings(frame: HardwareBufferFrame): OverlaySettings {
-      val metadata = frame.metadata as CompositionFrameMetadata
-      return metadata.composition.videoCompositorSettings.getOverlaySettings(
-        metadata.sequenceIndex,
-        frame.presentationTimeUs,
-      )
     }
   }
 }

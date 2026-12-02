@@ -36,11 +36,11 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MediaMetadata;
@@ -54,7 +54,6 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.BitmapLoader;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
@@ -72,9 +71,11 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import org.checkerframework.checker.initialization.qual.NotOnlyInitialized;
 import org.checkerframework.checker.initialization.qual.UnderInitialization;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A controller that interacts with a {@link MediaSession}, a {@link MediaSessionService} hosting a
@@ -170,6 +171,31 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * MediaSessionCompat.Callback.onRemoveQueueItem} callbacks. Check {@link #getAvailableCommands()}
  * to see if playlist modifications are {@linkplain
  * androidx.media3.common.Player#COMMAND_CHANGE_MEDIA_ITEMS supported} by the legacy session.
+ *
+ * <p>When connected to a platform or legacy media session, some {@link Player} methods and features
+ * are not supported by the underlying legacy API:
+ *
+ * <ul>
+ *   <li>Tracks and track selection: {@link #getCurrentTracks()} returns {@link
+ *       androidx.media3.common.Tracks#EMPTY}, {@link #getTrackSelectionParameters()} returns {@link
+ *       androidx.media3.common.TrackSelectionParameters#DEFAULT}, and {@link
+ *       #setTrackSelectionParameters(TrackSelectionParameters)} is ignored.
+ *   <li>Video surfaces: Setting a video surface via {@link #setVideoSurface(Surface)}, {@link
+ *       #setVideoSurfaceHolder(SurfaceHolder)}, {@link #setVideoSurfaceView(SurfaceView)}, or
+ *       {@link #setVideoTextureView(TextureView)} logs a warning and is ignored.
+ *   <li>Player volume: {@link #getVolume()} returns {@code 1.0f}, and {@link #setVolume(float)}
+ *       logs a warning and is ignored. Note that device volume control via {@link
+ *       #setDeviceVolume(int)} is supported if the session provides remote volume handling.
+ *   <li>Text cues: {@link #getCurrentCues()} returns {@link
+ *       androidx.media3.common.text.CueGroup#EMPTY_TIME_ZERO}.
+ *   <li>Playback suppression: {@link #getPlaybackSuppressionReason()} returns {@link
+ *       Player#PLAYBACK_SUPPRESSION_REASON_NONE}.
+ *   <li>Ad information: {@link #getCurrentAdGroupIndex()} and {@link #getCurrentAdIndexInAdGroup()}
+ *       return {@link androidx.media3.common.C#INDEX_UNSET}.
+ *   <li>Playlist metadata: {@link #setPlaylistMetadata(MediaMetadata)} is ignored.
+ *   <li>Ratings: {@link #setRating(String, Rating)} is only supported for the currently playing
+ *       media item; calling it for any other item is ignored.
+ * </ul>
  */
 @DoNotMock
 public class MediaController implements Player {
@@ -461,44 +487,30 @@ public class MediaController implements Player {
     default void onDisconnected(MediaController controller) {}
 
     /**
-     * Called when the session sets the custom layout through {@link MediaSession#setCustomLayout}.
-     *
-     * <p>This method will be deprecated. Use {@link #onCustomLayoutChanged(MediaController, List)}
-     * instead.
-     *
-     * <p>There is a slight difference in behaviour. This to be deprecated method may be
-     * consecutively called with an unchanged custom layout passed into it, in which case the new
-     * {@link #onCustomLayoutChanged(MediaController, List)} isn't called again for equal arguments.
-     *
-     * <p>Further, when the available commands of a controller change in a way that affect whether
-     * buttons of the custom layout are enabled or disabled, the new callback {@link
-     * #onCustomLayoutChanged(MediaController, List)} is called, in which case the deprecated
-     * callback isn't called.
+     * @deprecated Use {@link #onMediaButtonPreferencesChanged(MediaController, List)} instead. Note
+     *     that media button preferences use {@link CommandButton#slots} to define the allowed
+     *     button placement.
+     *     <p>There is a slight difference in behaviour. This deprecated method may be consecutively
+     *     called with unchanged arguments passed into it, in which case {@link
+     *     #onMediaButtonPreferencesChanged(MediaController, List)} isn't called again for equal
+     *     arguments.
+     *     <p>Further, when the available commands of a controller change in a way that affects
+     *     whether buttons are enabled or disabled, {@link
+     *     #onMediaButtonPreferencesChanged(MediaController, List)} is called, in which case this
+     *     deprecated callback isn't called.
      */
+    @Deprecated
     default ListenableFuture<SessionResult> onSetCustomLayout(
         MediaController controller, List<CommandButton> layout) {
       return Futures.immediateFuture(new SessionResult(ERROR_NOT_SUPPORTED));
     }
 
     /**
-     * Called when the {@linkplain #getCustomLayout() custom layout} changed.
-     *
-     * <p>This method will be deprecated, prefer to use {@link #onMediaButtonPreferencesChanged}.
-     * Note that the media button preferences use {@link CommandButton#slots} to define the allowed
-     * button placement.
-     *
-     * <p>The custom layout can change when either the session {@linkplain
-     * MediaSession#setCustomLayout changes the custom layout}, or when the session {@linkplain
-     * MediaSession#setAvailableCommands(MediaSession.ControllerInfo, SessionCommands, Commands)
-     * changes the available commands} for a controller that affect whether buttons of the custom
-     * layout are enabled or disabled.
-     *
-     * <p>Note that the {@linkplain CommandButton#isEnabled enabled} flag is set to {@code false} if
-     * the available commands do not allow to use a button.
-     *
-     * @param controller The controller.
-     * @param layout The ordered list of {@linkplain CommandButton command buttons}.
+     * @deprecated Use {@link #onMediaButtonPreferencesChanged(MediaController, List)} instead. Note
+     *     that media button preferences use {@link CommandButton#slots} to define the allowed
+     *     button placement.
      */
+    @Deprecated
     default void onCustomLayoutChanged(MediaController controller, List<CommandButton> layout) {}
 
     /**
@@ -516,7 +528,6 @@ public class MediaController implements Player {
      * @param controller The controller.
      * @param mediaButtonPreferences The ordered list of {@linkplain CommandButton command buttons}.
      */
-    @UnstableApi
     default void onMediaButtonPreferencesChanged(
         MediaController controller, List<CommandButton> mediaButtonPreferences) {}
 
@@ -640,7 +651,8 @@ public class MediaController implements Player {
             + MediaLibraryInfo.VERSION_SLASHY
             + "] ["
             + Util.DEVICE_DEBUG_INFO
-            + "]");
+            + "] "
+            + Flags.getLogString());
 
     // Initialize default values.
     window = new Timeline.Window();
@@ -774,8 +786,7 @@ public class MediaController implements Player {
    * controller is created with the token for {@link MediaSessionService}, this will return a token
    * for the {@link MediaSession} in the service.
    */
-  @Nullable
-  public final SessionToken getConnectedToken() {
+  public final @Nullable SessionToken getConnectedToken() {
     return isConnected() ? impl.getConnectedToken() : null;
   }
 
@@ -925,14 +936,12 @@ public class MediaController implements Player {
   }
 
   /** Returns an intent for launching UI associated with the session if exists, or {@code null}. */
-  @Nullable
-  public final PendingIntent getSessionActivity() {
+  public final @Nullable PendingIntent getSessionActivity() {
     return isConnected() ? impl.getSessionActivity() : null;
   }
 
   @Override
-  @Nullable
-  public final PlaybackException getPlayerError() {
+  public final @Nullable PlaybackException getPlayerError() {
     verifyApplicationThread();
     return isConnected() ? impl.getPlayerError() : null;
   }
@@ -951,6 +960,13 @@ public class MediaController implements Player {
     return isConnected() && impl.getPlayWhenReady();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, playback suppression reasons are not
+   * supported and this method always returns {@link Player#PLAYBACK_SUPPRESSION_REASON_NONE}.
+   */
   @Override
   public final @PlaybackSuppressionReason int getPlaybackSuppressionReason() {
     verifyApplicationThread();
@@ -1060,12 +1076,26 @@ public class MediaController implements Player {
     return isConnected() && impl.isPlayingAd();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, ad playback is not supported and this
+   * method always returns {@link androidx.media3.common.C#INDEX_UNSET}.
+   */
   @Override
   public final int getCurrentAdGroupIndex() {
     verifyApplicationThread();
     return isConnected() ? impl.getCurrentAdGroupIndex() : C.INDEX_UNSET;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, ad playback is not supported and this
+   * method always returns {@link androidx.media3.common.C#INDEX_UNSET}.
+   */
   @Override
   public final int getCurrentAdIndexInAdGroup() {
     verifyApplicationThread();
@@ -1126,6 +1156,11 @@ public class MediaController implements Player {
    *
    * <p>If the user rating was {@code null}, the media item does not accept setting user rating.
    *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting a rating is only supported for
+   * the currently playing media item. If {@code mediaId} does not match the current media item's
+   * media ID, the call is ignored.
+   *
    * @param mediaId The non-empty {@link MediaItem#mediaId}.
    * @param rating The rating to set.
    * @return A {@link ListenableFuture} of {@link SessionResult} representing the pending
@@ -1169,10 +1204,11 @@ public class MediaController implements Player {
    * <p>A command is not accepted if it is not a custom command or the command is not in the list of
    * {@linkplain #getAvailableSessionCommands() available session commands}.
    *
-   * <p>Interoperability: When connected to {@code
+   * <p>Interoperability: When sending a custom command to {@code
    * android.support.v4.media.session.MediaSessionCompat}, {@link SessionResult#resultCode} will
-   * return the custom result code from the {@code android.os.ResultReceiver#onReceiveResult(int,
-   * Bundle)} instead of the standard result codes defined in the {@link SessionResult}.
+   * always be {@link SessionResult#RESULT_SUCCESS} because the session has no way to send a result
+   * back from {@code
+   * android.support.v4.media.session.MediaSessionCompat.Callback#onCustomAction(String, Bundle)}.
    *
    * @param command The custom command.
    * @param args The additional arguments. May be empty.
@@ -1199,10 +1235,12 @@ public class MediaController implements Player {
    * Whether or not the session sends progress updates depends on the implementation of the session
    * callback that responds to the given {@link SessionCommand}.
    *
-   * <p>Interoperability: When connected to {@code
+   * <p>Interoperability: When sending a custom command to {@code
    * android.support.v4.media.session.MediaSessionCompat}, {@link SessionResult#resultCode} will
-   * return the custom result code from the {@code android.os.ResultReceiver#onReceiveResult(int,
-   * Bundle)} instead of the standard result codes defined in the {@link SessionResult}.
+   * always be {@link SessionResult#RESULT_SUCCESS} because the session has no way to send a result
+   * back from {@code
+   * android.support.v4.media.session.MediaSessionCompat.Callback#onCustomAction(String, Bundle)},
+   * and {@code progressListener} is ignored.
    *
    * @param command The custom command.
    * @param args The additional arguments. May be empty.
@@ -1237,8 +1275,8 @@ public class MediaController implements Player {
    * <p>Interoperability: When sending a custom command to {@code
    * android.support.v4.media.session.MediaSessionCompat}, {@link SessionResult#resultCode} will
    * always be {@link SessionResult#RESULT_SUCCESS} because the session has no way to send a result
-   * back from {@link
-   * androidx.media3.session.legacy.MediaSessionCompat.Callback#onCustomAction(String, Bundle)}.
+   * back from {@code
+   * android.support.v4.media.session.MediaSessionCompat.Callback#onCustomAction(String, Bundle)}.
    *
    * @param command The custom command.
    * @param mediaItem The media item for which the command is sent.
@@ -1269,8 +1307,9 @@ public class MediaController implements Player {
    * <p>Interoperability: When sending a custom command to {@code
    * android.support.v4.media.session.MediaSessionCompat}, {@link SessionResult#resultCode} will
    * always be {@link SessionResult#RESULT_SUCCESS} because the session has no way to send a result
-   * back from {@link
-   * androidx.media3.session.legacy.MediaSessionCompat.Callback#onCustomAction(String, Bundle)}.
+   * back from {@code
+   * android.support.v4.media.session.MediaSessionCompat.Callback#onCustomAction(String, Bundle)},
+   * and {@code progressListener} is ignored.
    *
    * @param command The custom command.
    * @param mediaItem The media item for which the command is sent.
@@ -1291,20 +1330,10 @@ public class MediaController implements Player {
   }
 
   /**
-   * Returns the custom layout.
-   *
-   * <p>This method will be deprecated, prefer to use {@link #getMediaButtonPreferences()} instead.
-   * Note that the media button preferences use {@link CommandButton#slots} to define the allowed
-   * button placement.
-   *
-   * <p>After being connected, a change of the custom layout is reported with {@link
-   * Listener#onCustomLayoutChanged(MediaController, List)}.
-   *
-   * <p>Note that the {@linkplain CommandButton#isEnabled enabled} flag is set to {@code false} if
-   * the available commands do not allow to use a button.
-   *
-   * @return The custom layout.
+   * @deprecated Use {@link #getMediaButtonPreferences()} instead. Note that media button
+   *     preferences use {@link CommandButton#slots} to define the allowed button placement.
    */
+  @Deprecated
   public final ImmutableList<CommandButton> getCustomLayout() {
     verifyApplicationThread();
     return isConnected() ? impl.getCustomLayout() : ImmutableList.of();
@@ -1321,7 +1350,6 @@ public class MediaController implements Player {
    *
    * @return The media button preferences.
    */
-  @UnstableApi
   public final ImmutableList<CommandButton> getMediaButtonPreferences() {
     verifyApplicationThread();
     return isConnected() ? impl.getMediaButtonPreferences() : ImmutableList.of();
@@ -1343,20 +1371,11 @@ public class MediaController implements Player {
   /** Returns {@code null}. */
   @UnstableApi
   @Override
-  @Nullable
-  public final Object getCurrentManifest() {
+  public final @Nullable Object getCurrentManifest() {
     return null;
   }
 
-  /**
-   * {@inheritDoc}
-   *
-   * <p>Caveat: Some methods of the {@link Timeline} such as {@link Timeline#getPeriodByUid(Object,
-   * Timeline.Period)}, {@link Timeline#getIndexOfPeriod(Object)}, and {@link
-   * Timeline#getUidOfPeriod(int)} will throw {@link UnsupportedOperationException} because of the
-   * limitation of restoring the instance sent from session as described in {@link
-   * Timeline#fromBundle}.
-   */
+  /** {@inheritDoc} */
   @Override
   public final Timeline getCurrentTimeline() {
     verifyApplicationThread();
@@ -1439,6 +1458,13 @@ public class MediaController implements Player {
     impl.setMediaItems(mediaItems, startIndex, startPositionMs);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting playlist metadata is not
+   * supported and calls to this method are ignored.
+   */
   @Override
   public final void setPlaylistMetadata(MediaMetadata playlistMetadata) {
     verifyApplicationThread();
@@ -1628,8 +1654,7 @@ public class MediaController implements Player {
   }
 
   @Override
-  @Nullable
-  public final MediaItem getCurrentMediaItem() {
+  public final @Nullable MediaItem getCurrentMediaItem() {
     Timeline timeline = getCurrentTimeline();
     return timeline.isEmpty()
         ? null
@@ -1849,6 +1874,13 @@ public class MediaController implements Player {
     return isConnected() ? impl.getSurfaceSize() : Size.UNKNOWN;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, video surfaces are not supported and
+   * calls to this method are ignored.
+   */
   @Override
   public final void clearVideoSurface() {
     verifyApplicationThread();
@@ -1859,6 +1891,13 @@ public class MediaController implements Player {
     impl.clearVideoSurface();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, video surfaces are not supported and
+   * calls to this method are ignored.
+   */
   @Override
   public final void clearVideoSurface(@Nullable Surface surface) {
     verifyApplicationThread();
@@ -1869,6 +1908,13 @@ public class MediaController implements Player {
     impl.clearVideoSurface(surface);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting a video surface is not supported
+   * and calls to this method are ignored.
+   */
   @Override
   public final void setVideoSurface(@Nullable Surface surface) {
     verifyApplicationThread();
@@ -1879,6 +1925,13 @@ public class MediaController implements Player {
     impl.setVideoSurface(surface);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting a video surface is not supported
+   * and calls to this method are ignored.
+   */
   @Override
   public final void setVideoSurfaceHolder(@Nullable SurfaceHolder surfaceHolder) {
     verifyApplicationThread();
@@ -1889,6 +1942,13 @@ public class MediaController implements Player {
     impl.setVideoSurfaceHolder(surfaceHolder);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, video surfaces are not supported and
+   * calls to this method are ignored.
+   */
   @Override
   public final void clearVideoSurfaceHolder(@Nullable SurfaceHolder surfaceHolder) {
     verifyApplicationThread();
@@ -1899,6 +1959,13 @@ public class MediaController implements Player {
     impl.clearVideoSurfaceHolder(surfaceHolder);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting a video surface is not supported
+   * and calls to this method are ignored.
+   */
   @Override
   public final void setVideoSurfaceView(@Nullable SurfaceView surfaceView) {
     verifyApplicationThread();
@@ -1909,6 +1976,13 @@ public class MediaController implements Player {
     impl.setVideoSurfaceView(surfaceView);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, video surfaces are not supported and
+   * calls to this method are ignored.
+   */
   @Override
   public final void clearVideoSurfaceView(@Nullable SurfaceView surfaceView) {
     verifyApplicationThread();
@@ -1919,6 +1993,13 @@ public class MediaController implements Player {
     impl.clearVideoSurfaceView(surfaceView);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting a video surface is not supported
+   * and calls to this method are ignored.
+   */
   @Override
   public final void setVideoTextureView(@Nullable TextureView textureView) {
     verifyApplicationThread();
@@ -1929,6 +2010,13 @@ public class MediaController implements Player {
     impl.setVideoTextureView(textureView);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, video surfaces are not supported and
+   * calls to this method are ignored.
+   */
   @Override
   public final void clearVideoTextureView(@Nullable TextureView textureView) {
     verifyApplicationThread();
@@ -1939,12 +2027,26 @@ public class MediaController implements Player {
     impl.clearVideoTextureView(textureView);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, text cues are not supported and this
+   * method returns {@link CueGroup#EMPTY_TIME_ZERO}.
+   */
   @Override
   public final CueGroup getCurrentCues() {
     verifyApplicationThread();
     return isConnected() ? impl.getCurrentCues() : CueGroup.EMPTY_TIME_ZERO;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, player volume is not supported and this
+   * method returns {@code 1.0f}. Remote device volume is accessible via {@link #getDeviceVolume()}.
+   */
   @Override
   @FloatRange(from = 0, to = 1)
   public final float getVolume() {
@@ -1952,6 +2054,14 @@ public class MediaController implements Player {
     return isConnected() ? impl.getVolume() : 1;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, setting player volume is not supported
+   * and calls to this method are ignored. Remote device volume can be controlled via {@link
+   * #setDeviceVolume(int)}.
+   */
   @Override
   public final void setVolume(@FloatRange(from = 0, to = 1) float volume) {
     verifyApplicationThread();
@@ -1963,6 +2073,14 @@ public class MediaController implements Player {
     impl.setVolume(volume);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, muting the player is not supported and
+   * calls to this method are ignored. Remote device volume can be muted via {@link
+   * #setDeviceMuted(boolean)}.
+   */
   @Override
   public final void mute() {
     verifyApplicationThread();
@@ -1973,6 +2091,14 @@ public class MediaController implements Player {
     impl.mute();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, unmuting the player is not supported and
+   * calls to this method are ignored. Remote device volume can be unmuted via {@link
+   * #setDeviceMuted(boolean)}.
+   */
   @Override
   public final void unmute() {
     verifyApplicationThread();
@@ -2123,12 +2249,26 @@ public class MediaController implements Player {
     return isConnected() ? impl.getMediaMetadata() : MediaMetadata.EMPTY;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, tracks are not supported and this method
+   * returns {@link Tracks#EMPTY}.
+   */
   @Override
   public final Tracks getCurrentTracks() {
     verifyApplicationThread();
     return isConnected() ? impl.getCurrentTracks() : Tracks.EMPTY;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, track selection parameters are not
+   * supported and this method returns {@link TrackSelectionParameters#DEFAULT}.
+   */
   @Override
   public final TrackSelectionParameters getTrackSelectionParameters() {
     verifyApplicationThread();
@@ -2138,6 +2278,13 @@ public class MediaController implements Player {
     return impl.getTrackSelectionParameters();
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Interoperability: When connected to {@code
+   * android.support.v4.media.session.MediaSessionCompat}, track selection parameters are not
+   * supported and calls to this method are ignored.
+   */
   @Override
   public final void setTrackSelectionParameters(TrackSelectionParameters parameters) {
     verifyApplicationThread();
@@ -2255,9 +2402,8 @@ public class MediaController implements Player {
   }
 
   /** Returns the binder object used to connect to the session. */
-  @Nullable
   @VisibleForTesting(otherwise = NONE)
-  /* package */ final IMediaController getBinder() {
+  /* package */ final @Nullable IMediaController getBinder() {
     return impl.getBinder();
   }
 
@@ -2279,8 +2425,7 @@ public class MediaController implements Player {
 
     void removeListener(Player.Listener listener);
 
-    @Nullable
-    SessionToken getConnectedToken();
+    @Nullable SessionToken getConnectedToken();
 
     boolean isConnected();
 
@@ -2312,11 +2457,9 @@ public class MediaController implements Player {
 
     void seekForward();
 
-    @Nullable
-    PendingIntent getSessionActivity();
+    @Nullable PendingIntent getSessionActivity();
 
-    @Nullable
-    PlaybackException getPlayerError();
+    @Nullable PlaybackException getPlayerError();
 
     long getDuration();
 
@@ -2523,10 +2666,8 @@ public class MediaController implements Player {
     // Internally used methods
     Context getContext();
 
-    @Nullable
-    MediaBrowserCompat getBrowserCompat();
+    @Nullable MediaBrowserCompat getBrowserCompat();
 
-    @Nullable
-    IMediaController getBinder();
+    @Nullable IMediaController getBinder();
   }
 }

@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
@@ -42,6 +41,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import org.jspecify.annotations.Nullable;
 
 /** Tracks the steering manifests. */
 @UnstableApi
@@ -81,17 +81,16 @@ public final class SteeringManifestTracker {
   private static final String RETRY_AFTER_HEADER = "Retry-After";
 
   private final DataSource.Factory dataSourceFactory;
-  @Nullable private final Supplier<ReleasableExecutor> downloadExecutorSupplier;
+  private final @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
   private final Clock clock;
   private final SteeringManifestLoaderCallback steeringManifestLoaderCallback;
-  private final HandlerWrapper handler;
 
-  @Nullable private Uri steeringManifestUrl;
-  @Nullable private Callback callback;
-  @Nullable private MediaSourceEventListener.EventDispatcher eventDispatcher;
-  @Nullable private SteeringManifest steeringManifest;
-  @Nullable private HandlerWrapper steeringManifestReloadHandler;
-  @Nullable private Loader steeringManifestLoader;
+  private @Nullable Uri steeringManifestUrl;
+  private @Nullable Callback callback;
+  private MediaSourceEventListener.@Nullable EventDispatcher eventDispatcher;
+  private @Nullable SteeringManifest steeringManifest;
+  private @Nullable HandlerWrapper handler;
+  private @Nullable Loader steeringManifestLoader;
   private boolean hasStarted;
 
   /**
@@ -123,7 +122,6 @@ public final class SteeringManifestTracker {
     this.downloadExecutorSupplier = downloadExecutorSupplier;
     this.clock = clock;
     this.steeringManifestLoaderCallback = new SteeringManifestLoaderCallback();
-    this.handler = clock.createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null);
   }
 
   /**
@@ -141,8 +139,7 @@ public final class SteeringManifestTracker {
     this.steeringManifestUrl = initialSteeringManifestUrl;
     this.callback = callback;
     this.eventDispatcher = eventDispatcher;
-    this.steeringManifestReloadHandler =
-        clock.createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null);
+    this.handler = clock.createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null);
     this.steeringManifestLoader =
         downloadExecutorSupplier != null
             ? new Loader(downloadExecutorSupplier.get())
@@ -157,9 +154,9 @@ public final class SteeringManifestTracker {
       steeringManifestLoader.release();
       steeringManifestLoader = null;
     }
-    if (steeringManifestReloadHandler != null) {
-      steeringManifestReloadHandler.removeCallbacksAndMessages(/* token= */ null);
-      steeringManifestReloadHandler = null;
+    if (handler != null) {
+      handler.removeCallbacksAndMessages(/* token= */ null);
+      handler = null;
     }
     callback = null;
     steeringManifest = null;
@@ -179,11 +176,12 @@ public final class SteeringManifestTracker {
     DataSpec dataSpec =
         new DataSpec.Builder().setUri(checkNotNull(steeringManifestUrlBuilder.build())).build();
     ParsingLoadable<SteeringManifest> steeringManifestLoadable =
-        new ParsingLoadable<>(
-            dataSourceFactory.createDataSource(),
-            dataSpec,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                dataSourceFactory.createDataSource(),
+                dataSpec,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
     checkNotNull(steeringManifestLoader)
         .startLoading(
             steeringManifestLoadable,
@@ -208,14 +206,28 @@ public final class SteeringManifestTracker {
 
   private static LoadEventInfo buildLoadEventInfo(
       ParsingLoadable<SteeringManifest> loadable, long elapsedRealtimeMs, long loadDurationMs) {
-    return new LoadEventInfo(
-        loadable.loadTaskId,
-        loadable.dataSpec,
-        loadable.getUri(),
-        loadable.getResponseHeaders(),
-        elapsedRealtimeMs,
-        loadDurationMs,
-        loadable.bytesLoaded());
+    return new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+        .setUri(loadable.getUri())
+        .setResponseHeaders(loadable.getResponseHeaders())
+        .setLoadDurationMs(loadDurationMs)
+        .setBytesLoaded(loadable.bytesLoaded())
+        .build();
+  }
+
+  private void postToHandler(Runnable runnable) {
+    postDelayedToHandler(runnable, /* delayMs= */ 0);
+  }
+
+  private void postDelayedToHandler(Runnable runnable, long delayMs) {
+    checkNotNull(handler)
+        .postDelayed(
+            () -> {
+              if (!hasStarted) {
+                return;
+              }
+              runnable.run();
+            },
+            delayMs);
   }
 
   private class SteeringManifestLoaderCallback
@@ -243,16 +255,15 @@ public final class SteeringManifestTracker {
       }
       SteeringManifest newSteeringManifest = checkNotNull(loadable.getResult());
       steeringManifest = newSteeringManifest;
-      handler.post(() -> checkNotNull(callback).onSteeringManifestUpdated(newSteeringManifest));
+      postToHandler(() -> checkNotNull(callback).onSteeringManifestUpdated(newSteeringManifest));
       steeringManifestUrl =
           getSteeringManifestUrl(checkNotNull(steeringManifestUrl), newSteeringManifest.reloadUri);
       long delayUntilNextLoadMs =
           newSteeringManifest.timeToLiveMs != C.TIME_UNSET
               ? newSteeringManifest.timeToLiveMs
               : FALLBACK_DELAY_UNTIL_NEXT_LOAD_MS;
-      checkNotNull(steeringManifestReloadHandler)
-          .postDelayed(
-              SteeringManifestTracker.this::loadSteeringManifestImmediately, delayUntilNextLoadMs);
+      postDelayedToHandler(
+          SteeringManifestTracker.this::loadSteeringManifestImmediately, delayUntilNextLoadMs);
       LoadEventInfo loadEventInfo = buildLoadEventInfo(loadable, elapsedRealtimeMs, loadDurationMs);
       checkNotNull(eventDispatcher).loadCompleted(loadEventInfo, C.DATA_TYPE_STEERING_MANIFEST);
     }
@@ -292,7 +303,6 @@ public final class SteeringManifestTracker {
         // If HTTP 410 Gone is in response, we will not reload for the remainder of the session.
         delayUntilNextLoadMs = C.TIME_UNSET;
         checkNotNull(steeringManifestLoader).release();
-        checkNotNull(steeringManifestReloadHandler).removeCallbacksAndMessages(/* token= */ null);
       } else if (responseCode == 429) {
         // If HTTP 429 Too Many Requests with a Retry-After header is in response, we will wait
         // for the specified time until reload.
@@ -310,13 +320,11 @@ public final class SteeringManifestTracker {
         delayUntilNextLoadMs = steeringManifest.timeToLiveMs;
       }
       if (delayUntilNextLoadMs != C.TIME_UNSET) {
-        checkNotNull(steeringManifestReloadHandler)
-            .postDelayed(
-                SteeringManifestTracker.this::loadSteeringManifestImmediately,
-                delayUntilNextLoadMs);
+        postDelayedToHandler(
+            SteeringManifestTracker.this::loadSteeringManifestImmediately, delayUntilNextLoadMs);
       }
       boolean canceled = delayUntilNextLoadMs == C.TIME_UNSET;
-      handler.post(() -> checkNotNull(callback).onSteeringManifestLoadError(error, canceled));
+      postToHandler(() -> checkNotNull(callback).onSteeringManifestLoadError(error, canceled));
       LoadEventInfo loadEventInfo = buildLoadEventInfo(loadable, elapsedRealtimeMs, loadDurationMs);
       checkNotNull(eventDispatcher)
           .loadError(loadEventInfo, C.DATA_TYPE_STEERING_MANIFEST, error, canceled);

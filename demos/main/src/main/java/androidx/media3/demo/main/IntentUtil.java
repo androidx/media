@@ -21,7 +21,6 @@ import static com.google.common.base.Preconditions.checkState;
 
 import android.content.Intent;
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -37,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** Util to read from and populate an intent. */
 public class IntentUtil {
@@ -65,6 +65,7 @@ public class IntentUtil {
   public static final String DRM_KEY_REQUEST_PROPERTIES_EXTRA = "drm_key_request_properties";
   public static final String DRM_SESSION_FOR_CLEAR_CONTENT = "drm_session_for_clear_content";
   public static final String DRM_MULTI_SESSION_EXTRA = "drm_multi_session";
+  public static final String DRM_FORCE_SOFTWARE_CRYPTO_EXTRA = "drm_force_software_crypto";
   public static final String DRM_FORCE_DEFAULT_LICENSE_URI_EXTRA = "drm_force_default_license_uri";
 
   public static final String SUBTITLE_URI_EXTRA = "subtitle_uri";
@@ -139,8 +140,7 @@ public class IntentUtil {
     @Nullable String mimeType = intent.getStringExtra(MIME_TYPE_EXTRA + extrasKeySuffix);
     @Nullable String title = intent.getStringExtra(TITLE_EXTRA + extrasKeySuffix);
     @Nullable String adTagUri = intent.getStringExtra(AD_TAG_URI_EXTRA + extrasKeySuffix);
-    @Nullable
-    SubtitleConfiguration subtitleConfiguration =
+    @Nullable SubtitleConfiguration subtitleConfiguration =
         createSubtitleConfiguration(intent, extrasKeySuffix);
     long imageDurationMs = intent.getLongExtra(IMAGE_DURATION_MS + extrasKeySuffix, C.TIME_UNSET);
     MediaItem.Builder builder =
@@ -168,8 +168,7 @@ public class IntentUtil {
     return populateDrmPropertiesFromIntent(builder, intent, extrasKeySuffix).build();
   }
 
-  @Nullable
-  private static MediaItem.SubtitleConfiguration createSubtitleConfiguration(
+  private static MediaItem.@Nullable SubtitleConfiguration createSubtitleConfiguration(
       Intent intent, String extrasKeySuffix) {
     if (!intent.hasExtra(SUBTITLE_URI_EXTRA + extrasKeySuffix)) {
       return null;
@@ -183,6 +182,7 @@ public class IntentUtil {
         .build();
   }
 
+  @OptIn(markerClass = UnstableApi.class) // Accessing force software crypto.
   private static MediaItem.Builder populateDrmPropertiesFromIntent(
       MediaItem.Builder builder, Intent intent, String extrasKeySuffix) {
     String schemeKey = DRM_SCHEME_EXTRA + extrasKeySuffix;
@@ -191,8 +191,7 @@ public class IntentUtil {
       return builder;
     }
     Map<String, String> headers = new HashMap<>();
-    @Nullable
-    String[] keyRequestPropertiesArray =
+    String @Nullable [] keyRequestPropertiesArray =
         intent.getStringArrayExtra(DRM_KEY_REQUEST_PROPERTIES_EXTRA + extrasKeySuffix);
     if (keyRequestPropertiesArray != null) {
       for (int i = 0; i < keyRequestPropertiesArray.length; i += 2) {
@@ -206,6 +205,8 @@ public class IntentUtil {
               .setLicenseUri(intent.getStringExtra(DRM_LICENSE_URI_EXTRA + extrasKeySuffix))
               .setMultiSession(
                   intent.getBooleanExtra(DRM_MULTI_SESSION_EXTRA + extrasKeySuffix, false))
+              .setForceSoftwareCrypto(
+                  intent.getBooleanExtra(DRM_FORCE_SOFTWARE_CRYPTO_EXTRA + extrasKeySuffix, false))
               .setForceDefaultLicenseUri(
                   intent.getBooleanExtra(
                       DRM_FORCE_DEFAULT_LICENSE_URI_EXTRA + extrasKeySuffix, false))
@@ -243,6 +244,7 @@ public class IntentUtil {
     }
   }
 
+  @OptIn(markerClass = UnstableApi.class) // Accessing force software crypto.
   private static void addDrmConfigurationToIntent(
       MediaItem.DrmConfiguration drmConfiguration, Intent intent, String extrasKeySuffix) {
     intent.putExtra(DRM_SCHEME_EXTRA + extrasKeySuffix, drmConfiguration.scheme.toString());
@@ -250,6 +252,8 @@ public class IntentUtil {
         DRM_LICENSE_URI_EXTRA + extrasKeySuffix,
         drmConfiguration.licenseUri != null ? drmConfiguration.licenseUri.toString() : null);
     intent.putExtra(DRM_MULTI_SESSION_EXTRA + extrasKeySuffix, drmConfiguration.multiSession);
+    intent.putExtra(
+        DRM_FORCE_SOFTWARE_CRYPTO_EXTRA + extrasKeySuffix, drmConfiguration.forceSoftwareCrypto);
     intent.putExtra(
         DRM_FORCE_DEFAULT_LICENSE_URI_EXTRA + extrasKeySuffix,
         drmConfiguration.forceDefaultLicenseUri);

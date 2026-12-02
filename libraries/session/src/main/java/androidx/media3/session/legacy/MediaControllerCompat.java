@@ -42,7 +42,6 @@ import android.os.ResultReceiver;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.AudioAttributes;
@@ -57,6 +56,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Allows an app to interact with an ongoing media session. Media buttons and other commands can be
@@ -175,7 +175,7 @@ public final class MediaControllerCompat {
     if (Build.VERSION.SDK_INT >= 29) {
       impl = new MediaControllerImplApi29(context, sessionToken);
     } else {
-      impl = new MediaControllerImplApi23(context, sessionToken);
+      impl = new MediaControllerImplBase(context, sessionToken);
     }
   }
 
@@ -212,8 +212,7 @@ public final class MediaControllerCompat {
    * @see #isSessionReady
    * @see Callback#onSessionReady
    */
-  @Nullable
-  public PlaybackStateCompat getPlaybackState() {
+  public @Nullable PlaybackStateCompat getPlaybackState() {
     return impl.getPlaybackState();
   }
 
@@ -222,8 +221,7 @@ public final class MediaControllerCompat {
    *
    * @return The current MediaMetadata or null.
    */
-  @Nullable
-  public MediaMetadataCompat getMetadata() {
+  public @Nullable MediaMetadataCompat getMetadata() {
     return impl.getMetadata();
   }
 
@@ -233,8 +231,7 @@ public final class MediaControllerCompat {
    *
    * @return The current play queue or null.
    */
-  @Nullable
-  public List<QueueItem> getQueue() {
+  public @Nullable List<QueueItem> getQueue() {
     return impl.getQueue();
   }
 
@@ -315,14 +312,12 @@ public final class MediaControllerCompat {
   }
 
   /** Gets the queue title for this session. */
-  @Nullable
-  public CharSequence getQueueTitle() {
+  public @Nullable CharSequence getQueueTitle() {
     return impl.getQueueTitle();
   }
 
   /** Gets the extras for this session. */
-  @Nullable
-  public Bundle getExtras() {
+  public @Nullable Bundle getExtras() {
     return impl.getExtras();
   }
 
@@ -403,8 +398,7 @@ public final class MediaControllerCompat {
    *
    * @return The current playback info or null.
    */
-  @Nullable
-  public PlaybackInfo getPlaybackInfo() {
+  public @Nullable PlaybackInfo getPlaybackInfo() {
     return impl.getPlaybackInfo();
   }
 
@@ -413,8 +407,7 @@ public final class MediaControllerCompat {
    *
    * @return A {@link PendingIntent} to launch UI or null.
    */
-  @Nullable
-  public PendingIntent getSessionActivity() {
+  public @Nullable PendingIntent getSessionActivity() {
     return impl.getSessionActivity();
   }
 
@@ -535,8 +528,7 @@ public final class MediaControllerCompat {
    *
    * @return The package name of the session owner.
    */
-  @Nullable
-  public String getPackageName() {
+  public @Nullable String getPackageName() {
     return impl.getPackageName();
   }
 
@@ -562,8 +554,7 @@ public final class MediaControllerCompat {
    *
    * @return The underlying {@link android.media.session.MediaController} object, or null if none.
    */
-  @Nullable
-  public Object getMediaController() {
+  public @Nullable Object getMediaController() {
     return impl.getMediaController();
   }
 
@@ -572,8 +563,8 @@ public final class MediaControllerCompat {
    * #registerCallback}
    */
   public abstract static class Callback implements IBinder.DeathRecipient {
-    @Nullable final MediaController.Callback callbackFwk;
-    @Nullable private MessageHandler handler;
+    final MediaController.@Nullable Callback callbackFwk;
+    private @Nullable MessageHandler handler;
     @Nullable IMediaControllerCallback iControllerCallback;
 
     // Sharing this in constructor
@@ -777,7 +768,7 @@ public final class MediaControllerCompat {
       }
 
       @Override
-      public void onAudioInfoChanged(@Nullable MediaController.PlaybackInfo info) {
+      public void onAudioInfoChanged(MediaController.@Nullable PlaybackInfo info) {
         MediaControllerCompat.Callback callback = this.callback.get();
         if (callback != null && info != null) {
           int playbackType = info.getPlaybackType();
@@ -1101,7 +1092,7 @@ public final class MediaControllerCompat {
     private final int volumeControl;
     private final int maxVolume;
     private final int currentVolume;
-    @Nullable private final String volumeControlId;
+    private final @Nullable String volumeControlId;
 
     PlaybackInfo(
         int type,
@@ -1180,8 +1171,7 @@ public final class MediaControllerCompat {
      * Get the routing controller ID for this session. Returns null if unset, or if {@link
      * #getPlaybackType()} is {@link #PLAYBACK_TYPE_LOCAL}.
      */
-    @Nullable
-    public String getVolumeControlId() {
+    public @Nullable String getVolumeControlId() {
       return volumeControlId;
     }
   }
@@ -1195,14 +1185,11 @@ public final class MediaControllerCompat {
 
     TransportControls getTransportControls();
 
-    @Nullable
-    PlaybackStateCompat getPlaybackState();
+    @Nullable PlaybackStateCompat getPlaybackState();
 
-    @Nullable
-    MediaMetadataCompat getMetadata();
+    @Nullable MediaMetadataCompat getMetadata();
 
-    @Nullable
-    List<QueueItem> getQueue();
+    @Nullable List<QueueItem> getQueue();
 
     void addQueueItem(MediaDescriptionCompat description);
 
@@ -1210,11 +1197,9 @@ public final class MediaControllerCompat {
 
     void removeQueueItem(MediaDescriptionCompat description);
 
-    @Nullable
-    CharSequence getQueueTitle();
+    @Nullable CharSequence getQueueTitle();
 
-    @Nullable
-    Bundle getExtras();
+    @Nullable Bundle getExtras();
 
     int getRatingType();
 
@@ -1226,11 +1211,9 @@ public final class MediaControllerCompat {
 
     long getFlags();
 
-    @Nullable
-    PlaybackInfo getPlaybackInfo();
+    @Nullable PlaybackInfo getPlaybackInfo();
 
-    @Nullable
-    PendingIntent getSessionActivity();
+    @Nullable PendingIntent getSessionActivity();
 
     void setVolumeTo(int value, int flags);
 
@@ -1240,16 +1223,14 @@ public final class MediaControllerCompat {
 
     boolean isSessionReady();
 
-    @Nullable
-    String getPackageName();
+    @Nullable String getPackageName();
 
     Bundle getSessionInfo();
 
-    @Nullable
-    Object getMediaController();
+    @Nullable Object getMediaController();
   }
 
-  static class MediaControllerImplApi23 implements MediaControllerImpl {
+  static class MediaControllerImplBase implements MediaControllerImpl {
     protected final MediaController controllerFwk;
 
     final Object lock = new Object();
@@ -1259,13 +1240,13 @@ public final class MediaControllerCompat {
 
     private final HashMap<Callback, Callback.CallbackStub> callbackMap = new HashMap<>();
 
-    @Nullable protected Bundle sessionInfo;
+    protected @Nullable Bundle sessionInfo;
 
     final MediaSessionCompat.Token sessionToken;
 
     // Calling method from constructor
     @SuppressWarnings({"assignment.type.incompatible", "method.invocation.invalid"})
-    MediaControllerImplApi23(Context context, MediaSessionCompat.Token sessionToken) {
+    MediaControllerImplBase(Context context, MediaSessionCompat.Token sessionToken) {
       this.sessionToken = sessionToken;
       controllerFwk = new MediaController(context, this.sessionToken.getToken());
       if (this.sessionToken.getExtraBinder() == null) {
@@ -1328,16 +1309,13 @@ public final class MediaControllerCompat {
       MediaController.TransportControls controlsFwk = controllerFwk.getTransportControls();
       if (Build.VERSION.SDK_INT >= 29) {
         return new TransportControlsApi29(controlsFwk);
-      } else if (Build.VERSION.SDK_INT >= 24) {
-        return new TransportControlsApi24(controlsFwk);
       } else {
-        return new TransportControlsApi23(controlsFwk);
+        return new TransportControlsBase(controlsFwk);
       }
     }
 
-    @Nullable
     @Override
-    public PlaybackStateCompat getPlaybackState() {
+    public @Nullable PlaybackStateCompat getPlaybackState() {
       IMediaSession extraBinder = sessionToken.getExtraBinder();
       if (extraBinder != null) {
         try {
@@ -1350,16 +1328,14 @@ public final class MediaControllerCompat {
       return stateFwk != null ? PlaybackStateCompat.fromPlaybackState(stateFwk) : null;
     }
 
-    @Nullable
     @Override
-    public MediaMetadataCompat getMetadata() {
+    public @Nullable MediaMetadataCompat getMetadata() {
       MediaMetadata metadataFwk = controllerFwk.getMetadata();
       return metadataFwk != null ? MediaMetadataCompat.fromMediaMetadata(metadataFwk) : null;
     }
 
-    @Nullable
     @Override
-    public List<QueueItem> getQueue() {
+    public @Nullable List<QueueItem> getQueue() {
       List<MediaSession.QueueItem> queueFwks = controllerFwk.getQueue();
       return queueFwks != null ? QueueItem.fromQueueItemList(queueFwks) : null;
     }
@@ -1407,15 +1383,13 @@ public final class MediaControllerCompat {
       sendCommand(COMMAND_REMOVE_QUEUE_ITEM, params, null);
     }
 
-    @Nullable
     @Override
-    public CharSequence getQueueTitle() {
+    public @Nullable CharSequence getQueueTitle() {
       return controllerFwk.getQueueTitle();
     }
 
-    @Nullable
     @Override
-    public Bundle getExtras() {
+    public @Nullable Bundle getExtras() {
       return convertToNullIfInvalid(controllerFwk.getExtras());
     }
 
@@ -1468,9 +1442,8 @@ public final class MediaControllerCompat {
       return controllerFwk.getFlags();
     }
 
-    @Nullable
     @Override
-    public PlaybackInfo getPlaybackInfo() {
+    public @Nullable PlaybackInfo getPlaybackInfo() {
       MediaController.PlaybackInfo volumeInfoFwk = controllerFwk.getPlaybackInfo();
       return volumeInfoFwk != null
           ? new PlaybackInfo(
@@ -1483,9 +1456,8 @@ public final class MediaControllerCompat {
           : null;
     }
 
-    @Nullable
     @Override
-    public PendingIntent getSessionActivity() {
+    public @Nullable PendingIntent getSessionActivity() {
       return controllerFwk.getSessionActivity();
     }
 
@@ -1534,9 +1506,8 @@ public final class MediaControllerCompat {
       return sessionInfo == null ? Bundle.EMPTY : new Bundle(sessionInfo);
     }
 
-    @Nullable
     @Override
-    public Object getMediaController() {
+    public @Nullable Object getMediaController() {
       return controllerFwk;
     }
 
@@ -1566,16 +1537,16 @@ public final class MediaControllerCompat {
     }
 
     private static class ExtraBinderRequestResultReceiver extends ResultReceiver {
-      private final WeakReference<MediaControllerImplApi23> mediaControllerImpl;
+      private final WeakReference<MediaControllerImplBase> mediaControllerImpl;
 
-      ExtraBinderRequestResultReceiver(MediaControllerImplApi23 mediaControllerImpl) {
+      ExtraBinderRequestResultReceiver(MediaControllerImplBase mediaControllerImpl) {
         super(null /* handler */);
         this.mediaControllerImpl = new WeakReference<>(mediaControllerImpl);
       }
 
       @Override
       protected void onReceiveResult(int resultCode, Bundle resultData) {
-        MediaControllerImplApi23 mediaControllerImpl = this.mediaControllerImpl.get();
+        MediaControllerImplBase mediaControllerImpl = this.mediaControllerImpl.get();
         if (mediaControllerImpl == null || resultData == null) {
           return;
         }
@@ -1593,7 +1564,7 @@ public final class MediaControllerCompat {
   }
 
   @RequiresApi(29)
-  static class MediaControllerImplApi29 extends MediaControllerImplApi23 {
+  static class MediaControllerImplApi29 extends MediaControllerImplBase {
     MediaControllerImplApi29(Context context, MediaSessionCompat.Token sessionToken) {
       super(context, sessionToken);
     }
@@ -1609,40 +1580,34 @@ public final class MediaControllerCompat {
     }
   }
 
-  static class TransportControlsApi23 extends TransportControls {
+  static class TransportControlsBase extends TransportControls {
     protected final MediaController.TransportControls controlsFwk;
 
-    TransportControlsApi23(MediaController.TransportControls controlsFwk) {
+    TransportControlsBase(MediaController.TransportControls controlsFwk) {
       this.controlsFwk = controlsFwk;
     }
 
     @Override
     public void prepare() {
-      sendCustomAction(MediaSessionCompat.ACTION_PREPARE, null);
+      controlsFwk.prepare();
     }
 
+    @SuppressWarnings("argument.type.incompatible") // Framework controller is missing annotation
     @Override
     public void prepareFromMediaId(String mediaId, @Nullable Bundle extras) {
-      Bundle bundle = new Bundle();
-      bundle.putString(MediaSessionCompat.ACTION_ARGUMENT_MEDIA_ID, mediaId);
-      bundle.putBundle(MediaSessionCompat.ACTION_ARGUMENT_EXTRAS, extras);
-      sendCustomAction(MediaSessionCompat.ACTION_PREPARE_FROM_MEDIA_ID, bundle);
+      controlsFwk.prepareFromMediaId(mediaId, extras);
     }
 
+    @SuppressWarnings("argument.type.incompatible") // Platform controller accepts null extra
     @Override
     public void prepareFromSearch(String query, @Nullable Bundle extras) {
-      Bundle bundle = new Bundle();
-      bundle.putString(MediaSessionCompat.ACTION_ARGUMENT_QUERY, query);
-      bundle.putBundle(MediaSessionCompat.ACTION_ARGUMENT_EXTRAS, extras);
-      sendCustomAction(MediaSessionCompat.ACTION_PREPARE_FROM_SEARCH, bundle);
+      controlsFwk.prepareFromSearch(query, extras);
     }
 
+    @SuppressWarnings("argument.type.incompatible") // Platform controller accepts null extra
     @Override
     public void prepareFromUri(Uri uri, @Nullable Bundle extras) {
-      Bundle bundle = new Bundle();
-      bundle.putParcelable(MediaSessionCompat.ACTION_ARGUMENT_URI, uri);
-      bundle.putBundle(MediaSessionCompat.ACTION_ARGUMENT_EXTRAS, extras);
-      sendCustomAction(MediaSessionCompat.ACTION_PREPARE_FROM_URI, bundle);
+      controlsFwk.prepareFromUri(uri, extras);
     }
 
     @Override
@@ -1761,38 +1726,8 @@ public final class MediaControllerCompat {
     }
   }
 
-  @RequiresApi(24)
-  static class TransportControlsApi24 extends TransportControlsApi23 {
-    TransportControlsApi24(MediaController.TransportControls controlsFwk) {
-      super(controlsFwk);
-    }
-
-    @Override
-    public void prepare() {
-      controlsFwk.prepare();
-    }
-
-    @SuppressWarnings("argument.type.incompatible") // Framework controller is missing annotation
-    @Override
-    public void prepareFromMediaId(String mediaId, @Nullable Bundle extras) {
-      controlsFwk.prepareFromMediaId(mediaId, extras);
-    }
-
-    @SuppressWarnings("argument.type.incompatible") // Platform controller accepts null extra
-    @Override
-    public void prepareFromSearch(String query, @Nullable Bundle extras) {
-      controlsFwk.prepareFromSearch(query, extras);
-    }
-
-    @SuppressWarnings("argument.type.incompatible") // Platform controller accepts null extra
-    @Override
-    public void prepareFromUri(Uri uri, @Nullable Bundle extras) {
-      controlsFwk.prepareFromUri(uri, extras);
-    }
-  }
-
   @RequiresApi(29)
-  static class TransportControlsApi29 extends TransportControlsApi24 {
+  static class TransportControlsApi29 extends TransportControlsBase {
     TransportControlsApi29(MediaController.TransportControls controlsFwk) {
       super(controlsFwk);
     }

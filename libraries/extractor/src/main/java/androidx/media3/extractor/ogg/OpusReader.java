@@ -17,18 +17,23 @@ package androidx.media3.extractor.ogg;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import androidx.annotation.Nullable;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.common.util.Util;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.container.VorbisUtil;
 import com.google.common.collect.ImmutableList;
+import java.math.RoundingMode;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
+import org.jspecify.annotations.Nullable;
 
 /** {@link StreamReader} to extract Opus data out of Ogg byte stream. */
 /* package */ final class OpusReader extends StreamReader {
@@ -54,7 +59,21 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 
   @Override
   protected long preparePayload(ParsableByteArray packet) {
+    if (peekPacketStartsWith(packet, OPUS_ID_HEADER_SIGNATURE)
+        || peekPacketStartsWith(packet, OPUS_COMMENT_HEADER_SIGNATURE)) {
+      // Chained streams (RFC 3533 section 4) and some real files repeat the headers mid-stream,
+      // skip them so they don't reach the decoder.
+      return -1;
+    }
     return convertTimeToGranule(OpusUtil.getPacketDurationUs(packet.getData()));
+  }
+
+  @Override
+  protected byte[] createSupplementalData(long discardGranules) {
+    long discardPaddingNs =
+        Util.scaleLargeValue(
+            discardGranules, C.NANOS_PER_SECOND, OpusUtil.SAMPLE_RATE, RoundingMode.CEILING);
+    return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(discardPaddingNs).array();
   }
 
   @Override
@@ -101,8 +120,7 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
       VorbisUtil.CommentHeader commentHeader =
           VorbisUtil.readVorbisCommentHeader(
               packet, /* hasMetadataHeader= */ false, /* hasFramingBit= */ false);
-      @Nullable
-      Metadata vorbisMetadata =
+      @Nullable Metadata vorbisMetadata =
           androidx.media3.extractor.VorbisUtil.parseVorbisComments(
               ImmutableList.copyOf(commentHeader.comments));
       if (vorbisMetadata == null) {
@@ -134,10 +152,13 @@ import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
     if (packet.bytesLeft() < expectedPrefix.length) {
       return false;
     }
+    byte[] data = packet.getData();
     int startPosition = packet.getPosition();
-    byte[] header = new byte[expectedPrefix.length];
-    packet.readBytes(header, 0, expectedPrefix.length);
-    packet.setPosition(startPosition);
-    return Arrays.equals(header, expectedPrefix);
+    for (int i = 0; i < expectedPrefix.length; i++) {
+      if (data[startPosition + i] != expectedPrefix[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 }

@@ -25,7 +25,6 @@ import static androidx.media3.test.utils.EditedMediaItemAssetInfo.VIDEO_SRGB;
 import static androidx.media3.test.utils.EditedMediaItemAssetInfo.VIDEO_WITHOUT_AUDIO;
 import static androidx.media3.test.utils.EditedMediaItemAssetInfo.VIDEO_WITH_REMOVE_VIDEO;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -35,6 +34,7 @@ import androidx.media3.transformer.Composition;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import org.jspecify.annotations.Nullable;
 
 /** Test assets that describe various {@link Composition} configurations. */
 @UnstableApi
@@ -197,6 +197,15 @@ public final class CompositionAssetInfo {
         .build();
   }
 
+  public boolean hasVideo() {
+    for (SequenceAssetInfo sequence : sequences) {
+      if (sequence.trackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public ImmutableList<Long> getExpectedVideoTimestampsUs() {
     // When there are multiple sequences, output timestamps should match those of the primary
     // sequence.
@@ -217,8 +226,7 @@ public final class CompositionAssetInfo {
   }
 
   /** All {@link Format} that needs to be encoded for this {@link Composition}. */
-  @Nullable
-  public Format getVideoEncoderInputFormat() {
+  public @Nullable Format getVideoEncoderInputFormat() {
     // The first asset is currently used to configure the encoder.
     EditedMediaItemAssetInfo firstAsset = sequences.get(0).assets.get(0);
     Format format = firstAsset.videoFormat;
@@ -226,7 +234,7 @@ public final class CompositionAssetInfo {
       return null;
     }
     // If the first asset is a gap, the encoder will be configured with [16, 16], HEVC.
-    if (firstAsset.editedMediaItem != null && firstAsset.editedMediaItem.removeVideo) {
+    if (firstAsset.getEditedMediaItem().removeVideo) {
       format =
           format
               .buildUpon()

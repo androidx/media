@@ -20,14 +20,12 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import androidx.annotation.CallSuper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
@@ -43,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A bandwidth based adaptive {@link ExoTrackSelection}, whose selected track is updated to be the
@@ -251,8 +250,8 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
     }
 
     @Override
-    public final @NullableType ExoTrackSelection[] createTrackSelections(
-        @NullableType Definition[] definitions,
+    public final @Nullable ExoTrackSelection[] createTrackSelections(
+        @Nullable Definition[] definitions,
         BandwidthMeter bandwidthMeter,
         MediaPeriodId mediaPeriodId,
         Timeline timeline) {
@@ -340,8 +339,9 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
   private int selectedIndex;
   private @C.SelectionReason int reason;
   private long lastBufferEvaluationMs;
-  @Nullable private MediaChunk lastBufferEvaluationMediaChunk;
+  private @Nullable MediaChunk lastBufferEvaluationMediaChunk;
   private long latestBitrateEstimate;
+  private final int[] latestLocationSteeringPriority;
 
   /**
    * @param group The {@link TrackGroup}.
@@ -498,6 +498,8 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
     reason = C.SELECTION_REASON_UNKNOWN;
     lastBufferEvaluationMs = C.TIME_UNSET;
     latestBitrateEstimate = C.RATE_UNSET_INT;
+    latestLocationSteeringPriority = new int[length];
+    Arrays.fill(latestLocationSteeringPriority, Integer.MAX_VALUE);
   }
 
   @CallSuper
@@ -529,7 +531,12 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
     long nowMs = clock.elapsedRealtime();
     long chunkDurationUs = getNextChunkDurationUs(mediaChunkIterators, queue);
     long effectiveBitrate = getAllocatedBandwidth(chunkDurationUs);
-
+    for (int i = 0; i < length; i++) {
+      latestLocationSteeringPriority[i] =
+          i < mediaChunkIterators.length
+              ? mediaChunkIterators[i].getLocationSteeringPriorityIndex()
+              : Integer.MAX_VALUE;
+    }
     // Make initial selection
     if (reason == C.SELECTION_REASON_UNKNOWN) {
       reason = C.SELECTION_REASON_INITIAL;
@@ -551,15 +558,20 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
       // Revert back to the previous selection if conditions are not suitable for switching.
       long minDurationForQualityIncreaseUs =
           minDurationForQualityIncreaseUs(availableDurationUs, chunkDurationUs);
+      int locationPriorityForPreviousSelectedIndex =
+          latestLocationSteeringPriority[previousSelectedIndex];
+      int locationPriorityForNewSelectedIndex = latestLocationSteeringPriority[newSelectedIndex];
       if (newSelectedIndex < previousSelectedIndex
           && bufferedDurationUs < minDurationForQualityIncreaseUs) {
-        // The selected track is higher priority, but we have insufficient buffer to safely switch
-        // up. Defer switching up for now.
+        // The selected track is higher in track format priority, but we have insufficient buffer to
+        // safely switch up. Defer switching up for now.
         newSelectedIndex = previousSelectedIndex;
       } else if (newSelectedIndex > previousSelectedIndex
-          && bufferedDurationUs >= maxDurationForQualityDecreaseUs) {
-        // The selected track is lower priority, but we have sufficient buffer to defer switching
-        // down for now.
+          && bufferedDurationUs >= maxDurationForQualityDecreaseUs
+          && locationPriorityForNewSelectedIndex >= locationPriorityForPreviousSelectedIndex) {
+        // The selected track is lower in track format priority, but we have sufficient buffer to
+        // defer switching down for now. Note that we only consider deferring if we are not
+        // improving the steering priority.
         newSelectedIndex = previousSelectedIndex;
       }
     }
@@ -580,8 +592,7 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
   }
 
   @Override
-  @Nullable
-  public Object getSelectionData() {
+  public @Nullable Object getSelectionData() {
     return null;
   }
 
@@ -683,17 +694,24 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
    */
   private int determineIdealSelectedIndex(long nowMs, long effectiveBitrate) {
     int lowestBitrateAllowedIndex = 0;
+    int bestIndex = C.INDEX_UNSET;
+    int bestLocationSteeringPriority = Integer.MAX_VALUE;
     for (int i = 0; i < length; i++) {
       if (nowMs == Long.MIN_VALUE || !isTrackExcluded(i, nowMs)) {
         Format format = getFormat(i);
         if (canSelectFormat(format, format.bitrate, effectiveBitrate)) {
-          return i;
+          int locationSteeringPriority = latestLocationSteeringPriority[i];
+          if (bestIndex == C.INDEX_UNSET
+              || locationSteeringPriority < bestLocationSteeringPriority) {
+            bestLocationSteeringPriority = locationSteeringPriority;
+            bestIndex = i;
+          }
         } else {
           lowestBitrateAllowedIndex = i;
         }
       }
     }
-    return lowestBitrateAllowedIndex;
+    return bestIndex != C.INDEX_UNSET ? bestIndex : lowestBitrateAllowedIndex;
   }
 
   private long minDurationForQualityIncreaseUs(long availableDurationUs, long chunkDurationUs) {
@@ -792,8 +810,8 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
    *     with more than one selected track.
    */
   private static ImmutableList<ImmutableList<AdaptationCheckpoint>> getAdaptationCheckpoints(
-      @NullableType Definition[] definitions) {
-    List<ImmutableList.@NullableType Builder<AdaptationCheckpoint>> checkPointBuilders =
+      @Nullable Definition[] definitions) {
+    List<ImmutableList.@Nullable Builder<AdaptationCheckpoint>> checkPointBuilders =
         new ArrayList<>();
     for (int i = 0; i < definitions.length; i++) {
       if (definitions[i] != null && definitions[i].tracks.length > 1) {
@@ -830,14 +848,14 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
     addCheckpoint(checkPointBuilders, currentTrackBitrates);
     ImmutableList.Builder<ImmutableList<AdaptationCheckpoint>> output = ImmutableList.builder();
     for (int i = 0; i < checkPointBuilders.size(); i++) {
-      @Nullable ImmutableList.Builder<AdaptationCheckpoint> builder = checkPointBuilders.get(i);
+      ImmutableList.@Nullable Builder<AdaptationCheckpoint> builder = checkPointBuilders.get(i);
       output.add(builder == null ? ImmutableList.of() : builder.build());
     }
     return output.build();
   }
 
   /** Returns sorted track bitrates for all selected tracks. */
-  private static long[][] getSortedTrackBitrates(@NullableType Definition[] definitions) {
+  private static long[][] getSortedTrackBitrates(@Nullable Definition[] definitions) {
     long[][] trackBitrates = new long[definitions.length][];
     for (int i = 0; i < definitions.length; i++) {
       @Nullable Definition definition = definitions[i];
@@ -894,7 +912,7 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
    * @param checkpointBitrates The bitrates of each track at this checkpoint.
    */
   private static void addCheckpoint(
-      List<ImmutableList.@NullableType Builder<AdaptationCheckpoint>> checkPointBuilders,
+      List<ImmutableList.@Nullable Builder<AdaptationCheckpoint>> checkPointBuilders,
       long[] checkpointBitrates) {
     // Total bitrate includes all fixed tracks.
     long totalBitrate = 0;
@@ -902,7 +920,7 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
       totalBitrate += checkpointBitrates[i];
     }
     for (int i = 0; i < checkPointBuilders.size(); i++) {
-      @Nullable ImmutableList.Builder<AdaptationCheckpoint> builder = checkPointBuilders.get(i);
+      ImmutableList.@Nullable Builder<AdaptationCheckpoint> builder = checkPointBuilders.get(i);
       if (builder == null) {
         continue;
       }

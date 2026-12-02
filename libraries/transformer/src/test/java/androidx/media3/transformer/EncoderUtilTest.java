@@ -20,17 +20,21 @@ import static android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel4;
 import static android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
 import static androidx.media3.common.MimeTypes.VIDEO_H264;
 import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.createCodecProfileLevel;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaFormat;
+import android.util.Pair;
 import android.util.Size;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
+import androidx.media3.common.Format;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -83,8 +87,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 1920, /* height= */ 1080);
 
@@ -98,8 +101,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 1919, /* height= */ 1081);
 
@@ -114,8 +116,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 1920, /* height= */ 1920);
 
@@ -129,8 +130,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 2880, /* height= */ 1620);
 
@@ -144,8 +144,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 2160, /* height= */ 3840);
 
@@ -159,8 +158,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 7680, /* height= */ 4320);
 
@@ -174,8 +172,7 @@ public class EncoderUtilTest {
     ImmutableList<MediaCodecInfo> supportedEncoders = EncoderUtil.getSupportedEncoders(VIDEO_H264);
     MediaCodecInfo encoderInfo = supportedEncoders.get(0);
 
-    @Nullable
-    Size closestSupportedResolution =
+    @Nullable Size closestSupportedResolution =
         EncoderUtil.getSupportedResolution(
             encoderInfo, VIDEO_H264, /* width= */ 7500, /* height= */ 5000);
 
@@ -183,6 +180,105 @@ public class EncoderUtilTest {
     assertThat(
             (double) closestSupportedResolution.getWidth() / closestSupportedResolution.getHeight())
         .isEqualTo(7500.0 / 5000);
+  }
+
+  @Test
+  public void getSupportedResolution_clampedMaxWidthUnaligned_returnsAlignedResolution() {
+    MediaCodecInfo encoderInfo =
+        TestUtil.createVideoEncoderInfo(
+            "encoder.odd.max.width",
+            VIDEO_H264,
+            /* minWidth= */ 16,
+            /* maxWidth= */ 1919,
+            /* minHeight= */ 16,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4));
+
+    @Nullable Size closestSupportedResolution =
+        EncoderUtil.getSupportedResolution(
+            encoderInfo, VIDEO_H264, /* width= */ 7500, /* height= */ 5000);
+
+    assertThat(closestSupportedResolution).isEqualTo(new Size(1620, 1080));
+  }
+
+  @Test
+  public void getSupportedResolution_clampedMinWidthUnaligned_returnsAlignedResolution() {
+    MediaCodecInfo encoderInfo =
+        TestUtil.createVideoEncoderInfo(
+            "encoder.odd.min.width",
+            VIDEO_H264,
+            /* minWidth= */ 17,
+            /* maxWidth= */ 1920,
+            /* minHeight= */ 18,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4));
+
+    @Nullable Size closestSupportedResolution =
+        EncoderUtil.getSupportedResolution(
+            encoderInfo, VIDEO_H264, /* width= */ 10, /* height= */ 10);
+
+    assertThat(closestSupportedResolution).isEqualTo(new Size(18, 18));
+  }
+
+  @Test
+  public void getSupportedResolution_noAlignedWidthInRange_returnsNull() {
+    MediaCodecInfo encoderInfo =
+        TestUtil.createVideoEncoderInfo(
+            "encoder.impossible.width",
+            VIDEO_H264,
+            /* minWidth= */ 17,
+            /* maxWidth= */ 17,
+            /* minHeight= */ 16,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4));
+
+    @Nullable Size closestSupportedResolution =
+        EncoderUtil.getSupportedResolution(
+            encoderInfo, VIDEO_H264, /* width= */ 1920, /* height= */ 1080);
+
+    assertThat(closestSupportedResolution).isNull();
+  }
+
+  @Test
+  public void getSupportedResolution_unalignedWidthInRangeAndTallHeight_returnsAlignedResolution() {
+    MediaCodecInfo encoderInfo =
+        TestUtil.createVideoEncoderInfo(
+            "encoder.aligned.bounds",
+            VIDEO_H264,
+            /* minWidth= */ 16,
+            /* maxWidth= */ 1920,
+            /* minHeight= */ 16,
+            /* maxHeight= */ 1080,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4));
+
+    @Nullable Size closestSupportedResolution =
+        EncoderUtil.getSupportedResolution(
+            encoderInfo, VIDEO_H264, /* width= */ 501, /* height= */ 5000);
+
+    assertThat(closestSupportedResolution).isEqualTo(new Size(108, 1080));
+  }
+
+  @Test
+  public void getSupportedResolution_getSupportedHeightsForThrows_returnsNull() {
+    MediaCodecInfo encoderInfo =
+        TestUtil.createVideoEncoderInfo(
+            "encoder.macroblock.limit",
+            VIDEO_H264,
+            /* minWidth= */ 16,
+            /* maxWidth= */ 3840,
+            /* minHeight= */ 1080,
+            /* maxHeight= */ 2160,
+            createCodecProfileLevel(AVCProfileHigh, AVCLevel4));
+    MediaCodecInfo.VideoCapabilities videoCapabilities =
+        checkNotNull(encoderInfo.getCapabilitiesForType(VIDEO_H264).getVideoCapabilities());
+    assertThrows(
+        IllegalArgumentException.class, () -> videoCapabilities.getSupportedHeightsFor(3840));
+
+    @Nullable Size closestSupportedResolution =
+        EncoderUtil.getSupportedResolution(
+            encoderInfo, VIDEO_H264, /* width= */ 16000, /* height= */ 9000);
+
+    assertThat(closestSupportedResolution).isNull();
   }
 
   /**
@@ -204,5 +300,128 @@ public class EncoderUtilTest {
                     .setColorTransfer(C.COLOR_TRANSFER_HLG)
                     .build()))
         .isEmpty();
+  }
+
+  @Test
+  public void toTemporalLayeringSchema_withZeroNonBidirectionalLayers_returnsNone() {
+    assertThat(
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 0, /* numBidirectionalLayers= */ 0))
+        .isEqualTo("none");
+  }
+
+  @Test
+  public void
+      toTemporalLayeringSchema_withZeroNonBidirectionalAndUnsetBidirectionalLayers_returnsNone() {
+    assertThat(
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 0, /* numBidirectionalLayers= */ Format.NO_VALUE))
+        .isEqualTo("none");
+  }
+
+  @Test
+  public void
+      toTemporalLayeringSchema_withZeroNonBidirectionalAndPositiveBidirectionalLayers_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 0, /* numBidirectionalLayers= */ 2));
+  }
+
+  @Test
+  public void toTemporalLayeringSchema_withoutBidirectionalLayers_returnsGenericSchema() {
+    assertThat(
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 3, /* numBidirectionalLayers= */ 0))
+        .isEqualTo("android.generic.3");
+  }
+
+  @Test
+  public void toTemporalLayeringSchema_withBidirectionalLayers_returnsGenericSchemaWithPlus() {
+    assertThat(
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 1, /* numBidirectionalLayers= */ 2))
+        .isEqualTo("android.generic.1+2");
+  }
+
+  @Test
+  public void toTemporalLayeringSchema_withNegativeNonBidirectionalLayers_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ -1, /* numBidirectionalLayers= */ 0));
+  }
+
+  @Test
+  public void toTemporalLayeringSchema_withNegativeBidirectionalLayers_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            EncoderUtil.toTemporalLayeringSchema(
+                /* numNonBidirectionalLayers= */ 2, /* numBidirectionalLayers= */ -1));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withNone_returnsZeroLayers() {
+    assertThat(EncoderUtil.parseTemporalLayeringSchema("none")).isEqualTo(Pair.create(0, 0));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withGenericSchema_returnsLayers() {
+    assertThat(EncoderUtil.parseTemporalLayeringSchema("android.generic.3"))
+        .isEqualTo(Pair.create(3, 0));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withGenericSchemaWithPlus_returnsLayers() {
+    assertThat(EncoderUtil.parseTemporalLayeringSchema("android.generic.1+2"))
+        .isEqualTo(Pair.create(1, 2));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withGenericSchemaWithPlusZero_returnsLayers() {
+    assertThat(EncoderUtil.parseTemporalLayeringSchema("android.generic.2+0"))
+        .isEqualTo(Pair.create(2, 0));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withWebRtcSchema_throws() {
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("webrtc.vp8.2-layer"));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("webrtc.svc.l1t3"));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withMalformedSchema_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("android.generic.0"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("vendor.specific.schema"));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withLayerCountOverflow_throws() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("android.generic.99999999999"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> EncoderUtil.parseTemporalLayeringSchema("android.generic.1+99999999999"));
+  }
+
+  @Test
+  public void parseTemporalLayeringSchema_withToTemporalLayeringSchemaOutput_roundTrips() {
+    String schema =
+        EncoderUtil.toTemporalLayeringSchema(
+            /* numNonBidirectionalLayers= */ 2, /* numBidirectionalLayers= */ 1);
+
+    assertThat(EncoderUtil.parseTemporalLayeringSchema(schema)).isEqualTo(Pair.create(2, 1));
   }
 }

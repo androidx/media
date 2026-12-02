@@ -38,15 +38,14 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.net.Uri;
 import android.os.Handler;
+import android.os.Looper;
 import android.util.SparseArray;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
-import androidx.media3.exoplayer.rtsp.RtspMediaPeriod.RtpLoadInfo;
 import androidx.media3.exoplayer.rtsp.RtspMediaSource.RtspPlaybackException;
 import androidx.media3.exoplayer.rtsp.RtspMediaSource.RtspUdpUnsupportedTransportException;
 import androidx.media3.exoplayer.rtsp.RtspMessageChannel.InterleavedBinaryDataListener;
@@ -70,6 +69,7 @@ import java.util.List;
 import java.util.Map;
 import javax.net.SocketFactory;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** The RTSP client. */
 /* package */ final class RtspClient implements Closeable {
@@ -133,12 +133,27 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     void onPlaybackError(RtspPlaybackException error);
   }
 
+  /** Groups track URI and transport string for RTSP SETUP requests. */
+  public static final class TrackSetupInfo {
+    /** The {@link Uri} of the loading RTSP track. */
+    public final Uri trackUri;
+
+    /** The transport string for RTP loading. */
+    public final String transport;
+
+    /** Creates a new instance. */
+    public TrackSetupInfo(Uri trackUri, String transport) {
+      this.trackUri = trackUri;
+      this.transport = transport;
+    }
+  }
+
   private final SessionInfoListener sessionInfoListener;
   private final PlaybackEventListener playbackEventListener;
   private final String userAgent;
   private final SocketFactory socketFactory;
   private final boolean debugLoggingEnabled;
-  private final ArrayDeque<RtpLoadInfo> pendingSetupRtpLoadInfos;
+  private final ArrayDeque<TrackSetupInfo> pendingSetupTrackInfos;
   // TODO(b/172331505) Add a timeout monitor for pending requests.
   private final SparseArray<RtspRequest> pendingRequests;
   private final MessageSender messageSender;
@@ -147,11 +162,11 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private Uri uri;
 
   private RtspMessageChannel messageChannel;
-  @Nullable private RtspAuthUserInfo rtspAuthUserInfo;
-  @Nullable private String sessionId;
+  private @Nullable RtspAuthUserInfo rtspAuthUserInfo;
+  private @Nullable String sessionId;
   private long sessionTimeoutMs;
-  @Nullable private KeepAliveMonitor keepAliveMonitor;
-  @Nullable private RtspAuthenticationInfo rtspAuthenticationInfo;
+  private @Nullable KeepAliveMonitor keepAliveMonitor;
+  private @Nullable RtspAuthenticationInfo rtspAuthenticationInfo;
   private @RtspState int rtspState;
   private boolean hasUpdatedTimelineAndTracks;
   private boolean receivedAuthorizationRequest;
@@ -186,7 +201,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     this.userAgent = userAgent;
     this.socketFactory = socketFactory;
     this.debugLoggingEnabled = debugLoggingEnabled;
-    this.pendingSetupRtpLoadInfos = new ArrayDeque<>();
+    this.pendingSetupTrackInfos = new ArrayDeque<>();
     this.pendingRequests = new SparseArray<>();
     this.messageSender = new MessageSender();
     this.uri = RtspMessageUtil.removeUserInfo(uri);
@@ -223,12 +238,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   /**
    * Triggers RTSP SETUP requests after track selection.
    *
-   * <p>All selected tracks (represented by {@link RtpLoadInfo}) must have valid transport.
+   * <p>All selected tracks (represented by {@link TrackSetupInfo}) must have valid transport.
    *
-   * @param loadInfos A list of selected tracks represented by {@link RtpLoadInfo}.
+   * @param trackSetupInfos A list of selected tracks represented by {@link TrackSetupInfo}.
    */
-  public void setupSelectedTracks(List<RtpLoadInfo> loadInfos) {
-    pendingSetupRtpLoadInfos.addAll(loadInfos);
+  public void setupSelectedTracks(List<TrackSetupInfo> trackSetupInfos) {
+    pendingSetupTrackInfos.addAll(trackSetupInfos);
     continueSetupRtspTrack();
   }
 
@@ -265,12 +280,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   @Override
   public void close() throws IOException {
     if (keepAliveMonitor != null) {
-      // Playback has started. We have to stop the periodic keep alive and send a TEARDOWN so that
-      // the RTSP server stops sending RTP packets and frees up resources.
       keepAliveMonitor.close();
       keepAliveMonitor = null;
-      messageSender.sendTeardownRequest(uri, checkNotNull(sessionId));
     }
+    if (sessionId != null) {
+      messageSender.sendTeardownRequest(uri, sessionId);
+    }
+    rtspState = RTSP_STATE_UNINITIALIZED;
+    sessionId = null;
+    pendingSetupTrackInfos.clear();
+    pendingRequests.clear();
     messageChannel.close();
   }
 
@@ -284,7 +303,6 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       close();
       messageChannel = new RtspMessageChannel(new MessageListener());
       messageChannel.open(getSocket(uri));
-      sessionId = null;
       receivedAuthorizationRequest = false;
       rtspAuthenticationInfo = null;
     } catch (IOException e) {
@@ -299,12 +317,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   private void continueSetupRtspTrack() {
-    @Nullable RtpLoadInfo loadInfo = pendingSetupRtpLoadInfos.pollFirst();
-    if (loadInfo == null) {
+    @Nullable TrackSetupInfo trackInfo = pendingSetupTrackInfos.pollFirst();
+    if (trackInfo == null) {
       playbackEventListener.onRtspSetupCompleted();
       return;
     }
-    messageSender.sendSetupRequest(loadInfo.getTrackUri(), loadInfo.getTransport(), sessionId);
+    messageSender.sendSetupRequest(trackInfo.trackUri, trackInfo.transport, sessionId);
   }
 
   private void maybeLogMessage(List<String> message) {
@@ -392,6 +410,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     public void sendSetupRequest(Uri trackUri, String transport, @Nullable String sessionId) {
       rtspState = RTSP_STATE_INIT;
+      pendingRequests.clear();
       sendRequest(
           getRequestWithCommonHeaders(
               METHOD_SETUP,
@@ -419,6 +438,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       }
 
       rtspState = RTSP_STATE_INIT;
+      pendingRequests.clear();
       sendRequest(
           getRequestWithCommonHeaders(
               METHOD_TEARDOWN, sessionId, /* additionalHeaders= */ ImmutableMap.of(), uri));
@@ -565,6 +585,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
             if (rtspState != RTSP_STATE_UNINITIALIZED) {
               rtspState = RTSP_STATE_INIT;
             }
+            pendingRequests.clear();
             @Nullable String redirectionUriString = response.headers.get(RtspHeaders.LOCATION);
             if (redirectionUriString == null) {
               sessionInfoListener.onSessionTimelineRequestFailed(
@@ -719,8 +740,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 
     private void onDescribeResponseReceived(RtspDescribeResponse response) {
       RtspSessionTiming sessionTiming = RtspSessionTiming.DEFAULT;
-      @Nullable
-      String sessionRangeAttributeString =
+      @Nullable String sessionRangeAttributeString =
           response.sessionDescription.attributes.get(SessionDescription.ATTR_RANGE);
       if (sessionRangeAttributeString != null) {
         try {

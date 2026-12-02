@@ -16,6 +16,8 @@
 package androidx.media3.inspector;
 
 import static androidx.annotation.VisibleForTesting.NONE;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
@@ -27,15 +29,19 @@ import android.media.metrics.LogSessionId;
 import android.net.Uri;
 import android.os.PersistableBundle;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.FileDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.source.BundledExtractorsAdapter;
 import androidx.media3.exoplayer.source.ProgressiveMediaExtractor;
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
@@ -43,13 +49,22 @@ import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.flac.FlacExtractor;
+import androidx.media3.extractor.mp3.Mp3Extractor;
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
+import androidx.media3.extractor.mp4.Mp4Extractor;
+import androidx.media3.extractor.ts.AdtsExtractor;
+import com.google.common.base.Ascii;
+import com.google.common.collect.ImmutableMap;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A drop-in replacement for {@link MediaExtractor} that provides similar functionality, based on
@@ -85,9 +100,50 @@ public final class MediaExtractorCompat {
 
   private final MediaExtractorCompatInternal delegate;
 
-  /** Creates a new instance. */
+  /**
+   * Creates a new instance using a {@link DefaultExtractorsFactory} and a default {@link
+   * DataSource.Factory} that supports local files and HTTP/HTTPS streams.
+   *
+   * <p>Note: Without a {@link Context}, {@code content://} and {@code android.resource://} URIs are
+   * only supported via {@link #setDataSource(Context, Uri, Map)}. For full {@link
+   * DefaultDataSource} support (including {@code asset://} URIs), use {@link
+   * #MediaExtractorCompat(Context)}.
+   */
+  public MediaExtractorCompat() {
+    this(createDefaultExtractorsFactory(), MediaExtractorDataSource.FACTORY);
+  }
+
+  /**
+   * Creates a new instance using a {@link DefaultExtractorsFactory} and a {@link
+   * DefaultDataSource.Factory} configured with the given {@link Context}.
+   */
   public MediaExtractorCompat(Context context) {
-    this(new DefaultExtractorsFactory(), new DefaultDataSource.Factory(context));
+    this(createDefaultExtractorsFactory(), new DefaultDataSource.Factory(context));
+  }
+
+  private static DefaultExtractorsFactory createDefaultExtractorsFactory() {
+    return new DefaultExtractorsFactory()
+        .setMp4ExtractorFlags(Mp4Extractor.FLAG_EMIT_RAW_MEBX_DATA)
+        .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_EMIT_RAW_MEBX_DATA)
+        // Format.metadata is not exposed, so parsing ID3 and artwork metadata is skipped.
+        .setDisableArtworkMetadata(true)
+        .setMp3ExtractorFlags(Mp3Extractor.FLAG_DISABLE_ID3_METADATA)
+        .setFlacExtractorFlags(FlacExtractor.FLAG_DISABLE_ID3_METADATA)
+        .setAdtsExtractorFlags(AdtsExtractor.FLAG_DISABLE_ID3_METADATA);
+  }
+
+  /**
+   * Creates a new instance using the given {@link ProgressiveMediaExtractor} and a default {@link
+   * DataSource.Factory} that supports local files and HTTP/HTTPS streams.
+   *
+   * <p>Note: Without a {@link Context}, {@code content://} and {@code android.resource://} URIs are
+   * only supported via {@link #setDataSource(Context, Uri, Map)}. For full {@link
+   * DefaultDataSource} support (including {@code asset://} URIs), use {@link
+   * #MediaExtractorCompat(ProgressiveMediaExtractor, DataSource.Factory)} with a {@link
+   * DefaultDataSource.Factory}.
+   */
+  public MediaExtractorCompat(ProgressiveMediaExtractor progressiveMediaExtractor) {
+    this(progressiveMediaExtractor, MediaExtractorDataSource.FACTORY);
   }
 
   /**
@@ -170,6 +226,9 @@ public final class MediaExtractorCompat {
   /**
    * Sets the data source using the media stream obtained from the provided {@link FileDescriptor}.
    *
+   * <p>Note: The caller is responsible for closing the {@link FileDescriptor}. It is safe to do so
+   * immediately after this method returns.
+   *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
@@ -183,6 +242,9 @@ public final class MediaExtractorCompat {
   /**
    * Sets the data source using the media stream obtained from the provided {@link FileDescriptor},
    * with a specified {@code offset} and {@code length}.
+   *
+   * <p>Note: The caller is responsible for closing the {@link FileDescriptor}. It is safe to do so
+   * immediately after this method returns.
    *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
@@ -248,6 +310,9 @@ public final class MediaExtractorCompat {
   /**
    * Sets the data source using the media stream obtained from the given {@link MediaDataSource}.
    *
+   * <p>Note: This extractor is responsible for closing the {@link MediaDataSource} when {@link
+   * #release()} is called, or if setting the data source fails.
+   *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
@@ -273,7 +338,13 @@ public final class MediaExtractorCompat {
     return delegate.getTrackCount();
   }
 
-  /** Returns the track {@link MediaFormat} at the specified {@code trackIndex}. */
+  /**
+   * Returns the track {@link MediaFormat} at the specified {@code trackIndex}.
+   *
+   * @param trackIndex The index of the track.
+   * @return The {@link MediaFormat} of the track.
+   * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
+   */
   public MediaFormat getTrackFormat(int trackIndex) {
     return delegate.getTrackFormat(trackIndex);
   }
@@ -286,6 +357,9 @@ public final class MediaExtractorCompat {
    *
    * <p>Note: Selecting the same track multiple times has no effect, the track is only selected
    * once.
+   *
+   * @param trackIndex The index of the track to select.
+   * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
    */
   public void selectTrack(int trackIndex) {
     delegate.selectTrack(trackIndex);
@@ -296,6 +370,9 @@ public final class MediaExtractorCompat {
    *
    * <p>Subsequent calls to {@link #readSampleData}, {@link #getSampleTrackIndex} and {@link
    * #getSampleTime} only retrieve information for the subset of tracks selected.
+   *
+   * @param trackIndex The index of the track to unselect.
+   * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
    */
   public void unselectTrack(int trackIndex) {
     delegate.unselectTrack(trackIndex);
@@ -304,6 +381,10 @@ public final class MediaExtractorCompat {
   /**
    * All selected tracks seek near the requested {@code timeUs} according to the specified {@code
    * mode}.
+   *
+   * @param timeUs The time to seek to, in microseconds.
+   * @param mode The {@link SeekMode}.
+   * @throws IllegalArgumentException If {@code mode} is not a valid {@link SeekMode}.
    */
   public void seekTo(long timeUs, @SeekMode int mode) {
     delegate.seekTo(timeUs, mode);
@@ -391,8 +472,7 @@ public final class MediaExtractorCompat {
    * @return The {@link DrmInitData} in the content, or {@code null} if no recognizable DRM format
    *     is found.
    */
-  @Nullable
-  public DrmInitData getDrmInitData() {
+  public @Nullable DrmInitData getDrmInitData() {
     return delegate.getDrmInitData();
   }
 
@@ -432,13 +512,79 @@ public final class MediaExtractorCompat {
    *     scheme, and the byte array contains the scheme-specific data. Returns {@code null} if no
    *     PSSH data exists.
    */
-  @Nullable
-  public Map<UUID, byte[]> getPsshInfo() {
+  public @Nullable Map<UUID, byte[]> getPsshInfo() {
     return delegate.getPsshInfo();
   }
 
   @VisibleForTesting(otherwise = NONE)
   public Allocator getAllocator() {
     return delegate.getAllocator();
+  }
+
+  /**
+   * A {@link DataSource} that supports only the URI schemes handled by framework {@link
+   * MediaExtractor} when no {@link Context} is provided (local files and HTTP/HTTPS streams).
+   */
+  private static final class MediaExtractorDataSource implements DataSource {
+
+    private static final DataSource.Factory FACTORY = MediaExtractorDataSource::new;
+
+    private @Nullable DataSource fileDataSource;
+    private @Nullable DataSource httpDataSource;
+    private @Nullable DataSource currentDataSource;
+
+    @Override
+    public void addTransferListener(TransferListener transferListener) {
+      // Do nothing: MediaExtractorCompatInternal never registers a TransferListener.
+    }
+
+    @Override
+    public long open(DataSpec dataSpec) throws IOException {
+      checkState(currentDataSource == null);
+      String scheme = dataSpec.uri.getScheme();
+      if (Util.getAssetPath(dataSpec.uri) != null) {
+        throw new IOException("Asset URIs require a Context: " + dataSpec.uri);
+      } else if (Util.isLocalFileUri(dataSpec.uri)) {
+        if (fileDataSource == null) {
+          fileDataSource = new FileDataSource();
+        }
+        currentDataSource = fileDataSource;
+      } else if (scheme != null
+          && (Ascii.equalsIgnoreCase(scheme, "http") || Ascii.equalsIgnoreCase(scheme, "https"))) {
+        if (httpDataSource == null) {
+          httpDataSource = new DefaultHttpDataSource.Factory().createDataSource();
+        }
+        currentDataSource = httpDataSource;
+      } else {
+        throw new IOException("Unsupported URI scheme without a Context: " + scheme);
+      }
+      return currentDataSource.open(dataSpec);
+    }
+
+    @Override
+    public int read(byte[] buffer, int offset, int length) throws IOException {
+      return checkNotNull(currentDataSource).read(buffer, offset, length);
+    }
+
+    @Override
+    public @Nullable Uri getUri() {
+      return currentDataSource == null ? null : currentDataSource.getUri();
+    }
+
+    @Override
+    public Map<String, List<String>> getResponseHeaders() {
+      return currentDataSource == null ? ImmutableMap.of() : currentDataSource.getResponseHeaders();
+    }
+
+    @Override
+    public void close() throws IOException {
+      if (currentDataSource != null) {
+        try {
+          currentDataSource.close();
+        } finally {
+          currentDataSource = null;
+        }
+      }
+    }
   }
 }

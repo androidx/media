@@ -88,9 +88,16 @@ data class Media(
   val title: String,
   val uri: String,
   val selectedEffects: Set<String> = emptySet(),
+  val speed: Float = 1.0f,
 ) : Item {
   override fun copy(): Item =
-    copy(durationUs = durationUs, title = title, uri = uri, selectedEffects = selectedEffects)
+    copy(
+      durationUs = durationUs,
+      title = title,
+      uri = uri,
+      selectedEffects = selectedEffects,
+      speed = speed,
+    )
 }
 
 /**
@@ -115,12 +122,18 @@ data class Gap(override val durationUs: Long) : Item {
  */
 @OptIn(UnstableApi::class)
 data class OutputSettingsState(
-  val frameConsumerEnabled: Boolean = false,
+  val frameProcessorEnabled: Boolean = false,
+  val webGpuEnabled: Boolean = false,
+  val gmsVideoEnhancementEnabled: Boolean = false,
+  val gmsTonemappingEnabled: Boolean = true,
+  val gmsDeblurAndDenoiseEnabled: Boolean = false,
+  val gmsUpscaleVideoEnabled: Boolean = false,
   val includeBackgroundAudio: Boolean = false,
   val resolutionHeight: String,
   val hdrMode: Int,
   val audioMimeType: String,
   val videoMimeType: String,
+  val frameAggregationFps: String,
   val muxerOption: String,
   val renderSize: Size = Size.Zero,
 )
@@ -130,8 +143,13 @@ data class OutputSettingsState(
  *
  * @param isExporting True if an export is currently in progress.
  * @param exportResultInfo A message describing the result of the export.
+ * @param outputFilePath The file path of the exported output video, or null if not available.
  */
-data class ExportState(val isExporting: Boolean = false, val exportResultInfo: String? = null)
+data class ExportState(
+  val isExporting: Boolean = false,
+  val exportResultInfo: String? = null,
+  val outputFilePath: String? = null,
+)
 
 /** The available presets. */
 enum class Preset {

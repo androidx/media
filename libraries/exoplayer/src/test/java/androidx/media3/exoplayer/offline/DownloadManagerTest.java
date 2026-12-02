@@ -21,7 +21,6 @@ import static java.util.Arrays.asList;
 
 import android.net.Uri;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.StreamKey;
 import androidx.media3.database.DatabaseProvider;
 import androidx.media3.exoplayer.scheduler.Requirements;
@@ -37,6 +36,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -763,19 +763,18 @@ public class DownloadManagerTest {
       releaseDownloadManager();
     }
     try {
-      runOnMainThread(
-          () -> {
-            downloadManager =
-                new DownloadManager(
-                    ApplicationProvider.getApplicationContext(),
-                    new DefaultDownloadIndex(databaseProvider),
-                    new FakeDownloaderFactory());
-            downloadManager.setMaxParallelDownloads(maxParallelDownloads);
-            downloadManager.setMinRetryCount(MIN_RETRY_COUNT);
-            downloadManager.setRequirements(new Requirements(0));
-            downloadManager.resumeDownloads();
-            downloadManagerListener = new TestDownloadManagerListener(downloadManager);
-          });
+      runOnMainThread(() -> {
+        downloadManager =
+            new DownloadManager(
+                ApplicationProvider.getApplicationContext(),
+                new DefaultDownloadIndex(databaseProvider),
+                new FakeDownloaderFactory());
+        downloadManager.setMaxParallelDownloads(maxParallelDownloads);
+        downloadManager.setMinRetryCount(MIN_RETRY_COUNT);
+        downloadManager.setRequirements(new Requirements(0));
+        downloadManager.resumeDownloads();
+        downloadManagerListener = new TestDownloadManagerListener(downloadManager);
+      });
       downloadManagerListener.blockUntilInitialized();
     } catch (Throwable throwable) {
       throw new Exception(throwable);
@@ -900,8 +899,7 @@ public class DownloadManagerTest {
 
   // Internal methods.
 
-  @Nullable
-  private FakeDownloader getDownloaderInternal(int index, long timeoutMs)
+  private @Nullable FakeDownloader getDownloaderInternal(int index, long timeoutMs)
       throws InterruptedException {
     long nowMs = System.currentTimeMillis();
     long endMs = nowMs + timeoutMs;

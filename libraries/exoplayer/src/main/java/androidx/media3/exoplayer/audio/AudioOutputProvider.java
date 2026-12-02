@@ -20,10 +20,10 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.media.AudioDeviceInfo;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -32,6 +32,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** A provider for {@link AudioOutput} instances and for querying their support. */
 public interface AudioOutputProvider {
@@ -55,7 +56,7 @@ public interface AudioOutputProvider {
     public final AudioAttributes audioAttributes;
 
     /** The preferred {@link AudioDeviceInfo} for audio output, or null for no preference. */
-    @Nullable public final AudioDeviceInfo preferredDevice;
+    public final @Nullable AudioDeviceInfo preferredDevice;
 
     /** Sets whether to enable high resolution PCM output with more than 16 bits. */
     public final boolean enableHighResolutionPcmOutput;
@@ -108,6 +109,15 @@ public interface AudioOutputProvider {
      */
     public final int preferredBufferSize;
 
+    /**
+     * The original MIME type of the audio data before it was decoded to PCM, or {@code null} if not
+     * applicable.
+     *
+     * <p>This parameter should not generally affect the outcome of {@link
+     * #getFormatSupport(FormatConfig)}.
+     */
+    @UnstableApi public final @Nullable String originalMimeType;
+
     private FormatConfig(Builder builder) {
       this.format = builder.format;
       this.audioAttributes = builder.audioAttributes;
@@ -119,6 +129,7 @@ public interface AudioOutputProvider {
       this.virtualDeviceId = builder.virtualDeviceId;
       this.enableTunneling = builder.enableTunneling;
       this.preferredBufferSize = builder.preferredBufferSize;
+      this.originalMimeType = builder.originalMimeType;
     }
 
     /** Returns a {@link Builder} initialized with the values of this instance. */
@@ -130,7 +141,7 @@ public interface AudioOutputProvider {
     public static final class Builder {
       private final Format format;
       private AudioAttributes audioAttributes;
-      @Nullable private AudioDeviceInfo preferredDevice;
+      private @Nullable AudioDeviceInfo preferredDevice;
       private boolean enableHighResolutionPcmOutput;
       private boolean enablePlaybackParameters;
       private boolean enableOffload;
@@ -138,6 +149,7 @@ public interface AudioOutputProvider {
       private int virtualDeviceId;
       private boolean enableTunneling;
       private int preferredBufferSize;
+      private @Nullable String originalMimeType;
 
       /** Creates a new builder. */
       public Builder(Format format) {
@@ -159,6 +171,7 @@ public interface AudioOutputProvider {
         this.virtualDeviceId = config.virtualDeviceId;
         this.enableTunneling = config.enableTunneling;
         this.preferredBufferSize = config.preferredBufferSize;
+        this.originalMimeType = config.originalMimeType;
       }
 
       /** Sets the {@link AudioAttributes}. */
@@ -257,6 +270,20 @@ public interface AudioOutputProvider {
         return this;
       }
 
+      /**
+       * Sets the original MIME type of the audio data before it was decoded to PCM, or {@code null}
+       * if not applicable.
+       *
+       * <p>This parameter should not generally affect the outcome of {@link
+       * #getFormatSupport(FormatConfig)}.
+       */
+      @UnstableApi
+      @CanIgnoreReturnValue
+      public Builder setOriginalMimeType(@Nullable String originalMimeType) {
+        this.originalMimeType = MimeTypes.normalizeMimeType(originalMimeType);
+        return this;
+      }
+
       /** Builds the {@link FormatConfig}. */
       public FormatConfig build() {
         return new FormatConfig(this);
@@ -306,6 +333,12 @@ public interface AudioOutputProvider {
      */
     public final boolean useOffloadGapless;
 
+    /**
+     * The original MIME type of the audio data before it was decoded to PCM, or {@code null} if not
+     * applicable.
+     */
+    @UnstableApi public final @Nullable String originalMimeType;
+
     private OutputConfig(Builder builder) {
       this.encoding = builder.encoding;
       this.sampleRate = builder.sampleRate;
@@ -318,6 +351,7 @@ public interface AudioOutputProvider {
       this.virtualDeviceId = builder.virtualDeviceId;
       this.usePlaybackParameters = builder.usePlaybackParameters;
       this.useOffloadGapless = builder.useOffloadGapless;
+      this.originalMimeType = builder.originalMimeType;
     }
 
     /** Returns a {@link Builder} initialized with the values of this instance. */
@@ -344,7 +378,8 @@ public interface AudioOutputProvider {
           && virtualDeviceId == that.virtualDeviceId
           && usePlaybackParameters == that.usePlaybackParameters
           && useOffloadGapless == that.useOffloadGapless
-          && audioAttributes.equals(that.audioAttributes);
+          && audioAttributes.equals(that.audioAttributes)
+          && Objects.equals(originalMimeType, that.originalMimeType);
     }
 
     @Override
@@ -360,7 +395,8 @@ public interface AudioOutputProvider {
           audioSessionId,
           virtualDeviceId,
           useOffloadGapless,
-          usePlaybackParameters);
+          usePlaybackParameters,
+          originalMimeType);
     }
 
     /** Builder for {@link OutputConfig} instances. */
@@ -376,6 +412,7 @@ public interface AudioOutputProvider {
       private int virtualDeviceId;
       private boolean usePlaybackParameters;
       private boolean useOffloadGapless;
+      private @Nullable String originalMimeType;
 
       /** Creates a new instance. */
       public Builder() {
@@ -396,6 +433,7 @@ public interface AudioOutputProvider {
         this.virtualDeviceId = config.virtualDeviceId;
         this.usePlaybackParameters = config.usePlaybackParameters;
         this.useOffloadGapless = config.useOffloadGapless;
+        this.originalMimeType = config.originalMimeType;
       }
 
       /** Sets the {@link C.Encoding} of the audio data. */
@@ -483,6 +521,17 @@ public interface AudioOutputProvider {
       @CanIgnoreReturnValue
       public Builder setUseOffloadGapless(boolean useOffloadGapless) {
         this.useOffloadGapless = useOffloadGapless;
+        return this;
+      }
+
+      /**
+       * Sets the original MIME type of the audio data before it was decoded to PCM, or {@code null}
+       * if not applicable.
+       */
+      @UnstableApi
+      @CanIgnoreReturnValue
+      public Builder setOriginalMimeType(@Nullable String originalMimeType) {
+        this.originalMimeType = MimeTypes.normalizeMimeType(originalMimeType);
         return this;
       }
 
@@ -687,6 +736,16 @@ public interface AudioOutputProvider {
   /** Sets the {@link Clock} to use in the provider. */
   @UnstableApi
   default void setClock(Clock clock) {}
+
+  /**
+   * Returns whether there are any pending asynchronous releases of audio outputs.
+   *
+   * <p>Implementations that release resources synchronously should return false.
+   */
+  @UnstableApi
+  default boolean hasPendingReleases() {
+    return false;
+  }
 
   /** Releases resources held by the provider. */
   void release();

@@ -27,7 +27,6 @@ import android.os.Bundle;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
-import androidx.annotation.Nullable;
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession;
 import androidx.media3.test.session.common.HandlerThreadTestRule;
 import androidx.media3.test.session.common.MediaSessionConstants;
@@ -41,6 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
@@ -109,38 +109,36 @@ public class MediaBrowserCompatWithMediaSessionServiceTest {
    */
   void connectForServiceStartWithConnectionHints(Bundle connectionHints) throws Exception {
     CountDownLatch latch = new CountDownLatch(/* count= */ 1);
-    handler.postAndSync(
-        () -> {
-          ListenableFuture<MediaController> future =
-              new MediaController.Builder(
-                      ApplicationProvider.getApplicationContext(),
-                      new SessionToken(
-                          ApplicationProvider.getApplicationContext(), getServiceComponent()))
-                  .setConnectionHints(connectionHints)
-                  .buildAsync();
-          future.addListener(
-              () -> {
-                try {
-                  if (future.isDone()) {
-                    latch.countDown();
-                  }
-                  serviceStartController = future.get();
-                } catch (ExecutionException | InterruptedException e) {
-                  throw new RuntimeException(e);
-                }
-              },
-              MoreExecutors.directExecutor());
-        });
+    handler.postAndSync(() -> {
+      ListenableFuture<MediaController> future =
+          new MediaController.Builder(
+                  ApplicationProvider.getApplicationContext(),
+                  new SessionToken(
+                      ApplicationProvider.getApplicationContext(), getServiceComponent()))
+              .setConnectionHints(connectionHints)
+              .buildAsync();
+      future.addListener(
+          () -> {
+            try {
+              if (future.isDone()) {
+                latch.countDown();
+              }
+              serviceStartController = future.get();
+            } catch (ExecutionException | InterruptedException e) {
+              throw new RuntimeException(e);
+            }
+          },
+          MoreExecutors.directExecutor());
+    });
     assertThat(latch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS)).isTrue();
   }
 
   void connectAndWait(Bundle rootHints) throws Exception {
-    handler.postAndSync(
-        () -> {
-          // Make browser's internal handler to be initialized with test thread.
-          browserCompat =
-              new MediaBrowserCompat(context, getServiceComponent(), connectionCallback, rootHints);
-        });
+    handler.postAndSync(() -> {
+      // Make browser's internal handler to be initialized with test thread.
+      browserCompat =
+          new MediaBrowserCompat(context, getServiceComponent(), connectionCallback, rootHints);
+    });
     browserCompat.connect();
     assertThat(connectionCallback.connectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS))
         .isTrue();
@@ -161,6 +159,23 @@ public class MediaBrowserCompatWithMediaSessionServiceTest {
     connectAndWait(rootHints);
 
     assertThat(connectionCallback.connectedLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+  }
+
+  @Test
+  public void connect_asyncRejected() throws Exception {
+    Bundle rootHints = new Bundle();
+    rootHints.putLong(
+        MediaSessionConstants.CONNECTION_HINT_KEY_ASYNC_CONNECTION_REJECT_DELAY_MS, 100L);
+
+    handler.postAndSync(() -> {
+      browserCompat =
+          new MediaBrowserCompat(context, getServiceComponent(), connectionCallback, rootHints);
+    });
+
+    browserCompat.connect();
+
+    assertThat(connectionCallback.failedLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    assertThat(connectionCallback.connectedLatch.getCount()).isNotEqualTo(0);
   }
 
   @Ignore("Create a session service whose onConnect() returns null.")
@@ -184,7 +199,7 @@ public class MediaBrowserCompatWithMediaSessionServiceTest {
     public final CountDownLatch suspendedLatch = new CountDownLatch(1);
     public final CountDownLatch failedLatch = new CountDownLatch(1);
 
-    @Nullable MediaControllerCompat.Callback controllerCompatCallback;
+    MediaControllerCompat.@Nullable Callback controllerCompatCallback;
 
     TestConnectionCallback() {
       super();

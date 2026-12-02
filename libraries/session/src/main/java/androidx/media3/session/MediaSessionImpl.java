@@ -28,6 +28,7 @@ import static android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD;
 import static android.view.KeyEvent.KEYCODE_MEDIA_STOP;
 import static androidx.media3.common.Player.COMMAND_CHANGE_MEDIA_ITEMS;
 import static androidx.media3.common.Player.COMMAND_SET_MEDIA_ITEM;
+import static androidx.media3.common.Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED;
 import static androidx.media3.common.util.Util.postOrRun;
 import static androidx.media3.session.MediaSessionStub.UNKNOWN_SEQUENCE_NUMBER;
 import static androidx.media3.session.SessionError.ERROR_SESSION_DISCONNECTED;
@@ -61,10 +62,10 @@ import android.view.ViewConfiguration;
 import androidx.annotation.CheckResult;
 import androidx.annotation.FloatRange;
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.concurrent.futures.ResolvableFuture;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.DeviceInfo;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MediaMetadata;
@@ -103,6 +104,7 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.checkerframework.checker.initialization.qual.Initialized;
+import org.jspecify.annotations.Nullable;
 
 /* package */ class MediaSessionImpl {
 
@@ -144,18 +146,17 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   private final boolean isPeriodicPositionUpdateEnabled;
   private final boolean useLegacySurfaceHandling;
   private final ImmutableList<CommandButton> commandButtonsForMediaItems;
-  @Nullable private final String packageNameOverride;
+  private final @Nullable String packageNameOverride;
 
   private PlayerInfo playerInfo;
   private PlayerWrapper playerWrapper;
-  @Nullable private PendingIntent sessionActivity;
-  @Nullable private PlayerListener playerListener;
-  @Nullable private MediaSession.Listener mediaSessionListener;
-  @Nullable private ControllerInfo controllerForCurrentRequest;
+  private @Nullable PendingIntent sessionActivity;
+  private @Nullable PlayerListener playerListener;
+  private MediaSession.@Nullable Listener mediaSessionListener;
+  private @Nullable ControllerInfo controllerForCurrentRequest;
 
   @GuardedBy("lock")
-  @Nullable
-  private MediaSessionServiceLegacyStub browserServiceLegacyStub;
+  private @Nullable MediaSessionServiceLegacyStub browserServiceLegacyStub;
 
   @GuardedBy("lock")
   private boolean closed;
@@ -166,7 +167,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   private ImmutableList<CommandButton> customLayout;
   private ImmutableList<CommandButton> mediaButtonPreferences;
   private Bundle sessionExtras;
-  @Nullable private PlaybackException playbackException;
+  private @Nullable PlaybackException playbackException;
 
   @SuppressWarnings("argument.type.incompatible") // Using this in System.identityHashCode
   public MediaSessionImpl(
@@ -194,7 +195,8 @@ import org.checkerframework.checker.initialization.qual.Initialized;
             + MediaLibraryInfo.VERSION_SLASHY
             + "] ["
             + Util.DEVICE_DEBUG_INFO
-            + "]");
+            + "] "
+            + Flags.getLogString());
     this.instance = instance;
     this.context = context;
     sessionId = id;
@@ -277,13 +279,12 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   public void setPlayer(Player player) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          if (player == playerWrapper.getWrappedPlayer()) {
-            return;
-          }
-          setPlayerInternal(/* oldPlayerWrapper= */ playerWrapper, new PlayerWrapper(player));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      if (player == playerWrapper.getWrappedPlayer()) {
+        return;
+      }
+      setPlayerInternal(/* oldPlayerWrapper= */ playerWrapper, new PlayerWrapper(player));
+    });
   }
 
   private void setPlayerInternal(
@@ -335,17 +336,16 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     try {
       if (applicationHandler.getLooper().getThread().isAlive()) {
         CountDownLatch latch = new CountDownLatch(1);
-        postOrRunOnApplicationHandler(
-            () -> {
-              if (playerListener != null) {
-                playerWrapper.removeListener(playerListener);
-              }
-              if (stubsReleased.compareAndSet(false, true)) {
-                sessionLegacyStub.release();
-                sessionStub.release();
-              }
-              latch.countDown();
-            });
+        postOrRunOnApplicationHandler(() -> {
+          if (playerListener != null) {
+            playerWrapper.removeListener(playerListener);
+          }
+          if (stubsReleased.compareAndSet(false, true)) {
+            sessionLegacyStub.release();
+            sessionStub.release();
+          }
+          latch.countDown();
+        });
         releasedOnHandler = latch.await(RELEASE_TIMEOUT_MS, MILLISECONDS);
       }
     } catch (Exception e) {
@@ -423,8 +423,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     return controllers.build();
   }
 
-  @Nullable
-  public ControllerInfo getControllerForCurrentRequest() {
+  public @Nullable ControllerInfo getControllerForCurrentRequest() {
     verifyApplicationThread();
     return controllerForCurrentRequest != null
         ? resolveControllerInfoForCallback(controllerForCurrentRequest)
@@ -442,7 +441,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * @param controllerInfo The controller info.
    * @return Whether the controller info belongs to the System UI controller.
    */
-  protected boolean isSystemUiController(@Nullable MediaSession.ControllerInfo controllerInfo) {
+  protected boolean isSystemUiController(MediaSession.@Nullable ControllerInfo controllerInfo) {
     return controllerInfo != null
         && Objects.equals(controllerInfo.getPackageName(), SYSTEM_UI_PACKAGE_NAME);
   }
@@ -488,8 +487,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * Returns the {@link ControllerInfo} of the system UI notification controller, or {@code null} if
    * the System UI controller is not connected.
    */
-  @Nullable
-  protected ControllerInfo getSystemUiControllerInfo() {
+  protected @Nullable ControllerInfo getSystemUiControllerInfo() {
     ImmutableList<ControllerInfo> connectedControllers =
         sessionLegacyStub.getConnectedControllersManager().getConnectedControllers();
     for (int i = 0; i < connectedControllers.size(); i++) {
@@ -512,8 +510,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * Returns the {@link ControllerInfo} of the media notification controller, or {@code null} if the
    * media notification controller is not connected.
    */
-  @Nullable
-  public ControllerInfo getMediaNotificationControllerInfo() {
+  public @Nullable ControllerInfo getMediaNotificationControllerInfo() {
     verifyApplicationThread();
     ImmutableList<ControllerInfo> connectedControllers =
         sessionStub.getConnectedControllersManager().getConnectedControllers();
@@ -531,8 +528,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     return isMediaNotificationControllerConnected;
   }
 
-  @Nullable
-  public String getPackageNameOverride() {
+  public @Nullable String getPackageNameOverride() {
     return packageNameOverride;
   }
 
@@ -546,11 +542,10 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   public ListenableFuture<SessionResult> setCustomLayout(
       ControllerInfo controller, ImmutableList<CommandButton> customLayout) {
     if (isMediaNotificationController(controller)) {
-      postOrRunOnApplicationHandler(
-          () -> {
-            sessionLegacyStub.setPlatformCustomLayout(customLayout);
-            sessionLegacyStub.updateLegacySessionPlaybackState(playerWrapper);
-          });
+      postOrRunOnApplicationHandler(() -> {
+        sessionLegacyStub.setPlatformCustomLayout(customLayout);
+        sessionLegacyStub.updateLegacySessionPlaybackState(playerWrapper);
+      });
     }
     return dispatchRemoteControllerTask(
         controller, (controller1, seq) -> controller1.setCustomLayout(seq, customLayout));
@@ -558,13 +553,12 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
   /** Sets the custom layout of the session and sends the custom layout to all controllers. */
   public void setCustomLayout(ImmutableList<CommandButton> customLayout) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          this.customLayout = customLayout;
-          sessionLegacyStub.setPlatformCustomLayout(customLayout);
-          dispatchRemoteControllerTaskWithoutReturn(
-              (controller, seq) -> controller.setCustomLayout(seq, customLayout));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      this.customLayout = customLayout;
+      sessionLegacyStub.setPlatformCustomLayout(customLayout);
+      dispatchRemoteControllerTaskWithoutReturn(
+          (controller, seq) -> controller.setCustomLayout(seq, customLayout));
+    });
   }
 
   /**
@@ -577,11 +571,10 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   public ListenableFuture<SessionResult> setMediaButtonPreferences(
       ControllerInfo controller, ImmutableList<CommandButton> mediaButtonPreferences) {
     if (isMediaNotificationController(controller)) {
-      postOrRunOnApplicationHandler(
-          () -> {
-            sessionLegacyStub.setPlatformMediaButtonPreferences(mediaButtonPreferences);
-            sessionLegacyStub.updateLegacySessionPlaybackState(playerWrapper);
-          });
+      postOrRunOnApplicationHandler(() -> {
+        sessionLegacyStub.setPlatformMediaButtonPreferences(mediaButtonPreferences);
+        sessionLegacyStub.updateLegacySessionPlaybackState(playerWrapper);
+      });
     }
     return dispatchRemoteControllerTask(
         controller,
@@ -593,14 +586,12 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * controllers.
    */
   public void setMediaButtonPreferences(ImmutableList<CommandButton> mediaButtonPreferences) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          this.mediaButtonPreferences = mediaButtonPreferences;
-          sessionLegacyStub.setPlatformMediaButtonPreferences(mediaButtonPreferences);
-          dispatchRemoteControllerTaskWithoutReturn(
-              (controller, seq) ->
-                  controller.setMediaButtonPreferences(seq, mediaButtonPreferences));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      this.mediaButtonPreferences = mediaButtonPreferences;
+      sessionLegacyStub.setPlatformMediaButtonPreferences(mediaButtonPreferences);
+      dispatchRemoteControllerTaskWithoutReturn(
+          (controller, seq) -> controller.setMediaButtonPreferences(seq, mediaButtonPreferences));
+    });
   }
 
   public void setPlaybackException(
@@ -645,28 +636,42 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   public void setPlaybackException(@Nullable PlaybackException playbackException) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          // Do not check for equality and return as a no-op if equal. Some controller may have a
-          // different exception set individually that we want to override.
-          this.playbackException = playbackException;
-          ImmutableList<ControllerInfo> connectedControllers =
-              sessionStub.getConnectedControllersManager().getConnectedControllers();
-          for (int i = 0; i < connectedControllers.size(); i++) {
-            setPlaybackExceptionOnHandler(connectedControllers.get(i), playbackException);
-          }
-        });
+    postOrRunOnApplicationHandler(() -> {
+      // Do not check for equality and return as a no-op if equal. Some controller may have a
+      // different exception set individually that we want to override.
+      this.playbackException = playbackException;
+      boolean mediaNotificationControllerConnected = false;
+      ImmutableList<ControllerInfo> connectedControllers =
+          sessionStub.getConnectedControllersManager().getConnectedControllers();
+      for (int i = 0; i < connectedControllers.size(); i++) {
+        ControllerInfo controller = connectedControllers.get(i);
+        if (isMediaNotificationController(controller)) {
+          mediaNotificationControllerConnected = true;
+        }
+        setPlaybackExceptionOnHandler(controller, playbackException);
+      }
+      if (!mediaNotificationControllerConnected) {
+        sessionLegacyStub.setPlaybackException(
+            playbackException,
+            playbackException != null
+                ? createPlayerCommandsForCustomErrorState(
+                    sessionLegacyStub.getAvailablePlayerCommands())
+                : null);
+        if (playbackException == null) {
+          sessionLegacyStub.updateLegacySessionPlaybackState(playerWrapper);
+          sessionLegacyStub.maybeUpdateFlags(playerWrapper);
+        }
+      }
+    });
   }
 
-  @Nullable
-  public PlaybackException getPlaybackException() {
+  public @Nullable PlaybackException getPlaybackException() {
     verifyApplicationThread();
     return playbackException;
   }
 
-  @Nullable
-  /* package */ static Player.Commands createPlayerCommandsForCustomErrorState(
-      @Nullable Player.Commands playerCommandsBeforeException) {
+  /* package */ static Player.@Nullable Commands createPlayerCommandsForCustomErrorState(
+      Player.@Nullable Commands playerCommandsBeforeException) {
     if (playerCommandsBeforeException == null) {
       // This may happen when the controller is already disconnected.
       return null;
@@ -723,26 +728,24 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   public void setSessionExtras(Bundle sessionExtras) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          this.sessionExtras = sessionExtras;
-          dispatchRemoteControllerTaskWithoutReturn(
-              (controller, seq) -> controller.onSessionExtrasChanged(seq, sessionExtras));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      this.sessionExtras = sessionExtras;
+      dispatchRemoteControllerTaskWithoutReturn(
+          (controller, seq) -> controller.onSessionExtrasChanged(seq, sessionExtras));
+    });
   }
 
   public void setSessionExtras(ControllerInfo controller, Bundle sessionExtras) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          if (sessionStub.getConnectedControllersManager().isConnected(controller)) {
-            dispatchRemoteControllerTaskWithoutReturn(
-                controller, (callback, seq) -> callback.onSessionExtrasChanged(seq, sessionExtras));
-            if (isMediaNotificationController(controller)) {
-              dispatchRemoteControllerTaskToLegacyStub(
-                  (callback, seq) -> callback.onSessionExtrasChanged(seq, sessionExtras));
-            }
-          }
-        });
+    postOrRunOnApplicationHandler(() -> {
+      if (sessionStub.getConnectedControllersManager().isConnected(controller)) {
+        dispatchRemoteControllerTaskWithoutReturn(
+            controller, (callback, seq) -> callback.onSessionExtrasChanged(seq, sessionExtras));
+        if (isMediaNotificationController(controller)) {
+          dispatchRemoteControllerTaskToLegacyStub(
+              (callback, seq) -> callback.onSessionExtrasChanged(seq, sessionExtras));
+        }
+      }
+    });
   }
 
   public Bundle getSessionExtras() {
@@ -764,57 +767,55 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
   public void setAvailableCommands(
       ControllerInfo controller, SessionCommands sessionCommands, Player.Commands playerCommands) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          if (sessionStub.getConnectedControllersManager().isConnected(controller)) {
-            if (isMediaNotificationController(controller)) {
-              sessionLegacyStub.setAvailableCommands(sessionCommands, playerCommands);
-              ControllerInfo systemUiInfo = getSystemUiControllerInfo();
-              if (systemUiInfo != null) {
-                // Set the available commands of the proxy controller to the
-                // ConnectedControllerRecord of the hidden System UI controller.
-                ConnectedControllersManager<?> controllersManager =
-                    systemUiInfo.getControllerVersion() == ControllerInfo.LEGACY_CONTROLLER_VERSION
-                        ? sessionLegacyStub.getConnectedControllersManager()
-                        : sessionStub.getConnectedControllersManager();
-                controllersManager.updateCommandsFromSession(
-                    systemUiInfo, sessionCommands, playerCommands);
-              }
-            }
-            sessionStub
-                .getConnectedControllersManager()
-                .updateCommandsFromSession(controller, sessionCommands, playerCommands);
-            // Read the available player commands from the manager again after update.
-            Player.Commands availablePlayerCommands =
-                sessionStub.getConnectedControllersManager().getAvailablePlayerCommands(controller);
-            if (availablePlayerCommands != null) {
-              dispatchRemoteControllerTaskWithoutReturn(
-                  controller,
-                  (callback, seq) ->
-                      callback.onAvailableCommandsChangedFromSession(
-                          seq, sessionCommands, availablePlayerCommands));
-              onPlayerInfoChangedHandler.sendPlayerInfoChangedMessage(
-                  /* excludeTimeline= */ false, /* excludeTracks= */ false);
-            }
-          } else if (controller.getControllerVersion()
-              == ControllerInfo.LEGACY_CONTROLLER_VERSION) {
-            sessionLegacyStub
-                .getConnectedControllersManager()
-                .updateCommandsFromSession(controller, sessionCommands, playerCommands);
+    postOrRunOnApplicationHandler(() -> {
+      if (sessionStub.getConnectedControllersManager().isConnected(controller)) {
+        if (isMediaNotificationController(controller)) {
+          sessionLegacyStub.setAvailableCommands(sessionCommands, playerCommands);
+          ControllerInfo systemUiInfo = getSystemUiControllerInfo();
+          if (systemUiInfo != null) {
+            // Set the available commands of the proxy controller to the
+            // ConnectedControllerRecord of the hidden System UI controller.
+            ConnectedControllersManager<?> controllersManager =
+                systemUiInfo.getControllerVersion() == ControllerInfo.LEGACY_CONTROLLER_VERSION
+                    ? sessionLegacyStub.getConnectedControllersManager()
+                    : sessionStub.getConnectedControllersManager();
+            controllersManager.updateCommandsFromSession(
+                systemUiInfo, sessionCommands, playerCommands);
           }
-        });
+        }
+        sessionStub
+            .getConnectedControllersManager()
+            .updateCommandsFromSession(controller, sessionCommands, playerCommands);
+        // Read the available player commands from the manager again after update.
+        Player.Commands availablePlayerCommands =
+            sessionStub.getConnectedControllersManager().getAvailablePlayerCommands(controller);
+        if (availablePlayerCommands != null) {
+          dispatchRemoteControllerTaskWithoutReturn(
+              controller,
+              (callback, seq) ->
+                  callback.onAvailableCommandsChangedFromSession(
+                      seq, sessionCommands, availablePlayerCommands));
+          onPlayerInfoChangedHandler.sendPlayerInfoChangedMessage(
+              /* excludeTimeline= */ false, /* excludeTracks= */ false);
+        }
+      } else if (controller.getControllerVersion() == ControllerInfo.LEGACY_CONTROLLER_VERSION) {
+        sessionLegacyStub
+            .getConnectedControllersManager()
+            .updateCommandsFromSession(controller, sessionCommands, playerCommands);
+      }
+    });
   }
 
   public void broadcastCustomCommand(SessionCommand command, Bundle args) {
-    postOrRunOnApplicationHandler(
-        () ->
-            dispatchRemoteControllerTaskWithoutReturn(
-                (controller, seq) -> controller.sendCustomCommand(seq, command, args)));
+    postOrRunOnApplicationHandler(() ->
+        dispatchRemoteControllerTaskWithoutReturn(
+            (controller, seq) -> controller.sendCustomCommand(seq, command, args)));
   }
 
   private void dispatchOnPlayerInfoChanged(
       PlayerInfo playerInfo, boolean excludeTimeline, boolean excludeTracks) {
     playerInfo = sessionStub.updatePlayerInfoWithUniqueTrackGroupIds(playerInfo);
+    playerInfo = sessionStub.updatePlayerInfoWithUniqueTimelineUids(playerInfo);
     List<ControllerInfo> controllers =
         sessionStub.getConnectedControllersManager().getConnectedControllers();
     for (int i = 0; i < controllers.size(); i++) {
@@ -917,13 +918,12 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       SessionCommand command,
       Bundle args,
       Bundle progressData) {
-    postOrRunOnApplicationHandler(
-        () ->
-            dispatchRemoteControllerTaskWithoutReturn(
-                controller,
-                (cb, seq) ->
-                    cb.sendCustomCommandProgressUpdate(
-                        customCommandFutureSequence, command, args, progressData)));
+    postOrRunOnApplicationHandler(() ->
+        dispatchRemoteControllerTaskWithoutReturn(
+            controller,
+            (cb, seq) ->
+                cb.sendCustomCommandProgressUpdate(
+                    customCommandFutureSequence, command, args, progressData)));
   }
 
   public void sendError(ControllerInfo controllerInfo, SessionError sessionError) {
@@ -949,24 +949,23 @@ import org.checkerframework.checker.initialization.qual.Initialized;
   }
 
   public void sendError(SessionError sessionError) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          // Send error messages to Media3 controllers.
-          ImmutableList<ControllerInfo> connectedControllers =
-              sessionStub.getConnectedControllersManager().getConnectedControllers();
-          for (int i = 0; i < connectedControllers.size(); i++) {
-            ControllerInfo controllerInfo = connectedControllers.get(i);
-            if (!isMediaNotificationController(controllerInfo)) {
-              // Omit sending to the media notification controller. Instead the error will be
-              // dispatched through the legacy stub below to avoid updating the legacy session
-              // multiple times.
-              sendErrorOnHandler(controllerInfo, sessionError);
-            }
-          }
-          // Send error messages to legacy controllers.
-          dispatchRemoteControllerTaskToLegacyStub(
-              (callback, seq) -> callback.onError(seq, sessionError));
-        });
+    postOrRunOnApplicationHandler(() -> {
+      // Send error messages to Media3 controllers.
+      ImmutableList<ControllerInfo> connectedControllers =
+          sessionStub.getConnectedControllersManager().getConnectedControllers();
+      for (int i = 0; i < connectedControllers.size(); i++) {
+        ControllerInfo controllerInfo = connectedControllers.get(i);
+        if (!isMediaNotificationController(controllerInfo)) {
+          // Omit sending to the media notification controller. Instead the error will be
+          // dispatched through the legacy stub below to avoid updating the legacy session
+          // multiple times.
+          sendErrorOnHandler(controllerInfo, sessionError);
+        }
+      }
+      // Send error messages to legacy controllers.
+      dispatchRemoteControllerTaskToLegacyStub(
+          (callback, seq) -> callback.onError(seq, sessionError));
+    });
   }
 
   public ListenableFuture<MediaSession.ConnectionResult> onConnectOnHandler(
@@ -998,6 +997,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         });
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated customLayout for backwards compatibility.
   private void updateLegacySessionConfigurationOnConnectOnHandler(
       ControllerInfo controller, ConnectionResult connectionResult) {
     if (isMediaNotificationController(controller) && connectionResult.isAccepted) {
@@ -1016,6 +1016,23 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       }
       sessionLegacyStub.setAvailableCommands(
           connectionResult.availableSessionCommands, connectionResult.availablePlayerCommands);
+      if (playbackException != null) {
+        sessionLegacyStub.setPlaybackException(
+            playbackException,
+            createPlayerCommandsForCustomErrorState(connectionResult.availablePlayerCommands));
+      }
+      Bundle sessionExtras =
+          connectionResult.sessionExtras != null
+              ? connectionResult.sessionExtras
+              : instance.getSessionExtras();
+      dispatchRemoteControllerTaskToLegacyStub(
+          (callback, seq) -> callback.onSessionExtrasChanged(seq, sessionExtras));
+      @Nullable PendingIntent sessionActivity =
+          connectionResult.sessionActivity != null
+              ? connectionResult.sessionActivity
+              : instance.getSessionActivity();
+      dispatchRemoteControllerTaskToLegacyStub(
+          (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
     }
   }
 
@@ -1065,7 +1082,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
 
   public ListenableFuture<SessionResult> onCustomCommandOnHandler(
       ControllerInfo controller,
-      @Nullable MediaSession.ProgressReporter progressReporter,
+      MediaSession.@Nullable ProgressReporter progressReporter,
       SessionCommand command,
       Bundle extras) {
     return checkNotNull(
@@ -1135,42 +1152,46 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     }
   }
 
-  @Nullable
-  protected PendingIntent getSessionActivity() {
+  protected @Nullable PendingIntent getSessionActivity() {
     verifyApplicationThread();
     return sessionActivity;
   }
 
   @UnstableApi
   protected void setSessionActivity(@Nullable PendingIntent sessionActivity) {
-    postOrRunOnApplicationHandler(
-        () -> {
-          this.sessionActivity = sessionActivity;
-          ImmutableList<ControllerInfo> connectedControllers =
-              sessionStub.getConnectedControllersManager().getConnectedControllers();
-          for (int i = 0; i < connectedControllers.size(); i++) {
-            setSessionActivityOnHandler(connectedControllers.get(i), sessionActivity);
-          }
-        });
+    postOrRunOnApplicationHandler(() -> {
+      this.sessionActivity = sessionActivity;
+      dispatchRemoteControllerTaskToLegacyStub(
+          (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
+      ImmutableList<ControllerInfo> connectedControllers =
+          sessionStub.getConnectedControllersManager().getConnectedControllers();
+      for (int i = 0; i < connectedControllers.size(); i++) {
+        ControllerInfo controller = connectedControllers.get(i);
+        if (controller.getControllerVersion() >= 3) {
+          dispatchRemoteControllerTaskWithoutReturn(
+              controller,
+              (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
+        }
+      }
+    });
   }
 
   @UnstableApi
   protected void setSessionActivity(
       ControllerInfo controller, @Nullable PendingIntent sessionActivity) {
-    postOrRunOnApplicationHandler(() -> setSessionActivityOnHandler(controller, sessionActivity));
-  }
-
-  private void setSessionActivityOnHandler(
-      ControllerInfo controller, @Nullable PendingIntent sessionActivity) {
-    if (controller.getControllerVersion() >= 3
-        && sessionStub.getConnectedControllersManager().isConnected(controller)) {
-      dispatchRemoteControllerTaskWithoutReturn(
-          controller, (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
-      if (isMediaNotificationController(controller)) {
-        dispatchRemoteControllerTaskToLegacyStub(
-            (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
+    postOrRunOnApplicationHandler(() -> {
+      if (sessionStub.getConnectedControllersManager().isConnected(controller)) {
+        if (controller.getControllerVersion() >= 3) {
+          dispatchRemoteControllerTaskWithoutReturn(
+              controller,
+              (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
+        }
+        if (isMediaNotificationController(controller)) {
+          dispatchRemoteControllerTaskToLegacyStub(
+              (callback, seq) -> callback.onSessionActivityChanged(seq, sessionActivity));
+        }
       }
-    }
+    });
   }
 
   protected ControllerInfo resolveControllerInfoForCallback(ControllerInfo controller) {
@@ -1188,8 +1209,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    * Gets the service binder from the MediaBrowserServiceCompat. Should be only called by the thread
    * with a Looper.
    */
-  @Nullable
-  protected IBinder getLegacyBrowserServiceBinder() {
+  protected @Nullable IBinder getLegacyBrowserServiceBinder() {
     MediaSessionServiceLegacyStub legacyStub;
     synchronized (lock) {
       if (browserServiceLegacyStub == null) {
@@ -1215,8 +1235,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     schedulePeriodicSessionPositionInfoChanges();
   }
 
-  @Nullable
-  protected MediaSessionServiceLegacyStub getLegacyBrowserService() {
+  protected @Nullable MediaSessionServiceLegacyStub getLegacyBrowserService() {
     synchronized (lock) {
       return browserServiceLegacyStub;
     }
@@ -1299,7 +1318,12 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           @Override
           public void onSuccess(Boolean result) {
             if (result) {
-              handleMediaControllerPlayRequestInternal(controller, callOnPlayerInteractionFinished);
+              callWithControllerForCurrentRequestSet(
+                      controller,
+                      () ->
+                          handleMediaControllerPlayRequestInternal(
+                              controller, callOnPlayerInteractionFinished))
+                  .run();
             }
           }
 
@@ -1335,8 +1359,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
         onPlayerInteractionFinishedOnHandler(controllerForRequest, playCommand);
       }
     } else {
-      @Nullable
-      ListenableFuture<MediaItemsWithStartPosition> future =
+      @Nullable ListenableFuture<MediaItemsWithStartPosition> future =
           checkNotNull(
               callback.onPlaybackResumption(
                   instance, controllerForRequest, /* isForPlayback= */ true),
@@ -1377,10 +1400,15 @@ import org.checkerframework.checker.initialization.qual.Initialized;
                     t);
               }
               // Play as requested even if playback resumption fails.
-              Util.handlePlayButtonAction(playerWrapper);
-              if (callOnPlayerInteractionFinished) {
-                onPlayerInteractionFinishedOnHandler(controllerForRequest, playCommand);
-              }
+              callWithControllerForCurrentRequestSet(
+                      controllerForRequest,
+                      () -> {
+                        Util.handlePlayButtonAction(playerWrapper);
+                        if (callOnPlayerInteractionFinished) {
+                          onPlayerInteractionFinishedOnHandler(controllerForRequest, playCommand);
+                        }
+                      })
+                  .run();
             }
           },
           this::postOrRunOnApplicationHandler);
@@ -1457,8 +1485,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       ControllerInfo controller, RemoteControllerTask task) {
     try {
       int seq;
-      @Nullable
-      SequencedFutureManager manager =
+      @Nullable SequencedFutureManager manager =
           sessionStub.getConnectedControllersManager().getSequencedFutureManager(controller);
       if (manager != null) {
         seq = manager.obtainNextSequenceNumber();
@@ -1491,14 +1518,13 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       return dispatchRemoteControllerTaskInternal(controller, task);
     } else {
       ResolvableFuture<SessionResult> resultFuture = ResolvableFuture.create();
-      postOrRunOnApplicationHandler(
-          () -> {
-            try {
-              resultFuture.setFuture(dispatchRemoteControllerTaskInternal(controller, task));
-            } catch (RuntimeException e) {
-              resultFuture.setException(e);
-            }
-          });
+      postOrRunOnApplicationHandler(() -> {
+        try {
+          resultFuture.setFuture(dispatchRemoteControllerTaskInternal(controller, task));
+        } catch (RuntimeException e) {
+          resultFuture.setException(e);
+        }
+      });
       return resultFuture;
     }
   }
@@ -1508,8 +1534,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
     try {
       ListenableFuture<SessionResult> future;
       int seq;
-      @Nullable
-      SequencedFutureManager manager =
+      @Nullable SequencedFutureManager manager =
           sessionStub.getConnectedControllersManager().getSequencedFutureManager(controller);
       if (manager != null) {
         future = manager.createSequencedFuture(RESULT_WHEN_CLOSED);
@@ -1878,10 +1903,9 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           session.playerInfo.copyWithPlaybackState(playbackState, player.getPlayerError());
       session.onPlayerInfoChangedHandler.sendPlayerInfoChangedMessage(
           /* excludeTimeline= */ true, /* excludeTracks= */ true);
-      session.dispatchRemoteControllerTaskToLegacyStub(
-          (callback, seq) -> {
-            callback.onPlaybackStateChanged(seq, playbackState, player.getPlayerError());
-          });
+      session.dispatchRemoteControllerTaskToLegacyStub((callback, seq) -> {
+        callback.onPlaybackStateChanged(seq, playbackState, player.getPlayerError());
+      });
     }
 
     @Override
@@ -1939,9 +1963,8 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           session.playerInfo.copyWithPositionInfos(oldPosition, newPosition, reason);
       session.onPlayerInfoChangedHandler.sendPlayerInfoChangedMessage(
           /* excludeTimeline= */ true, /* excludeTracks= */ true);
-      session.dispatchRemoteControllerTaskToLegacyStub(
-          (callback, seq) ->
-              callback.onPositionDiscontinuity(seq, oldPosition, newPosition, reason));
+      session.dispatchRemoteControllerTaskToLegacyStub((callback, seq) ->
+          callback.onPositionDiscontinuity(seq, oldPosition, newPosition, reason));
     }
 
     @Override
@@ -2009,9 +2032,18 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       if (player == null) {
         return;
       }
+      SessionPositionInfo sessionPositionInfo = player.createSessionPositionInfo();
+      if (reason == TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED
+          && session.playerInfo.timeline.isEmpty()) {
+        session.playerInfo =
+            new PlayerInfo.Builder(session.playerInfo)
+                .setOldPositionInfo(session.playerInfo.newPositionInfo)
+                .setNewPositionInfo(sessionPositionInfo.positionInfo)
+                .build();
+      }
       session.playerInfo =
           session.playerInfo.copyWithTimelineAndSessionPositionInfo(
-              timeline, player.createSessionPositionInfo(), reason);
+              timeline, sessionPositionInfo, reason);
       session.onPlayerInfoChangedHandler.sendPlayerInfoChangedMessage(
           /* excludeTimeline= */ false, /* excludeTracks= */ true);
       session.dispatchRemoteControllerTaskToLegacyStub(
@@ -2303,8 +2335,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
           /* excludeTimeline= */ true, /* excludeTracks= */ true);
     }
 
-    @Nullable
-    private MediaSessionImpl getSession() {
+    private @Nullable MediaSessionImpl getSession() {
       return this.session.get();
     }
   }
@@ -2316,7 +2347,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
    */
   private class MediaPlayPauseKeyHandler extends Handler {
 
-    @Nullable private Runnable playPauseTask;
+    private @Nullable Runnable playPauseTask;
 
     public MediaPlayPauseKeyHandler(Looper applicationLooper) {
       super(applicationLooper);
@@ -2339,8 +2370,7 @@ import org.checkerframework.checker.initialization.qual.Initialized;
       postDelayed(playPauseTask, ViewConfiguration.getDoubleTapTimeout());
     }
 
-    @Nullable
-    public Runnable clearPendingPlayPauseTask() {
+    public @Nullable Runnable clearPendingPlayPauseTask() {
       if (playPauseTask != null) {
         removeCallbacks(playPauseTask);
         Runnable task = playPauseTask;

@@ -24,7 +24,6 @@ import android.graphics.ColorSpace;
 import android.media.MediaCodec;
 import android.view.SurfaceView;
 import android.widget.ImageView;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
@@ -32,7 +31,7 @@ import androidx.media3.common.Effect;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
-import androidx.media3.common.util.NullableType;
+import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.DefaultGlObjectsProvider;
 import androidx.media3.effect.Presentation;
@@ -48,6 +47,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts decoded frames from {@link MediaItem}.
@@ -88,8 +88,9 @@ public final class FrameExtractor implements AutoCloseable {
     private SeekParameters seekParameters;
     private MediaCodecSelector mediaCodecSelector;
     private boolean extractHdrFrames;
-    @Nullable private GlObjectsProvider glObjectsProvider;
-    @Nullable private MediaSource.Factory mediaSourceFactory;
+    private boolean enableUltraHdr;
+    private @Nullable GlObjectsProvider glObjectsProvider;
+    private MediaSource.@Nullable Factory mediaSourceFactory;
 
     /**
      * Creates a new instance.
@@ -107,6 +108,7 @@ public final class FrameExtractor implements AutoCloseable {
       // b/362904942.
       mediaCodecSelector = MediaCodecSelector.PREFER_SOFTWARE;
       extractHdrFrames = false;
+      enableUltraHdr = false;
     }
 
     /**
@@ -148,26 +150,47 @@ public final class FrameExtractor implements AutoCloseable {
     }
 
     /**
-     * Sets whether HDR {@link Frame#bitmap} should be extracted from HDR videos.
-     *
-     * <p>When set to {@code false}, extracted HDR frames will be tone-mapped to {@link
-     * ColorSpace.Named#BT709}.
+     * Sets whether to extract HDR video frames as HLG Bitmaps.
      *
      * <p>When set to {@code true}, extracted HDR frames will have a high bit depth {@link
      * Bitmap.Config} and {@link ColorSpace.Named#BT2020_HLG}. Extracting HDR frames is only
      * supported on API 34+.
      *
-     * <p>This flag has no effect when the input is SDR.
+     * <p>When set to {@code false}, extracted HDR frames will be tone-mapped to SDR (BT.709).
+     *
+     * <p>{@link #setEnableUltraHdr} controls whether to generate a {@link Bitmap#getGainmap()}.
      *
      * <p>Defaults to {@code false}.
      *
-     * @param extractHdrFrames Whether HDR frames should be returned.
+     * @param extractHdrFrames Whether to extract HDR frames as HLG.
      * @return This builder.
      */
     @CanIgnoreReturnValue
     @RequiresApi(34)
     public Builder setExtractHdrFrames(boolean extractHdrFrames) {
       this.extractHdrFrames = extractHdrFrames;
+      return this;
+    }
+
+    /**
+     * Sets whether to enable UltraHDR extraction.
+     *
+     * <p>When set to {@code true} and {@link #setExtractHdrFrames} is {@code false}, extracting
+     * from an HDR source on API 34+ will produce an UltraHDR image (SDR base + Gainmap).
+     *
+     * <p>When set to {@code false}, extracting from an HDR source will always produce a tone-mapped
+     * SDR image, even on API 34+.
+     *
+     * <p>Defaults to {@code false}.
+     *
+     * @param enableUltraHdr Whether to enable UltraHDR extraction.
+     * @return This builder.
+     */
+    @CanIgnoreReturnValue
+    @RequiresApi(34)
+    @ExperimentalApi // TODO: b/496386990 - Remove once UltraHDR extraction is fully launched.
+    public Builder setEnableUltraHdr(boolean enableUltraHdr) {
+      this.enableUltraHdr = enableUltraHdr;
       return this;
     }
 
@@ -225,8 +248,9 @@ public final class FrameExtractor implements AutoCloseable {
   private final SeekParameters seekParameters;
   private final MediaCodecSelector mediaCodecSelector;
   private final boolean extractHdrFrames;
-  @Nullable private final GlObjectsProvider glObjectsProvider;
-  @Nullable private MediaSource.Factory mediaSourceFactory;
+  private final boolean enableUltraHdr;
+  private final @Nullable GlObjectsProvider glObjectsProvider;
+  private MediaSource.@Nullable Factory mediaSourceFactory;
   private final AtomicBoolean released;
 
   private FrameExtractor(Builder builder) {
@@ -236,6 +260,7 @@ public final class FrameExtractor implements AutoCloseable {
     this.seekParameters = builder.seekParameters;
     this.mediaCodecSelector = builder.mediaCodecSelector;
     this.extractHdrFrames = builder.extractHdrFrames;
+    this.enableUltraHdr = builder.enableUltraHdr;
     this.glObjectsProvider = builder.glObjectsProvider;
     this.mediaSourceFactory = builder.mediaSourceFactory;
     released = new AtomicBoolean(false);
@@ -277,6 +302,7 @@ public final class FrameExtractor implements AutoCloseable {
             this.glObjectsProvider,
             this.mediaSourceFactory,
             this.extractHdrFrames,
+            this.enableUltraHdr,
             positionMs);
 
     return FrameExtractorInternal.getInstance().submitTask(request);
@@ -309,6 +335,7 @@ public final class FrameExtractor implements AutoCloseable {
             glObjectsProvider,
             mediaSourceFactory,
             extractHdrFrames,
+            enableUltraHdr,
             /* positionMs= */ C.TIME_UNSET);
     return FrameExtractorInternal.getInstance().submitTask(request);
   }
@@ -326,7 +353,7 @@ public final class FrameExtractor implements AutoCloseable {
   }
 
   @VisibleForTesting
-  /* package */ ListenableFuture<@NullableType DecoderCounters> getDecoderCounters() {
+  /* package */ ListenableFuture<@Nullable DecoderCounters> getDecoderCounters() {
     return FrameExtractorInternal.getInstance().getDecoderCounters();
   }
 }

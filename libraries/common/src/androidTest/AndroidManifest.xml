@@ -15,13 +15,10 @@
 -->
 
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <uses-sdk/>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.common.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
 
   <application android:allowBackup="false">
+    <activity android:name="android.app.Activity"
+      android:exported="false"/>
     <service android:name="androidx.media3.common.BundleableByteArrayTest$ByteArrayTransferTestService"
       android:process=":remote"/>
   </application>

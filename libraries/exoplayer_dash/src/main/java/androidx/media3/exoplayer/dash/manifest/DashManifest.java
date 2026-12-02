@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.Iterables.getLast;
 
 import android.net.Uri;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.util.UnstableApi;
@@ -30,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Represents a DASH media presentation description (mpd), as defined by ISO/IEC 23009-1:2014
@@ -82,27 +82,31 @@ public class DashManifest implements FilterableManifest<DashManifest> {
    * The {@link UtcTimingElement}, or null if not present. Defined in DVB A168:7/2016, Section
    * 4.7.2.
    */
-  @Nullable public final UtcTimingElement utcTiming;
+  public final @Nullable UtcTimingElement utcTiming;
 
   /** The {@link ServiceDescriptionElement}, or null if not present. */
-  @Nullable public final ServiceDescriptionElement serviceDescription;
+  public final @Nullable ServiceDescriptionElement serviceDescription;
 
   /** The {@link ProgramInformation}, or null if not present. */
-  @Nullable public final ProgramInformation programInformation;
+  public final @Nullable ProgramInformation programInformation;
 
   private final List<Period> periods;
 
   /**
    * @deprecated Use {@link #locations} instead.
    */
-  @Deprecated @Nullable public final Uri location;
+  @Deprecated public final @Nullable Uri location;
 
   /** The locations to request future updates of the DASH media presentation description (mpd). */
   public final ImmutableList<Location> locations;
 
+  /** The {@link ContentSteering}, or {@code null} if not present. */
+  public final @Nullable ContentSteering contentSteering;
+
   /**
    * @deprecated Use {@link #DashManifest(long, long, long, boolean, long, long, long, long,
-   *     ProgramInformation, UtcTimingElement, ServiceDescriptionElement, List, List)} instead.
+   *     ProgramInformation, UtcTimingElement, ServiceDescriptionElement, List, List,
+   *     ContentSteering)} instead.
    */
   @Deprecated
   public DashManifest(
@@ -132,9 +136,45 @@ public class DashManifest implements FilterableManifest<DashManifest> {
         utcTiming,
         serviceDescription,
         periods,
-        location == null
-            ? ImmutableList.of()
-            : ImmutableList.of(new Location(location.toString())));
+        location == null ? ImmutableList.of() : ImmutableList.of(new Location(location)),
+        /* contentSteering= */ null);
+  }
+
+  /**
+   * @deprecated Use {@link #DashManifest(long, long, long, boolean, long, long, long, long,
+   *     ProgramInformation, UtcTimingElement, ServiceDescriptionElement, List, List,
+   *     ContentSteering)} instead.
+   */
+  @Deprecated
+  public DashManifest(
+      long availabilityStartTimeMs,
+      long durationMs,
+      long minBufferTimeMs,
+      boolean dynamic,
+      long minUpdatePeriodMs,
+      long timeShiftBufferDepthMs,
+      long suggestedPresentationDelayMs,
+      long publishTimeMs,
+      @Nullable ProgramInformation programInformation,
+      @Nullable UtcTimingElement utcTiming,
+      @Nullable ServiceDescriptionElement serviceDescription,
+      List<Period> periods,
+      List<Location> locations) {
+    this(
+        availabilityStartTimeMs,
+        durationMs,
+        minBufferTimeMs,
+        dynamic,
+        minUpdatePeriodMs,
+        timeShiftBufferDepthMs,
+        suggestedPresentationDelayMs,
+        publishTimeMs,
+        programInformation,
+        utcTiming,
+        serviceDescription,
+        periods,
+        locations,
+        /* contentSteering= */ null);
   }
 
   public DashManifest(
@@ -150,7 +190,8 @@ public class DashManifest implements FilterableManifest<DashManifest> {
       @Nullable UtcTimingElement utcTiming,
       @Nullable ServiceDescriptionElement serviceDescription,
       List<Period> periods,
-      List<Location> locations) {
+      List<Location> locations,
+      @Nullable ContentSteering contentSteering) {
     this.availabilityStartTimeMs = availabilityStartTimeMs;
     this.durationMs = durationMs;
     this.minBufferTimeMs = minBufferTimeMs;
@@ -164,8 +205,8 @@ public class DashManifest implements FilterableManifest<DashManifest> {
     this.serviceDescription = serviceDescription;
     this.periods = periods == null ? Collections.emptyList() : periods;
     this.locations = locations == null ? ImmutableList.of() : ImmutableList.copyOf(locations);
-    this.location =
-        locations == null || locations.isEmpty() ? null : Uri.parse(getLast(locations).url);
+    this.location = locations == null || locations.isEmpty() ? null : getLast(locations).url;
+    this.contentSteering = contentSteering;
   }
 
   public final int getPeriodCount() {
@@ -207,7 +248,12 @@ public class DashManifest implements FilterableManifest<DashManifest> {
             copyAdaptationSets(period.adaptationSets, keys);
         Period copiedPeriod =
             new Period(
-                period.id, period.startMs - shiftMs, copyAdaptationSets, period.eventStreams);
+                period.id,
+                period.startMs - shiftMs,
+                copyAdaptationSets,
+                period.eventStreams,
+                period.assetIdentifier,
+                period.alternativeMpdEvents);
         copyPeriods.add(copiedPeriod);
       }
     }
@@ -225,7 +271,8 @@ public class DashManifest implements FilterableManifest<DashManifest> {
         utcTiming,
         serviceDescription,
         copyPeriods,
-        locations);
+        locations,
+        contentSteering);
   }
 
   private static ArrayList<AdaptationSet> copyAdaptationSets(
@@ -252,7 +299,8 @@ public class DashManifest implements FilterableManifest<DashManifest> {
               copyRepresentations,
               adaptationSet.accessibilityDescriptors,
               adaptationSet.essentialProperties,
-              adaptationSet.supplementalProperties));
+              adaptationSet.supplementalProperties,
+              adaptationSet.producerReferenceTimes));
     } while (key.periodIndex == periodIndex);
     // Add back the last key which doesn't belong to the period being processed
     keys.addFirst(key);

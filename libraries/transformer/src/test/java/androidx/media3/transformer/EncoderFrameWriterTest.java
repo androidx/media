@@ -17,18 +17,24 @@ package androidx.media3.transformer;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static org.junit.Assert.assertThrows;
 
+import android.hardware.HardwareBuffer;
 import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
-import androidx.annotation.Nullable;
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.video.Frame;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -45,6 +51,18 @@ public class EncoderFrameWriterTest {
           .setSampleMimeType(MimeTypes.VIDEO_H264)
           .setWidth(1920)
           .setHeight(1080)
+          .build();
+  private static final Format HDR_VIDEO_FORMAT =
+      new Format.Builder()
+          .setSampleMimeType(MimeTypes.VIDEO_H265)
+          .setWidth(1920)
+          .setHeight(1080)
+          .setColorInfo(
+              new ColorInfo.Builder()
+                  .setColorSpace(C.COLOR_SPACE_BT2020)
+                  .setColorRange(C.COLOR_RANGE_LIMITED)
+                  .setColorTransfer(C.COLOR_TRANSFER_HLG)
+                  .build())
           .build();
 
   private EncoderFrameWriter encoderFrameWriter;
@@ -102,14 +120,6 @@ public class EncoderFrameWriterTest {
     EncoderFrameWriter.Listener testListnener =
         new EncoderFrameWriter.Listener() {
           @Override
-          public Format onConfigure(Format requestedFormat) {
-            return requestedFormat;
-          }
-
-          @Override
-          public void onEncoderCreated(Codec encoder) {}
-
-          @Override
           public void onEndOfStream() {}
 
           @Override
@@ -137,6 +147,7 @@ public class EncoderFrameWriterTest {
     boolean isSupported = encoderFrameWriter.getInfo().isSupported(VIDEO_FORMAT, /* usage= */ 0L);
 
     assertThat(isSupported).isTrue();
+    assertThat(fakeEncoderFactory.checkedFormats).containsExactly(VIDEO_FORMAT);
   }
 
   @Test
@@ -146,6 +157,53 @@ public class EncoderFrameWriterTest {
     boolean isSupported = encoderFrameWriter.getInfo().isSupported(VIDEO_FORMAT, /* usage= */ 0L);
 
     assertThat(isSupported).isFalse();
+  }
+
+  @Test
+  @Config(sdk = 33)
+  public void isSupported_hdrFormatOnApi33_returnsFalse() {
+    fakeEncoderFactory.setIsSupportedToReturn(true);
+
+    boolean isSupported =
+        encoderFrameWriter.getInfo().isSupported(HDR_VIDEO_FORMAT, /* usage= */ 0L);
+
+    assertThat(isSupported).isFalse();
+    assertThat(fakeEncoderFactory.checkedFormats).isEmpty();
+  }
+
+  @Test
+  @Config(sdk = 33)
+  public void isSupported_rgba1010102PixelFormatOnApi33_returnsFalse() {
+    fakeEncoderFactory.setIsSupportedToReturn(true);
+    Format rgba1010102Format =
+        VIDEO_FORMAT.buildUpon().setPixelFormat(HardwareBuffer.RGBA_1010102).build();
+
+    boolean isSupported =
+        encoderFrameWriter.getInfo().isSupported(rgba1010102Format, /* usage= */ 0L);
+
+    assertThat(isSupported).isFalse();
+    assertThat(fakeEncoderFactory.checkedFormats).isEmpty();
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void isSupported_hdrFormatOnApi34_returnsTrueWhenSupportedByEncoder() {
+    fakeEncoderFactory.setIsSupportedToReturn(true);
+
+    boolean isSupported =
+        encoderFrameWriter.getInfo().isSupported(HDR_VIDEO_FORMAT, /* usage= */ 0L);
+
+    assertThat(isSupported).isTrue();
+    assertThat(fakeEncoderFactory.checkedFormats).containsExactly(HDR_VIDEO_FORMAT);
+  }
+
+  @Test
+  @Config(sdk = 33)
+  public void configure_hdrFormatOnApi33_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> encoderFrameWriter.configure(HDR_VIDEO_FORMAT, /* usage= */ 0L));
+    assertThat(fakeEncoderFactory.createdFormats).isEmpty();
   }
 
   @Test
@@ -168,17 +226,18 @@ public class EncoderFrameWriterTest {
     assertThat(testListener.exception).hasCauseThat().isEqualTo(expectedException);
   }
 
+  @Test
+  public void configure_withRotatedFormat_passesFormatToEncoderFactory() {
+    Format rotatedFormat = VIDEO_FORMAT.buildUpon().setRotationDegrees(270).build();
+
+    encoderFrameWriter.configure(rotatedFormat, /* usage= */ 0L);
+
+    assertThat(fakeEncoderFactory.createdFormats).containsExactly(rotatedFormat);
+  }
+
   /** A fake listener that records callbacks for validation. */
   private static class TestListener implements EncoderFrameWriter.Listener {
-    @Nullable private VideoFrameProcessingException exception;
-
-    @Override
-    public Format onConfigure(Format requestedFormat) {
-      return requestedFormat;
-    }
-
-    @Override
-    public void onEncoderCreated(Codec encoder) {}
+    private @Nullable VideoFrameProcessingException exception;
 
     @Override
     public void onEndOfStream() {}
@@ -192,8 +251,10 @@ public class EncoderFrameWriterTest {
   /** A fake factory that allows stubbing the format negotiation. */
   private static class FakeEncoderFactory implements Codec.EncoderFactory {
 
+    private final List<Format> checkedFormats = new ArrayList<>();
+    private final List<Format> createdFormats = new ArrayList<>();
     private boolean isSupportedToReturn;
-    @Nullable private ExportException exceptionToThrow;
+    private @Nullable ExportException exceptionToThrow;
 
     private void setIsSupportedToReturn(boolean isSupported) {
       this.isSupportedToReturn = isSupported;
@@ -205,6 +266,7 @@ public class EncoderFrameWriterTest {
 
     @Override
     public boolean isVideoFormatSupported(Format format) {
+      checkedFormats.add(format);
       return isSupportedToReturn;
     }
 
@@ -216,12 +278,14 @@ public class EncoderFrameWriterTest {
     @Override
     public Codec createForVideoEncoding(Format format, @Nullable LogSessionId logSessionId)
         throws ExportException {
+      createdFormats.add(format);
       if (exceptionToThrow != null) {
         throw exceptionToThrow;
       }
-      throw new UnsupportedOperationException(
-          "Test bypasses successful creation to avoid Robolectric hardware surface validation"
-              + " issues.");
+      throw ExportException.createForUnexpected(
+          new UnsupportedOperationException(
+              "Test bypasses successful creation to avoid Robolectric hardware surface validation"
+                  + " issues."));
     }
   }
 }

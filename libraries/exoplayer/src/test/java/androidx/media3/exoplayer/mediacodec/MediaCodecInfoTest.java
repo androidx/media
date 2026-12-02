@@ -20,9 +20,11 @@ import static androidx.media3.common.MimeTypes.AUDIO_AAC;
 import static androidx.media3.common.MimeTypes.AUDIO_AC4;
 import static androidx.media3.common.MimeTypes.AUDIO_E_AC3;
 import static androidx.media3.common.MimeTypes.AUDIO_E_AC3_JOC;
+import static androidx.media3.common.MimeTypes.AUDIO_OPUS;
 import static androidx.media3.common.MimeTypes.VIDEO_AV1;
 import static androidx.media3.common.MimeTypes.VIDEO_DOLBY_VISION;
 import static androidx.media3.common.MimeTypes.VIDEO_H264;
+import static androidx.media3.common.MimeTypes.VIDEO_H265;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_AUDIO_CHANNEL_COUNT_CHANGED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_INITIALIZATION_DATA_CHANGED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_MIME_TYPE_CHANGED;
@@ -33,11 +35,14 @@ import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_WO
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_NO;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_FLUSH;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_RECONFIGURATION;
+import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.createCodecProfileLevel;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaFormat;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -110,6 +115,14 @@ public final class MediaCodecInfoTest {
           .setChannelCount(21)
           .setSampleRate(48000)
           .setAverageBitrate(5000)
+          .build();
+
+  private static final Format FORMAT_OPUS =
+      new Format.Builder()
+          .setSampleMimeType(AUDIO_OPUS)
+          .setChannelCount(2)
+          .setSampleRate(48000)
+          .setInitializationData(ImmutableList.of(new byte[] {1, 2, 3, 4}))
           .build();
 
   private static final Format FORMAT_DOLBY_VISION_PROFILE_DVHEST =
@@ -389,6 +402,35 @@ public final class MediaCodecInfoTest {
   }
 
   @Test
+  public void isFormatSupported_dolbyVisionWithNoCodecsString_returnsFalse() {
+    Format formatDolbyVisionUnknownProfile =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_DOLBY_VISION)
+            .setWidth(1920)
+            .setHeight(1080)
+            .build();
+    MediaCodecInfo codecInfo = buildDolbyVisionCodecInfo();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, formatDolbyVisionUnknownProfile)).isFalse();
+  }
+
+  @Test
+  public void isFormatSupported_dolbyVisionProfile20_returnsFalse() {
+    Format formatDolbyVisionProfile20 =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_DOLBY_VISION)
+            .setCodecs("dvh1.20.01")
+            .setWidth(1920)
+            .setHeight(1080)
+            .build();
+    MediaCodecInfo codecInfo = buildDolbyVisionCodecInfo();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, formatDolbyVisionProfile20)).isFalse();
+  }
+
+  @Test
   public void canReuseCodec_eac3_returnsYesWithoutReconfiguration() {
     MediaCodecInfo codecInfo =
         new MediaCodecInfo(
@@ -470,6 +512,40 @@ public final class MediaCodecInfoTest {
   }
 
   @Test
+  public void canReuseCodec_opusWithSameInitializationData_returnsNo() {
+    MediaCodecInfo codecInfo = buildOpusCodecInfo();
+
+    Format opusVariantFormat = FORMAT_OPUS.buildUpon().setAverageBitrate(64000).build();
+    assertThat(codecInfo.canReuseCodec(FORMAT_OPUS, opusVariantFormat))
+        .isEqualTo(
+            new DecoderReuseEvaluation(
+                codecInfo.name,
+                FORMAT_OPUS,
+                opusVariantFormat,
+                REUSE_RESULT_NO,
+                DISCARD_REASON_WORKAROUND));
+  }
+
+  @Test
+  public void canReuseCodec_opusWithDifferentInitializationData_returnsNo() {
+    MediaCodecInfo codecInfo = buildOpusCodecInfo();
+
+    Format opusVariantFormat =
+        FORMAT_OPUS
+            .buildUpon()
+            .setInitializationData(ImmutableList.of(new byte[] {5, 6, 7, 8}))
+            .build();
+    assertThat(codecInfo.canReuseCodec(FORMAT_OPUS, opusVariantFormat))
+        .isEqualTo(
+            new DecoderReuseEvaluation(
+                codecInfo.name,
+                FORMAT_OPUS,
+                opusVariantFormat,
+                REUSE_RESULT_NO,
+                DISCARD_REASON_INITIALIZATION_DATA_CHANGED | DISCARD_REASON_WORKAROUND));
+  }
+
+  @Test
   public void isFormatSupported_ac4Profile00InAutomotiveContext_returnsFalse() throws Exception {
     // TODO: b/511135499 - Run this on all API levels when AAC automotive checks work.
     assumeTrue(SDK_INT < 26 || SDK_INT > 28);
@@ -519,6 +595,81 @@ public final class MediaCodecInfoTest {
     assertThat(codecInfo.isFormatSupported(context, formatAc4Profile21)).isTrue();
   }
 
+  @Test
+  public void isFormatSupported_hevcMain10WithSt2084WithoutHdr10ProfileSupport_returnsFalse() {
+    MediaCodecInfo codecInfo =
+        buildHevcCodecInfo(
+            createCodecProfileLevel(
+                CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCMainTierLevel51));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_H265)
+            .setCodecs("hvc1.2.4.L153.B0")
+            .setColorInfo(new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build())
+            .build();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, format)).isFalse();
+  }
+
+  @Test
+  public void isFormatSupported_hevcMain10WithSt2084AndHdr10ProfileSupport_returnsTrue() {
+    MediaCodecInfo codecInfo =
+        buildHevcCodecInfo(
+            createCodecProfileLevel(
+                CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCMainTierLevel51));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_H265)
+            .setCodecs("hvc1.2.4.L153.B0")
+            .setColorInfo(new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build())
+            .build();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, format)).isTrue();
+  }
+
+  @Test
+  public void isFormatSupported_hevcMain10WithHlgAndMain10ProfileSupport_returnsTrue() {
+    MediaCodecInfo codecInfo =
+        buildHevcCodecInfo(
+            createCodecProfileLevel(
+                CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCMainTierLevel51));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_H265)
+            .setCodecs("hvc1.2.4.L153.B0")
+            .setColorInfo(new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build())
+            .build();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, format)).isTrue();
+  }
+
+  private static MediaCodecInfo buildHevcCodecInfo(CodecProfileLevel... profileLevels) {
+    MediaFormat mediaFormat = new MediaFormat();
+    mediaFormat.setString(MediaFormat.KEY_MIME, VIDEO_H265);
+    @SuppressWarnings("UnnecessarilyFullyQualified") // Unnecessary to import CodecCapabilities.
+    android.media.MediaCodecInfo.CodecCapabilities capabilities =
+        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(mediaFormat)
+            .setColorFormats(new int[0])
+            .setProfileLevels(profileLevels)
+            .build();
+    return new MediaCodecInfo(
+        "h265",
+        VIDEO_H265,
+        VIDEO_H265,
+        capabilities,
+        /* hardwareAccelerated= */ true,
+        /* softwareOnly= */ false,
+        /* vendor= */ true,
+        /* adaptive= */ true,
+        /* tunneling= */ false,
+        /* secure= */ false,
+        /* detachedSurfaceSupported= */ true);
+  }
+
   private static MediaCodecInfo buildH264CodecInfo(boolean adaptive) {
     return new MediaCodecInfo(
         "h264",
@@ -554,6 +705,21 @@ public final class MediaCodecInfoTest {
         "aac",
         AUDIO_AAC,
         AUDIO_AAC,
+        /* capabilities= */ null,
+        /* hardwareAccelerated= */ false,
+        /* softwareOnly= */ true,
+        /* vendor= */ false,
+        /* adaptive= */ false,
+        /* tunneling= */ false,
+        /* secure= */ false,
+        /* detachedSurfaceSupported= */ false);
+  }
+
+  private static MediaCodecInfo buildOpusCodecInfo() {
+    return new MediaCodecInfo(
+        "opus",
+        AUDIO_OPUS,
+        AUDIO_OPUS,
         /* capabilities= */ null,
         /* hardwareAccelerated= */ false,
         /* softwareOnly= */ true,

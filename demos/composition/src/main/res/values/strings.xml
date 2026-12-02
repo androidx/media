@@ -14,7 +14,7 @@
      limitations under the License.
 -->
 <resources>
-  <string name="app_name">Composition Demo</string>
+  <string name="app_name">M3 Composition</string>
   <string name="edit">Edit</string>
   <string name="add_effects">Add effects</string>
   <string name="add_effects_hint">Click the Media Item to apply effects</string>
@@ -27,7 +27,12 @@
   <string name="export_completed" translatable="false">Export completed in %.3f seconds.\nOutput: %s</string>
   <string name="export_error" translatable="false">Export error</string>
   <string name="export_started" translatable="false">Export started</string>
-  <string name="frame_consumer_enabled" translatable="false">Use FrameConsumer</string>
+  <string name="frame_processor_enabled" translatable="false">Use FrameProcessor</string>
+  <string name="enable_webgpu" translatable="false">Use WebGPU (Experimental)</string>
+  <string name="enable_gms_video_enhancement" translatable="false">GMS Video Enhancement</string>
+  <string name="enable_tonemapping" translatable="false">Tone Mapping</string>
+  <string name="enable_deblur_and_denoise" translatable="false">Deblur and Denoise</string>
+  <string name="enable_upscale" translatable="false">Upscale</string>
   <string name="add_background_audio" translatable="false">Add background audio</string>
   <string name="output_video_resolution" translatable="false">Output video resolution</string>
   <string name="hdr_mode" translatable="false">HDR mode</string>
@@ -35,12 +40,15 @@
   <string name="select" translatable="false">Select</string>
   <string name="select_effects" translatable="false">Select Effects</string>
   <string name="cancel" translatable="false">Cancel</string>
+  <string name="unset" translatable="false">Unset</string>
+  <string name="error_invalid_frame_aggregation_fps" translatable="false">Invalid frame aggregation FPS</string>
   <string name="export_settings" translatable="false">Export</string>
   <string name="output_audio_mime_type" translatable="false">Output audio MIME type</string>
   <string name="output_video_mime_type" translatable="false">Output video MIME type</string>
   <string name="enable_debug_tracing" translatable="false">Enable debug tracing</string>
   <string name="use_media3_mp4_muxer" translatable="false">Use Media3 Mp4Muxer</string>
   <string name="use_media3_fragmented_mp4_muxer" translatable="false">Use Media3 FragmentedMp4Muxer</string>
+  <string name="frame_aggregation_fps" translatable="false">Frame Aggregation FPS</string>
   <string name="layout_preset" translatable="false">Choose a sequence layout preset</string>
   <string name="title_activity_main">MainActivity</string>
   <string name="effect_name_grayscale">Grayscale</string>
@@ -62,7 +70,8 @@
   <string name="failed_load_media" translatable="false">Failed to load media item.</string>
   <string name="failed_get_duration" translatable="false">Failed to get duration.</string>
   <string name="abort_export_output_file" translatable="false">Aborting export! Unable to create output file: %s</string>
-  <string name="api_33_required_packet_consumer" translatable="false">API 33+ required to export with PacketConsumer</string>
+  <string name="api_28_required_webgpu" translatable="false">API 28+ required for using WebGPU</string>
+  <string name="api_33_required_gms_video_enhancement" translatable="false">API 33+ required for using GMS Video Enhancement</string>
   <string name="export_error_msg" translatable="false">Export error: %s</string>
   <string name="preview_error_msg" translatable="false">Preview error: %s</string>
   <string name="preset_sequence" translatable="false">Sequential</string>
@@ -79,4 +88,9 @@
   <string name="background_audio_track">Background audio track</string>
   <string name="preset_custom" translatable="false">Custom</string>
   <string name="playback_fps" translatable="false">Playback FPS: %1$.2f</string>
+  <string name="speed_label" translatable="false">Speed: %1$.2fx</string>
+  <string name="edit_media_item" translatable="false">Edit Media Item</string>
+  <string name="select_speed" translatable="false">Select Speed</string>
+  <string name="play_exported_video" translatable="false">Play Exported Video</string>
+  <string name="no_player_found" translatable="false">No video player application found</string>
 </resources>

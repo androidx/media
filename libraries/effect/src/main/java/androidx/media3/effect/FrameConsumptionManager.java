@@ -16,13 +16,13 @@
 package androidx.media3.effect;
 
 import androidx.annotation.GuardedBy;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.VideoFrameProcessor;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Manages queueing frames and sending them to a given {@link GlShaderProgram
@@ -68,10 +68,9 @@ import java.util.Queue;
       return;
     }
 
-    videoFrameProcessingTaskExecutor.submit(
-        () ->
-            consumingGlShaderProgram.queueInputFrame(
-                glObjectsProvider, pendingFrame.glTextureInfo, pendingFrame.presentationTimeUs));
+    videoFrameProcessingTaskExecutor.submit(() ->
+        consumingGlShaderProgram.queueInputFrame(
+            glObjectsProvider, pendingFrame.glTextureInfo, pendingFrame.presentationTimeUs));
     @Nullable TimedGlTextureInfo nextPendingFrame = availableFrames.peek();
     if (nextPendingFrame != null && nextPendingFrame.presentationTimeUs == C.TIME_END_OF_SOURCE) {
       videoFrameProcessingTaskExecutor.submit(
@@ -88,10 +87,9 @@ import java.util.Queue;
 
   public synchronized void queueInputFrame(GlTextureInfo inputTexture, long presentationTimeUs) {
     if (consumingGlShaderProgramInputCapacity > 0) {
-      videoFrameProcessingTaskExecutor.submit(
-          () ->
-              consumingGlShaderProgram.queueInputFrame(
-                  glObjectsProvider, inputTexture, presentationTimeUs));
+      videoFrameProcessingTaskExecutor.submit(() ->
+          consumingGlShaderProgram.queueInputFrame(
+              glObjectsProvider, inputTexture, presentationTimeUs));
       consumingGlShaderProgramInputCapacity--;
     } else {
       availableFrames.add(new TimedGlTextureInfo(inputTexture, presentationTimeUs));

@@ -12,11 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-plugins {
-  id("media3.android-library")
-
-  id("media3.publish")
-}
+plugins { id("media3.android-library") }
 
 android {
   namespace = "androidx.media3.exoplayer"
@@ -36,10 +32,8 @@ dependencies {
   api(project(":lib-extractor"))
   api(project(":lib-database"))
   implementation(libs.androidx.annotation)
-  implementation(libs.androidx.exifinterface)
+  androidTestRuntimeOnly(libs.dexmaker.mockito)
   androidTestImplementation(libs.androidx.test.runner)
-  androidTestImplementation(libs.dexmaker)
-  androidTestImplementation(libs.dexmaker.mockito)
   androidTestImplementation(project(":test-utils"))
   androidTestImplementation(libs.kotlinx.coroutines.android)
   androidTestImplementation(libs.okhttp.mockwebserver)

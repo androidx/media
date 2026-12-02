@@ -29,11 +29,10 @@ import android.os.PersistableBundle;
 import android.view.Surface;
 import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
-import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.TraceUtil;
 import androidx.media3.decoder.CryptoInfo;
 import com.google.common.base.Supplier;
@@ -44,6 +43,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link MediaCodecAdapter} that operates the underlying {@link MediaCodec} in asynchronous mode,
@@ -58,7 +58,6 @@ import java.util.List;
     private final Supplier<HandlerThread> queueingThreadSupplier;
 
     private boolean enableSynchronousBufferQueueingWithAsyncCryptoFlag;
-    private boolean enableAsyncCryptoSynchronization;
 
     /**
      * Creates an factory for {@link AsynchronousMediaCodecAdapter} instances.
@@ -98,22 +97,6 @@ import java.util.List;
       enableSynchronousBufferQueueingWithAsyncCryptoFlag = enableAsyncCryptoFlag;
     }
 
-    /**
-     * Sets whether to force synchronization for queuing input buffers on API 31 and above for
-     * {@link AsynchronousMediaCodecAdapter} instances.
-     *
-     * <p>A known bug in the Android framework (b/149908061) prior to API 31 can cause garbled video
-     * when audio and video are sharing the same DRM session. A workaround was implemented that
-     * forces synchronization for queuing input buffers. This workaround is disabled for devices
-     * with API level &gt;= 31 but can be enabled using this method.
-     *
-     * <p>The default is {@code false}.
-     */
-    @ExperimentalApi // TODO: b/502930657 - Remove this method.
-    public void setAsyncCryptoSynchronizationEnabled(boolean enableAsyncCryptoSynchronization) {
-      this.enableAsyncCryptoSynchronization = enableAsyncCryptoSynchronization;
-    }
-
     @Override
     public AsynchronousMediaCodecAdapter createAdapter(Configuration configuration)
         throws IOException {
@@ -131,8 +114,7 @@ import java.util.List;
           flags |= MediaCodec.CONFIGURE_FLAG_USE_CRYPTO_ASYNC;
         } else {
           bufferEnqueuer =
-              new AsynchronousMediaCodecBufferEnqueuer(
-                  codec, queueingThreadSupplier.get(), enableAsyncCryptoSynchronization);
+              new AsynchronousMediaCodecBufferEnqueuer(codec, queueingThreadSupplier.get());
         }
         codecAdapter =
             new AsynchronousMediaCodecAdapter(
@@ -150,10 +132,14 @@ import java.util.List;
             configuration.mediaFormat, configuration.surface, configuration.crypto, flags);
         return codecAdapter;
       } catch (Exception e) {
-        if (codecAdapter != null) {
-          codecAdapter.release();
-        } else if (codec != null) {
-          codec.release();
+        try {
+          if (codecAdapter != null) {
+            codecAdapter.release();
+          } else if (codec != null) {
+            codec.release();
+          }
+        } catch (RuntimeException releaseException) {
+          e.addSuppressed(releaseException);
         }
         throw e;
       }
@@ -179,7 +165,7 @@ import java.util.List;
   private final MediaCodec codec;
   private final AsynchronousMediaCodecCallback asynchronousMediaCodecCallback;
   private final MediaCodecBufferEnqueuer bufferEnqueuer;
-  @Nullable private final LoudnessCodecController loudnessCodecController;
+  private final @Nullable LoudnessCodecController loudnessCodecController;
 
   private boolean codecReleased;
   private @State int state;
@@ -260,23 +246,26 @@ import java.util.List;
   }
 
   @Override
-  @Nullable
-  public ByteBuffer getInputBuffer(int index) {
+  public @Nullable ByteBuffer getInputBuffer(int index) {
     return codec.getInputBuffer(index);
   }
 
   @Override
-  public void useInputBuffer(Runnable runnable) {
-    asynchronousMediaCodecCallback.useInputBuffer(
-        () -> {
-          bufferEnqueuer.maybeThrowException();
-          asynchronousMediaCodecCallback.useInputBuffer(runnable);
-        });
+  public <E extends Exception> void useBuffer(ThrowingRunnable<E> runnable) throws E {
+    asynchronousMediaCodecCallback.useBuffer(() -> {
+      bufferEnqueuer.maybeThrowException();
+      runnable.run();
+    });
   }
 
   @Override
-  @Nullable
-  public ByteBuffer getOutputBuffer(int index) {
+  public void maybeThrowError() {
+    bufferEnqueuer.maybeThrowException();
+    asynchronousMediaCodecCallback.maybeThrowError();
+  }
+
+  @Override
+  public @Nullable ByteBuffer getOutputBuffer(int index) {
     return codec.getOutputBuffer(index);
   }
 
@@ -297,28 +286,33 @@ import java.util.List;
   @Override
   public void release() {
     try {
-      if (state == STATE_INITIALIZED) {
+      if (state != STATE_SHUT_DOWN) {
+        // Shut down threads in STATE_CREATED as well, as initialize() may have failed after
+        // starting them.
         bufferEnqueuer.shutdown();
-        asynchronousMediaCodecCallback.shutdown();
       }
       state = STATE_SHUT_DOWN;
     } finally {
-      if (!codecReleased) {
-        try {
-          // Stopping the codec before releasing it works around a bug on APIs 30, 31 and 32 where
-          // MediaCodec.release() returns too early before fully detaching a Surface, and a
-          // subsequent MediaCodec.configure() call using the same Surface then fails. See
-          // https://github.com/google/ExoPlayer/issues/8696 and b/191966399.
-          if (SDK_INT >= 30 && SDK_INT < 33) {
-            codec.stop();
+      try {
+        if (!codecReleased) {
+          try {
+            // Stopping the codec before releasing it works around a bug on APIs 30, 31 and 32 where
+            // MediaCodec.release() returns too early before fully detaching a Surface, and a
+            // subsequent MediaCodec.configure() call using the same Surface then fails. See
+            // https://github.com/google/ExoPlayer/issues/8696 and b/191966399.
+            if (SDK_INT >= 30 && SDK_INT < 33) {
+              codec.stop();
+            }
+          } finally {
+            if (SDK_INT >= 35 && loudnessCodecController != null) {
+              loudnessCodecController.removeMediaCodec(codec);
+            }
+            codec.release();
+            codecReleased = true;
           }
-        } finally {
-          if (SDK_INT >= 35 && loudnessCodecController != null) {
-            loudnessCodecController.removeMediaCodec(codec);
-          }
-          codec.release();
-          codecReleased = true;
         }
+      } finally {
+        asynchronousMediaCodecCallback.shutdown();
       }
     }
   }
@@ -335,6 +329,7 @@ import java.util.List;
   @Override
   public boolean registerOnBufferAvailableListener(OnBufferAvailableListener listener) {
     asynchronousMediaCodecCallback.setOnBufferAvailableListener(listener);
+    bufferEnqueuer.setOnBufferAvailableListener(listener);
     return true;
   }
 
@@ -380,6 +375,11 @@ import java.util.List;
   @VisibleForTesting
   /* package */ void onError(MediaCodec.CodecException error) {
     asynchronousMediaCodecCallback.onError(codec, error);
+  }
+
+  @VisibleForTesting
+  /* package */ void onCryptoError(MediaCodec.CryptoException error) {
+    asynchronousMediaCodecCallback.onCryptoError(codec, error);
   }
 
   @VisibleForTesting

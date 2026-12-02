@@ -23,7 +23,6 @@ import static androidx.media3.test.utils.AssetInfo.AMR_NB_SINE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_SIMPLE_ASSET;
 import static androidx.media3.test.utils.AssetInfo.PNG_ASSET;
 import static androidx.media3.test.utils.AssetInfo.RAW_AAC_ASSET;
-import static androidx.media3.test.utils.AssetInfo.WAV_ASSET;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 import static com.google.common.collect.Iterables.getLast;
 import static com.google.common.collect.Iterables.skip;
@@ -48,34 +47,31 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.VideoGraph;
 import androidx.media3.common.util.ConditionVariable;
-import androidx.media3.common.util.HandlerWrapper;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
+import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.effect.GlEffect;
-import androidx.media3.effect.HardwareBufferFrame;
 import androidx.media3.effect.SingleInputVideoGraph;
-import androidx.media3.effect.ndk.HardwareBufferJni;
-import androidx.media3.effect.ndk.NdkCompositionPlayerBuilder;
+import androidx.media3.test.utils.CapturingFrameProcessor;
 import androidx.media3.test.utils.PassthroughAudioProcessor;
-import androidx.media3.test.utils.RecordingHardwareBufferEffectsPipeline;
+import androidx.media3.test.utils.PlayerFence;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.filters.SdkSuppress;
 import com.google.common.base.Ascii;
-import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
@@ -112,18 +108,19 @@ public class CompositionPlayerSeekTest {
   public ActivityScenarioRule<SurfaceTestActivity> rule =
       new ActivityScenarioRule<>(SurfaceTestActivity.class);
 
+  @Rule
+  public final GlFrameProcessorTestRule glFrameProcessorTestRule = new GlFrameProcessorTestRule();
+
   @TestParameter boolean isScrubbingModeEnabled;
 
   private final Context applicationContext =
       getInstrumentation().getContext().getApplicationContext();
   private final AtomicReference<CompositionPlayer> player = new AtomicReference<>();
 
-  private PlayerTestListener playerTestListener;
   private SurfaceView surfaceView;
 
   @Before
   public void setUp() {
-    playerTestListener = new PlayerTestListener(TEST_TIMEOUT_MS);
     rule.getScenario().onActivity(activity -> surfaceView = activity.getSurfaceView());
   }
 
@@ -894,42 +891,40 @@ public class CompositionPlayerSeekTest {
         ImmutableList.of(VIDEO_MEDIA_ITEM.editedMediaItem(), IMAGE_MEDIA_ITEM.editedMediaItem());
 
     CountDownLatch videoGraphEnded = new CountDownLatch(1);
-    AtomicReference<@NullableType PlaybackException> playbackException = new AtomicReference<>();
+    AtomicReference<@Nullable PlaybackException> playbackException = new AtomicReference<>();
     AtomicReference<CompositionPlayer> compositionPlayer = new AtomicReference<>();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.set(
-                  new CompositionPlayer.Builder(applicationContext)
-                      .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
-                      .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+        .runOnMainSync(() -> {
+          compositionPlayer.set(
+              new CompositionPlayer.Builder(applicationContext)
+                  .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
+                  .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+                  .build());
+          // Set a surface on the player even though there is no UI on this test. We need a
+          // surface otherwise the player will skip/drop video frames.
+          compositionPlayer.get().setVideoSurfaceView(surfaceView);
+          compositionPlayer
+              .get()
+              .addListener(
+                  new Player.Listener() {
+                    @Override
+                    public void onPlayerError(PlaybackException error) {
+                      playbackException.set(error);
+                    }
+                  });
+          compositionPlayer
+              .get()
+              .setComposition(
+                  new Composition.Builder(
+                          new EditedMediaItemSequence.Builder(
+                                  ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+                              .addItems(mediaItems)
+                              .build())
                       .build());
-              // Set a surface on the player even though there is no UI on this test. We need a
-              // surface otherwise the player will skip/drop video frames.
-              compositionPlayer.get().setVideoSurfaceView(surfaceView);
-              compositionPlayer.get().addListener(playerTestListener);
-              compositionPlayer
-                  .get()
-                  .addListener(
-                      new Player.Listener() {
-                        @Override
-                        public void onPlayerError(PlaybackException error) {
-                          playbackException.set(error);
-                        }
-                      });
-              compositionPlayer
-                  .get()
-                  .setComposition(
-                      new Composition.Builder(
-                              new EditedMediaItemSequence.Builder(
-                                      ImmutableSet.of(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-                                  .addItems(mediaItems)
-                                  .build())
-                          .build());
-              compositionPlayer.get().prepare();
-              compositionPlayer.get().play();
-            });
+          compositionPlayer.get().prepare();
+          compositionPlayer.get().play();
+        });
 
     if (playbackException.get() != null) {
       throw playbackException.get();
@@ -938,44 +933,43 @@ public class CompositionPlayerSeekTest {
     // Video is 1000ms long, image is 200ms
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(1020);
-              compositionPlayer.get().seekTo(150);
-              compositionPlayer.get().seekTo(150);
-              compositionPlayer.get().seekTo(1020);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(1020);
+          compositionPlayer.get().seekTo(150);
+          compositionPlayer.get().seekTo(150);
+          compositionPlayer.get().seekTo(1020);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+        });
     Thread.sleep(/* millis= */ 50);
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(500);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(500);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+        });
     Thread.sleep(/* millis= */ 50);
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(1100);
-              compositionPlayer.get().seekTo(500);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(1100);
+          compositionPlayer.get().seekTo(500);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+        });
     Thread.sleep(/* millis= */ 50);
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(1100);
-              compositionPlayer.get().seekTo(1199);
-              compositionPlayer.get().seekTo(500);
-              compositionPlayer.get().seekTo(499);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(1100);
+          compositionPlayer.get().seekTo(1199);
+          compositionPlayer.get().seekTo(500);
+          compositionPlayer.get().seekTo(499);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+          endedFuture.setFuture(
+              futureWhen(compositionPlayer.get()).entersPlaybackState(Player.STATE_ENDED));
+        });
+    endedFuture.get();
 
     assertThat(videoGraphEnded.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
 
@@ -1020,57 +1014,7 @@ public class CompositionPlayerSeekTest {
   }
 
   @Test
-  public void seekToMidClip_withSingleAudioClipSequence_reportsCorrectAudioProcessorPositionOffset()
-      throws PlaybackException, TimeoutException, InterruptedException {
-    ConditionVariable receivedExpectedPosition = new ConditionVariable();
-    PassthroughAudioProcessor fakeProcessor =
-        new PassthroughAudioProcessor() {
-          @Override
-          protected void onFlush(StreamMetadata streamMetadata) {
-            if (streamMetadata.positionOffsetUs == 500_000) {
-              receivedExpectedPosition.open();
-            }
-          }
-        };
-    EditedMediaItem item =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setDurationUs(1_000_000L)
-            .setEffects(new Effects(ImmutableList.of(fakeProcessor), ImmutableList.of()))
-            .build();
-    final Composition composition =
-        new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item)))
-            .build();
-
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    playerTestListener.resetStatus();
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 500);
-              player.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    // Use ConditionVariable because there is a race condition between player being ready and
-    // position offset being propagated downstream.
-    assertWithMessage("AudioProcessor never received expected position offset.")
-        .that(receivedExpectedPosition.block(1_000))
-        .isTrue();
-  }
-
-  @Test
-  public void seekBackwards_withDurationLessRawAac_doesNotAdjustSeek()
-      throws PlaybackException, TimeoutException, InterruptedException {
+  public void seekBackwards_withDurationLessRawAac_doesNotAdjustSeek() throws Exception {
     ConditionVariable receivedExpectedPosition = new ConditionVariable();
     PassthroughAudioProcessor fakeProcessor =
         new PassthroughAudioProcessor() {
@@ -1090,41 +1034,29 @@ public class CompositionPlayerSeekTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item)))
             .build();
 
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-              player.get().play();
-            });
-
-    HandlerWrapper handler =
-        player
-            .get()
-            .getClock()
-            .createHandler(player.get().getApplicationLooper(), /* callback= */ null);
-
     // Advance the player first to seek backwards.
-    assertWithMessage("Player position did not advance to 500ms.")
-        .that(
-            pollingWaitUntilCondition(
-                /* timeoutMs= */ 2_000,
-                /* pollIntervalMs= */ 100,
-                handler,
-                () -> player.get().getCurrentPosition() >= 500))
-        .isTrue();
+    SettableFuture<Void> passed500MsFuture = SettableFuture.create();
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          player.set(new CompositionPlayer.Builder(applicationContext).build());
+          player.get().setComposition(composition);
+          passed500MsFuture.setFuture(
+              futureWhen(player.get()).passesContentPosition(/* targetPositionMs= */ 500));
+          player.get().prepare();
+          player.get().play();
+        });
+    passed500MsFuture.get();
 
+    SettableFuture<Void> readyFuture = SettableFuture.create();
     // Seek backwards to avoid any seeking optimization (e.g. decode forward).
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 100);
-              player.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerReady();
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(/* positionMs= */ 100);
+          player.get().setScrubbingModeEnabled(false);
+          readyFuture.setFuture(futureWhen(player.get()).entersPlaybackState(Player.STATE_READY));
+        });
+    readyFuture.get();
 
     assertWithMessage("AudioProcessor never received expected position offset.")
         .that(receivedExpectedPosition.block(1_000))
@@ -1133,8 +1065,7 @@ public class CompositionPlayerSeekTest {
 
   @SdkSuppress(minSdkVersion = 29) // Devices on API 28- might experience MediaCodec native crashes.
   @Test
-  public void seekBackwards_withDurationLessAmr_doesNotAdjustSeek()
-      throws PlaybackException, TimeoutException, InterruptedException {
+  public void seekBackwards_withDurationLessAmr_doesNotAdjustSeek() throws Exception {
     ConditionVariable receivedExpectedPosition = new ConditionVariable();
     PassthroughAudioProcessor fakeProcessor =
         new PassthroughAudioProcessor() {
@@ -1154,41 +1085,29 @@ public class CompositionPlayerSeekTest {
         new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item)))
             .build();
 
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-              player.get().play();
-            });
-
-    HandlerWrapper handler =
-        player
-            .get()
-            .getClock()
-            .createHandler(player.get().getApplicationLooper(), /* callback= */ null);
-
     // Advance the player first to seek backwards.
-    assertWithMessage("Player position did not advance to 500ms.")
-        .that(
-            pollingWaitUntilCondition(
-                /* timeoutMs= */ 2_000,
-                /* pollIntervalMs= */ 100,
-                handler,
-                () -> player.get().getCurrentPosition() >= 500))
-        .isTrue();
+    SettableFuture<Void> passed500MsFuture = SettableFuture.create();
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          player.set(new CompositionPlayer.Builder(applicationContext).build());
+          player.get().setComposition(composition);
+          passed500MsFuture.setFuture(
+              futureWhen(player.get()).passesContentPosition(/* targetPositionMs= */ 500));
+          player.get().prepare();
+          player.get().play();
+        });
+    passed500MsFuture.get();
 
+    SettableFuture<Void> readyFuture = SettableFuture.create();
     // Seek backwards to avoid any seeking optimization (e.g. decode forward).
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 100);
-              player.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerReady();
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(/* positionMs= */ 100);
+          player.get().setScrubbingModeEnabled(false);
+          readyFuture.setFuture(futureWhen(player.get()).entersPlaybackState(Player.STATE_READY));
+        });
+    readyFuture.get();
 
     // Use ConditionVariable because there is a race condition between player being ready and
     // position offset being propagated downstream.
@@ -1197,191 +1116,22 @@ public class CompositionPlayerSeekTest {
         .isTrue();
   }
 
-  @Test
-  public void seekToMidClip_withCompositionAudioProcessor_reportsCorrectPositionOffset()
-      throws PlaybackException, TimeoutException {
-    AtomicLong lastPositionOffsetUs = new AtomicLong(C.TIME_UNSET);
-    PassthroughAudioProcessor fakeProcessor =
-        new PassthroughAudioProcessor() {
-          @Override
-          protected void onFlush(StreamMetadata streamMetadata) {
-            lastPositionOffsetUs.set(streamMetadata.positionOffsetUs);
-          }
-        };
-    EditedMediaItem item =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setDurationUs(1_000_000L)
-            .build();
-    final Composition composition =
-        new Composition.Builder(EditedMediaItemSequence.withAudioFrom(ImmutableList.of(item)))
-            .setEffects(new Effects(ImmutableList.of(fakeProcessor), ImmutableList.of()))
-            .build();
-
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    playerTestListener.resetStatus();
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 300);
-              player.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    assertThat(lastPositionOffsetUs.get()).isEqualTo(/* positionOffsetUs */ 300_000);
-  }
-
-  @Ignore("Flaky: b/491791547")
-  @Test
-  public void
-      seekToSecondClip_withMultipleAudioClipSequence_reportsMediaItemRelativePositionOffset()
-          throws PlaybackException, TimeoutException {
-    AtomicLong lastPositionOffsetUs = new AtomicLong(C.TIME_UNSET);
-    PassthroughAudioProcessor fakeProcessor =
-        new PassthroughAudioProcessor() {
-          @Override
-          protected void onFlush(StreamMetadata streamMetadata) {
-            lastPositionOffsetUs.set(streamMetadata.positionOffsetUs);
-          }
-        };
-    EditedMediaItem firstItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setDurationUs(1_000_000L)
-            .build();
-
-    EditedMediaItem secondItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setDurationUs(1_000_000L)
-            .setEffects(new Effects(ImmutableList.of(fakeProcessor), ImmutableList.of()))
-            .build();
-    final Composition composition =
-        new Composition.Builder(
-                EditedMediaItemSequence.withAudioFrom(ImmutableList.of(firstItem, secondItem)))
-            .build();
-
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    playerTestListener.resetStatus();
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 1200);
-              player.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    assertThat(lastPositionOffsetUs.get()).isEqualTo(/* positionOffsetUs */ 200_000);
-  }
-
-  @Test
-  public void seek_withMultipleAudioSequences_reportsExpectedPositionToEachSequence()
-      throws PlaybackException, TimeoutException {
-    AtomicLong lastPositionOffsetUsFirstSequence = new AtomicLong(C.TIME_UNSET);
-    PassthroughAudioProcessor firstSequenceProcessor =
-        new PassthroughAudioProcessor() {
-          @Override
-          protected void onFlush(StreamMetadata streamMetadata) {
-            lastPositionOffsetUsFirstSequence.set(streamMetadata.positionOffsetUs);
-          }
-        };
-
-    AtomicLong lastPositionOffsetUsSecondSequence = new AtomicLong(C.TIME_UNSET);
-    PassthroughAudioProcessor secondSequenceProcessor =
-        new PassthroughAudioProcessor() {
-          @Override
-          protected void onFlush(StreamMetadata streamMetadata) {
-            lastPositionOffsetUsSecondSequence.set(streamMetadata.positionOffsetUs);
-          }
-        };
-
-    EditedMediaItem firstSequenceItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setEffects(new Effects(ImmutableList.of(firstSequenceProcessor), ImmutableList.of()))
-            .setDurationUs(1_000_000L)
-            .build();
-    EditedMediaItem secondSequenceItem =
-        new EditedMediaItem.Builder(MediaItem.fromUri(WAV_ASSET.uri))
-            .setDurationUs(1_000_000L)
-            .setEffects(new Effects(ImmutableList.of(secondSequenceProcessor), ImmutableList.of()))
-            .build();
-
-    final Composition composition =
-        new Composition.Builder(
-                EditedMediaItemSequence.withAudioFrom(ImmutableList.of(firstSequenceItem)),
-                new EditedMediaItemSequence.Builder(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
-                    .addGap(/* durationUs= */ 300_000)
-                    .addItem(secondSequenceItem)
-                    .build())
-            .build();
-
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(new CompositionPlayer.Builder(applicationContext).build());
-              player.get().addListener(playerTestListener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
-    playerTestListener.waitUntilPlayerReady();
-
-    playerTestListener.resetStatus();
-    getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(/* positionMs= */ 400);
-              player.get().setScrubbingModeEnabled(false);
-              player.get().play();
-            });
-    playerTestListener.waitUntilIsPlaying();
-
-    assertThat(lastPositionOffsetUsFirstSequence.get())
-        .isEqualTo(
-            /* positionOffsetUs */
-            400_000);
-    assertThat(lastPositionOffsetUsSecondSequence.get())
-        .isEqualTo(
-            /* positionOffsetUs */
-            100_000);
-  }
-
   @Ignore("b/506959477 - Fix flakiness and re-enable")
   @Test
-  @SdkSuppress(minSdkVersion = 28)
-  public void packetConsumer_oneVideoSequence_seekForwardsAndBackwards_outputsCorrectFrames()
+  public void frameProcessor_oneVideoSequence_seekForwardsAndBackwards_outputsCorrectFrames()
       throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
+    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
     AtomicBoolean isPlaying = new AtomicBoolean();
-    AtomicReference<HardwareBufferFrame> lastQueuedFrame = new AtomicReference<>();
-    ConditionVariable packetQueued = new ConditionVariable();
-    AtomicInteger queuedPackets = new AtomicInteger();
-    RecordingHardwareBufferEffectsPipeline pipeline =
-        RecordingHardwareBufferEffectsPipeline.create(
-            applicationContext,
-            HardwareBufferJni.INSTANCE,
-            /* onQueue= */ frames -> {
-              lastQueuedFrame.set(frames.get(0));
-              queuedPackets.incrementAndGet();
-              packetQueued.open();
-              return frames;
+    AtomicReference<Frame> lastQueuedFrame = new AtomicReference<>();
+    ConditionVariable frameQueued = new ConditionVariable();
+    AtomicInteger queuedFramesCount = new AtomicInteger();
+    FrameProcessor.Factory frameProcessorFactory =
+        new CapturingFrameProcessor.Factory(
+            glFrameProcessorTestRule.createDefaultGlFrameProcessorFactory(applicationContext),
+            /* onQueueListener= */ frames -> {
+              lastQueuedFrame.set(frames.get(0).frame);
+              queuedFramesCount.incrementAndGet();
+              frameQueued.open();
             });
 
     Composition composition =
@@ -1394,92 +1144,86 @@ public class CompositionPlayerSeekTest {
             .build();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(
-                  NdkCompositionPlayerBuilder.create(applicationContext)
-                      .setHardwareBufferEffectsPipeline(pipeline)
-                      .build());
-              player.get().setVideoSurfaceView(surfaceView);
-              player.get().addListener(listener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
+        .runOnMainSync(() -> {
+          player.set(
+              glFrameProcessorTestRule
+                  .createCompositionPlayerBuilder(applicationContext)
+                  .setFrameProcessorFactory(frameProcessorFactory)
+                  .build());
+          player.get().setVideoSurfaceView(surfaceView);
+          firstFrameRenderedFuture.setFuture(futureWhen(player.get()).rendersFirstFrame());
+          player.get().setComposition(composition);
+          player.get().prepare();
+        });
 
-    listener.waitUntilFirstFrameRendered();
-    assertThat(packetQueued.isOpen()).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(1);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(0);
+    firstFrameRenderedFuture.get();
+    assertThat(frameQueued.isOpen()).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(1);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(0);
     getInstrumentation().runOnMainSync(() -> assertThat(player.get().getPlayWhenReady()).isFalse());
 
     // Seek forwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(500);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(500);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(2);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(500_500L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(2);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(500_500L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
     // Seek backwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(200);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(200);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(3);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(200_200L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(3);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(200_200L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
     // Seek forwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(750);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(750);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(4);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(767_433L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(4);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(767_433L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
   }
 
   @Ignore("b/506959477 - Fix flakiness and re-enable")
   @Test
-  @SdkSuppress(minSdkVersion = 28)
-  public void packetConsumer_twoVideoSequences_seekForwardsAndBackwards_outputsCorrectFrames()
+  public void frameProcessor_twoVideoSequences_seekForwardsAndBackwards_outputsCorrectFrames()
       throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
+    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
     AtomicBoolean isPlaying = new AtomicBoolean();
-    AtomicReference<HardwareBufferFrame> lastQueuedFrame = new AtomicReference<>();
-    ConditionVariable packetQueued = new ConditionVariable();
-    AtomicInteger queuedPackets = new AtomicInteger();
-    RecordingHardwareBufferEffectsPipeline pipeline =
-        RecordingHardwareBufferEffectsPipeline.create(
-            applicationContext,
-            HardwareBufferJni.INSTANCE,
-            /* onQueue= */ frames -> {
-              lastQueuedFrame.set(frames.get(0));
-              queuedPackets.incrementAndGet();
-              packetQueued.open();
-              return frames;
+    AtomicReference<Frame> lastQueuedFrame = new AtomicReference<>();
+    ConditionVariable frameQueued = new ConditionVariable();
+    AtomicInteger queuedFramesCount = new AtomicInteger();
+    FrameProcessor.Factory frameProcessorFactory =
+        new CapturingFrameProcessor.Factory(
+            glFrameProcessorTestRule.createDefaultGlFrameProcessorFactory(applicationContext),
+            /* onQueueListener= */ frames -> {
+              lastQueuedFrame.set(frames.get(0).frame);
+              queuedFramesCount.incrementAndGet();
+              frameQueued.open();
             });
 
     Composition composition =
@@ -1497,91 +1241,85 @@ public class CompositionPlayerSeekTest {
             .build();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(
-                  NdkCompositionPlayerBuilder.create(applicationContext)
-                      .setHardwareBufferEffectsPipeline(pipeline)
-                      .build());
-              player.get().setVideoSurfaceView(surfaceView);
-              player.get().addListener(listener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
+        .runOnMainSync(() -> {
+          player.set(
+              glFrameProcessorTestRule
+                  .createCompositionPlayerBuilder(applicationContext)
+                  .setFrameProcessorFactory(frameProcessorFactory)
+                  .build());
+          player.get().setVideoSurfaceView(surfaceView);
+          firstFrameRenderedFuture.setFuture(futureWhen(player.get()).rendersFirstFrame());
+          player.get().setComposition(composition);
+          player.get().prepare();
+        });
 
-    listener.waitUntilFirstFrameRendered();
-    assertThat(packetQueued.isOpen()).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(1);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(0);
+    firstFrameRenderedFuture.get();
+    assertThat(frameQueued.isOpen()).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(1);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(0);
     getInstrumentation().runOnMainSync(() -> assertThat(player.get().getPlayWhenReady()).isFalse());
 
     // Seek forwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(500);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(500);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(2);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(500_500L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(2);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(500_500L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
     // Seek backwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(200);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(200);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(3);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(200_200L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(3);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(200_200L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
     // Seek forwards
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(750);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(750);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(4);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(767_433L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(4);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(767_433L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
   }
 
   @Ignore("b/506959477 - Fix flakiness and re-enable")
   @Test
-  @SdkSuppress(minSdkVersion = 28)
-  public void packetConsumer_oneVideoSequence_seekThenPlay_outputsPacketAndEnds() throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
+  public void frameProcessor_oneVideoSequence_seekThenPlay_outputsPacketAndEnds() throws Exception {
+    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
     AtomicBoolean isPlaying = new AtomicBoolean();
-    AtomicReference<HardwareBufferFrame> lastQueuedFrame = new AtomicReference<>();
-    ConditionVariable packetQueued = new ConditionVariable();
-    AtomicInteger queuedPackets = new AtomicInteger();
-    RecordingHardwareBufferEffectsPipeline pipeline =
-        RecordingHardwareBufferEffectsPipeline.create(
-            applicationContext,
-            HardwareBufferJni.INSTANCE,
-            /* onQueue= */ frames -> {
-              lastQueuedFrame.set(frames.get(0));
-              queuedPackets.incrementAndGet();
-              packetQueued.open();
-              return frames;
+    AtomicReference<Frame> lastQueuedFrame = new AtomicReference<>();
+    ConditionVariable frameQueued = new ConditionVariable();
+    AtomicInteger queuedFramesCount = new AtomicInteger();
+    FrameProcessor.Factory frameProcessorFactory =
+        new CapturingFrameProcessor.Factory(
+            glFrameProcessorTestRule.createDefaultGlFrameProcessorFactory(applicationContext),
+            /* onQueueListener= */ frames -> {
+              lastQueuedFrame.set(frames.get(0).frame);
+              queuedFramesCount.incrementAndGet();
+              frameQueued.open();
             });
 
     Composition composition =
@@ -1594,63 +1332,64 @@ public class CompositionPlayerSeekTest {
             .build();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(
-                  NdkCompositionPlayerBuilder.create(applicationContext)
-                      .setHardwareBufferEffectsPipeline(pipeline)
-                      .build());
-              player.get().setVideoSurfaceView(surfaceView);
-              player.get().addListener(listener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
+        .runOnMainSync(() -> {
+          player.set(
+              glFrameProcessorTestRule
+                  .createCompositionPlayerBuilder(applicationContext)
+                  .setFrameProcessorFactory(frameProcessorFactory)
+                  .build());
+          player.get().setVideoSurfaceView(surfaceView);
+          firstFrameRenderedFuture.setFuture(futureWhen(player.get()).rendersFirstFrame());
+          player.get().setComposition(composition);
+          player.get().prepare();
+        });
 
-    listener.waitUntilFirstFrameRendered();
-    assertThat(packetQueued.isOpen()).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(1);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(0);
+    firstFrameRenderedFuture.get();
+    assertThat(frameQueued.isOpen()).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(1);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(0);
     getInstrumentation().runOnMainSync(() -> assertThat(player.get().getPlayWhenReady()).isFalse());
 
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(750);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(750);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(2);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(767_433L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(2);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(767_433L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
-    getInstrumentation().runOnMainSync(() -> player.get().play());
+    SettableFuture<Void> endedFuture = SettableFuture.create();
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          endedFuture.setFuture(futureWhen(player.get()).entersPlaybackState(Player.STATE_ENDED));
+          player.get().play();
+        });
 
-    listener.waitUntilPlayerEnded();
+    endedFuture.get();
   }
 
   @Ignore("b/506959477 - Fix flakiness and re-enable")
   @Test
-  @SdkSuppress(minSdkVersion = 28)
-  public void packetConsumer_twoVideoSequences_seekThenPlay_outputsPacketAndEnds()
+  public void frameProcessor_twoVideoSequences_seekThenPlay_outputsPacketAndEnds()
       throws Exception {
-    PlayerTestListener listener = new PlayerTestListener(TEST_TIMEOUT_MS);
+    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
     AtomicBoolean isPlaying = new AtomicBoolean();
-    AtomicReference<HardwareBufferFrame> lastQueuedFrame = new AtomicReference<>();
-    ConditionVariable packetQueued = new ConditionVariable();
-    AtomicInteger queuedPackets = new AtomicInteger();
-    RecordingHardwareBufferEffectsPipeline pipeline =
-        RecordingHardwareBufferEffectsPipeline.create(
-            applicationContext,
-            HardwareBufferJni.INSTANCE,
-            /* onQueue= */ frames -> {
-              lastQueuedFrame.set(frames.get(0));
-              queuedPackets.incrementAndGet();
-              packetQueued.open();
-              return frames;
+    AtomicReference<Frame> lastQueuedFrame = new AtomicReference<>();
+    ConditionVariable frameQueued = new ConditionVariable();
+    AtomicInteger queuedFramesCount = new AtomicInteger();
+    FrameProcessor.Factory frameProcessorFactory =
+        new CapturingFrameProcessor.Factory(
+            glFrameProcessorTestRule.createDefaultGlFrameProcessorFactory(applicationContext),
+            /* onQueueListener= */ frames -> {
+              lastQueuedFrame.set(frames.get(0).frame);
+              queuedFramesCount.incrementAndGet();
+              frameQueued.open();
             });
 
     Composition composition =
@@ -1668,63 +1407,46 @@ public class CompositionPlayerSeekTest {
             .build();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.set(
-                  NdkCompositionPlayerBuilder.create(applicationContext)
-                      .setHardwareBufferEffectsPipeline(pipeline)
-                      .build());
-              player.get().setVideoSurfaceView(surfaceView);
-              player.get().addListener(listener);
-              player.get().setComposition(composition);
-              player.get().prepare();
-            });
+        .runOnMainSync(() -> {
+          player.set(
+              glFrameProcessorTestRule
+                  .createCompositionPlayerBuilder(applicationContext)
+                  .setFrameProcessorFactory(frameProcessorFactory)
+                  .build());
+          player.get().setVideoSurfaceView(surfaceView);
+          firstFrameRenderedFuture.setFuture(futureWhen(player.get()).rendersFirstFrame());
+          player.get().setComposition(composition);
+          player.get().prepare();
+        });
 
-    listener.waitUntilFirstFrameRendered();
-    assertThat(packetQueued.isOpen()).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(1);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(0);
+    firstFrameRenderedFuture.get();
+    assertThat(frameQueued.isOpen()).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(1);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(0);
     getInstrumentation().runOnMainSync(() -> assertThat(player.get().getPlayWhenReady()).isFalse());
 
-    packetQueued.close();
+    frameQueued.close();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              player.get().seekTo(750);
-              player.get().setScrubbingModeEnabled(false);
-            });
+        .runOnMainSync(() -> {
+          player.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          player.get().seekTo(750);
+          player.get().setScrubbingModeEnabled(false);
+        });
 
-    assertThat(packetQueued.block(TEST_TIMEOUT_MS)).isTrue();
-    assertThat(queuedPackets.get()).isEqualTo(2);
-    assertThat(lastQueuedFrame.get().presentationTimeUs).isEqualTo(767_433L);
+    assertThat(frameQueued.block(TEST_TIMEOUT_MS)).isTrue();
+    assertThat(queuedFramesCount.get()).isEqualTo(2);
+    assertThat(lastQueuedFrame.get().getContentTimeUs()).isEqualTo(767_433L);
     getInstrumentation().runOnMainSync(() -> isPlaying.set(player.get().getPlayWhenReady()));
     assertThat(isPlaying.get()).isFalse();
 
-    getInstrumentation().runOnMainSync(() -> player.get().play());
+    SettableFuture<Void> endedFuture = SettableFuture.create();
+    getInstrumentation()
+        .runOnMainSync(() -> {
+          endedFuture.setFuture(futureWhen(player.get()).entersPlaybackState(Player.STATE_ENDED));
+          player.get().play();
+        });
 
-    listener.waitUntilPlayerEnded();
-  }
-
-  private static boolean pollingWaitUntilCondition(
-      long timeoutMs, long pollIntervalMs, HandlerWrapper handler, Supplier<Boolean> predicate)
-      throws InterruptedException {
-    ConditionVariable isDone = new ConditionVariable();
-    handler.postDelayed(() -> evaluate(isDone, pollIntervalMs, handler, predicate), pollIntervalMs);
-    return isDone.block(timeoutMs);
-  }
-
-  private static void evaluate(
-      ConditionVariable isDone,
-      long pollIntervalMs,
-      HandlerWrapper handler,
-      Supplier<Boolean> predicate) {
-    if (predicate.get()) {
-      isDone.open();
-    } else {
-      handler.postDelayed(
-          () -> evaluate(isDone, pollIntervalMs, handler, predicate), pollIntervalMs);
-    }
+    endedFuture.get();
   }
 
   /**
@@ -1743,7 +1465,7 @@ public class CompositionPlayerSeekTest {
         createInputTimestampRecordingShaderProgram(
             numberOfFramesBeforeSeeking, waitUntilNumberOfFramesOrError);
     CountDownLatch videoGraphEnded = new CountDownLatch(1);
-    AtomicReference<@NullableType PlaybackException> playbackException = new AtomicReference<>();
+    AtomicReference<@Nullable PlaybackException> playbackException = new AtomicReference<>();
 
     List<EditedMediaItem> editedMediaItems = new ArrayList<>();
     for (int i = 0; i < mediaItems.size(); i++) {
@@ -1756,37 +1478,35 @@ public class CompositionPlayerSeekTest {
     AtomicReference<CompositionPlayer> compositionPlayer = new AtomicReference<>();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.set(
-                  new CompositionPlayer.Builder(applicationContext)
-                      .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
-                      .setVideoPrewarmingEnabled(videoPrewarmingEnabled)
-                      .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+        .runOnMainSync(() -> {
+          compositionPlayer.set(
+              new CompositionPlayer.Builder(applicationContext)
+                  .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
+                  .setVideoPrewarmingEnabled(videoPrewarmingEnabled)
+                  .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+                  .build());
+          // Set a surface on the player even though there is no UI on this test. We need a
+          // surface otherwise the player will skip/drop video frames.
+          compositionPlayer.get().setVideoSurfaceView(surfaceView);
+          compositionPlayer
+              .get()
+              .addListener(
+                  new Player.Listener() {
+                    @Override
+                    public void onPlayerError(PlaybackException error) {
+                      playbackException.set(error);
+                      waitUntilNumberOfFramesOrError.countDown();
+                    }
+                  });
+          compositionPlayer
+              .get()
+              .setComposition(
+                  new Composition.Builder(
+                          EditedMediaItemSequence.withAudioAndVideoFrom(editedMediaItems))
                       .build());
-              // Set a surface on the player even though there is no UI on this test. We need a
-              // surface otherwise the player will skip/drop video frames.
-              compositionPlayer.get().setVideoSurfaceView(surfaceView);
-              compositionPlayer.get().addListener(playerTestListener);
-              compositionPlayer
-                  .get()
-                  .addListener(
-                      new Player.Listener() {
-                        @Override
-                        public void onPlayerError(PlaybackException error) {
-                          playbackException.set(error);
-                          waitUntilNumberOfFramesOrError.countDown();
-                        }
-                      });
-              compositionPlayer
-                  .get()
-                  .setComposition(
-                      new Composition.Builder(
-                              EditedMediaItemSequence.withAudioAndVideoFrom(editedMediaItems))
-                          .build());
-              compositionPlayer.get().prepare();
-              compositionPlayer.get().play();
-            });
+          compositionPlayer.get().prepare();
+          compositionPlayer.get().play();
+        });
 
     // Wait until the number of frames are received, block further input on the shader program.
     assertWithMessage("Timeout reached while waiting for frames.")
@@ -1795,14 +1515,16 @@ public class CompositionPlayerSeekTest {
     if (playbackException.get() != null) {
       throw playbackException.get();
     }
+    SettableFuture<Void> endedFuture = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(seekTimeMs);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(seekTimeMs);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+          endedFuture.setFuture(
+              futureWhen(compositionPlayer.get()).entersPlaybackState(Player.STATE_ENDED));
+        });
+    endedFuture.get();
 
     assertThat(videoGraphEnded.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
 
@@ -1832,12 +1554,11 @@ public class CompositionPlayerSeekTest {
    * frames, in microsecond.
    */
   private ImmutableList<Long> playSequenceUntilEndedAndSeekAndGetTimestampsUs(
-      List<MediaItemConfig> mediaItems, long seekTimeMs)
-      throws PlaybackException, TimeoutException {
+      List<MediaItemConfig> mediaItems, long seekTimeMs) throws Exception {
     InputTimestampRecordingShaderProgram inputTimestampRecordingShaderProgram =
         new InputTimestampRecordingShaderProgram();
     CountDownLatch videoGraphEnded = new CountDownLatch(1);
-    AtomicReference<@NullableType PlaybackException> playbackException = new AtomicReference<>();
+    AtomicReference<@Nullable PlaybackException> playbackException = new AtomicReference<>();
 
     List<EditedMediaItem> editedMediaItems = new ArrayList<>();
     for (int i = 0; i < mediaItems.size(); i++) {
@@ -1849,47 +1570,49 @@ public class CompositionPlayerSeekTest {
     }
 
     AtomicReference<CompositionPlayer> compositionPlayer = new AtomicReference<>();
+    SettableFuture<Void> endedFuture = SettableFuture.create();
 
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.set(
-                  new CompositionPlayer.Builder(applicationContext)
-                      .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
-                      .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+        .runOnMainSync(() -> {
+          compositionPlayer.set(
+              new CompositionPlayer.Builder(applicationContext)
+                  .setVideoGraphFactory(new ListenerCapturingVideoGraphFactory(videoGraphEnded))
+                  .experimentalSetLateThresholdToDropInputUs(C.TIME_UNSET)
+                  .build());
+          // Set a surface on the player even though there is no UI on this test. We need a
+          // surface otherwise the player will skip/drop video frames.
+          compositionPlayer.get().setVideoSurfaceView(surfaceView);
+          endedFuture.setFuture(
+              futureWhen(compositionPlayer.get()).entersPlaybackState(Player.STATE_ENDED));
+          compositionPlayer
+              .get()
+              .addListener(
+                  new Player.Listener() {
+                    @Override
+                    public void onPlayerError(PlaybackException error) {
+                      playbackException.set(error);
+                    }
+                  });
+          compositionPlayer
+              .get()
+              .setComposition(
+                  new Composition.Builder(
+                          EditedMediaItemSequence.withAudioAndVideoFrom(editedMediaItems))
                       .build());
-              // Set a surface on the player even though there is no UI on this test. We need a
-              // surface otherwise the player will skip/drop video frames.
-              compositionPlayer.get().setVideoSurfaceView(surfaceView);
-              compositionPlayer.get().addListener(playerTestListener);
-              compositionPlayer
-                  .get()
-                  .addListener(
-                      new Player.Listener() {
-                        @Override
-                        public void onPlayerError(PlaybackException error) {
-                          playbackException.set(error);
-                        }
-                      });
-              compositionPlayer
-                  .get()
-                  .setComposition(
-                      new Composition.Builder(
-                              EditedMediaItemSequence.withAudioAndVideoFrom(editedMediaItems))
-                          .build());
-              compositionPlayer.get().prepare();
-              compositionPlayer.get().play();
-            });
-    playerTestListener.waitUntilPlayerEnded();
-    playerTestListener.resetStatus();
+          compositionPlayer.get().prepare();
+          compositionPlayer.get().play();
+        });
+    endedFuture.get();
+    SettableFuture<Void> endedFuture2 = SettableFuture.create();
     getInstrumentation()
-        .runOnMainSync(
-            () -> {
-              compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
-              compositionPlayer.get().seekTo(seekTimeMs);
-              compositionPlayer.get().setScrubbingModeEnabled(false);
-            });
-    playerTestListener.waitUntilPlayerEnded();
+        .runOnMainSync(() -> {
+          compositionPlayer.get().setScrubbingModeEnabled(isScrubbingModeEnabled);
+          compositionPlayer.get().seekTo(seekTimeMs);
+          compositionPlayer.get().setScrubbingModeEnabled(false);
+          endedFuture2.setFuture(
+              futureWhen(compositionPlayer.get()).entersPlaybackState(Player.STATE_ENDED));
+        });
+    endedFuture2.get();
     getInstrumentation().runOnMainSync(() -> compositionPlayer.get().release());
     if (playbackException.get() != null
         && playbackException.get().errorCode != PlaybackException.ERROR_CODE_TIMEOUT) {
@@ -2050,5 +1773,9 @@ public class CompositionPlayerSeekTest {
     EditedMediaItem editedMediaItem() {
       return new EditedMediaItem.Builder(mediaItem).setDurationUs(durationUs).build();
     }
+  }
+
+  private static PlayerFence futureWhen(Player player) {
+    return PlayerFence.futureWhen(player).withTimeoutMs(TEST_TIMEOUT_MS);
   }
 }

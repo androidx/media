@@ -21,7 +21,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Util;
@@ -45,6 +44,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -91,7 +91,13 @@ public class MergingMediaSourceTest {
     Timeline mergedTimeline =
         prepareMergingMediaSource(/* clipDurations= */ true, timeline1, timeline2, timeline3);
 
-    assertThat(mergedTimeline).isEqualTo(timeline3);
+    Timeline.Window window = mergedTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    Timeline.Period period = mergedTimeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period());
+    assertThat(window.durationUs).isEqualTo(10);
+    assertThat(period.durationUs)
+        .isEqualTo(timeline3.getPeriod(/* periodIndex= */ 0, new Timeline.Period()).durationUs);
+    assertThat(period.originalDurationUs)
+        .isEqualTo(timeline1.getPeriod(/* periodIndex= */ 0, new Timeline.Period()).durationUs);
   }
 
   @Test
@@ -178,10 +184,9 @@ public class MergingMediaSourceTest {
     MergingMediaSource mergingMediaSource = new MergingMediaSource(childMediaSources);
     MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mergingMediaSource);
     try {
-      testRunner.runOnPlaybackThread(
-          () ->
-              mergingMediaSource.addEventListener(
-                  Util.createHandlerForCurrentLooper(), mediaSourceEventListener));
+      testRunner.runOnPlaybackThread(() ->
+          mergingMediaSource.addEventListener(
+              Util.createHandlerForCurrentLooper(), mediaSourceEventListener));
       Timeline timeline = testRunner.prepareSource();
       MediaPeriod mergedMediaPeriod0 =
           testRunner.createPeriod(new MediaPeriodId(timeline.getUidOfPeriod(/* periodIndex= */ 0)));

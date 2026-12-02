@@ -24,8 +24,9 @@ import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPrefer
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_NOT_SEAMLESS;
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_NOT_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_SEAMLESS;
-import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_GAPLESS_SUPPORTED;
-import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_SUPPORTED;
+import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED;
+import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SUPPORTED;
+import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.DECODER_SUPPORT_FALLBACK;
 import static androidx.media3.exoplayer.RendererCapabilities.DECODER_SUPPORT_FALLBACK_MIMETYPE;
 import static androidx.media3.exoplayer.RendererCapabilities.DECODER_SUPPORT_PRIMARY;
@@ -37,9 +38,10 @@ import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_DISABLED;
 import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED;
 import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED;
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
@@ -183,6 +185,14 @@ public final class DefaultTrackSelectorTest {
     Context context = ApplicationProvider.getApplicationContext();
     defaultParameters = Parameters.DEFAULT;
     trackSelector = new DefaultTrackSelector(context);
+    doAnswer(
+            invocation -> {
+              TrackSelectionParameters parameters = invocation.getArgument(0);
+              trackSelector.onParametersActivated(parameters);
+              return null;
+            })
+        .when(invalidationListener)
+        .onTrackSelectionsInvalidated(any());
     trackSelector.init(invalidationListener, bandwidthMeter);
   }
 
@@ -539,37 +549,38 @@ public final class DefaultTrackSelectorTest {
 
   /**
    * Tests that track selector will not call {@link
-   * InvalidationListener#onTrackSelectionsInvalidated()} when it's set with default values of
-   * {@link Parameters}.
+   * InvalidationListener#onTrackSelectionsInvalidated(TrackSelectionParameters)} when it's set with
+   * default values of {@link Parameters}.
    */
   @Test
   public void setParameterWithDefaultParametersDoesNotNotifyInvalidationListener() {
     trackSelector.setParameters(defaultParameters);
-    verify(invalidationListener, never()).onTrackSelectionsInvalidated();
+    verify(invalidationListener, never()).onTrackSelectionsInvalidated(any());
   }
 
   /**
-   * Tests that track selector will call {@link InvalidationListener#onTrackSelectionsInvalidated()}
-   * when it's set with non-default values of {@link Parameters}.
+   * Tests that track selector will call {@link
+   * InvalidationListener#onTrackSelectionsInvalidated(TrackSelectionParameters)} when it's set with
+   * non-default values of {@link Parameters}.
    */
   @Test
   public void setParameterWithNonDefaultParameterNotifyInvalidationListener() {
     Parameters.Builder builder = defaultParameters.buildUpon().setPreferredAudioLanguage("eng");
     trackSelector.setParameters(builder);
-    verify(invalidationListener).onTrackSelectionsInvalidated();
+    verify(invalidationListener).onTrackSelectionsInvalidated(any());
   }
 
   /**
    * Tests that track selector will not call {@link
-   * InvalidationListener#onTrackSelectionsInvalidated()} again when it's set with the same values
-   * of {@link Parameters}.
+   * InvalidationListener#onTrackSelectionsInvalidated(TrackSelectionParameters)} again when it's
+   * set with the same values of {@link Parameters}.
    */
   @Test
   public void setParameterWithSameParametersDoesNotNotifyInvalidationListenerAgain() {
     Parameters.Builder builder = defaultParameters.buildUpon().setPreferredAudioLanguage("eng");
     trackSelector.setParameters(builder);
     trackSelector.setParameters(builder);
-    verify(invalidationListener, times(1)).onTrackSelectionsInvalidated();
+    verify(invalidationListener).onTrackSelectionsInvalidated(any());
   }
 
   /**
@@ -3049,6 +3060,108 @@ public final class DefaultTrackSelectorTest {
   }
 
   @Test
+  public void
+      selectTracks_with720pDolbyVisionHdrFallbackToHevcAnd1080pSdr_prefersHdrOverResolution()
+          throws Exception {
+    ColorInfo hdrColorInfo =
+        new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build();
+    Format format720pDvHdr =
+        new Format.Builder()
+            .setId("720p_dv_hdr")
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setWidth(1280)
+            .setHeight(720)
+            .setColorInfo(hdrColorInfo)
+            .build();
+    Format format1080pSdr =
+        new Format.Builder()
+            .setId("1080p_sdr")
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1920)
+            .setHeight(1080)
+            .build();
+    TrackGroupArray trackGroups =
+        new TrackGroupArray(new TrackGroup(format720pDvHdr), new TrackGroup(format1080pSdr));
+    @Capabilities
+    int capabilitiesDv =
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            HARDWARE_ACCELERATION_SUPPORTED,
+            DECODER_SUPPORT_FALLBACK_MIMETYPE);
+    @Capabilities
+    int capabilitiesSdr =
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            HARDWARE_ACCELERATION_SUPPORTED,
+            DECODER_SUPPORT_PRIMARY);
+    ImmutableMap<String, Integer> rendererCapabilitiesMap =
+        ImmutableMap.of("720p_dv_hdr", capabilitiesDv, "1080p_sdr", capabilitiesSdr);
+    RendererCapabilities rendererCapabilities =
+        new FakeMappedRendererCapabilities(C.TRACK_TYPE_VIDEO, rendererCapabilitiesMap);
+
+    TrackSelectorResult result =
+        trackSelector.selectTracks(
+            new RendererCapabilities[] {rendererCapabilities}, trackGroups, periodId, TIMELINE);
+
+    assertFixedSelection(result.selections[0], trackGroups, format720pDvHdr);
+  }
+
+  @Test
+  public void
+      selectTracks_withDolbyVisionHdrFallbackToHevcAndSdrSameResolution_selectsDolbyVisionHdr()
+          throws Exception {
+    ColorInfo hdrColorInfo =
+        new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build();
+    Format formatDvHdr =
+        new Format.Builder()
+            .setId("dv_hdr")
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setColorInfo(hdrColorInfo)
+            .build();
+    Format formatSdr =
+        new Format.Builder()
+            .setId("sdr")
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1920)
+            .setHeight(1080)
+            .build();
+    TrackGroupArray trackGroups =
+        new TrackGroupArray(new TrackGroup(formatDvHdr), new TrackGroup(formatSdr));
+    @Capabilities
+    int capabilitiesDv =
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            HARDWARE_ACCELERATION_SUPPORTED,
+            DECODER_SUPPORT_FALLBACK_MIMETYPE);
+    @Capabilities
+    int capabilitiesSdr =
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            HARDWARE_ACCELERATION_SUPPORTED,
+            DECODER_SUPPORT_PRIMARY);
+    ImmutableMap<String, Integer> rendererCapabilitiesMap =
+        ImmutableMap.of("dv_hdr", capabilitiesDv, "sdr", capabilitiesSdr);
+    RendererCapabilities rendererCapabilities =
+        new FakeMappedRendererCapabilities(C.TRACK_TYPE_VIDEO, rendererCapabilitiesMap);
+
+    TrackSelectorResult result =
+        trackSelector.selectTracks(
+            new RendererCapabilities[] {rendererCapabilities}, trackGroups, periodId, TIMELINE);
+
+    assertFixedSelection(result.selections[0], trackGroups, formatDvHdr);
+  }
+
+  @Test
   public void selectTracks_withAvcAndHevcSameResolution_prefersHevcOverAvc() throws Exception {
     Format formatAvc =
         new Format.Builder()
@@ -3326,7 +3439,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3364,7 +3477,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3403,7 +3516,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3441,7 +3554,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3480,7 +3593,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3525,7 +3638,7 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3570,8 +3683,8 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                /* audioOffloadSupport= */ AUDIO_OFFLOAD_SUPPORTED
-                    | AUDIO_OFFLOAD_GAPLESS_SUPPORTED));
+                /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                    | AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
@@ -3611,11 +3724,87 @@ public final class DefaultTrackSelectorTest {
                 FORMAT_HANDLED,
                 ADAPTIVE_NOT_SEAMLESS,
                 TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_SUPPORTED));
+                AUDIO_OFFLOAD_ENCODED_SUPPORTED));
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
             new RendererCapabilities[] {capabilitiesOffloadSupport},
+            trackGroups,
+            periodId,
+            TIMELINE);
+
+    assertThat(result.selections).hasLength(1);
+    assertThat(result.selections[0]).isNull();
+  }
+
+  @Test
+  public void
+      selectTracks_withOnlyPcmOffloadSupportedAndOffloadPreferenceEnabled_returnsConfigOffloadDisabled()
+          throws Exception {
+    Format formatPcm =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_RAW).build();
+    TrackGroupArray trackGroups = new TrackGroupArray(new TrackGroup(formatPcm));
+    trackSelector.setParameters(
+        trackSelector
+            .buildUponParameters()
+            .setAudioOffloadPreferences(
+                new AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+                    .setIsGaplessSupportRequired(false)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build())
+            .build());
+    RendererCapabilities capabilitiesPcmOffloadSupport =
+        new FakeRendererCapabilities(
+            C.TRACK_TYPE_AUDIO,
+            RendererCapabilities.create(
+                FORMAT_HANDLED,
+                ADAPTIVE_NOT_SEAMLESS,
+                TUNNELING_NOT_SUPPORTED,
+                AUDIO_OFFLOAD_PCM_SUPPORTED));
+
+    TrackSelectorResult result =
+        trackSelector.selectTracks(
+            new RendererCapabilities[] {capabilitiesPcmOffloadSupport},
+            trackGroups,
+            periodId,
+            TIMELINE);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], trackGroups, formatPcm);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_withOnlyPcmOffloadSupportedAndOffloadPreferenceRequired_returnsEmptySelection()
+          throws Exception {
+    Format formatPcm =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_RAW).build();
+    TrackGroupArray trackGroups = new TrackGroupArray(new TrackGroup(formatPcm));
+    trackSelector.setParameters(
+        trackSelector
+            .buildUponParameters()
+            .setAudioOffloadPreferences(
+                new AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+                    .setIsGaplessSupportRequired(false)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build())
+            .build());
+    RendererCapabilities capabilitiesPcmOffloadSupport =
+        new FakeRendererCapabilities(
+            C.TRACK_TYPE_AUDIO,
+            RendererCapabilities.create(
+                FORMAT_HANDLED,
+                ADAPTIVE_NOT_SEAMLESS,
+                TUNNELING_NOT_SUPPORTED,
+                AUDIO_OFFLOAD_PCM_SUPPORTED));
+
+    TrackSelectorResult result =
+        trackSelector.selectTracks(
+            new RendererCapabilities[] {capabilitiesPcmOffloadSupport},
             trackGroups,
             periodId,
             TIMELINE);

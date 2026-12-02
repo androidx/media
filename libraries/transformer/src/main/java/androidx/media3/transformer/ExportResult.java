@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -28,13 +27,13 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.UnstableApi;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import com.google.errorprone.annotations.InlineMe;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /** Information about the result of an export. */
 @UnstableApi
@@ -47,17 +46,17 @@ public final class ExportResult {
     private int averageAudioBitrate;
     private int channelCount;
     private int sampleRate;
-    @Nullable private String audioEncoderName;
-    @Nullable private String audioMimeType;
+    private @Nullable String audioEncoderName;
+    private @Nullable String audioMimeType;
     private int averageVideoBitrate;
-    @Nullable private ColorInfo colorInfo;
+    private @Nullable ColorInfo colorInfo;
     private int height;
     private int width;
     private int videoFrameCount;
-    @Nullable private String videoEncoderName;
-    @Nullable private String videoMimeType;
+    private @Nullable String videoEncoderName;
+    private @Nullable String videoMimeType;
     private @OptimizationResult int optimizationResult;
-    @Nullable private ExportException exportException;
+    private @Nullable ExportException exportException;
 
     /** Creates a builder. */
     @SuppressWarnings({"initialization.fields.uninitialized", "nullness:method.invocation"})
@@ -70,16 +69,6 @@ public final class ExportResult {
     public Builder addProcessedInputs(List<ProcessedInput> processedInputs) {
       this.processedInputsBuilder.addAll(processedInputs);
       return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setApproximateDurationMs(long)} instead.
-     */
-    @InlineMe(replacement = "this.setApproximateDurationMs(durationMs)")
-    @CanIgnoreReturnValue
-    @Deprecated
-    public Builder setDurationMs(long durationMs) {
-      return setApproximateDurationMs(durationMs);
     }
 
     /**
@@ -301,22 +290,22 @@ public final class ExportResult {
     public final long durationUs;
 
     /** The audio {@link Format} of the {@link MediaItem}. */
-    @Nullable public final Format audioFormat;
+    public final @Nullable Format audioFormat;
 
     /** The video {@link Format} of the {@link MediaItem}. */
-    @Nullable public final Format videoFormat;
+    public final @Nullable Format videoFormat;
 
     /**
      * The name of the audio decoder used to process {@code mediaItem}. This field is {@code null}
      * if no audio decoder was used.
      */
-    @Nullable public final String audioDecoderName;
+    public final @Nullable String audioDecoderName;
 
     /**
      * The name of the video decoder used to process {@code mediaItem}. This field is {@code null}
      * if no video decoder was used.
      */
-    @Nullable public final String videoDecoderName;
+    public final @Nullable String videoDecoderName;
 
     /** Creates an instance. */
     public ProcessedInput(
@@ -441,11 +430,6 @@ public final class ExportResult {
   public static final int CONVERSION_PROCESS_TRANSMUXED_AND_TRANSCODED = 3;
 
   /**
-   * @deprecated Use {@link #approximateDurationMs} instead.
-   */
-  @Deprecated public final long durationMs;
-
-  /**
    * The approximate duration of the file in milliseconds, or {@link C#TIME_UNSET} if unset or
    * unknown.
    *
@@ -469,10 +453,10 @@ public final class ExportResult {
   public final int sampleRate;
 
   /** The name of the audio encoder used, or {@code null} if none were used. */
-  @Nullable public final String audioEncoderName;
+  public final @Nullable String audioEncoderName;
 
   /** The output audio {@linkplain MimeTypes mime type}, or {@code null} if unset or unknown. */
-  @Nullable public final String audioMimeType;
+  public final @Nullable String audioMimeType;
 
   /**
    * The average bitrate of the video track data, or {@link C#RATE_UNSET_INT} if unset or unknown.
@@ -480,7 +464,7 @@ public final class ExportResult {
   public final int averageVideoBitrate;
 
   /** The {@link ColorInfo} of the video, or {@code null} if unset or unknown. */
-  @Nullable public final ColorInfo colorInfo;
+  public final @Nullable ColorInfo colorInfo;
 
   /** The height of the video, or {@link C#LENGTH_UNSET} if unset or unknown. */
   public final int height;
@@ -492,10 +476,10 @@ public final class ExportResult {
   public final int videoFrameCount;
 
   /** The name of the video encoder used, or {@code null} if none were used. */
-  @Nullable public final String videoEncoderName;
+  public final @Nullable String videoEncoderName;
 
   /** The output video {@linkplain MimeTypes mime type}, or {@code null} if unset or unknown. */
-  @Nullable public final String videoMimeType;
+  public final @Nullable String videoMimeType;
 
   /** The result of any requested optimizations. */
   public final @OptimizationResult int optimizationResult;
@@ -504,7 +488,7 @@ public final class ExportResult {
    * The {@link ExportException} that caused the export to fail, or {@code null} if the export was a
    * success.
    */
-  @Nullable public final ExportException exportException;
+  public final @Nullable ExportException exportException;
 
   /** Returns the {@link ConversionProcess} taken to create the video track in the output file. */
   public final @ConversionProcess int videoConversionProcess;
@@ -538,7 +522,6 @@ public final class ExportResult {
       @OptimizationResult int optimizationResult,
       @Nullable ExportException exportException) {
     this.processedInputs = processedInputs;
-    this.durationMs = approximateDurationMs;
     this.approximateDurationMs = approximateDurationMs;
     this.fileSizeBytes = fileSizeBytes;
     this.averageAudioBitrate = averageAudioBitrate;
@@ -651,8 +634,7 @@ public final class ExportResult {
     }
     @ConversionProcess int conversionProcess = CONVERSION_PROCESS_NA;
     for (ProcessedInput processedInput : processedInputs) {
-      @Nullable
-      String decoderName =
+      @Nullable String decoderName =
           trackType == C.TRACK_TYPE_AUDIO
               ? processedInput.audioDecoderName
               : processedInput.videoDecoderName;

@@ -17,12 +17,10 @@ package androidx.media3.extractor.text.webvtt;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.text.Cue;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -31,6 +29,8 @@ import androidx.media3.extractor.text.SubtitleParser;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /** A {@link SubtitleParser} for Webvtt embedded in a Mp4 container file. */
 @SuppressWarnings("ConstantField")
@@ -96,7 +96,7 @@ public final class Mp4WebvttParser implements SubtitleParser {
   }
 
   private static Cue parseVttCueBox(ParsableByteArray sampleData, int remainingCueBoxBytes) {
-    @Nullable Cue.Builder cueBuilder = null;
+    @Nullable String cueSettings = null;
     @Nullable CharSequence cueText = null;
     while (remainingCueBoxBytes > 0) {
       checkArgument(
@@ -110,7 +110,7 @@ public final class Mp4WebvttParser implements SubtitleParser {
       sampleData.skipBytes(payloadLength);
       remainingCueBoxBytes -= payloadLength;
       if (boxType == TYPE_sttg) {
-        cueBuilder = WebvttCueParser.parseCueSettingsList(boxPayload);
+        cueSettings = boxPayload;
       } else if (boxType == TYPE_payl) {
         cueText =
             WebvttCueParser.parseCueText(
@@ -122,8 +122,8 @@ public final class Mp4WebvttParser implements SubtitleParser {
     if (cueText == null) {
       cueText = "";
     }
-    return cueBuilder != null
-        ? cueBuilder.setText(cueText).build()
+    return cueSettings != null
+        ? WebvttCueParser.parseCueWithSettings(cueSettings, cueText)
         : WebvttCueParser.newCueForText(cueText);
   }
 }

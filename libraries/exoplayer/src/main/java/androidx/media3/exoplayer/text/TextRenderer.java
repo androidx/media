@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.text;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.os.Handler;
@@ -24,10 +25,11 @@ import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.ExperimentalApi;
@@ -36,6 +38,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
@@ -60,6 +63,7 @@ import java.util.Objects;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 import org.checkerframework.dataflow.qual.SideEffectFree;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link Renderer} for text.
@@ -112,24 +116,27 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   private final CueDecoder cueDecoder;
   private final DecoderInputBuffer cueDecoderInputBuffer;
   private @MonotonicNonNull CuesResolver cuesResolver;
+  private float playbackSpeed;
+  private long nextCueChangePositionUs;
+  private long nextSourceReadPositionUs;
 
   // Fields used when handling Subtitle objects from legacy samples.
   private final SubtitleDecoderFactory subtitleDecoderFactory;
   private boolean waitingForKeyFrame;
   private @ReplacementState int decoderReplacementState;
-  @Nullable private SubtitleDecoder subtitleDecoder;
-  @Nullable private SubtitleInputBuffer nextSubtitleInputBuffer;
-  @Nullable private SubtitleOutputBuffer subtitle;
-  @Nullable private SubtitleOutputBuffer nextSubtitle;
+  private @Nullable SubtitleDecoder subtitleDecoder;
+  private @Nullable SubtitleInputBuffer nextSubtitleInputBuffer;
+  private @Nullable SubtitleOutputBuffer subtitle;
+  private @Nullable SubtitleOutputBuffer nextSubtitle;
   private int nextSubtitleEventIndex;
 
   // Fields used with both CuesWithTiming and Subtitle objects
-  @Nullable private final Handler outputHandler;
+  private final @Nullable Handler outputHandler;
   private final TextOutput output;
   private final FormatHolder formatHolder;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
-  @Nullable private Format streamFormat;
+  private @Nullable Format streamFormat;
   private long lastRendererPositionUs;
   private long finalStreamEndPositionUs;
   private boolean legacyDecodingEnabled;
@@ -171,6 +178,9 @@ public final class TextRenderer extends BaseRenderer implements Callback {
     finalStreamEndPositionUs = C.TIME_UNSET;
     lastRendererPositionUs = C.TIME_UNSET;
     legacyDecodingEnabled = false;
+    playbackSpeed = 1f;
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
   }
 
   @Override
@@ -210,11 +220,92 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   }
 
   @Override
+  public void setPlaybackSpeed(float currentPlaybackSpeed, float targetPlaybackSpeed) {
+    this.playbackSpeed = currentPlaybackSpeed;
+  }
+
+  @Override
+  public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+    if (!Flags.isEnabled(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS)
+        || getState() == STATE_DISABLED
+        || streamFormat == null
+        || !isCuesWithTiming(streamFormat)) {
+      return super.getDurationToProgressUs(positionUs, elapsedRealtimeUs);
+    }
+
+    boolean isStarted = getState() == STATE_STARTED;
+    if (outputStreamEnded) {
+      // If the text stream ended early in a period with a known end position, wake up at the end
+      // of the stream so period transition or playback completion is not delayed.
+      if (isStarted) {
+        long streamEndPositionUs = getStreamEndPositionUs();
+        long streamEndRendererPositionUs =
+            isCurrentStreamFinal() && finalStreamEndPositionUs != C.TIME_UNSET
+                ? finalStreamEndPositionUs
+                : (streamEndPositionUs != C.TIME_UNSET
+                    ? getStreamOffsetUs() + streamEndPositionUs
+                    : C.TIME_UNSET);
+        if (streamEndRendererPositionUs != C.TIME_UNSET
+            && positionUs < streamEndRendererPositionUs) {
+          return Util.calculateDurationToProgressUs(
+              positionUs, streamEndRendererPositionUs, playbackSpeed);
+        }
+      }
+      return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+    }
+
+    // Check if the final stream has reached its end position.
+    if (isCurrentStreamFinal()
+        && finalStreamEndPositionUs != C.TIME_UNSET
+        && positionUs >= finalStreamEndPositionUs) {
+      return 0;
+    }
+
+    // Before the first render() pass populates cue timing state, poll at the default active rate.
+    if (nextCueChangePositionUs == C.TIME_UNSET) {
+      return DEFAULT_DURATION_TO_PROGRESS_US;
+    }
+
+    // Compute the next position at which already-decoded cues, the next source read, or the final
+    // stream end require rendering.
+    long targetPositionUs =
+        nextCueChangePositionUs != C.TIME_END_OF_SOURCE ? nextCueChangePositionUs : Long.MAX_VALUE;
+    if (isCurrentStreamFinal() && finalStreamEndPositionUs != C.TIME_UNSET) {
+      targetPositionUs = min(targetPositionUs, finalStreamEndPositionUs);
+    }
+    if (nextSourceReadPositionUs != C.TIME_UNSET
+        && nextSourceReadPositionUs != C.TIME_END_OF_SOURCE) {
+      targetPositionUs = min(targetPositionUs, nextSourceReadPositionUs);
+    }
+    if (targetPositionUs <= positionUs) {
+      return 0;
+    }
+    if (!isStarted) {
+      return super.getDurationToProgressUs(positionUs, elapsedRealtimeUs);
+    }
+    long durationUs =
+        targetPositionUs == Long.MAX_VALUE
+            ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
+            : Util.calculateDurationToProgressUs(positionUs, targetPositionUs, playbackSpeed);
+    if (nextSourceReadPositionUs == C.TIME_UNSET && durationUs > DEFAULT_DURATION_TO_PROGRESS_US) {
+      // SampleStream cannot be read yet, so cap sleep at the default active rate unless the
+      // SampleStream will notify the renderer's wakeup listener when a sample becomes available.
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      if (!wakeupRegistered) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+    }
+    return durationUs;
+  }
+
+  @Override
   protected void onStreamChanged(
       Format[] formats,
       long startPositionUs,
       long offsetUs,
       MediaSource.MediaPeriodId mediaPeriodId) {
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
     streamFormat = formats[0];
     if (!isCuesWithTiming(streamFormat)) {
       assertLegacyDecodingEnabledIfRequired();
@@ -242,6 +333,8 @@ public final class TextRenderer extends BaseRenderer implements Callback {
     inputStreamEnded = false;
     outputStreamEnded = false;
     finalStreamEndPositionUs = C.TIME_UNSET;
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
     if (streamFormat != null && !isCuesWithTiming(streamFormat)) {
       if (decoderReplacementState != REPLACEMENT_STATE_NONE) {
         replaceSubtitleDecoder();
@@ -255,7 +348,15 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   }
 
   @Override
+  protected void onTimelineChanged(Timeline timeline) {
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
+  }
+
+  @Override
   public void render(long positionUs, long elapsedRealtimeUs) {
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
     if (isCurrentStreamFinal()
         && finalStreamEndPositionUs != C.TIME_UNSET
         && positionUs >= finalStreamEndPositionUs) {
@@ -317,8 +418,13 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       long previousCueChangeTimeUs = cuesResolver.getPreviousCueChangeTimeUs(positionUs);
       updateOutput(new CueGroup(cuesAtTimeUs, getPresentationTimeUs(previousCueChangeTimeUs)));
       cuesResolver.discardCuesBeforeTimeUs(previousCueChangeTimeUs);
+      nextCueChangeTimeUs = cuesResolver.getNextCueChangeTimeUs(positionUs);
     }
     lastRendererPositionUs = positionUs;
+    nextCueChangePositionUs =
+        nextCueChangeTimeUs == C.TIME_END_OF_SOURCE && inputStreamEnded && !outputStreamEnded
+            ? positionUs
+            : nextCueChangeTimeUs;
   }
 
   /**
@@ -330,20 +436,30 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   @RequiresNonNull("this.cuesResolver")
   private boolean readAndDecodeCuesWithTiming(long positionUs) {
     if (inputStreamEnded) {
+      nextSourceReadPositionUs = C.TIME_END_OF_SOURCE;
       return false;
     }
+    cueDecoderInputBuffer.clear();
     @ReadDataResult
     int readResult =
         readSource(
             formatHolder,
             cueDecoderInputBuffer,
             SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+    while (readResult == C.RESULT_FORMAT_READ) {
+      readResult =
+          readSource(
+              formatHolder,
+              cueDecoderInputBuffer,
+              SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+    }
     if (readResult == C.RESULT_NOTHING_READ && !cueDecoderInputBuffer.isEndOfStream()) {
       // Nothing to consume yet.
       return false;
     } else if (readResult == C.RESULT_BUFFER_READ && !cueDecoderInputBuffer.isEndOfStream()) {
       // New buffer available, only consume if close enough to the current position.
       if (positionUs < cueDecoderInputBuffer.timeUs - MAX_READ_AHEAD_DURATION_US) {
+        nextSourceReadPositionUs = cueDecoderInputBuffer.timeUs - MAX_READ_AHEAD_DURATION_US;
         return false;
       }
     } else if (readResult == C.RESULT_BUFFER_READ || readResult == C.RESULT_NOTHING_READ) {
@@ -352,6 +468,10 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       long positionInPeriodUs = positionUs - getStreamOffsetUs();
       if (streamEndPositionUs == C.TIME_UNSET
           || positionInPeriodUs < streamEndPositionUs - MAX_READ_AHEAD_DURATION_US) {
+        nextSourceReadPositionUs =
+            streamEndPositionUs == C.TIME_UNSET
+                ? C.TIME_END_OF_SOURCE
+                : getStreamOffsetUs() + streamEndPositionUs - MAX_READ_AHEAD_DURATION_US;
         return false;
       }
     }
@@ -360,6 +480,7 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       case C.RESULT_BUFFER_READ:
         if (cueDecoderInputBuffer.isEndOfStream()) {
           inputStreamEnded = true;
+          nextSourceReadPositionUs = C.TIME_END_OF_SOURCE;
           return false;
         }
         cueDecoderInputBuffer.flip();
@@ -371,9 +492,12 @@ public final class TextRenderer extends BaseRenderer implements Callback {
                 cueData.arrayOffset(),
                 cueData.limit());
         cueDecoderInputBuffer.clear();
+        nextSourceReadPositionUs = positionUs;
 
         return cuesResolver.addCues(cuesWithTiming, positionUs);
       case C.RESULT_FORMAT_READ:
+        nextSourceReadPositionUs = positionUs;
+        return false;
       case C.RESULT_NOTHING_READ:
       default:
         return false;
@@ -467,6 +591,13 @@ public final class TextRenderer extends BaseRenderer implements Callback {
                 formatHolder,
                 nextInputBuffer,
                 SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+        while (result == C.RESULT_FORMAT_READ) {
+          result =
+              readSource(
+                  formatHolder,
+                  nextInputBuffer,
+                  SampleStream.FLAG_PEEK | SampleStream.FLAG_OMIT_SAMPLE_DATA);
+        }
         if (result == C.RESULT_NOTHING_READ && !nextInputBuffer.isEndOfStream()) {
           // Nothing to consume yet.
           return;
@@ -516,6 +647,8 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   protected void onDisabled() {
     streamFormat = null;
     finalStreamEndPositionUs = C.TIME_UNSET;
+    nextCueChangePositionUs = C.TIME_UNSET;
+    nextSourceReadPositionUs = C.TIME_UNSET;
     clearOutput();
     lastRendererPositionUs = C.TIME_UNSET;
     if (subtitleDecoder != null) {
@@ -617,6 +750,16 @@ public final class TextRenderer extends BaseRenderer implements Callback {
 
   private void clearOutput() {
     updateOutput(new CueGroup(ImmutableList.of(), getPresentationTimeUs(lastRendererPositionUs)));
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override

@@ -17,7 +17,6 @@ package androidx.media3.test.utils;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackGroup;
@@ -34,6 +33,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 
 /** Assertion methods for {@link MediaPeriod}. */
 @UnstableApi
@@ -198,22 +198,21 @@ public final class MediaPeriodAsserts {
     AtomicReference<TrackGroupArray> trackGroupArray = new AtomicReference<>();
     DummyMainThread testThread = new DummyMainThread();
     ConditionVariable preparedCondition = new ConditionVariable();
-    testThread.runOnMainThread(
-        () ->
-            mediaPeriod.prepare(
-                new Callback() {
-                  @Override
-                  public void onPrepared(MediaPeriod mediaPeriod) {
-                    trackGroupArray.set(mediaPeriod.getTrackGroups());
-                    preparedCondition.open();
-                  }
+    testThread.runOnMainThread(() ->
+        mediaPeriod.prepare(
+            new Callback() {
+              @Override
+              public void onPrepared(MediaPeriod mediaPeriod) {
+                trackGroupArray.set(mediaPeriod.getTrackGroups());
+                preparedCondition.open();
+              }
 
-                  @Override
-                  public void onContinueLoadingRequested(MediaPeriod source) {
-                    // Ignore.
-                  }
-                },
-                /* positionUs= */ 0));
+              @Override
+              public void onContinueLoadingRequested(MediaPeriod source) {
+                // Ignore.
+              }
+            },
+            /* positionUs= */ 0));
     try {
       preparedCondition.block();
     } catch (InterruptedException e) {

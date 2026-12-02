@@ -24,7 +24,6 @@ import static androidx.media3.common.MimeTypes.VIDEO_H264;
 import static androidx.media3.common.MimeTypes.VIDEO_H265;
 import static com.google.common.base.Preconditions.checkState;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -33,6 +32,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Immutable;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /** Information about a test asset. */
 @Immutable
@@ -717,6 +717,44 @@ public final class AssetInfo {
           .setVideoDurationUs(300_000)
           .build();
 
+  public static final AssetInfo MP4_ASSET_COLOR_TEST_720P_STRIP_HLG =
+      new AssetInfo.Builder("asset:///media/mp4/hlg_1280x720_primary_gradient.mp4")
+          .setVideoFormat(
+              new Format.Builder()
+                  .setSampleMimeType(VIDEO_H265)
+                  .setWidth(1280)
+                  .setHeight(720)
+                  .setFrameRate(30.000f)
+                  .setColorInfo(
+                      new ColorInfo.Builder()
+                          .setColorSpace(C.COLOR_SPACE_BT2020)
+                          .setColorRange(C.COLOR_RANGE_LIMITED)
+                          .setColorTransfer(C.COLOR_TRANSFER_HLG)
+                          .build())
+                  .setCodecs("hvc1.2.4.L93.90")
+                  .build())
+          .setVideoDurationUs(1_000_000)
+          .build();
+
+  public static final AssetInfo MP4_ASSET_COLOR_TEST_720P_STRIP_PQ_1000NITS =
+      new AssetInfo.Builder("asset:///media/mp4/pq_1280x720_primary_gradient_1000nits.mp4")
+          .setVideoFormat(
+              new Format.Builder()
+                  .setSampleMimeType(VIDEO_H265)
+                  .setWidth(1280)
+                  .setHeight(720)
+                  .setFrameRate(30.000f)
+                  .setColorInfo(
+                      new ColorInfo.Builder()
+                          .setColorSpace(C.COLOR_SPACE_BT2020)
+                          .setColorRange(C.COLOR_RANGE_LIMITED)
+                          .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                          .build())
+                  .setCodecs("hvc1.2.4.L93.90")
+                  .build())
+          .setVideoDurationUs(1_000_000)
+          .build();
+
   public static final AssetInfo MP4_ASSET_720P_4_SECOND_HDR10 =
       new AssetInfo.Builder("asset:///media/mp4/hdr10-720p.mp4")
           .setVideoFormat(
@@ -1227,11 +1265,33 @@ public final class AssetInfo {
           .setAudioDurationUs(1_000_000)
           .build();
 
+  public static final AssetInfo WAV_TOS_STEREO_16BIT =
+      new AssetInfo.Builder("asset:///media/wav/tos-stereo-16bit.wav")
+          .setAudioDurationUs(10_000_000)
+          .build();
+
+  public static final AssetInfo WAV_TOS_MONO_16BIT =
+      new AssetInfo.Builder("asset:///media/wav/tos-mono-16bit.wav")
+          .setAudioDurationUs(10_000_000)
+          .build();
+
   public static final AssetInfo WAV_32LE_PCM_ASSET =
       new AssetInfo.Builder("asset:///media/wav/sine_32le.wav")
           .setAudioSampleCount(44100)
           .setAudioDurationUs(1_000_000)
           .build();
+
+  public static final AssetInfo WAV_8BIT_PCM_ASSET =
+      new AssetInfo.Builder("asset:///media/wav/sample_8bit.wav").build();
+
+  public static final AssetInfo WAV_FLOAT32_PCM_ASSET =
+      new AssetInfo.Builder("asset:///media/wav/sample_float32.wav").build();
+
+  public static final AssetInfo WAV_FLOAT64_PCM_ASSET =
+      new AssetInfo.Builder("asset:///media/wav/sample_float64.wav").build();
+
+  public static final AssetInfo RAW_WAV_ASSET =
+      new AssetInfo.Builder("asset:///media/wav/bbb_2ch_44kHz.wav").build();
 
   public static final AssetInfo FLAC_STEREO_ASSET =
       new AssetInfo.Builder("asset:///media/flac/bear.flac").build();
@@ -1254,20 +1314,98 @@ public final class AssetInfo {
           .setVideoFrameCount(15)
           .build();
 
+  public static final AssetInfo H264_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_no_bframes.mp4").build();
+
+  public static final AssetInfo H264_WITH_NON_REFERENCE_B_FRAMES_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/bbb_800x640_768kbps_30fps_avc_non_reference_3b.mp4")
+          .build();
+
+  public static final AssetInfo H264_WITH_PYRAMID_B_FRAMES_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/bbb_800x640_768kbps_30fps_avc_pyramid_3b.mp4")
+          .build();
+
+  public static final AssetInfo H264_WITH_FIRST_PTS_10_SEC_MP4_ASSET =
+      new AssetInfo.Builder(
+              "asset:///media/mp4/bbb_800x640_768kbps_30fps_avc_2b_firstpts_10_sec.mp4")
+          .build();
+
+  public static final AssetInfo H264_DOLBY_VISION_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/video_dovi_1920x1080_60fps_dvav_09.mp4").build();
+
+  public static final AssetInfo H265_DOLBY_VISION_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_edit_list.mp4").build();
+
+  public static final AssetInfo H265_WITH_METADATA_TRACK_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/h265_with_metadata_track.mp4").build();
+
+  public static final AssetInfo APV_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_with_apvc.mp4").build();
+
+  public static final AssetInfo IT35_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_with_it35_track.mp4")
+          .setVideoFormat(
+              new Format.Builder()
+                  .setSampleMimeType(VIDEO_AV1)
+                  .setWidth(480)
+                  .setHeight(270)
+                  .setFrameRate(29.92f)
+                  .setColorInfo(
+                      new ColorInfo.Builder()
+                          .setColorSpace(C.COLOR_SPACE_BT2020)
+                          .setColorRange(C.COLOR_RANGE_LIMITED)
+                          .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                          .build())
+                  .setCodecs("av01.0.00M.10")
+                  .build())
+          .setVideoFrameCount(30)
+          .build();
+
   public static final AssetInfo MPEG4_MP4_ASSET =
       new AssetInfo.Builder("asset:///media/mp4/bbb_176x144_192kbps_15fps_mpeg4.mp4")
           .setTrackCount(1)
           .setVideoFrameCount(15)
           .build();
 
+  // Contains CSD in CodecPrivate format.
+  public static final AssetInfo VP9_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/bbb_800x640_768kbps_30fps_vp9.mp4").build();
+
+  public static final AssetInfo VP9_WEBM_ASSET =
+      new AssetInfo.Builder("asset:///media/mkv/bbb_642x642_768kbps_30fps_vp9.webm").build();
+
   public static final AssetInfo RAW_AAC_ASSET =
       new AssetInfo.Builder("asset:///media/aac/sine.aac").setAudioDurationUs(1_040_000).build();
+
+  public static final AssetInfo AAC_LC_AAC_ASSET =
+      new AssetInfo.Builder("asset:///media/aac/bbb_1ch_8kHz_aac_lc.aac").build();
+
+  public static final AssetInfo AAC_M4A_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/bbb_1ch_8kHz_aac_lc.m4a").build();
+
+  public static final AssetInfo AAC_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/bbb_1ch_16kHz_aac.mp4").build();
+
+  public static final AssetInfo AUDIO_ONLY_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_audio_only_15s.mp4").build();
+
+  public static final AssetInfo E_AC3_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_eac3.mp4").build();
+
+  public static final AssetInfo E_AC3_JOC_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/sample_eac3joc.mp4").build();
+
+  public static final AssetInfo IAMF_OPUS_MP4_ASSET =
+      new AssetInfo.Builder("asset:///media/mp4/5p1_iamf_opus.mp4").build();
 
   public static final AssetInfo AMR_NB_SINE_ASSET =
       new AssetInfo.Builder("asset:///media/amr/sine-nb.amr").setAudioDurationUs(1_050_000).build();
 
+  public static final AssetInfo OPUS_OGG_ASSET =
+      new AssetInfo.Builder("asset:///media/ogg/bbb_6ch_8kHz_opus.ogg").build();
+
   public static final AssetInfo VORBIS_OGG_ASSET =
-      new AssetInfo.Builder("asset:///media/mp4/bbb_1ch_16kHz_q10_vorbis.ogg")
+      new AssetInfo.Builder("asset:///media/ogg/bbb_1ch_16kHz_q10_vorbis.ogg")
           .setTrackCount(1)
           .setAudioSampleCount(103)
           .build();
@@ -1281,8 +1419,7 @@ public final class AssetInfo {
   /** Video {@link Format}, or {@code null}. */
   // Format object is not deeply immutable but it is meant to be immutable.
   @SuppressWarnings("Immutable")
-  @Nullable
-  public final Format videoFormat;
+  public final @Nullable Format videoFormat;
 
   /** Video duration in microseconds, or {@link C#TIME_UNSET}. */
   public final long videoDurationUs;
@@ -1297,7 +1434,7 @@ public final class AssetInfo {
   public final int audioSampleCount;
 
   /** Video frame timestamps in microseconds, or {@code null}. */
-  @Nullable public final ImmutableList<Long> videoTimestampsUs;
+  public final @Nullable ImmutableList<Long> videoTimestampsUs;
 
   private AssetInfo(
       String uri,

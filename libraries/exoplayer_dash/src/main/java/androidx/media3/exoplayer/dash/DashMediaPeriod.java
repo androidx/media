@@ -15,19 +15,19 @@
  */
 package androidx.media3.exoplayer.dash;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.NullableType;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -36,6 +36,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.dash.PlayerEmsgHandler.PlayerEmsgCallback;
 import androidx.media3.exoplayer.dash.PlayerEmsgHandler.PlayerTrackEmsgHandler;
 import androidx.media3.exoplayer.dash.manifest.AdaptationSet;
+import androidx.media3.exoplayer.dash.manifest.BaseUrl;
 import androidx.media3.exoplayer.dash.manifest.DashManifest;
 import androidx.media3.exoplayer.dash.manifest.Descriptor;
 import androidx.media3.exoplayer.dash.manifest.EventStream;
@@ -48,6 +49,7 @@ import androidx.media3.exoplayer.source.EmptySampleStream;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.MediaSourceEventListener.EventDispatcher;
+import androidx.media3.exoplayer.source.SampleQueue;
 import androidx.media3.exoplayer.source.SampleStream;
 import androidx.media3.exoplayer.source.SequenceableLoader;
 import androidx.media3.exoplayer.source.TrackGroupArray;
@@ -73,11 +75,13 @@ import java.lang.annotation.Target;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 
 /** A DASH {@link MediaPeriod}. */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -85,6 +89,8 @@ import java.util.regex.Pattern;
     implements MediaPeriod,
         SequenceableLoader.Callback<ChunkSampleStream<DashChunkSource>>,
         ChunkSampleStream.ReleaseCallback<DashChunkSource> {
+
+  private static final String TAG = "DashMediaPeriod";
 
   // Defined by ANSI/SCTE 214-1 2016 7.2.3.
   private static final Pattern CEA608_SERVICE_DESCRIPTOR_REGEX = Pattern.compile("CC([1-4])=(.+)");
@@ -94,8 +100,8 @@ import java.util.regex.Pattern;
 
   /* package */ final int id;
   private final DashChunkSource.Factory chunkSourceFactory;
-  @Nullable private final TransferListener transferListener;
-  @Nullable private final CmcdConfiguration cmcdConfiguration;
+  private final @Nullable TransferListener transferListener;
+  private final @Nullable CmcdConfiguration cmcdConfiguration;
   private final DrmSessionManager drmSessionManager;
   private final LoadErrorHandlingPolicy loadErrorHandlingPolicy;
   private final BaseUrlExclusionList baseUrlExclusionList;
@@ -111,9 +117,14 @@ import java.util.regex.Pattern;
   private final MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher;
   private final DrmSessionEventListener.EventDispatcher drmEventDispatcher;
   private final PlayerId playerId;
-  @Nullable private final Supplier<ReleasableExecutor> downloadExecutorSupplier;
+  private final @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
+  private final @Nullable DashContentSteeringTracker contentSteeringTracker;
 
-  @Nullable private Callback callback;
+  private @Nullable Callback callback;
+
+  private DashContentSteeringTracker.@Nullable SteeringQueryParamsProvider
+      steeringQueryParamsProvider;
+
   private ChunkSampleStream<DashChunkSource>[] sampleStreams;
   private EventSampleStream[] eventSampleStreams;
   private SequenceableLoader compositeSequenceableLoader;
@@ -144,7 +155,8 @@ import java.util.regex.Pattern;
       CompositeSequenceableLoaderFactory compositeSequenceableLoaderFactory,
       PlayerEmsgCallback playerEmsgCallback,
       PlayerId playerId,
-      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier) {
+      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier,
+      @Nullable DashContentSteeringTracker contentSteeringTracker) {
     this.id = id;
     this.manifest = manifest;
     this.baseUrlExclusionList = baseUrlExclusionList;
@@ -162,7 +174,12 @@ import java.util.regex.Pattern;
     this.compositeSequenceableLoaderFactory = compositeSequenceableLoaderFactory;
     this.playerId = playerId;
     this.downloadExecutorSupplier = downloadExecutorSupplier;
+    this.contentSteeringTracker = contentSteeringTracker;
     this.canReportInitialDiscontinuity = true;
+    if (contentSteeringTracker != null && contentSteeringTracker.isActive()) {
+      this.steeringQueryParamsProvider = new SteeringQueryParamsProvider();
+      contentSteeringTracker.addSteeringQueryParamsProvider(this.steeringQueryParamsProvider);
+    }
     playerEmsgHandler = new PlayerEmsgHandler(manifest, playerEmsgCallback, allocator);
     sampleStreams = newSampleStreamArray(0);
     eventSampleStreams = new EventSampleStream[0];
@@ -214,6 +231,11 @@ import java.util.regex.Pattern;
       sampleStream.release(this);
     }
     callback = null;
+    if (this.steeringQueryParamsProvider != null) {
+      checkNotNull(contentSteeringTracker)
+          .removeSteeringQueryParamsProvider(this.steeringQueryParamsProvider);
+      this.steeringQueryParamsProvider = null;
+    }
   }
 
   // ChunkSampleStream.ReleaseCallback implementation.
@@ -288,9 +310,9 @@ import java.util.regex.Pattern;
 
   @Override
   public long selectTracks(
-      @NullableType ExoTrackSelection[] selections,
+      @Nullable ExoTrackSelection[] selections,
       boolean[] mayRetainStreamFlags,
-      @NullableType SampleStream[] streams,
+      @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
     int[] streamIndexToTrackGroupIndex = getStreamIndexToTrackGroupIndex(selections);
@@ -369,6 +391,17 @@ import java.util.regex.Pattern;
   @Override
   public void setUsesStreamPrerollFlags() {
     this.usesStreamPrerollFlags = true;
+    for (ChunkSampleStream<DashChunkSource> sampleStream : sampleStreams) {
+      sampleStream.setUsesStreamPrerollFlags();
+    }
+    if (readingSuppressedWaitingForInitialDiscontinuity) {
+      setSuppressReadOnAllStreams(false);
+    }
+  }
+
+  @Override
+  public boolean supportsStreamPrerollFlags() {
+    return true;
   }
 
   @Override
@@ -557,11 +590,30 @@ import java.util.regex.Pattern;
           } else {
             streams[i] =
                 ((ChunkSampleStream) streams[primaryStreamIndex])
-                    .selectEmbeddedTrack(positionUs, trackGroupInfo.trackType);
+                    .selectEmbeddedTrack(
+                        positionUs,
+                        trackGroupInfo.trackType,
+                        getIndexAmongEmbeddedTracksOfType(trackGroupIndex, trackGroupInfo));
           }
         }
       }
     }
+  }
+
+  /**
+   * Returns the index of the embedded track represented by the given track group, among the
+   * embedded tracks of the same type belonging to the same primary track group.
+   */
+  private int getIndexAmongEmbeddedTracksOfType(
+      int embeddedTrackGroupIndex, TrackGroupInfo embeddedTrackGroupInfo) {
+    if (embeddedTrackGroupInfo.trackType != C.TRACK_TYPE_TEXT) {
+      // There is at most one embedded track of any other type (the EMSG track).
+      return 0;
+    }
+    TrackGroupInfo primaryTrackGroupInfo =
+        trackGroupInfos[embeddedTrackGroupInfo.primaryTrackGroupIndex];
+    return embeddedTrackGroupIndex
+        - primaryTrackGroupInfo.embeddedClosedCaptionTrackGroupStartIndex;
   }
 
   private int getPrimaryStreamIndex(int embeddedStreamIndex, int[] streamIndexToTrackGroupIndex) {
@@ -658,15 +710,16 @@ import java.util.regex.Pattern;
       AdaptationSet adaptationSet = adaptationSets.get(i);
 
       // Trick-play adaptation sets are merged with their corresponding main adaptation sets.
-      @Nullable
-      Descriptor trickPlayProperty = findTrickPlayProperty(adaptationSet.essentialProperties);
+      @Nullable Descriptor trickPlayProperty =
+          findTrickPlayProperty(adaptationSet.essentialProperties);
       if (trickPlayProperty == null) {
         // Trick-play can also be specified using a supplemental property.
         trickPlayProperty = findTrickPlayProperty(adaptationSet.supplementalProperties);
       }
       if (trickPlayProperty != null) {
-        long mainAdaptationSetId = Long.parseLong(trickPlayProperty.value);
-        @Nullable Integer mainAdaptationSetIndex = adaptationSetIdToIndex.get(mainAdaptationSetId);
+        String mainAdaptationSetId = Util.splitAtFirst(trickPlayProperty.value, "\\s+")[0];
+        @Nullable Integer mainAdaptationSetIndex =
+            adaptationSetIdToIndex.get(Long.parseLong(mainAdaptationSetId));
         if (mainAdaptationSetIndex != null
             && canMergeAdaptationSets(adaptationSet, adaptationSets.get(mainAdaptationSetIndex))) {
           mergedGroupIndex = mainAdaptationSetIndex;
@@ -676,14 +729,12 @@ import java.util.regex.Pattern;
       // Adaptation sets that are safe for switching are merged, using the smallest index for the
       // merged group.
       if (mergedGroupIndex == i) {
-        @Nullable
-        Descriptor adaptationSetSwitchingProperty =
+        @Nullable Descriptor adaptationSetSwitchingProperty =
             findAdaptationSetSwitchingProperty(adaptationSet.supplementalProperties);
         if (adaptationSetSwitchingProperty != null) {
           String[] otherAdaptationSetIds = Util.split(adaptationSetSwitchingProperty.value, ",");
           for (String adaptationSetId : otherAdaptationSetIds) {
-            @Nullable
-            Integer otherAdaptationSetIndex =
+            @Nullable Integer otherAdaptationSetIndex =
                 adaptationSetIdToIndex.get(Long.parseLong(adaptationSetId));
             if (otherAdaptationSetIndex != null
                 && canMergeAdaptationSets(
@@ -839,7 +890,10 @@ import java.util.regex.Pattern;
               TrackGroupInfo.embeddedClosedCaptionTrack(
                   adaptationSetIndices, primaryTrackGroupIndex, originalFormat);
 
-          String closedCaptionTrackGroupId = trackGroupId + ":cc:" + currentCaptionIndex;
+          String closedCaptionTrackGroupId =
+              originalFormat.accessibilityChannel != Format.NO_VALUE
+                  ? trackGroupId + ":cc:" + originalFormat.accessibilityChannel
+                  : trackGroupId + ":cc";
           trackGroups[closedCaptionTrackGroupIndex] =
               new TrackGroup(
                   closedCaptionTrackGroupId,
@@ -927,7 +981,7 @@ import java.util.regex.Pattern;
             positionUs, manifest, periodIndex, trackGroupInfo.adaptationSetIndices);
     boolean handleInitialDiscontinuity =
         canReportInitialDiscontinuity
-            && !areAllSamplesSyncSamples(
+            && !isDiscardingAllSamplesToStartTime(
                 manifest, periodIndex, trackGroupInfo.adaptationSetIndices, selection);
     DashChunkSource chunkSource =
         chunkSourceFactory.createDashChunkSource(
@@ -944,7 +998,8 @@ import java.util.regex.Pattern;
             trackPlayerEmsgHandler,
             transferListener,
             playerId,
-            cmcdConfiguration);
+            cmcdConfiguration,
+            contentSteeringTracker);
     ChunkSampleStream<DashChunkSource> stream =
         new ChunkSampleStream<>(
             trackGroupInfo.trackType,
@@ -970,25 +1025,25 @@ import java.util.regex.Pattern;
   }
 
   private static long getFirstChunkStartTimeUs(
-      long positionsUs, DashManifest manifest, int periodIndex, int[] adaptationSetIndices) {
-    // Use the first representation as all representations in one adaptation set (or in grouped
-    // adaptation sets) need to be segment-aligned.
-    Representation representation =
-        manifest
-            .getPeriod(periodIndex)
-            .adaptationSets
-            .get(adaptationSetIndices[0])
-            .representations
-            .get(0);
-    @Nullable DashSegmentIndex segmentIndex = representation.getIndex();
-    if (segmentIndex == null) {
-      return C.TIME_UNSET;
-    }
+      long positionUs, DashManifest manifest, int periodIndex, int[] adaptationSetIndices) {
     long periodDurationUs = manifest.getPeriodDurationUs(periodIndex);
-    return segmentIndex.getTimeUs(segmentIndex.getSegmentNum(positionsUs, periodDurationUs));
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(periodIndex).adaptationSets;
+    // Use the first non-empty representation, as all representations in one adaptation set (or in
+    // grouped adaptation sets) need to be segment-aligned.
+    for (int i = 0; i < adaptationSetIndices.length; i++) {
+      int adaptationSetIndex = adaptationSetIndices[i];
+      List<Representation> representations = adaptationSets.get(adaptationSetIndex).representations;
+      for (int j = 0; j < representations.size(); j++) {
+        @Nullable DashSegmentIndex segmentIndex = representations.get(j).getIndex();
+        if (segmentIndex != null && segmentIndex.getSegmentCount(periodDurationUs) != 0) {
+          return segmentIndex.getTimeUs(segmentIndex.getSegmentNum(positionUs, periodDurationUs));
+        }
+      }
+    }
+    return C.TIME_UNSET;
   }
 
-  private static boolean areAllSamplesSyncSamples(
+  private static boolean isDiscardingAllSamplesToStartTime(
       DashManifest manifest,
       int periodIndex,
       int[] adaptationSetIndices,
@@ -1001,26 +1056,24 @@ import java.util.regex.Pattern;
     ImmutableList<Representation> representations = representationsBuilder.build();
     for (int i = 0; i < trackSelection.length(); i++) {
       Representation representation = representations.get(trackSelection.getIndexInTrackGroup(i));
-      if (!MimeTypes.allSamplesAreSyncSamples(
-          representation.format.sampleMimeType, representation.format.codecs)) {
+      if (!SampleQueue.isDiscardingAllSamplesToStartTime(representation.format)) {
         return false;
       }
     }
     return true;
   }
 
-  @Nullable
-  private static Descriptor findAdaptationSetSwitchingProperty(List<Descriptor> descriptors) {
+  private static @Nullable Descriptor findAdaptationSetSwitchingProperty(
+      List<Descriptor> descriptors) {
     return findDescriptor(descriptors, "urn:mpeg:dash:adaptation-set-switching:2016");
   }
 
-  @Nullable
-  private static Descriptor findTrickPlayProperty(List<Descriptor> descriptors) {
+  private static @Nullable Descriptor findTrickPlayProperty(List<Descriptor> descriptors) {
     return findDescriptor(descriptors, "http://dashif.org/guidelines/trickmode");
   }
 
-  @Nullable
-  private static Descriptor findDescriptor(List<Descriptor> descriptors, String schemeIdUri) {
+  private static @Nullable Descriptor findDescriptor(
+      List<Descriptor> descriptors, String schemeIdUri) {
     for (int i = 0; i < descriptors.size(); i++) {
       Descriptor descriptor = descriptors.get(i);
       if (schemeIdUri.equals(descriptor.schemeIdUri)) {
@@ -1081,23 +1134,28 @@ import java.util.regex.Pattern;
       return new Format[] {baseFormat};
     }
     String[] services = Util.split(value, ";");
-    Format[] formats = new Format[services.length];
-    for (int i = 0; i < services.length; i++) {
-      Matcher matcher = serviceDescriptorRegex.matcher(services[i]);
+    List<Format> formats = new ArrayList<>(services.length);
+    HashSet<Integer> seenChannels = new HashSet<>();
+    for (String service : services) {
+      Matcher matcher = serviceDescriptorRegex.matcher(service);
       if (!matcher.matches()) {
         // If we can't parse service information for all services, assume a single track.
         return new Format[] {baseFormat};
       }
       int accessibilityChannel = Integer.parseInt(matcher.group(1));
-      formats[i] =
+      if (!seenChannels.add(accessibilityChannel)) {
+        Log.w(TAG, "Ignoring duplicate closed caption channel: " + accessibilityChannel);
+        continue;
+      }
+      formats.add(
           baseFormat
               .buildUpon()
               .setId(baseFormat.id + ":" + accessibilityChannel)
               .setAccessibilityChannel(accessibilityChannel)
               .setLanguage(matcher.group(2))
-              .build();
+              .build());
     }
-    return formats;
+    return formats.toArray(new Format[0]);
   }
 
   /**
@@ -1115,6 +1173,26 @@ import java.util.regex.Pattern;
   @SuppressWarnings({"unchecked", "rawtypes"})
   private static ChunkSampleStream<DashChunkSource>[] newSampleStreamArray(int length) {
     return new ChunkSampleStream[length];
+  }
+
+  private class SteeringQueryParamsProvider
+      implements DashContentSteeringTracker.SteeringQueryParamsProvider {
+
+    @Override
+    public ImmutableList<String> getSteeredServiceLocations() {
+      if (contentSteeringTracker == null || !contentSteeringTracker.isActive()) {
+        return ImmutableList.of();
+      }
+      HashSet<String> steeredServiceLocations = new HashSet<>();
+      for (ChunkSampleStream<DashChunkSource> sampleStream : sampleStreams) {
+        DashChunkSource chunkSource = sampleStream.getChunkSource();
+        @Nullable BaseUrl baseUrl = chunkSource.getSelectedBaseUrl();
+        if (baseUrl != null) {
+          steeredServiceLocations.add(baseUrl.serviceLocation);
+        }
+      }
+      return ImmutableList.copyOf(steeredServiceLocations);
+    }
   }
 
   private static final class TrackGroupInfo {
@@ -1154,7 +1232,7 @@ import java.util.regex.Pattern;
     private final int embeddedClosedCaptionTrackGroupLength;
 
     /** Only non-null for track groups representing embedded caption tracks. */
-    @Nullable private final Format embeddedClosedCaptionTrackOriginalFormat;
+    private final @Nullable Format embeddedClosedCaptionTrackOriginalFormat;
 
     public static TrackGroupInfo primaryTrack(
         int trackType,

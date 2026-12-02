@@ -15,85 +15,142 @@
  */
 package androidx.media3.transformer;
 
-import static com.google.common.base.Preconditions.checkNotNull;
+import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.graphics.Bitmap;
-import android.graphics.ImageFormat;
 import android.os.Looper;
 import android.view.Surface;
-import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
-import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.TimestampIterator;
-import androidx.media3.effect.HardwareBufferFrame;
-import androidx.media3.transformer.HardwareBufferFrameReader.Listener;
+import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.DefaultHardwareBufferFrame;
+import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.ImagePlanesFrame;
+import androidx.media3.effect.HardwareBufferJniWrapper;
+import androidx.media3.transformer.SequenceFrameReader.Listener;
+import com.google.common.collect.ImmutableMap;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /**
- * A {@link GraphInput} that wraps {@link HardwareBufferFrameReader}.
+ * A {@link GraphInput} that wraps {@link SequenceFrameReader}.
  *
- * <p>Offsets {@link HardwareBufferFrame#releaseTimeNs} based on preceding media item durations to
- * ensure a continuous timeline within the sequence.
+ * <p>Offsets {@link Frame#KEY_DISPLAY_TIME_NS} based on preceding media item durations to ensure a
+ * continuous timeline within the sequence, starting from an initial timestamp offset.
  */
 /* package */ final class HardwareBufferSampleConsumer implements GraphInput {
 
-  private final HardwareBufferFrameReader hardwareBufferFrameReader;
+  private final SequenceFrameReader sequenceFrameReader;
+  private final SequenceFrameReader.InputSurface inputSurface;
   private final Composition composition;
   private final int sequenceIndex;
 
-  @Nullable private Format currentFormat;
+  private @Nullable Format currentFormat;
   // Start at -1 so the initial onMediaItemChanged increments the current index to 0.
   private int currentMediaItemIndex = C.INDEX_UNSET;
   private long currentTimeOffsetUs;
   private long nextTimeOffsetUs;
+  private volatile @Nullable Runnable wakeupListener;
 
   /**
    * Creates a new instance.
    *
    * @param composition The {@link Composition} containing the sequences being exported.
    * @param sequenceIndex The index of the sequence this consumer belongs to.
+   * @param initialTimestampOffsetUs The offset to add to the timestamps of all output frames, in
+   *     microseconds. A negative value shifts the timestamps earlier.
    * @param playbackLooper The {@link Looper} for playback operations.
    * @param listenerHandler The {@link HandlerWrapper} for scheduling to dispatch {@link Listener}
    *     callbacks.
-   * @param frameConsumer The {@link Consumer<HardwareBufferFrame>} to which processed frames are
-   *     output.
+   * @param frameConsumer The {@link Consumer<AsyncFrame>} to which processed frames are output.
    * @param errorConsumer A consumer to accept {@link ExportException}s if errors occur.
+   * @param hardwareBufferJniWrapper The {@link HardwareBufferJniWrapper} used to convert software
+   *     bitmaps to hardware buffers.
    */
   public HardwareBufferSampleConsumer(
       Composition composition,
       int sequenceIndex,
+      long initialTimestampOffsetUs,
       Looper playbackLooper,
       HandlerWrapper listenerHandler,
-      Consumer<HardwareBufferFrame> frameConsumer,
-      Consumer<ExportException> errorConsumer) {
+      Consumer<AsyncFrame> frameConsumer,
+      Consumer<ExportException> errorConsumer,
+      HardwareBufferJniWrapper hardwareBufferJniWrapper) {
+    this(
+        composition,
+        sequenceIndex,
+        initialTimestampOffsetUs,
+        playbackLooper,
+        listenerHandler,
+        frameConsumer,
+        errorConsumer,
+        hardwareBufferJniWrapper,
+        new DefaultImageReaderAdapter.Factory());
+  }
+
+  /**
+   * Creates a new instance whose input surface uses an image reader from the given {@link
+   * ImageReaderAdapter.Factory}.
+   */
+  @VisibleForTesting
+  /* package */ HardwareBufferSampleConsumer(
+      Composition composition,
+      int sequenceIndex,
+      long initialTimestampOffsetUs,
+      Looper playbackLooper,
+      HandlerWrapper listenerHandler,
+      Consumer<AsyncFrame> frameConsumer,
+      Consumer<ExportException> errorConsumer,
+      HardwareBufferJniWrapper hardwareBufferJniWrapper,
+      ImageReaderAdapter.Factory imageReaderAdapterFactory) {
     this.composition = composition;
     this.sequenceIndex = sequenceIndex;
-    // Modify the release times of frames exiting the hardwareBufferFrameReader to account for
-    // item duration.
-    Consumer<HardwareBufferFrame> intermediateConsumer =
-        (hardwareBufferFrame) -> {
-          if (hardwareBufferFrame != HardwareBufferFrame.END_OF_STREAM_FRAME) {
+    currentTimeOffsetUs = initialTimestampOffsetUs;
+    // Modify the release times of frames exiting the sequenceFrameReader to account for item
+    // duration.
+    Consumer<AsyncFrame> intermediateConsumer =
+        asyncFrame -> {
+          if (asyncFrame != END_OF_STREAM_ASYNC_FRAME) {
             // The frame's sequencePresentationTimeUs is already adjusted by the
-            // HardwareBufferFrameReader to be monotonic across the entire sequence.
+            // SequenceFrameReader to be monotonic across the entire sequence.
             // Adjust the release times so they are valid for the encoder.
-            long releaseTimeNs = hardwareBufferFrame.sequencePresentationTimeUs * 1000;
-            hardwareBufferFrame =
-                hardwareBufferFrame.buildUpon().setReleaseTimeNs(releaseTimeNs).build();
+            long releaseTimeNs = asyncFrame.frame.getContentTimeUs() * 1000;
+            Map<String, Object> updatedMetadata = new HashMap<>(asyncFrame.frame.getMetadata());
+            updatedMetadata.put(Frame.KEY_DISPLAY_TIME_NS, releaseTimeNs);
+            Frame frame =
+                asyncFrame.frame instanceof ImagePlanesFrame
+                    ? ((ImagePlanesFrame) asyncFrame.frame)
+                        .buildUpon()
+                        .setMetadata(updatedMetadata)
+                        .build()
+                    : ((DefaultHardwareBufferFrame) asyncFrame.frame)
+                        .buildUpon()
+                        .setMetadata(updatedMetadata)
+                        .build();
+            asyncFrame = new AsyncFrame(frame, asyncFrame.acquireFence);
           }
-          frameConsumer.accept(hardwareBufferFrame);
+          frameConsumer.accept(asyncFrame);
         };
-    this.hardwareBufferFrameReader =
-        new HardwareBufferFrameReader(
-            checkNotNull(composition),
-            sequenceIndex,
-            intermediateConsumer,
-            playbackLooper,
-            /* defaultSurfacePixelFormat= */ ImageFormat.PRIVATE,
-            new DefaultImageReaderAdapter.Factory(),
-            e -> errorConsumer.accept(ExportException.createForUnexpected(e)),
-            listenerHandler);
+    this.sequenceFrameReader =
+        new SequenceFrameReader.Builder()
+            .setComposition(composition)
+            .setSequenceIndex(sequenceIndex)
+            .setFrameConsumer(intermediateConsumer)
+            .setPlaybackLooper(playbackLooper)
+            .setImageReaderAdapterFactory(imageReaderAdapterFactory)
+            .setListener(
+                e -> errorConsumer.accept(ExportException.createForUnexpected(e)), listenerHandler)
+            .setHardwareBufferJniWrapper(hardwareBufferJniWrapper)
+            .build();
+    inputSurface = sequenceFrameReader.createInputSurface();
+    sequenceFrameReader.addRendererWakeupListener(this::maybeWakeupRenderer);
   }
 
   @Override
@@ -107,7 +164,9 @@ import androidx.media3.transformer.HardwareBufferFrameReader.Listener;
     // The editedMediaItems passed to this method are different instances to those in the
     // composition, so they cannot be directly compared. Assume that media items are processed in
     // order, so every onMediaItemChanged call increments the media item index.
-    currentMediaItemIndex++;
+    EditedMediaItemSequence sequence = composition.sequences.get(sequenceIndex);
+    currentMediaItemIndex =
+        EditedMediaItemSequence.getEditedMediaItemIndex(sequence, currentMediaItemIndex + 1);
     currentTimeOffsetUs += nextTimeOffsetUs;
     nextTimeOffsetUs = durationUs;
   }
@@ -115,45 +174,69 @@ import androidx.media3.transformer.HardwareBufferFrameReader.Listener;
   @Override
   public @InputResult int queueInputBitmap(
       Bitmap inputBitmap, TimestampIterator timestampIterator) {
-    hardwareBufferFrameReader.outputBitmap(
+    sequenceFrameReader.outputBitmap(
         inputBitmap, timestampIterator, currentTimeOffsetUs, currentMediaItemIndex);
     return INPUT_RESULT_SUCCESS;
   }
 
   @Override
   public Surface getInputSurface() {
-    return hardwareBufferFrameReader.getSurface();
+    return inputSurface.getSurface();
   }
 
   @Override
   public boolean registerVideoFrame(long presentationTimeUs) {
-    if (!hardwareBufferFrameReader.canAcceptFrameViaSurface()) {
+    return registerVideoFrame(presentationTimeUs, /* additionalMetadata= */ ImmutableMap.of());
+  }
+
+  @Override
+  public boolean registerVideoFrame(
+      long presentationTimeUs, ImmutableMap<String, Object> additionalMetadata) {
+    if (!inputSurface.canAcceptFrame()) {
       return false;
     }
     checkState(currentFormat != null);
-    hardwareBufferFrameReader.queueFrameViaSurface(
-        presentationTimeUs, currentTimeOffsetUs, currentMediaItemIndex, currentFormat);
+    inputSurface.queueFrame(
+        presentationTimeUs,
+        currentTimeOffsetUs,
+        currentMediaItemIndex,
+        currentFormat,
+        additionalMetadata);
     return true;
   }
 
   @Override
   public void signalEndOfVideoInput() {
-    if (currentMediaItemIndex
-        == composition.sequences.get(sequenceIndex).editedMediaItems.size() - 1) {
-      hardwareBufferFrameReader.queueEndOfStream();
+    EditedMediaItemSequence sequence = composition.sequences.get(sequenceIndex);
+    if (sequence.isLooping || currentMediaItemIndex == sequence.editedMediaItems.size() - 1) {
+      sequenceFrameReader.queueEndOfStream();
     }
   }
 
   @Override
   public int getPendingVideoFrameCount() {
     // registerVideoFrame is always called before a sample is queued, that is the source of truth
-    // for whether the underlying HardwareBufferFrameReader can accept a frame, so it is fine to
+    // for whether the underlying SequenceFrameReader can accept a frame, so it is fine to
     // always return 0 here.
     return 0;
   }
 
-  /** Releases resources associated the underlying {@link HardwareBufferFrameReader}. */
+  @CanIgnoreReturnValue
+  @Override
+  public boolean setWakeupListener(@Nullable Runnable wakeupListener) {
+    this.wakeupListener = wakeupListener;
+    return true;
+  }
+
+  /** Releases resources associated with the underlying {@link SequenceFrameReader}. */
   public void release() {
-    hardwareBufferFrameReader.release();
+    sequenceFrameReader.release();
+  }
+
+  private void maybeWakeupRenderer() {
+    @Nullable Runnable listener = wakeupListener;
+    if (listener != null) {
+      listener.run();
+    }
   }
 }

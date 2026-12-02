@@ -33,7 +33,6 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntRange;
-import androidx.annotation.Nullable;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
@@ -57,6 +56,7 @@ import java.util.Set;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A base implementation for {@link Player} that reduces the number of methods to implement to a
@@ -108,7 +108,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       private @PlayWhenReadyChangeReason int playWhenReadyChangeReason;
       private @Player.State int playbackState;
       private @PlaybackSuppressionReason int playbackSuppressionReason;
-      @Nullable private PlaybackException playerError;
+      private @Nullable PlaybackException playerError;
       private @RepeatMode int repeatMode;
       private boolean shuffleModeEnabled;
       private boolean isLoading;
@@ -129,17 +129,17 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       private Size surfaceSize;
       private boolean newlyRenderedFirstFrame;
       private Metadata timedMetadata;
-      @Nullable private ImmutableList<MediaItemData> playlist;
+      private @Nullable ImmutableList<MediaItemData> playlist;
       private Timeline timeline;
-      @Nullable private Tracks currentTracks;
-      @Nullable private MediaMetadata currentMetadata;
+      private @Nullable Tracks currentTracks;
+      private @Nullable MediaMetadata currentMetadata;
       private MediaMetadata playlistMetadata;
       private int currentMediaItemIndex;
       private int currentAdGroupIndex;
       private int currentAdIndexInAdGroup;
-      @Nullable private Long contentPositionMs;
+      private @Nullable Long contentPositionMs;
       private PositionSupplier contentPositionMsSupplier;
-      @Nullable private Long adPositionMs;
+      private @Nullable Long adPositionMs;
       private PositionSupplier adPositionMsSupplier;
       private PositionSupplier contentBufferedPositionMsSupplier;
       private PositionSupplier adBufferedPositionMsSupplier;
@@ -861,7 +861,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     public final @PlaybackSuppressionReason int playbackSuppressionReason;
 
     /** The last error that caused playback to fail, or null if there was no error. */
-    @Nullable public final PlaybackException playerError;
+    public final @Nullable PlaybackException playerError;
 
     /** The {@link RepeatMode} used for playback. */
     public final @RepeatMode int repeatMode;
@@ -1232,15 +1232,14 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       result = 31 * result + repeatMode;
       result = 31 * result + (shuffleModeEnabled ? 1 : 0);
       result = 31 * result + (isLoading ? 1 : 0);
-      result = 31 * result + (int) (seekBackIncrementMs ^ (seekBackIncrementMs >>> 32));
-      result = 31 * result + (int) (seekForwardIncrementMs ^ (seekForwardIncrementMs >>> 32));
-      result =
-          31 * result + (int) (maxSeekToPreviousPositionMs ^ (maxSeekToPreviousPositionMs >>> 32));
+      result = 31 * result + Long.hashCode(seekBackIncrementMs);
+      result = 31 * result + Long.hashCode(seekForwardIncrementMs);
+      result = 31 * result + Long.hashCode(maxSeekToPreviousPositionMs);
       result = 31 * result + playbackParameters.hashCode();
       result = 31 * result + trackSelectionParameters.hashCode();
       result = 31 * result + audioAttributes.hashCode();
-      result = 31 * result + Float.floatToRawIntBits(volume);
-      result = 31 * result + Float.floatToRawIntBits(unmuteVolume);
+      result = 31 * result + Float.hashCode(volume);
+      result = 31 * result + Float.hashCode(unmuteVolume);
       result = 31 * result + videoSize.hashCode();
       result = 31 * result + currentCues.hashCode();
       result = 31 * result + deviceInfo.hashCode();
@@ -1263,7 +1262,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       result = 31 * result + totalBufferedDurationMsSupplier.hashCode();
       result = 31 * result + (hasPositionDiscontinuity ? 1 : 0);
       result = 31 * result + positionDiscontinuityReason;
-      result = 31 * result + (int) (discontinuityPositionMs ^ (discontinuityPositionMs >>> 32));
+      result = 31 * result + Long.hashCode(discontinuityPositionMs);
       return result;
     }
   }
@@ -1383,9 +1382,9 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       private Object uid;
       private Tracks tracks;
       private MediaItem mediaItem;
-      @Nullable private MediaMetadata mediaMetadata;
-      @Nullable private Object manifest;
-      @Nullable private MediaItem.LiveConfiguration liveConfiguration;
+      private @Nullable MediaMetadata mediaMetadata;
+      private @Nullable Object manifest;
+      private MediaItem.@Nullable LiveConfiguration liveConfiguration;
       private long presentationStartTimeMs;
       private long windowStartTimeMs;
       private long elapsedRealtimeEpochOffsetMs;
@@ -1519,19 +1518,16 @@ public abstract class SimpleBasePlayer extends BasePlayer {
        * @return This builder.
        */
       @CanIgnoreReturnValue
-      public Builder setLiveConfiguration(@Nullable MediaItem.LiveConfiguration liveConfiguration) {
+      public Builder setLiveConfiguration(MediaItem.@Nullable LiveConfiguration liveConfiguration) {
         this.liveConfiguration = liveConfiguration;
         return this;
       }
 
       /**
-       * Sets the start time of the live presentation.
+       * Sets the start time of the presentation.
        *
-       * <p>This value can only be set to anything other than {@link C#TIME_UNSET} if the stream is
-       * {@linkplain #setLiveConfiguration live}.
-       *
-       * @param presentationStartTimeMs The start time of the live presentation, in milliseconds
-       *     since the Unix epoch, or {@link C#TIME_UNSET} if unknown or not applicable.
+       * @param presentationStartTimeMs The start time of the presentation, in milliseconds since
+       *     the Unix epoch, or {@link C#TIME_UNSET} if unknown or not applicable.
        * @return This builder.
        */
       @CanIgnoreReturnValue
@@ -1541,13 +1537,12 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       }
 
       /**
-       * Sets the start time of the live window.
+       * Sets the start time of the window.
        *
-       * <p>This value can only be set to anything other than {@link C#TIME_UNSET} if the stream is
-       * {@linkplain #setLiveConfiguration live}. The value should also be greater or equal than the
-       * {@linkplain #setPresentationStartTimeMs presentation start time}, if set.
+       * <p>This value should be greater than or equal to the {@linkplain
+       * #setPresentationStartTimeMs presentation start time}, if set.
        *
-       * @param windowStartTimeMs The start time of the live window, in milliseconds since the Unix
+       * @param windowStartTimeMs The start time of the window, in milliseconds since the Unix
        *     epoch, or {@link C#TIME_UNSET} if unknown or not applicable.
        * @return This builder.
        */
@@ -1714,23 +1709,23 @@ public abstract class SimpleBasePlayer extends BasePlayer {
      * of the {@link MediaItem#mediaMetadata MediaItem} metadata and the metadata of the selected
      * {@link Format#metadata Formats}.
      */
-    @Nullable public final MediaMetadata mediaMetadata;
+    public final @Nullable MediaMetadata mediaMetadata;
 
     /** The manifest of the media item, or null if not applicable. */
-    @Nullable public final Object manifest;
+    public final @Nullable Object manifest;
 
     /** The active {@link MediaItem.LiveConfiguration}, or null if the media item is not live. */
-    @Nullable public final MediaItem.LiveConfiguration liveConfiguration;
+    public final MediaItem.@Nullable LiveConfiguration liveConfiguration;
 
     /**
-     * The start time of the live presentation, in milliseconds since the Unix epoch, or {@link
+     * The start time of the presentation, in milliseconds since the Unix epoch, or {@link
      * C#TIME_UNSET} if unknown or not applicable.
      */
     public final long presentationStartTimeMs;
 
     /**
-     * The start time of the live window, in milliseconds since the Unix epoch, or {@link
-     * C#TIME_UNSET} if unknown or not applicable.
+     * The start time of the window, in milliseconds since the Unix epoch, or {@link C#TIME_UNSET}
+     * if unknown or not applicable.
      */
     public final long windowStartTimeMs;
 
@@ -1779,15 +1774,10 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     private MediaItemData(Builder builder) {
       if (builder.liveConfiguration == null) {
         checkArgument(
-            builder.presentationStartTimeMs == C.TIME_UNSET,
-            "presentationStartTimeMs can only be set if liveConfiguration != null");
-        checkArgument(
-            builder.windowStartTimeMs == C.TIME_UNSET,
-            "windowStartTimeMs can only be set if liveConfiguration != null");
-        checkArgument(
             builder.elapsedRealtimeEpochOffsetMs == C.TIME_UNSET,
             "elapsedRealtimeEpochOffsetMs can only be set if liveConfiguration != null");
-      } else if (builder.presentationStartTimeMs != C.TIME_UNSET
+      }
+      if (builder.presentationStartTimeMs != C.TIME_UNSET
           && builder.windowStartTimeMs != C.TIME_UNSET) {
         checkArgument(
             builder.windowStartTimeMs >= builder.presentationStartTimeMs,
@@ -1865,16 +1855,14 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       result = 31 * result + (mediaMetadata == null ? 0 : mediaMetadata.hashCode());
       result = 31 * result + (manifest == null ? 0 : manifest.hashCode());
       result = 31 * result + (liveConfiguration == null ? 0 : liveConfiguration.hashCode());
-      result = 31 * result + (int) (presentationStartTimeMs ^ (presentationStartTimeMs >>> 32));
-      result = 31 * result + (int) (windowStartTimeMs ^ (windowStartTimeMs >>> 32));
-      result =
-          31 * result
-              + (int) (elapsedRealtimeEpochOffsetMs ^ (elapsedRealtimeEpochOffsetMs >>> 32));
+      result = 31 * result + Long.hashCode(presentationStartTimeMs);
+      result = 31 * result + Long.hashCode(windowStartTimeMs);
+      result = 31 * result + Long.hashCode(elapsedRealtimeEpochOffsetMs);
       result = 31 * result + (isSeekable ? 1 : 0);
       result = 31 * result + (isDynamic ? 1 : 0);
-      result = 31 * result + (int) (defaultPositionUs ^ (defaultPositionUs >>> 32));
-      result = 31 * result + (int) (durationUs ^ (durationUs >>> 32));
-      result = 31 * result + (int) (positionInFirstPeriodUs ^ (positionInFirstPeriodUs >>> 32));
+      result = 31 * result + Long.hashCode(defaultPositionUs);
+      result = 31 * result + Long.hashCode(durationUs);
+      result = 31 * result + Long.hashCode(positionInFirstPeriodUs);
       result = 31 * result + (isPlaceholder ? 1 : 0);
       result = 31 * result + periods.hashCode();
       return result;
@@ -1891,6 +1879,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
             new PeriodData.Builder(checkNotNull(period.uid))
                 .setAdPlaybackState(period.adPlaybackState)
                 .setDurationUs(period.durationUs)
+                .setOriginalDurationUs(period.originalDurationUs)
                 .setIsPlaceholder(period.isPlaceholder)
                 .build());
       }
@@ -1944,7 +1933,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
             /* durationUs= */ positionInFirstPeriodUs + durationUs,
             /* positionInWindowUs= */ -positionInFirstPeriodUs,
             AdPlaybackState.NONE,
-            isPlaceholder);
+            isPlaceholder,
+            /* originalDurationUs= */ C.TIME_UNSET);
       } else {
         PeriodData periodData = periods.get(periodIndexInMediaItem);
         Object periodId = periodData.uid;
@@ -1956,7 +1946,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
             periodData.durationUs,
             periodPositionInWindowUs[periodIndexInMediaItem],
             periodData.adPlaybackState,
-            periodData.isPlaceholder);
+            periodData.isPlaceholder,
+            periodData.originalDurationUs);
       }
       return period;
     }
@@ -1978,6 +1969,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
 
       private Object uid;
       private long durationUs;
+      private long originalDurationUs;
       private AdPlaybackState adPlaybackState;
       private boolean isPlaceholder;
 
@@ -1989,6 +1981,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       public Builder(Object uid) {
         this.uid = uid;
         this.durationUs = 0;
+        this.originalDurationUs = C.TIME_UNSET;
         this.adPlaybackState = AdPlaybackState.NONE;
         this.isPlaceholder = false;
       }
@@ -1996,6 +1989,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       private Builder(PeriodData periodData) {
         this.uid = periodData.uid;
         this.durationUs = periodData.durationUs;
+        this.originalDurationUs = periodData.originalDurationUs;
         this.adPlaybackState = periodData.adPlaybackState;
         this.isPlaceholder = periodData.isPlaceholder;
       }
@@ -2025,6 +2019,21 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       public Builder setDurationUs(long durationUs) {
         checkArgument(durationUs == C.TIME_UNSET || durationUs >= 0);
         this.durationUs = durationUs;
+        return this;
+      }
+
+      /**
+       * Sets the original duration of the period before any modification of its end, in
+       * microseconds, or {@link C#TIME_UNSET} if unknown.
+       *
+       * @param originalDurationUs The original duration of the period before any modification of
+       *     its end, in microseconds, or {@link C#TIME_UNSET} if unknown.
+       * @return This builder.
+       */
+      @CanIgnoreReturnValue
+      public Builder setOriginalDurationUs(long originalDurationUs) {
+        checkArgument(originalDurationUs == C.TIME_UNSET || originalDurationUs >= 0);
+        this.originalDurationUs = originalDurationUs;
         return this;
       }
 
@@ -2071,6 +2080,12 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     public final long durationUs;
 
     /**
+     * The original duration of the period before any modification of its end, in microseconds, or
+     * {@link C#TIME_UNSET} if unknown.
+     */
+    public final long originalDurationUs;
+
+    /**
      * The {@link AdPlaybackState} of the period, or {@link AdPlaybackState#NONE} if there are no
      * ads.
      */
@@ -2085,6 +2100,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     private PeriodData(Builder builder) {
       this.uid = builder.uid;
       this.durationUs = builder.durationUs;
+      this.originalDurationUs = builder.originalDurationUs;
       this.adPlaybackState = builder.adPlaybackState;
       this.isPlaceholder = builder.isPlaceholder;
     }
@@ -2105,6 +2121,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       PeriodData periodData = (PeriodData) o;
       return this.uid.equals(periodData.uid)
           && this.durationUs == periodData.durationUs
+          && this.originalDurationUs == periodData.originalDurationUs
           && this.adPlaybackState.equals(periodData.adPlaybackState)
           && this.isPlaceholder == periodData.isPlaceholder;
     }
@@ -2113,7 +2130,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     public int hashCode() {
       int result = 7;
       result = 31 * result + uid.hashCode();
-      result = 31 * result + (int) (durationUs ^ (durationUs >>> 32));
+      result = 31 * result + Long.hashCode(durationUs);
+      result = 31 * result + Long.hashCode(originalDurationUs);
       result = 31 * result + adPlaybackState.hashCode();
       result = 31 * result + (isPlaceholder ? 1 : 0);
       return result;
@@ -2223,6 +2241,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
 
   private @MonotonicNonNull State state;
   private boolean released;
+  private boolean throwWhenCommandUnavailable;
 
   /**
    * Creates the base class.
@@ -2327,8 +2346,13 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     checkArgument(startIndex == C.INDEX_UNSET || startIndex >= 0);
     // Use a local copy to ensure the lambda below uses the current state value.
     State state = this.state;
-    if (!shouldHandleCommand(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-        && (mediaItems.size() != 1 || !shouldHandleCommand(Player.COMMAND_SET_MEDIA_ITEM))) {
+    @Player.Command
+    int command =
+        mediaItems.size() == 1
+                && !state.availableCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+            ? Player.COMMAND_SET_MEDIA_ITEM
+            : Player.COMMAND_CHANGE_MEDIA_ITEMS;
+    if (!shouldHandleCommand(command)) {
       return;
     }
     updateStateForPendingOperation(
@@ -2503,9 +2527,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     return state.playbackSuppressionReason;
   }
 
-  @Nullable
   @Override
-  public final PlaybackException getPlayerError() {
+  public final @Nullable PlaybackException getPlayerError() {
     verifyApplicationThreadAndInitState();
     return state.playerError;
   }
@@ -3587,7 +3610,9 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       return addFuture;
     }
     ListenableFuture<?> removeFuture = handleRemoveMediaItems(fromIndex, toIndex);
-    return Util.transformFutureAsync(addFuture, unused -> removeFuture);
+    @SuppressWarnings("nullness:return") // Wildcard capture not propagated across lambda return.
+    ListenableFuture<?> result = Util.transformFutureAsync(addFuture, unused -> removeFuture);
+    return result;
   }
 
   /**
@@ -3650,9 +3675,31 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     }
   }
 
+  /**
+   * Sets whether calling a state-modifying player method when its corresponding {@link
+   * Player.Command} is not present in {@link State#availableCommands} throws an {@link
+   * IllegalStateException} instead of being ignored.
+   *
+   * @param throwWhenCommandUnavailable Whether to throw an {@link IllegalStateException} when a
+   *     required command is unavailable.
+   */
+  protected final void setThrowWhenCommandUnavailable(boolean throwWhenCommandUnavailable) {
+    this.throwWhenCommandUnavailable = throwWhenCommandUnavailable;
+  }
+
   @RequiresNonNull("state")
   private boolean shouldHandleCommand(@Player.Command int commandCode) {
-    return !released && state.availableCommands.contains(commandCode);
+    if (released) {
+      return false;
+    }
+    if (!state.availableCommands.contains(commandCode)) {
+      if (throwWhenCommandUnavailable) {
+        throw new IllegalStateException(
+            "Command " + commandCode + " is not available in availableCommands");
+      }
+      return false;
+    }
+    return true;
   }
 
   @SuppressWarnings("deprecation") // Calling deprecated listener methods.
@@ -3709,8 +3756,7 @@ public abstract class SimpleBasePlayer extends BasePlayer {
           });
     }
     if (mediaItemTransitionReason != C.INDEX_UNSET) {
-      @Nullable
-      MediaItem mediaItem =
+      @Nullable MediaItem mediaItem =
           newState.timeline.isEmpty()
               ? null
               : newState.timeline.getWindow(getCurrentMediaItemIndexInternal(newState), window)

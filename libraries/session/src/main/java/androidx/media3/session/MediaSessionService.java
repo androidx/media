@@ -44,7 +44,6 @@ import android.util.Pair;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.collection.ArrayMap;
 import androidx.core.content.ContextCompat;
@@ -52,7 +51,6 @@ import androidx.lifecycle.LifecycleService;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.Log;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.MediaSession.ControllerInfo;
@@ -74,6 +72,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Superclass to be extended by services hosting {@link MediaSession media sessions}.
@@ -110,6 +109,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * <ol>
  *   <li><a href="#ServiceLifecycle">Service Lifecycle</a>
  *   <li><a href="#MultipleSessions">Supporting Multiple Sessions</a>
+ *   <li><a href="#BackwardCompatibility">Backward Interoperability</a>
  * </ol>
  *
  * <h2 id="ServiceLifecycle">Service Lifecycle</h2>
@@ -158,6 +158,21 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * session in this service. In that case, {@link #onGetSession(ControllerInfo)} will be called to
  * decide which session to handle the connection request. Pick the best session among the added
  * sessions, or create a new session and return it from {@link #onGetSession(ControllerInfo)}.
+ *
+ * <h2 id="BackwardCompatibility">Backward Interoperability</h2>
+ *
+ * <p>When a legacy controller (such as {@code
+ * android.support.v4.media.session.MediaControllerCompat}) connects, it connects using the session
+ * token published by the underlying platform session rather than binding directly to {@link
+ * MediaSessionService}.
+ *
+ * <p>When a legacy media browser (such as {@code android.support.v4.media.MediaBrowserCompat})
+ * binds to the service using the {@code android.media.browse.MediaBrowserService} action, {@link
+ * #onGetSession(ControllerInfo)} is called with a {@link ControllerInfo} whose package name is
+ * {@link android.service.media.MediaBrowserService#SERVICE_INTERFACE}. Returning a {@link
+ * MediaSession} allows the legacy browser to connect and control playback, but media browsing
+ * operations are not supported. If media browsing is required, extend {@link MediaLibraryService}
+ * and return a {@link MediaLibraryService.MediaLibrarySession}.
  */
 public abstract class MediaSessionService extends LifecycleService {
 
@@ -223,8 +238,9 @@ public abstract class MediaSessionService extends LifecycleService {
   /**
    * Key for {@link ControllerInfo#getConnectionHints()} to hint the type of a fallback controller.
    *
-   * <p>A fallback controller is created when a media button event starts the service and a session
-   * is requested through {@link #onGetSession(ControllerInfo)}.
+   * <p>A fallback controller is created when a media button event starts the service (or the
+   * service is restarted by the system with a {@code null} intent and no session has been added
+   * yet) and a session is requested through {@link #onGetSession(ControllerInfo)}.
    */
   @UnstableApi
   public static final String CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE =
@@ -257,7 +273,7 @@ public abstract class MediaSessionService extends LifecycleService {
 
   private final Object lock;
   private final Handler mainHandler;
-  @Nullable private MediaSessionServiceStub stub;
+  private @Nullable MediaSessionServiceStub stub;
   private @MonotonicNonNull MediaNotificationManager mediaNotificationManager;
   private @MonotonicNonNull DefaultActionFactory actionFactory;
 
@@ -265,8 +281,7 @@ public abstract class MediaSessionService extends LifecycleService {
   private final Map<String, MediaSession> sessions;
 
   @GuardedBy("lock")
-  @Nullable
-  private Listener listener;
+  private @Nullable Listener listener;
 
   private boolean defaultMethodCalled;
   private boolean initialStartIntentProcessed;
@@ -305,27 +320,43 @@ public abstract class MediaSessionService extends LifecycleService {
    * session is {@linkplain MediaSession#release() released}. You don't need to manually call {@link
    * #addSession(MediaSession)} nor {@link #removeSession(MediaSession)}.
    *
-   * <p>There are two special cases where the {@link ControllerInfo#getPackageName()} returns a
-   * non-existent package name:
+   * <p>There are three special cases where {@link ControllerInfo#getPackageName()} does not return
+   * the caller's package name:
    *
    * <ul>
-   *   <li>When the service is started by a media button event. In such a case the {@linkplain
-   *       ControllerInfo#getConnectionHints() connection hints} are marked with a string bundle
-   *       entry with key {@link #CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE} with value {@link
-   *       Intent#ACTION_MEDIA_BUTTON}. If the media button intent requests a specific session to be
-   *       started the requested session ID can be looked up as a string entry with key {@link
+   *   <li>When the service is started by a media button event. In such a case {@link
+   *       ControllerInfo#getPackageName()} returns the package name of the {@link
+   *       Intent#getComponent() ComponentName} of the intent targeting this service (and hence the
+   *       package name of the app itself), and the {@linkplain ControllerInfo#getConnectionHints()
+   *       connection hints} are marked with a string bundle entry with key {@link
+   *       #CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE} with value {@link Intent#ACTION_MEDIA_BUTTON}.
+   *       If the media button intent requests a specific session to be started the requested
+   *       session ID can be looked up as a string entry with key {@link
    *       #CONNECTION_HINT_KEY_SESSION_ID} (optional). If you want to allow the service to be
    *       started by media button events, do not return {@code null}. Note that in such a case the
    *       {@link ControllerInfo} is a placeholder only and does not represent an actual controller
    *       that is connected to the service.
+   *   <li>When the service is restarted by the system after a service crash with a {@code null}
+   *       intent ({@link #START_STICKY}) when no session has been added yet. In such a case the
+   *       {@linkplain ControllerInfo#getPackageName() package name} is {@link
+   *       ControllerInfo#FALLBACK_PACKAGE_NAME} and the {@linkplain
+   *       ControllerInfo#getConnectionHints() connection hints} are marked with a string bundle
+   *       entry with key {@link #CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE} with value {@link
+   *       ControllerInfo#TYPE_CRASH_RECOVERY}. If you want to add the session after a system
+   *       restart following a service crash, do not return {@code null} (returning {@code null}
+   *       stops the service). Note that in such a case the {@link ControllerInfo} is a placeholder
+   *       only and does not represent an actual controller that is connected to the service.
    *   <li>When a legacy {@link android.media.browse.MediaBrowser} or a {@code
    *       android.support.v4.media.MediaBrowserCompat} tries to connect, the package name will be
    *       {@link android.service.media.MediaBrowserService#SERVICE_INTERFACE}. If you want to allow
-   *       the service to be bound by the legacy media browsers, do not return {@code null}.
+   *       the service to be bound by the legacy media browsers, do not return {@code null}. Note
+   *       that returning a {@link MediaSession} allows legacy browsers to control playback, but
+   *       browsing operations are not supported unless the session is a {@link
+   *       MediaLibraryService.MediaLibrarySession}.
    * </ul>
    *
-   * <p>For those special cases, the values returned by {@link ControllerInfo#getUid()} and {@link
-   * ControllerInfo#getConnectionHints()} have no meaning.
+   * <p>For those special cases, the values returned by {@link ControllerInfo#getUid()} have no
+   * meaning.
    *
    * <p>This method will be called on the main thread.
    *
@@ -334,8 +365,7 @@ public abstract class MediaSessionService extends LifecycleService {
    * @see MediaSession.Builder
    * @see #getSessions()
    */
-  @Nullable
-  public abstract MediaSession onGetSession(ControllerInfo controllerInfo);
+  public abstract @Nullable MediaSession onGetSession(ControllerInfo controllerInfo);
 
   /**
    * Adds a {@link MediaSession} to this service. This is not necessary for most media apps. See <a
@@ -419,8 +449,7 @@ public abstract class MediaSessionService extends LifecycleService {
     }
   }
 
-  @Nullable
-  /* package */ MediaSession getSessionByUri(Uri sessionUri) {
+  /* package */ @Nullable MediaSession getSessionByUri(Uri sessionUri) {
     synchronized (lock) {
       for (MediaSession session : sessions.values()) {
         if (Objects.equals(session.getImpl().getUri(), sessionUri)) {
@@ -467,8 +496,7 @@ public abstract class MediaSessionService extends LifecycleService {
    */
   @CallSuper
   @Override
-  @Nullable
-  public IBinder onBind(@Nullable Intent intent) {
+  public @Nullable IBinder onBind(@Nullable Intent intent) {
     // Casting to satisfy the nullness annotation of the super class. The Intent should not be null,
     // but we check anyway to avoid crashing. We also can't remove the annotation as it's part of
     // the stable API surface.
@@ -512,14 +540,37 @@ public abstract class MediaSessionService extends LifecycleService {
    * intent will have the action {@link Intent#ACTION_MEDIA_BUTTON}. Override this method if this
    * service also needs to handle actions other than {@link Intent#ACTION_MEDIA_BUTTON}.
    *
+   * <p>When the system restarts the service after a crash with a {@code null} intent ({@link
+   * #START_STICKY}) and no session has been added yet, the default implementation calls {@link
+   * #onGetSession(ControllerInfo)} with a fallback {@link ControllerInfo} and adds the returned
+   * session to the service (or stops the service if {@link #onGetSession(ControllerInfo)} returns
+   * {@code null}). In this case, the fallback {@link ControllerInfo} has a {@linkplain
+   * ControllerInfo#getPackageName() package name} of {@link ControllerInfo#FALLBACK_PACKAGE_NAME}
+   * and its {@linkplain ControllerInfo#getConnectionHints() connection hints} contain a string
+   * entry with key {@link #CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE} and value {@link
+   * ControllerInfo#TYPE_CRASH_RECOVERY}.
+   *
    * <p>This method will be called on the main thread.
    */
-  @SuppressLint("InlinedApi")
   @CallSuper
   @Override
   public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
     super.onStartCommand(intent, flags, startId);
     if (intent == null) {
+      if (getSessions().isEmpty()) {
+        // After a START_STICKY restart (e.g. after a crash), intent is null and no controller has
+        // connected yet.
+        @Nullable MediaSession session =
+            onGetSession(
+                createFallbackControllerInfo(
+                    /* mediaButtonIntent= */ null, ControllerInfo.TYPE_CRASH_RECOVERY));
+        if (session == null) {
+          Log.w(TAG, "Ignoring null intent; onGetSession rejected crash recovery.");
+          stopSelf();
+          return START_STICKY;
+        }
+        addSession(session);
+      }
       return START_STICKY;
     }
 
@@ -528,7 +579,7 @@ public abstract class MediaSessionService extends LifecycleService {
     if (actionFactory.isMediaAction(intent) || actionFactory.isCustomAction(intent)) {
       @Nullable MediaSession session = uri != null ? getSessionByUri(uri) : null;
       if (session == null) {
-        session = onGetSession(createFallbackMediaButtonCaller(intent));
+        session = onGetSession(createFallbackControllerInfo(intent, Intent.ACTION_MEDIA_BUTTON));
         if (session == null) {
           if (!initialStartIntentProcessed) {
             // The app rejected to provide a session and the service was never started yet. We need
@@ -543,16 +594,15 @@ public abstract class MediaSessionService extends LifecycleService {
         MediaSessionImpl sessionImpl = session.getImpl();
         sessionImpl
             .getApplicationHandler()
-            .post(
-                () -> {
-                  ControllerInfo callerInfo = sessionImpl.getMediaNotificationControllerInfo();
-                  if (callerInfo == null) {
-                    callerInfo = createFallbackMediaButtonCaller(intent);
-                  }
-                  if (!sessionImpl.onMediaButtonEvent(callerInfo, intent)) {
-                    Log.d(TAG, "Ignored unrecognized media button intent.");
-                  }
-                });
+            .post(() -> {
+              ControllerInfo callerInfo = sessionImpl.getMediaNotificationControllerInfo();
+              if (callerInfo == null) {
+                callerInfo = createFallbackControllerInfo(intent, Intent.ACTION_MEDIA_BUTTON);
+              }
+              if (!sessionImpl.onMediaButtonEvent(callerInfo, intent)) {
+                Log.d(TAG, "Ignored unrecognized media button intent.");
+              }
+            });
       } else {
         @Nullable String customAction = actionFactory.getCustomAction(intent);
         if (customAction == null) {
@@ -587,35 +637,48 @@ public abstract class MediaSessionService extends LifecycleService {
 
   @SuppressLint("InlinedApi") // Using compile time constant FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
   private void stopSelfSafely() {
-    Pair<Integer, Notification> shutdownNotification =
-        getMediaNotificationManager().createShutdownNotification(/* context= */ this);
-    Util.setForegroundServiceNotification(
-        /* service= */ this,
-        /* notificationId= */ shutdownNotification.first,
-        /* notification= */ shutdownNotification.second,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        /* foregroundServiceManifestType= */ "mediaPlayback");
-    getMediaNotificationManager().disableUserEngagedTimeout();
-    Util.stopForeground(/* service= */ this, /* removeNotification= */ true);
-    stopSelf();
+    try {
+      Pair<Integer, Notification> shutdownNotification =
+          getMediaNotificationManager().createShutdownNotification(/* context= */ this);
+      Util.setForegroundServiceNotification(
+          /* service= */ this,
+          /* notificationId= */ shutdownNotification.first,
+          /* notification= */ shutdownNotification.second,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+          /* foregroundServiceManifestType= */ "mediaPlayback");
+      getMediaNotificationManager().disableUserEngagedTimeout();
+      stopForeground(STOP_FOREGROUND_REMOVE);
+    } catch (IllegalStateException e) {
+      if (SDK_INT >= 31 && e instanceof ForegroundServiceStartNotAllowedException) {
+        onForegroundServiceStartNotAllowedException();
+      } else {
+        throw e;
+      }
+    } finally {
+      stopSelf();
+    }
   }
 
-  private static ControllerInfo createFallbackMediaButtonCaller(Intent mediaButtonIntent) {
-    @Nullable ComponentName componentName = mediaButtonIntent.getComponent();
+  private static ControllerInfo createFallbackControllerInfo(
+      @Nullable Intent mediaButtonIntent, String controllerType) {
+    @Nullable ComponentName componentName =
+        mediaButtonIntent != null ? mediaButtonIntent.getComponent() : null;
     String packageName =
         componentName != null
             ? componentName.getPackageName()
-            : "androidx.media3.session.MediaSessionService";
+            : ControllerInfo.FALLBACK_PACKAGE_NAME;
     Bundle connectionHints = new Bundle();
-    connectionHints.putString(CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE, Intent.ACTION_MEDIA_BUTTON);
-    Bundle extras = mediaButtonIntent.getExtras();
-    if (extras != null) {
-      connectionHints.putBundle(CONNECTION_HINT_KEY_INTENT_EXTRAS, extras);
-    }
-    Uri dataUri = mediaButtonIntent.getData();
-    if (dataUri != null) {
-      connectionHints.putString(
-          CONNECTION_HINT_KEY_SESSION_ID, MediaSessionImpl.getSessionId(dataUri));
+    connectionHints.putString(CONNECTION_HINT_KEY_CONTROLLER_INFO_TYPE, controllerType);
+    if (mediaButtonIntent != null) {
+      @Nullable Bundle extras = mediaButtonIntent.getExtras();
+      if (extras != null) {
+        connectionHints.putBundle(CONNECTION_HINT_KEY_INTENT_EXTRAS, extras);
+      }
+      @Nullable Uri dataUri = mediaButtonIntent.getData();
+      if (dataUri != null) {
+        connectionHints.putString(
+            CONNECTION_HINT_KEY_SESSION_ID, MediaSessionImpl.getSessionId(dataUri));
+      }
     }
     return new ControllerInfo(
         new MediaSessionManager.RemoteUserInfo(
@@ -851,7 +914,7 @@ public abstract class MediaSessionService extends LifecycleService {
    * @return A future that completes when the notification has been updated.
    */
   @UnstableApi
-  public ListenableFuture<@NullableType Void> onUpdateNotificationAsync(
+  public ListenableFuture<@Nullable Void> onUpdateNotificationAsync(
       MediaSession session, boolean startInForegroundRequired) {
     onUpdateNotification(session, startInForegroundRequired);
     return defaultMethodCalled
@@ -919,12 +982,22 @@ public abstract class MediaSessionService extends LifecycleService {
         ContextCompat.getMainExecutor(/* context= */ this));
   }
 
+  @RequiresApi(31)
+  /* package */ void onForegroundServiceStartNotAllowedException() {
+    mainHandler.post(() -> {
+      MediaSessionService.@Nullable Listener serviceListener = getListener();
+      if (serviceListener != null) {
+        serviceListener.onForegroundServiceStartNotAllowedException();
+      }
+    });
+  }
+
   private MediaNotificationManager getMediaNotificationManager() {
     return getMediaNotificationManager(/* initialMediaNotificationProvider= */ null);
   }
 
   private MediaNotificationManager getMediaNotificationManager(
-      @Nullable MediaNotification.Provider initialMediaNotificationProvider) {
+      MediaNotification.@Nullable Provider initialMediaNotificationProvider) {
     if (mediaNotificationManager == null) {
       if (initialMediaNotificationProvider == null) {
         checkNotNull(getBaseContext(), "Accessing service context before onCreate()");
@@ -947,22 +1020,10 @@ public abstract class MediaSessionService extends LifecycleService {
     return actionFactory;
   }
 
-  @Nullable
-  private Listener getListener() {
+  private @Nullable Listener getListener() {
     synchronized (lock) {
       return this.listener;
     }
-  }
-
-  @RequiresApi(31)
-  private void onForegroundServiceStartNotAllowedException() {
-    mainHandler.post(
-        () -> {
-          @Nullable MediaSessionService.Listener serviceListener = getListener();
-          if (serviceListener != null) {
-            serviceListener.onForegroundServiceStartNotAllowedException();
-          }
-        });
   }
 
   private boolean isAnySessionPlaying() {
@@ -1037,63 +1098,61 @@ public abstract class MediaSessionService extends LifecycleService {
       }
       int callingPid = Binder.getCallingPid();
       int uid = Binder.getCallingUid();
-      long token = Binder.clearCallingIdentity();
       int pid = (callingPid != 0) ? callingPid : request.pid;
-      if (checkPackageValidity(mediaSessionService, request.packageName, uid) != PACKAGE_VALID) {
-        Log.w(
-            TAG,
-            "Ignoring connection from invalid package name "
-                + request.packageName
-                + " (uid="
-                + uid
-                + ")");
-        SessionUtil.disconnectIMediaController(caller);
-        return;
-      }
-      MediaSessionManager.RemoteUserInfo remoteUserInfo =
-          new MediaSessionManager.RemoteUserInfo(request.packageName, pid, uid);
-      boolean isTrusted =
-          MediaSessionManager.getSessionManager(mediaSessionService.getApplicationContext())
-              .isTrustedForMediaControl(remoteUserInfo);
-      pendingControllers.add(caller);
+      long token = Binder.clearCallingIdentity();
       try {
-        handler.post(
-            () -> {
-              pendingControllers.remove(caller);
-              boolean connected = false;
-              try {
-                @Nullable MediaSessionService service = serviceReference.get();
-                if (service == null) {
-                  return;
-                }
-                ControllerInfo controllerInfo =
-                    new ControllerInfo(
-                        remoteUserInfo,
-                        request.libraryVersion,
-                        request.controllerInterfaceVersion,
-                        isTrusted,
-                        new MediaSessionStub.Controller2Cb(
-                            caller, request.controllerInterfaceVersion),
-                        request.connectionHints,
-                        request.maxCommandsForMediaItems,
-                        /* isPackageNameVerified= */ true);
+        if (checkPackageValidity(mediaSessionService, request.packageName, uid) != PACKAGE_VALID) {
+          Log.w(
+              TAG,
+              "Ignoring connection from invalid package name "
+                  + request.packageName
+                  + " (uid="
+                  + uid
+                  + ")");
+          SessionUtil.disconnectIMediaController(caller);
+          return;
+        }
+        MediaSessionManager.RemoteUserInfo remoteUserInfo =
+            new MediaSessionManager.RemoteUserInfo(request.packageName, pid, uid);
+        boolean isTrusted =
+            MediaSessionManager.getSessionManager(mediaSessionService.getApplicationContext())
+                .isTrustedForMediaControl(remoteUserInfo, /* isPackageNameVerified= */ true);
+        pendingControllers.add(caller);
+        handler.post(() -> {
+          pendingControllers.remove(caller);
+          boolean connected = false;
+          try {
+            @Nullable MediaSessionService service = serviceReference.get();
+            if (service == null) {
+              return;
+            }
+            ControllerInfo controllerInfo =
+                new ControllerInfo(
+                    remoteUserInfo,
+                    request.libraryVersion,
+                    request.controllerInterfaceVersion,
+                    isTrusted,
+                    new MediaSessionStub.Controller2Cb(caller, request.controllerInterfaceVersion),
+                    request.connectionHints,
+                    request.maxCommandsForMediaItems,
+                    /* isPackageNameVerified= */ true);
 
-                @Nullable MediaSession session = service.onGetSession(controllerInfo);
-                if (session == null) {
-                  return;
-                }
-                service.addSession(session);
-                session.handleControllerConnectionFromService(caller, controllerInfo);
-                connected = true;
-              } catch (Exception e) {
-                // Don't propagate exception in service to the controller.
-                Log.w(TAG, "Failed to add a session to session service", e);
-              } finally {
-                if (!connected) {
-                  SessionUtil.disconnectIMediaController(caller);
-                }
-              }
-            });
+            @Nullable MediaSession session = service.onGetSession(controllerInfo);
+            if (session == null) {
+              return;
+            }
+            service.addSession(session);
+            session.handleControllerConnectionFromService(caller, controllerInfo);
+            connected = true;
+          } catch (Exception e) {
+            // Don't propagate exception in service to the controller.
+            Log.w(TAG, "Failed to add a session to session service", e);
+          } finally {
+            if (!connected) {
+              SessionUtil.disconnectIMediaController(caller);
+            }
+          }
+        });
       } finally {
         Binder.restoreCallingIdentity(token);
       }

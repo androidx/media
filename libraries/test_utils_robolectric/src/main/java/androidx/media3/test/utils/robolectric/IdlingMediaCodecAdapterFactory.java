@@ -21,7 +21,6 @@ import static org.robolectric.Shadows.shadowOf;
 import android.content.Context;
 import android.os.HandlerThread;
 import android.os.Looper;
-import androidx.annotation.Nullable;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.UnstableApi;
@@ -29,9 +28,10 @@ import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter.Configuration;
 import com.google.common.base.Supplier;
-import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import org.jspecify.annotations.Nullable;
 import org.robolectric.shadows.ShadowLooper;
 
 /**
@@ -130,7 +130,7 @@ public final class IdlingMediaCodecAdapterFactory implements MediaCodecAdapter.F
 
     private ThreadSupplier(String label) {
       this.label = label;
-      this.createdThreads = Sets.newConcurrentHashSet();
+      this.createdThreads = ConcurrentHashMap.newKeySet();
     }
 
     @Override

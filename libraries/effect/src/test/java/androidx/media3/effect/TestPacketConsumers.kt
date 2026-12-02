@@ -17,6 +17,7 @@ package androidx.media3.effect
 
 import androidx.media3.effect.PacketConsumer.Packet
 import java.util.concurrent.CompletableFuture
+import java.util.function.Consumer
 import kotlinx.coroutines.future.await
 
 /** A fake [PacketConsumer] implementation in Kotlin for testing from Java. */
@@ -24,7 +25,7 @@ class FakePacketConsumer<T> : PacketConsumer<T> {
 
   @JvmField val packet1Received: CompletableFuture<Packet<T>> = CompletableFuture()
   @JvmField val packet2Received: CompletableFuture<Packet<T>> = CompletableFuture()
-  private var continueProcessing: CompletableFuture<Void> = CompletableFuture()
+  private var continueProcessing: CompletableFuture<Void?> = CompletableFuture()
   private var receivedPacketCount: Int = 0
 
   /**
@@ -63,7 +64,7 @@ class FakeRenderingPacketConsumer<I, O> : RenderingPacketConsumer<I, O> {
     onRenderOutput(output)
   }
 
-  override fun setErrorConsumer(errorConsumer: androidx.media3.common.util.Consumer<Exception>) {}
+  override fun setErrorConsumer(errorConsumer: Consumer<Exception>) {}
 
   override suspend fun queuePacket(packet: Packet<I>) {
     if (packet is Packet.Payload) {

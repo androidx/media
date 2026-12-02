@@ -20,15 +20,19 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 import android.graphics.Bitmap;
 import android.view.Surface;
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.media3.common.OnInputFrameProcessedListener;
 import androidx.media3.common.util.TimestampIterator;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.decoder.DecoderInputBuffer;
+import com.google.common.collect.ImmutableMap;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.jspecify.annotations.Nullable;
 
 /** Consumer of encoded media samples, raw audio or raw video frames. */
 @UnstableApi
@@ -83,8 +87,7 @@ public interface SampleConsumer {
    *
    * <p>Should only be used for compressed data and raw audio data.
    */
-  @Nullable
-  default DecoderInputBuffer getInputBuffer() {
+  default @Nullable DecoderInputBuffer getInputBuffer() {
     throw new UnsupportedOperationException();
   }
 
@@ -195,11 +198,42 @@ public interface SampleConsumer {
   }
 
   /**
+   * Attempts to register a video frame to the consumer, with additional metadata of the frame.
+   *
+   * <p>Same as {@link #registerVideoFrame(long)}, but also passes metadata of the frame. The
+   * default implementation ignores the metadata.
+   *
+   * @param presentationTimeUs The presentation time of the frame to register, in microseconds.
+   * @param additionalMetadata The additional metadata of the frame.
+   * @return Whether the frame was successfully registered. If {@code false}, the caller should try
+   *     again later.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  default boolean registerVideoFrame(
+      long presentationTimeUs, ImmutableMap<String, Object> additionalMetadata) {
+    return registerVideoFrame(presentationTimeUs);
+  }
+
+  /**
    * Informs the consumer that no further input frames will be rendered.
    *
    * <p>Should only be used for raw video data.
    */
   default void signalEndOfVideoInput() {
     throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Sets a listener that's called when the consumer can accept more input.
+   *
+   * <p>The listener may be called from any thread.
+   *
+   * @param wakeupListener The wakeup listener, or {@code null} to clear a previously set listener.
+   * @return Whether wakeup notifications are supported by this consumer.
+   */
+  @CanIgnoreReturnValue
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  default boolean setWakeupListener(@Nullable Runnable wakeupListener) {
+    return false;
   }
 }
