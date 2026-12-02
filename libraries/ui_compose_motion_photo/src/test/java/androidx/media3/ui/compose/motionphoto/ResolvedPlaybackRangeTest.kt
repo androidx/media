@@ -369,4 +369,105 @@ class ResolvedPlaybackRangeTest {
     assertThat(range.endPositionUs).isEqualTo(800_000L)
     assertThat(range.clippingEndPositionUs).isEqualTo(800_000L)
   }
+
+  @Test
+  fun resolvePlaybackRange_photoFrameTimestampMsSet_overridesMetadata() {
+    val config =
+      MotionPhotoConfig(
+        loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
+        rangeEnd = Boundary.PHOTO_FRAME.plusMs(100L),
+        photoFrameTimestampMs = 650L,
+      )
+
+    val range =
+      resolvePlaybackRange(
+        config = config,
+        videoDurationUs = 1_000_000L,
+        photoPresentationTimestampUs = 400_000L,
+        areTracksKnownOrUnavailable = true,
+      )
+
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange(
+          startPositionUs = 0L,
+          endPositionUs = 750_000L,
+          clippingEndPositionUs = 750_000L,
+          startSeekPositionMs = 650L,
+          isEmpty = false,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+  }
+
+  @Test
+  fun resolvePlaybackRange_photoFrameTimestampMsWithoutMetadata_suppressesFallback() {
+    val config = MotionPhotoConfig.PLAY_TO_PHOTO.copy(photoFrameTimestampMs = 450L)
+
+    val range =
+      resolvePlaybackRange(
+        config = config,
+        videoDurationUs = 1_000_000L,
+        photoPresentationTimestampUs = C.TIME_UNSET,
+        areTracksKnownOrUnavailable = true,
+      )
+
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange(
+          startPositionUs = 0L,
+          endPositionUs = 450_000L,
+          clippingEndPositionUs = 450_000L + PHOTO_FRAME_TIMESTAMP_TOLERANCE_US,
+          startSeekPositionMs = 0L,
+          isEmpty = false,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+  }
+
+  @Test
+  fun resolvePlaybackRange_photoFrameTimestampMsZero_returnsEmptyForPlayToPhoto() {
+    val config = MotionPhotoConfig.PLAY_TO_PHOTO.copy(photoFrameTimestampMs = 0L)
+
+    val range =
+      resolvePlaybackRange(
+        config = config,
+        videoDurationUs = 1_000_000L,
+        photoPresentationTimestampUs = 400_000L,
+        areTracksKnownOrUnavailable = true,
+      )
+
+    assertThat(range.isEmpty).isTrue()
+    assertThat(range.didFallbackToEndOfVideo).isFalse()
+  }
+
+  @Test
+  fun resolvePlaybackRange_photoFrameTimestampMsAtDuration_returnsEmptyStartAndZeroSeek() {
+    val startAtPhotoConfig =
+      MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME, photoFrameTimestampMs = 1_000L)
+    val loopFromPhotoConfig =
+      MotionPhotoConfig(
+        loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
+        photoFrameTimestampMs = 1_000L,
+      )
+
+    val startAtPhotoRange =
+      resolvePlaybackRange(
+        config = startAtPhotoConfig,
+        videoDurationUs = 1_000_000L,
+        photoPresentationTimestampUs = 400_000L,
+        areTracksKnownOrUnavailable = true,
+      )
+    val loopFromPhotoRange =
+      resolvePlaybackRange(
+        config = loopFromPhotoConfig,
+        videoDurationUs = 1_000_000L,
+        photoPresentationTimestampUs = 400_000L,
+        areTracksKnownOrUnavailable = true,
+      )
+
+    assertThat(startAtPhotoRange.isEmpty).isTrue()
+    assertThat(loopFromPhotoRange.isEmpty).isFalse()
+    assertThat(loopFromPhotoRange.startSeekPositionMs).isEqualTo(0L)
+  }
 }
