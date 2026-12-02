@@ -20,9 +20,16 @@ package androidx.media3.docsamples.exoplayer
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -43,12 +50,17 @@ object HelloWorldKt {
     // [END hello_world_attach_player]
   }
 
-  @OptIn(UnstableApi::class)
+  @OptIn(UnstableApi::class, ExperimentalApi::class)
   @Composable
   fun HelloWorldComposePlayer(player: Player) {
     // [START hello_world_attach_player_compose]
-    // Bind the player to the composable.
-    Player(player = player)
+    // Bind the player to the composable and toggle controls on tap.
+    var showControls by remember { mutableStateOf(true) }
+    Player(
+      player = player,
+      modifier = Modifier.clickable { showControls = !showControls },
+      showControls = showControls,
+    )
     // [END hello_world_attach_player_compose]
   }
 
