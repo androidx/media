@@ -55,6 +55,9 @@
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.
 *   Inspector Frame:
+    *   Fix an issue where `FrameExtractor` stopped responding and blocked
+        subsequent requests when no supported video track was selected or when a
+        video track reached end of stream without producing a frame.
 *   Audio:
     *   Fix an issue where video playback slows down after a shorter audio track
         ends before the video track on devices with non-zero audio output
