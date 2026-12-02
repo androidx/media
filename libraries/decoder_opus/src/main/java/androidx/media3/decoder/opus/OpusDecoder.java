@@ -29,6 +29,8 @@ import androidx.media3.decoder.CryptoInfo;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.SimpleDecoder;
 import androidx.media3.decoder.SimpleDecoderOutputBuffer;
+import com.google.common.primitives.Ints;
+import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
@@ -50,14 +52,21 @@ public final class OpusDecoder
   private static final int DECODE_ERROR = -1;
   private static final int DRM_ERROR = -2;
 
+  /** Whether the decoder outputs float PCM samples. */
   public final boolean outputFloat;
+
+  /** The number of output audio channels. */
   public final int channelCount;
 
   private final @Nullable CryptoConfig cryptoConfig;
   private final int preSkipSamples;
   private final int seekPreRollSamples;
+  private final boolean useFirstSampleFlagForPreSkip;
   private final long nativeDecoderContext;
 
+  private volatile long outputStreamOffsetUs = C.TIME_UNSET;
+  private boolean isFirstDecode = true;
+  private boolean skipSamplesIsPreSkip = true;
   private int skipSamples;
 
   /**
@@ -68,10 +77,10 @@ public final class OpusDecoder
    * @param initialInputBufferSize The initial size of each input buffer.
    * @param initializationData Codec-specific initialization data. The first element must contain an
    *     opus header. Optionally, the list may contain two additional buffers, which must contain
-   *     the encoder delay and seek pre roll values in nanoseconds, encoded as longs.
+   *     the encoder delay and seek pre-roll values in nanoseconds, encoded as longs.
    * @param cryptoConfig The {@link CryptoConfig} object required for decoding encrypted content.
    *     May be null and can be ignored if decoder does not handle encrypted content.
-   * @param outputFloat Forces the decoder to output float PCM samples when set
+   * @param outputFloat Forces the decoder to output float PCM samples when set.
    * @throws OpusDecoderException Thrown if an exception occurs when initializing the decoder.
    */
   public OpusDecoder(
@@ -82,70 +91,115 @@ public final class OpusDecoder
       @Nullable CryptoConfig cryptoConfig,
       boolean outputFloat)
       throws OpusDecoderException {
+    this(
+        numInputBuffers,
+        numOutputBuffers,
+        initialInputBufferSize,
+        initializationData,
+        cryptoConfig,
+        outputFloat,
+        /* useFirstSampleFlagForPreSkip= */ false);
+  }
+
+  /* package */ OpusDecoder(
+      int numInputBuffers,
+      int numOutputBuffers,
+      int initialInputBufferSize,
+      List<byte[]> initializationData,
+      @Nullable CryptoConfig cryptoConfig,
+      boolean outputFloat,
+      boolean useFirstSampleFlagForPreSkip)
+      throws OpusDecoderException {
     super(new DecoderInputBuffer[numInputBuffers], new SimpleDecoderOutputBuffer[numOutputBuffers]);
-    if (!OpusLibrary.isAvailable()) {
-      throw new OpusDecoderException("Failed to load decoder native libraries");
-    }
-    this.cryptoConfig = cryptoConfig;
-    if (cryptoConfig != null && !OpusLibrary.opusIsSecureDecodeSupported()) {
-      throw new OpusDecoderException("Opus decoder does not support secure decode");
-    }
-    int initializationDataSize = initializationData.size();
-    if (initializationDataSize != 1 && initializationDataSize != 3) {
-      throw new OpusDecoderException("Invalid initialization data size");
-    }
-    if (initializationDataSize == 3
-        && (initializationData.get(1).length != 8 || initializationData.get(2).length != 8)) {
-      throw new OpusDecoderException("Invalid pre-skip or seek pre-roll");
-    }
-    preSkipSamples = getPreSkipSamples(initializationData);
-    seekPreRollSamples = getSeekPreRollSamples(initializationData);
-    skipSamples = preSkipSamples;
-
-    byte[] headerBytes = initializationData.get(0);
-    if (headerBytes.length < 19) {
-      throw new OpusDecoderException("Invalid header length");
-    }
-    channelCount = getChannelCount(headerBytes);
-    int gain = readSignedLittleEndian16(headerBytes, 16);
-
-    byte[] streamMap = new byte[max(channelCount, 8)];
-    int numStreams;
-    int numCoupled;
-    if (headerBytes[18] == 0) { // Channel mapping
-      // If there is no channel mapping, use the defaults.
-      if (channelCount > 2) { // Maximum channel count with default layout.
-        throw new OpusDecoderException("Invalid header, missing stream map");
+    this.useFirstSampleFlagForPreSkip = useFirstSampleFlagForPreSkip;
+    long context = 0;
+    try {
+      if (!OpusLibrary.isAvailable()) {
+        throw new OpusDecoderException("Failed to load decoder native libraries");
       }
-      numStreams = 1;
-      numCoupled = (channelCount == 2) ? 1 : 0;
-      streamMap[0] = 0;
-      streamMap[1] = 1;
-    } else {
-      if (headerBytes.length < 21 + channelCount) {
+      this.cryptoConfig = cryptoConfig;
+      if (cryptoConfig != null && !OpusLibrary.opusIsSecureDecodeSupported()) {
+        throw new OpusDecoderException("Opus decoder does not support secure decode");
+      }
+      int initializationDataSize = initializationData.size();
+      if (initializationDataSize != 1 && initializationDataSize != 3) {
+        throw new OpusDecoderException("Invalid initialization data size");
+      }
+      if (initializationDataSize == 3
+          && (initializationData.get(1).length != 8 || initializationData.get(2).length != 8)) {
+        throw new OpusDecoderException("Invalid pre-skip or seek pre-roll");
+      }
+      byte[] headerBytes = initializationData.get(0);
+      if (headerBytes.length < 19) {
         throw new OpusDecoderException("Invalid header length");
       }
-      // Read the channel mapping.
-      numStreams = headerBytes[19] & 0xFF;
-      numCoupled = headerBytes[20] & 0xFF;
-      System.arraycopy(headerBytes, 21, streamMap, 0, channelCount);
-    }
-    nativeDecoderContext =
-        opusInit(SAMPLE_RATE, channelCount, numStreams, numCoupled, gain, streamMap);
-    if (nativeDecoderContext == 0) {
-      throw new OpusDecoderException("Failed to initialize decoder");
-    }
-    setInitialInputBufferSize(initialInputBufferSize);
+      preSkipSamples = getPreSkipSamples(initializationData);
+      seekPreRollSamples = getSeekPreRollSamples(initializationData);
+      skipSamples = preSkipSamples;
 
-    this.outputFloat = outputFloat;
-    if (outputFloat) {
-      opusSetFloatOutput(nativeDecoderContext);
+      channelCount = getChannelCount(headerBytes);
+      int gain = readSignedLittleEndian16(headerBytes, 16);
+
+      byte[] streamMap = new byte[max(channelCount, 8)];
+      int numStreams;
+      int numCoupled;
+      if (headerBytes[18] == 0) { // Channel mapping
+        // If there is no channel mapping, use the defaults.
+        if (channelCount > 2) { // Maximum channel count with default layout.
+          throw new OpusDecoderException("Invalid header, missing stream map");
+        }
+        numStreams = 1;
+        numCoupled = (channelCount == 2) ? 1 : 0;
+        streamMap[0] = 0;
+        streamMap[1] = 1;
+      } else {
+        if (headerBytes.length < 21 + channelCount) {
+          throw new OpusDecoderException("Invalid header length");
+        }
+        // Read the channel mapping.
+        numStreams = headerBytes[19] & 0xFF;
+        numCoupled = headerBytes[20] & 0xFF;
+        System.arraycopy(headerBytes, 21, streamMap, 0, channelCount);
+      }
+      context = opusInit(SAMPLE_RATE, channelCount, numStreams, numCoupled, gain, streamMap);
+      if (context == 0) {
+        throw new OpusDecoderException("Failed to initialize decoder");
+      }
+      nativeDecoderContext = context;
+      setInitialInputBufferSize(initialInputBufferSize);
+
+      this.outputFloat = outputFloat;
+      if (outputFloat) {
+        opusSetFloatOutput(nativeDecoderContext);
+      }
+    } catch (OpusDecoderException | RuntimeException | Error e) {
+      try {
+        super.release();
+      } finally {
+        if (context != 0) {
+          opusClose(context);
+        }
+      }
+      throw e;
     }
   }
 
   @Override
   public String getName() {
     return "libopus" + OpusLibrary.getVersion();
+  }
+
+  /**
+   * Sets the output stream offset, in microseconds, for the current stream.
+   *
+   * <p>Must be called when no input buffers from a previous stream are pending decode, and before
+   * queuing input buffers for the new stream.
+   *
+   * @param outputStreamOffsetUs The output stream offset, in microseconds, or {@link C#TIME_UNSET}
+   *     if unset.
+   */
+  /* package */ void setOutputStreamOffsetUs(long outputStreamOffsetUs) {
+    this.outputStreamOffsetUs = outputStreamOffsetUs;
   }
 
   @Override
@@ -166,13 +220,13 @@ public final class OpusDecoder
   @Override
   protected @Nullable OpusDecoderException decode(
       DecoderInputBuffer inputBuffer, SimpleDecoderOutputBuffer outputBuffer, boolean reset) {
-    if (reset) {
-      opusReset(nativeDecoderContext);
-      // When seeking to 0, skip number of samples as specified in opus header. When seeking to
-      // any other time, skip number of samples as specified by seek preroll.
-      skipSamples = (inputBuffer.timeUs == 0) ? preSkipSamples : seekPreRollSamples;
-    }
+    long streamOffsetUs = this.outputStreamOffsetUs;
+    maybeResetSkipSamples(inputBuffer, reset, streamOffsetUs);
     ByteBuffer inputData = Util.castNonNull(inputBuffer.data);
+    if (inputData.position() > 0) {
+      inputData = inputData.slice();
+    }
+    int inputSize = inputData.remaining();
     CryptoInfo cryptoInfo = inputBuffer.cryptoInfo;
     int result =
         inputBuffer.isEncrypted()
@@ -180,7 +234,7 @@ public final class OpusDecoder
                 nativeDecoderContext,
                 inputBuffer.timeUs,
                 inputData,
-                inputData.limit(),
+                inputSize,
                 outputBuffer,
                 SAMPLE_RATE,
                 cryptoConfig,
@@ -191,11 +245,7 @@ public final class OpusDecoder
                 cryptoInfo.numBytesOfClearData,
                 cryptoInfo.numBytesOfEncryptedData)
             : opusDecode(
-                nativeDecoderContext,
-                inputBuffer.timeUs,
-                inputData,
-                inputData.limit(),
-                outputBuffer);
+                nativeDecoderContext, inputBuffer.timeUs, inputData, inputSize, outputBuffer);
     if (result < 0) {
       if (result == DRM_ERROR) {
         String message = "Drm error: " + opusGetErrorMessage(nativeDecoderContext);
@@ -212,28 +262,39 @@ public final class OpusDecoder
     outputData.position(0);
     outputData.limit(result);
     if (skipSamples > 0) {
-      int bytesPerSample = samplesToBytes(1, channelCount, outputFloat);
-      int skipBytes = skipSamples * bytesPerSample;
+      int bytesPerSample = (int) samplesToBytes(1, channelCount, outputFloat);
+      long skipBytes = samplesToBytes(skipSamples, channelCount, outputFloat);
       if (result <= skipBytes) {
         skipSamples -= result / bytesPerSample;
         outputBuffer.shouldBeSkipped = true;
         outputData.position(result);
       } else {
+        int skippedSamples = skipSamples;
         skipSamples = 0;
-        outputData.position(skipBytes);
+        outputData.position((int) skipBytes);
+        if (useFirstSampleFlagForPreSkip) {
+          boolean isBeforeStreamOffset =
+              streamOffsetUs != C.TIME_UNSET
+                  ? outputBuffer.timeUs < streamOffsetUs
+                  : outputBuffer.timeUs < 0;
+          if (!skipSamplesIsPreSkip || isBeforeStreamOffset) {
+            outputBuffer.timeUs += Util.sampleCountToDurationUs(skippedSamples, SAMPLE_RATE);
+            outputBuffer.shouldBeSkipped = !isAtLeastOutputStartTimeUs(outputBuffer.timeUs);
+          }
+        }
       }
     }
     if (inputBuffer.hasSupplementalData()) {
       int discardPaddingSamples = getDiscardPaddingSamples(inputBuffer.supplementalData);
       if (discardPaddingSamples > 0) {
-        int discardBytes = samplesToBytes(discardPaddingSamples, channelCount, outputFloat);
+        long discardBytes = samplesToBytes(discardPaddingSamples, channelCount, outputFloat);
         // Skip the buffer if the remaining output (after any pre-skip) is completely covered by
         // discard padding.
         if (outputData.remaining() <= discardBytes) {
           outputBuffer.shouldBeSkipped = true;
           outputData.limit(outputData.position());
         } else {
-          outputData.limit(result - discardBytes);
+          outputData.limit(result - (int) discardBytes);
         }
       }
     }
@@ -246,13 +307,43 @@ public final class OpusDecoder
     opusClose(nativeDecoderContext);
   }
 
+  private void maybeResetSkipSamples(
+      DecoderInputBuffer inputBuffer, boolean reset, long streamOffsetUs) {
+    boolean isFirstDecode = this.isFirstDecode;
+    this.isFirstDecode = false;
+    boolean isStreamStart;
+    if (reset) {
+      isStreamStart =
+          useFirstSampleFlagForPreSkip
+              ? inputBuffer.isFirstSample()
+                  || (streamOffsetUs == C.TIME_UNSET && inputBuffer.timeUs <= 0)
+              : inputBuffer.timeUs == 0;
+    } else if (!useFirstSampleFlagForPreSkip) {
+      return;
+    } else if (inputBuffer.isFirstSample()) {
+      isStreamStart = true;
+    } else if (!isFirstDecode) {
+      return;
+    } else if (!isAtLeastOutputStartTimeUs(inputBuffer.timeUs)) {
+      isStreamStart = streamOffsetUs == C.TIME_UNSET && inputBuffer.timeUs <= 0;
+    } else if (streamOffsetUs != C.TIME_UNSET && inputBuffer.timeUs > streamOffsetUs) {
+      isStreamStart = false;
+    } else {
+      return;
+    }
+    skipSamplesIsPreSkip = isStreamStart;
+    skipSamples = isStreamStart ? preSkipSamples : seekPreRollSamples;
+    if (reset || !isFirstDecode) {
+      opusReset(nativeDecoderContext);
+    }
+  }
+
   /**
    * Parses the channel count from an Opus Identification Header.
    *
    * @param header An Opus Identification Header, as defined by RFC 7845.
    * @return The parsed channel count.
    */
-  @VisibleForTesting
   /* package */ static int getChannelCount(byte[] header) {
     return header[9] & 0xFF;
   }
@@ -262,13 +353,16 @@ public final class OpusDecoder
    *
    * @param initializationData The codec initialization data.
    * @return The number of pre-skip samples.
+   * @throws OpusDecoderException If the initialization data contains a negative or overflowing
+   *     pre-skip duration.
    */
   @VisibleForTesting
-  /* package */ static int getPreSkipSamples(List<byte[]> initializationData) {
+  /* package */ static int getPreSkipSamples(List<byte[]> initializationData)
+      throws OpusDecoderException {
     if (initializationData.size() == FULL_CODEC_INITIALIZATION_DATA_BUFFER_COUNT) {
       long codecDelayNs =
           ByteBuffer.wrap(initializationData.get(1)).order(ByteOrder.nativeOrder()).getLong();
-      return (int) ((codecDelayNs * SAMPLE_RATE) / C.NANOS_PER_SECOND);
+      return nanosecondsToSamples(codecDelayNs);
     }
     // Fall back to parsing directly from the Opus Identification header.
     byte[] headerData = initializationData.get(0);
@@ -276,18 +370,21 @@ public final class OpusDecoder
   }
 
   /**
-   * Returns the number of seek per-roll samples specified by the given Opus codec initialization
+   * Returns the number of seek pre-roll samples specified by the given Opus codec initialization
    * data.
    *
    * @param initializationData The codec initialization data.
    * @return The number of seek pre-roll samples.
+   * @throws OpusDecoderException If the initialization data contains a negative or overflowing seek
+   *     pre-roll duration.
    */
   @VisibleForTesting
-  /* package */ static int getSeekPreRollSamples(List<byte[]> initializationData) {
+  /* package */ static int getSeekPreRollSamples(List<byte[]> initializationData)
+      throws OpusDecoderException {
     if (initializationData.size() == FULL_CODEC_INITIALIZATION_DATA_BUFFER_COUNT) {
       long seekPreRollNs =
           ByteBuffer.wrap(initializationData.get(2)).order(ByteOrder.nativeOrder()).getLong();
-      return (int) ((seekPreRollNs * SAMPLE_RATE) / C.NANOS_PER_SECOND);
+      return nanosecondsToSamples(seekPreRollNs);
     }
     // Fall back to returning the default seek pre-roll.
     return DEFAULT_SEEK_PRE_ROLL_SAMPLES;
@@ -309,13 +406,27 @@ public final class OpusDecoder
     if (discardPaddingNs < 0) {
       return 0;
     }
-    return (int) ((discardPaddingNs * SAMPLE_RATE) / C.NANOS_PER_SECOND);
+    return Ints.saturatedCast(
+        Util.scaleLargeValue(
+            discardPaddingNs, SAMPLE_RATE, C.NANOS_PER_SECOND, RoundingMode.HALF_UP));
+  }
+
+  private static int nanosecondsToSamples(long nanoseconds) throws OpusDecoderException {
+    if (nanoseconds < 0) {
+      throw new OpusDecoderException("Invalid negative duration: " + nanoseconds);
+    }
+    long samples =
+        Util.scaleLargeValue(nanoseconds, SAMPLE_RATE, C.NANOS_PER_SECOND, RoundingMode.HALF_UP);
+    if (samples > Integer.MAX_VALUE) {
+      throw new OpusDecoderException("Duration overflows sample count: " + nanoseconds);
+    }
+    return (int) samples;
   }
 
   /** Returns number of bytes to represent {@code samples}. */
-  private static int samplesToBytes(int samples, int channelCount, boolean outputFloat) {
+  private static long samplesToBytes(int samples, int channelCount, boolean outputFloat) {
     int bytesPerChannel = outputFloat ? 4 : 2;
-    return samples * channelCount * bytesPerChannel;
+    return (long) samples * channelCount * bytesPerChannel;
   }
 
   private static int readSignedLittleEndian16(byte[] input, int offset) {
