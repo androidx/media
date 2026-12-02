@@ -27,6 +27,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.LoadingInfo;
@@ -88,6 +89,8 @@ import org.jspecify.annotations.Nullable;
     implements MediaPeriod,
         SequenceableLoader.Callback<ChunkSampleStream<DashChunkSource>>,
         ChunkSampleStream.ReleaseCallback<DashChunkSource> {
+
+  private static final String TAG = "DashMediaPeriod";
 
   // Defined by ANSI/SCTE 214-1 2016 7.2.3.
   private static final Pattern CEA608_SERVICE_DESCRIPTOR_REGEX = Pattern.compile("CC([1-4])=(.+)");
@@ -887,7 +890,10 @@ import org.jspecify.annotations.Nullable;
               TrackGroupInfo.embeddedClosedCaptionTrack(
                   adaptationSetIndices, primaryTrackGroupIndex, originalFormat);
 
-          String closedCaptionTrackGroupId = trackGroupId + ":cc:" + currentCaptionIndex;
+          String closedCaptionTrackGroupId =
+              originalFormat.accessibilityChannel != Format.NO_VALUE
+                  ? trackGroupId + ":cc:" + originalFormat.accessibilityChannel
+                  : trackGroupId + ":cc";
           trackGroups[closedCaptionTrackGroupIndex] =
               new TrackGroup(
                   closedCaptionTrackGroupId,
@@ -1128,23 +1134,28 @@ import org.jspecify.annotations.Nullable;
       return new Format[] {baseFormat};
     }
     String[] services = Util.split(value, ";");
-    Format[] formats = new Format[services.length];
-    for (int i = 0; i < services.length; i++) {
-      Matcher matcher = serviceDescriptorRegex.matcher(services[i]);
+    List<Format> formats = new ArrayList<>(services.length);
+    HashSet<Integer> seenChannels = new HashSet<>();
+    for (String service : services) {
+      Matcher matcher = serviceDescriptorRegex.matcher(service);
       if (!matcher.matches()) {
         // If we can't parse service information for all services, assume a single track.
         return new Format[] {baseFormat};
       }
       int accessibilityChannel = Integer.parseInt(matcher.group(1));
-      formats[i] =
+      if (!seenChannels.add(accessibilityChannel)) {
+        Log.w(TAG, "Ignoring duplicate closed caption channel: " + accessibilityChannel);
+        continue;
+      }
+      formats.add(
           baseFormat
               .buildUpon()
               .setId(baseFormat.id + ":" + accessibilityChannel)
               .setAccessibilityChannel(accessibilityChannel)
               .setLanguage(matcher.group(2))
-              .build();
+              .build());
     }
-    return formats;
+    return formats.toArray(new Format[0]);
   }
 
   /**

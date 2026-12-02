@@ -144,4 +144,71 @@ public final class HardwareBufferJni implements HardwareBufferJniWrapper {
     return androidx.media3.effect.HardwareBufferJni.INSTANCE
         .nativeCopyHardwareBufferToHardwareBuffer(srcHb, dstHb);
   }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeCreateEglSyncFence(long)}
+   *     instead.
+   */
+  @InlineMe(
+      replacement =
+          "androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle)")
+  @Deprecated
+  @Override
+  public long nativeCreateEglSyncFence(long displayHandle) {
+    return androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(
+        displayHandle);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeClientWaitEglSync(long,
+   *     long, long)} instead.
+   */
+  @InlineMe(
+      replacement =
+          "androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(displayHandle,"
+              + " eglSyncHandle, timeoutNs)")
+  @Deprecated
+  @Override
+  public boolean nativeClientWaitEglSync(long displayHandle, long eglSyncHandle, long timeoutNs) {
+    return androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+        displayHandle, eglSyncHandle, timeoutNs);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeWaitEglSync(long, long)}
+   *     instead.
+   */
+  @InlineMe(
+      replacement =
+          "androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle,"
+              + " eglSyncHandle)")
+  @Deprecated
+  @Override
+  public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+    return androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeWaitEglSync(
+        displayHandle, eglSyncHandle);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * @deprecated Use {@link androidx.media3.effect.HardwareBufferJni#nativeDestroyEglSync(long,
+   *     long)} instead.
+   */
+  @InlineMe(
+      replacement =
+          "androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle,"
+              + " eglSyncHandle)")
+  @Deprecated
+  @Override
+  public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+    androidx.media3.effect.HardwareBufferJni.INSTANCE.nativeDestroyEglSync(
+        displayHandle, eglSyncHandle);
+  }
 }

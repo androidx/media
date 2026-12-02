@@ -16,12 +16,13 @@
 
 package androidx.media3.transformer.mh.performance;
 
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
+
 import android.graphics.Color;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.TypefaceSpan;
 import androidx.media3.common.OverlaySettings;
 import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.StaticOverlaySettings;
@@ -78,7 +79,7 @@ import com.google.common.collect.ImmutableList;
           text.length(),
           Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
       text.setSpan(
-          new TypefaceSpan(/* family= */ "sans-serif"),
+          createRobotoTypefaceSpan(),
           /* start= */ 0,
           text.length(),
           Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);

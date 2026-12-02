@@ -822,13 +822,6 @@ public class ForwardingExoPlayer extends ForwardingPlayer implements ExoPlayer {
       listener.onIsLoadingChanged(eventTime, isLoading);
     }
 
-    @SuppressWarnings("deprecation") // Forwarding to deprecated method.
-    @Deprecated
-    @Override
-    public void onLoadingChanged(EventTime eventTime, boolean isLoading) {
-      listener.onLoadingChanged(eventTime, isLoading);
-    }
-
     @Override
     public void onAvailableCommandsChanged(EventTime eventTime, Player.Commands availableCommands) {
       listener.onAvailableCommandsChanged(eventTime, availableCommands);

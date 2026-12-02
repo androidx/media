@@ -529,17 +529,13 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
     // Do nothing. Handled by non-deprecated onIsLoadingChanged.
   }
 
-  @SuppressWarnings("deprecation") // Calling deprecated listener method.
   @Override
   public final void onIsLoadingChanged(boolean isLoading) {
     EventTime eventTime = generateCurrentPlayerMediaPeriodEventTime();
     sendEvent(
         eventTime,
         AnalyticsListener.EVENT_IS_LOADING_CHANGED,
-        listener -> {
-          listener.onLoadingChanged(eventTime, isLoading);
-          listener.onIsLoadingChanged(eventTime, isLoading);
-        });
+        listener -> listener.onIsLoadingChanged(eventTime, isLoading));
   }
 
   @Override

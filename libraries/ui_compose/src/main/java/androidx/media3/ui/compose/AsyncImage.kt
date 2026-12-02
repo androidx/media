@@ -40,7 +40,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultFilterQ
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.Log
@@ -48,12 +50,14 @@ import androidx.media3.common.util.Util
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
+import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.coroutines.CoroutineDispatcher
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /** An encoded image for [AsyncImage] to load. */
@@ -78,7 +82,10 @@ private const val TAG = "AsyncImage"
  *
  * If [bitmapLoader] is not provided, it falls back to a default implementation that supports
  * reading local URIs (`content`, `android.resource`, `file`, and `asset` schemes, or file paths
- * without a scheme) and image bytes.
+ * without a scheme) and image bytes. The default implementation waits for the composable to be
+ * measured, and decodes the image with a power-of-2 sample size so that it's no larger than needed
+ * to fill the layout constraints with [contentScale]. The image isn't decoded again if the layout
+ * constraints or [contentScale] change after it started loading.
  *
  * @param source The image to load, or `null` if there is no image.
  * @param modifier The [Modifier] to be applied to this composable.
@@ -101,9 +108,10 @@ private const val TAG = "AsyncImage"
  * @param keepPreviousWhileLoading Whether to keep displaying the result of the previous load (its
  *   image, [error] or [fallback]) instead of [placeholder] while a new load is in progress.
  * @param loadingContext Optional [CoroutineContext] in which the default loader reads and decodes
- *   the image, for example to run it on an application-provided [CoroutineDispatcher]. Only used if
- *   [bitmapLoader] is `null`. If it doesn't contain a [CoroutineDispatcher], the image is loaded on
- *   [Dispatchers.IO]. Changing it doesn't restart a load in progress.
+ *   the image, for example to run it on an application-provided
+ *   [kotlinx.coroutines.CoroutineDispatcher]. Only used if [bitmapLoader] is `null`. If it doesn't
+ *   contain a [kotlinx.coroutines.CoroutineDispatcher], the image is loaded on [Dispatchers.IO].
+ *   Changing it doesn't restart a load in progress.
  */
 @RestrictTo(LIBRARY_GROUP)
 @Composable
@@ -126,11 +134,23 @@ fun AsyncImage(
   val appContext = LocalContext.current.applicationContext
   // Not a key of produceState, so that a new instance doesn't restart a load in progress.
   val currentLoadingContext by rememberUpdatedState(loadingContext)
+  // The constraints that the composable was last measured with, which the default loader
+  // downsamples the image to.
+  val layoutConstraints = remember { LayoutConstraints() }
   // The last load that completed, or null if no load has completed yet.
   val load by
     produceState<CompletedLoad?>(initialValue = null, source, bitmapLoader) {
       val bitmap = source?.let {
-        runCatching { loadBitmap(appContext, it, bitmapLoader, currentLoadingContext) }
+        runCatching {
+            loadBitmap(
+              appContext,
+              it,
+              bitmapLoader,
+              layoutConstraints,
+              contentScale,
+              currentLoadingContext,
+            )
+          }
           .onFailure { e ->
             ensureActive()
             Log.w(TAG, "Failed to load image", e)
@@ -162,25 +182,32 @@ fun AsyncImage(
       else -> bitmapPainter
     }
 
+  val sizedModifier = modifier.layout { measurable, constraints ->
+    layoutConstraints.setConstraints(constraints)
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+  }
+
   painter?.let {
     Image(
       painter = it,
       contentDescription = contentDescription,
-      modifier = modifier,
+      modifier = sizedModifier,
       alignment = alignment,
       contentScale = contentScale,
       alpha = alpha,
       colorFilter = colorFilter,
     )
-  } ?: Box(modifier)
+  } ?: Box(sizedModifier)
 }
 
-// TODO: b/544627271 - Downsample the decoded bitmap to the target rendering size and apply Exif
-// rotation (see BitmapUtil.decode).
+// TODO: b/544627271 - Apply Exif rotation (see BitmapUtil.decode).
 private suspend fun loadBitmap(
   context: Context,
   source: ImageSource,
   bitmapLoader: BitmapLoader?,
+  layoutConstraints: LayoutConstraints,
+  contentScale: ContentScale,
   loadingContext: CoroutineContext,
 ): Bitmap =
   if (bitmapLoader != null) {
@@ -189,28 +216,122 @@ private suspend fun loadBitmap(
       is ImageSource.Uri -> bitmapLoader.loadBitmap(source.uri).await()
     }
   } else {
+    // Wait until the composable is measured with a non-zero size to downsample the image to.
+    val constraints = layoutConstraints.awaitNonZero()
     when (source) {
-      is ImageSource.Bytes -> defaultDecodeByteArray(source.bytes, loadingContext)
-      is ImageSource.Uri -> defaultLoadUri(context, source.uri, loadingContext)
+      is ImageSource.Bytes ->
+        defaultDecodeByteArray(source.bytes, constraints, contentScale, loadingContext)
+      is ImageSource.Uri ->
+        defaultLoadUri(context, source.uri, constraints, contentScale, loadingContext)
     }
   }
 
 private suspend fun defaultDecodeByteArray(
   data: ByteArray,
+  constraints: Constraints,
+  contentScale: ContentScale,
   loadingContext: CoroutineContext,
 ): Bitmap =
   withContext(Dispatchers.IO + loadingContext) {
-    checkDecoded(BitmapFactory.decodeByteArray(data, 0, data.size))
+    decodeSampledBitmap(constraints, contentScale) { options ->
+      BitmapFactory.decodeByteArray(data, /* offset= */ 0, data.size, options)
+    }
   }
 
 private suspend fun defaultLoadUri(
   context: Context,
   uri: Uri,
+  constraints: Constraints,
+  contentScale: ContentScale,
   loadingContext: CoroutineContext,
 ): Bitmap =
   withContext(Dispatchers.IO + loadingContext) {
-    openUriInputStream(context, uri).use { checkDecoded(BitmapFactory.decodeStream(it)) }
+    decodeSampledBitmap(constraints, contentScale) { options ->
+      // Open a fresh stream per pass so that the encoded image is streamed rather than buffered.
+      openUriInputStream(context, uri).use {
+        BitmapFactory.decodeStream(it, /* outPadding= */ null, options)
+      }
+    }
   }
+
+/**
+ * Decodes a bitmap, downsampling it when [canDownsample] is true.
+ *
+ * When downsampling can apply, [decode] is called twice: first with `inJustDecodeBounds = true` to
+ * read the image's dimensions, and then with `inSampleSize` set. Otherwise [decode] is called once.
+ */
+private inline fun decodeSampledBitmap(
+  constraints: Constraints,
+  contentScale: ContentScale,
+  decode: (BitmapFactory.Options) -> Bitmap?,
+): Bitmap {
+  val options = BitmapFactory.Options()
+  if (canDownsample(constraints, contentScale)) {
+    options.inJustDecodeBounds = true
+    decode(options)
+    // Don't decode again if it isn't an image that BitmapFactory can decode.
+    if (options.outWidth <= 0 || options.outHeight <= 0) {
+      throw ParserException.createForMalformedContainer(
+        "Could not decode image dimensions",
+        /* cause= */ null,
+      )
+    }
+    options.inJustDecodeBounds = false
+    options.inSampleSize =
+      calculateInSampleSize(options.outWidth, options.outHeight, constraints, contentScale)
+  }
+  return checkDecoded(decode(options))
+}
+
+/**
+ * Returns whether an image can be downsampled for [constraints] and [contentScale] without
+ * shrinking it below the size needed to fill [constraints].
+ */
+private fun canDownsample(constraints: Constraints, contentScale: ContentScale): Boolean {
+  if (constraints.isZero) {
+    return false
+  }
+  return when (contentScale) {
+    ContentScale.FillWidth -> constraints.hasBoundedWidth
+    ContentScale.FillHeight -> constraints.hasBoundedHeight
+    ContentScale.Fit,
+    ContentScale.Inside -> constraints.hasBoundedWidth || constraints.hasBoundedHeight
+    ContentScale.Crop,
+    ContentScale.FillBounds -> constraints.hasBoundedWidth && constraints.hasBoundedHeight
+    // Downsampling would shrink images drawn with None, FixedScale or custom scales.
+    else -> false
+  }
+}
+
+/**
+ * Returns the largest power-of-2 sample size that decodes a [width] x [height] image at least as
+ * large as needed to fill [constraints] with [contentScale], or 1 if the image shouldn't be
+ * downsampled.
+ */
+private fun calculateInSampleSize(
+  width: Int,
+  height: Int,
+  constraints: Constraints,
+  contentScale: ContentScale,
+): Int {
+  if (width <= 0 || height <= 0 || !canDownsample(constraints, contentScale)) {
+    return 1
+  }
+  // An unbounded axis doesn't limit the size of the image, so its sample size is 0.
+  val widthSampleSize =
+    if (constraints.hasBoundedWidth) (width / constraints.maxWidth).takeHighestOneBit() else 0
+  val heightSampleSize =
+    if (constraints.hasBoundedHeight) (height / constraints.maxHeight).takeHighestOneBit() else 0
+  return when (contentScale) {
+    ContentScale.FillWidth -> widthSampleSize
+    ContentScale.FillHeight -> heightSampleSize
+    ContentScale.Fit,
+    ContentScale.Inside -> maxOf(widthSampleSize, heightSampleSize)
+    ContentScale.Crop,
+    ContentScale.FillBounds -> minOf(widthSampleSize, heightSampleSize)
+    else -> 1
+  }.coerceAtLeast(1)
+}
 
 // The URI may be untrusted (e.g. MediaMetadata.artworkUri set by another app's session), but its
 // content is only decoded into a bitmap drawn by this composable, and is never returned to whoever
@@ -238,6 +359,50 @@ private fun checkDecoded(bitmap: Bitmap?): Bitmap =
       "Could not decode image data",
       /* cause= */ null,
     )
+
+/**
+ * The constraints that [AsyncImage] was last measured with, which a load can wait for.
+ *
+ * Like Coil's `ConstraintsSizeResolver`, it keeps the latest constraints and the continuations of
+ * the loads waiting for non-zero ones, rather than using a flow. It's only accessed on the main
+ * thread: the layout modifier sets the constraints, and the load waits for them before switching to
+ * its loading context.
+ */
+private class LayoutConstraints {
+
+  private var latestConstraints = Constraints.fixed(width = 0, height = 0)
+  private var continuations = mutableListOf<Continuation<Unit>>()
+
+  /** Sets the constraints that the composable is measured with, resuming the waiting loads. */
+  fun setConstraints(constraints: Constraints) {
+    latestConstraints = constraints
+    if (!constraints.isZero && continuations.isNotEmpty()) {
+      val resumedContinuations = continuations
+      continuations = mutableListOf()
+      resumedContinuations.forEach { it.resume(Unit) }
+    }
+  }
+
+  /**
+   * Returns the latest constraints, waiting until the composable is measured with a non-zero size.
+   */
+  suspend fun awaitNonZero(): Constraints {
+    // Loop in case the constraints became zero again before the resumed load ran.
+    while (latestConstraints.isZero) {
+      var continuation: Continuation<Unit>? = null
+      try {
+        suspendCancellableCoroutine {
+          continuation = it
+          continuations += it
+        }
+      } finally {
+        // Only removes anything if the load was cancelled while waiting.
+        continuations.remove(continuation)
+      }
+    }
+    return latestConstraints
+  }
+}
 
 /**
  * The result of loading [source] with [bitmapLoader]. [bitmap] is `null` if [source] is `null` or

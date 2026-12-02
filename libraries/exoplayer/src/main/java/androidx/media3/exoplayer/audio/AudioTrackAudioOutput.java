@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.audio;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
+import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PITCH;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PLAYBACK_SPEED;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MIN_PITCH;
@@ -32,10 +33,12 @@ import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.BackgroundExecutor;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ListenerSet;
@@ -99,6 +102,8 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   private final AudioTrackPositionTracker audioTrackPositionTracker;
   private final boolean isOutputPcm;
   private final int pcmFrameSize;
+  private final int volumeRampFrameCount;
+  private final VolumeRampBuffer volumeRampBuffer;
   private final @Nullable StreamEventCallbackV29 offloadStreamEventCallbackV29;
   private final ListenerSet<Listener> listeners;
 
@@ -137,25 +142,47 @@ public final class AudioTrackAudioOutput implements AudioOutput {
    * @param clock The {@link Clock}.
    */
   @UnstableApi
-  @SuppressWarnings("WrongConstant") // For config encoding to pcm encoding.
   public AudioTrackAudioOutput(
       AudioTrack audioTrack,
       OutputConfig config,
       @Nullable CapabilityChangeListener capabilityChangeListener,
       float maxPlaybackSpeed,
       Clock clock) {
+    this(
+        audioTrack,
+        config,
+        capabilityChangeListener,
+        maxPlaybackSpeed,
+        clock,
+        new VolumeRampBuffer());
+  }
+
+  @SuppressWarnings("WrongConstant") // For config encoding to pcm encoding.
+  /* package */ AudioTrackAudioOutput(
+      AudioTrack audioTrack,
+      OutputConfig config,
+      @Nullable CapabilityChangeListener capabilityChangeListener,
+      float maxPlaybackSpeed,
+      Clock clock,
+      VolumeRampBuffer volumeRampBuffer) {
     this.audioTrack = audioTrack;
     this.config = config;
     this.maxPlaybackSpeed = maxPlaybackSpeed;
     this.capabilityChangeListener = capabilityChangeListener;
+    this.volumeRampBuffer = volumeRampBuffer;
     listeners = new ListenerSet<>(Thread.currentThread());
 
     isOutputPcm = Util.isEncodingLinearPcm(config.encoding);
     if (isOutputPcm) {
       int channelCount = Integer.bitCount(config.channelMask);
       pcmFrameSize = Util.getPcmFrameSize(config.encoding, channelCount);
+      volumeRampFrameCount =
+          (int)
+              Util.durationUsToSampleCount(
+                  msToUs(AUDIO_TRACK_VOLUME_RAMP_TIME_MS), config.sampleRate);
     } else {
       pcmFrameSize = C.LENGTH_UNSET;
+      volumeRampFrameCount = 0;
     }
 
     if (Flags.isEnabled(Flags.FLAG_PLAY_PAUSE_AUDIO_TRACK_ON_INIT)
@@ -252,21 +279,40 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
     }
     maybeReportUnderrun();
+    int initialPosition = buffer.position();
     int bytesRemaining = buffer.remaining();
+    long writtenFrames = getWrittenFrames();
+    boolean shouldRampVolume =
+        isOutputPcm && bytesRemaining > 0 && writtenFrames < volumeRampFrameCount;
+    ByteBuffer bufferToWrite;
+    if (shouldRampVolume) {
+      bufferToWrite =
+          PcmAudioUtil.rampUpVolume(
+              buffer,
+              volumeRampBuffer.get(bytesRemaining),
+              config.encoding,
+              pcmFrameSize,
+              (int) writtenFrames,
+              volumeRampFrameCount);
+      buffer.position(initialPosition);
+    } else {
+      bufferToWrite = buffer;
+    }
+
     int bytesWrittenOrError;
     if (config.isTunneling) {
       if (presentationTimeUs == C.TIME_END_OF_SOURCE) {
         // Audio processors during tunneling are required to produce buffers immediately when
-        // queuing, so we can assume the timestamp during draining at the end of the stream is the
-        // same as the timestamp of the last sample we processed.
+        // queuing, so we can assume the timestamp during draining at the end of the stream is
+        // the same as the timestamp of the last sample we processed.
         presentationTimeUs = lastTunnelingAvSyncPresentationTimeUs;
       } else {
         lastTunnelingAvSyncPresentationTimeUs = presentationTimeUs;
       }
-      bytesWrittenOrError = writeWithAvSync(audioTrack, buffer, presentationTimeUs);
+      bytesWrittenOrError = writeWithAvSync(audioTrack, bufferToWrite, presentationTimeUs);
     } else {
       bytesWrittenOrError =
-          audioTrack.write(buffer, buffer.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+          audioTrack.write(bufferToWrite, bufferToWrite.remaining(), AudioTrack.WRITE_NON_BLOCKING);
     }
 
     if (bytesWrittenOrError < 0) {
@@ -277,7 +323,11 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       }
       throw new WriteException(error, isRecoverable);
     }
+
     int bytesWritten = bytesWrittenOrError;
+    if (shouldRampVolume) {
+      buffer.position(initialPosition + bytesWritten);
+    }
     boolean fullyHandled = bytesWritten == bytesRemaining;
 
     if (isOutputPcm) {
@@ -687,6 +737,26 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     private void unregister() {
       audioTrack.unregisterStreamEventCallback(callback);
       handler.removeCallbacksAndMessages(/* token= */ null);
+    }
+  }
+
+  /* package */ static final class VolumeRampBuffer {
+    private ByteBuffer buffer = AudioProcessor.EMPTY_BUFFER;
+
+    public ByteBuffer get(int minCapacity) {
+      if (buffer.capacity() < minCapacity) {
+        buffer = ByteBuffer.allocateDirect(minCapacity).order(ByteOrder.nativeOrder());
+      }
+      return buffer;
+    }
+
+    public void release() {
+      buffer = AudioProcessor.EMPTY_BUFFER;
+    }
+
+    @VisibleForTesting
+    /* package */ ByteBuffer getBuffer() {
+      return buffer;
     }
   }
 }

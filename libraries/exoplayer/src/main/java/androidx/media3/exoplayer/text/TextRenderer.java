@@ -38,6 +38,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
@@ -286,10 +287,15 @@ public final class TextRenderer extends BaseRenderer implements Callback {
         targetPositionUs == Long.MAX_VALUE
             ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
             : Util.calculateDurationToProgressUs(positionUs, targetPositionUs, playbackSpeed);
-    // SampleStream cannot be read yet, so cap sleep at the default active rate.
-    return nextSourceReadPositionUs == C.TIME_UNSET
-        ? min(DEFAULT_DURATION_TO_PROGRESS_US, durationUs)
-        : durationUs;
+    if (nextSourceReadPositionUs == C.TIME_UNSET && durationUs > DEFAULT_DURATION_TO_PROGRESS_US) {
+      // SampleStream cannot be read yet, so cap sleep at the default active rate unless the
+      // SampleStream will notify the renderer's wakeup listener when a sample becomes available.
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      if (!wakeupRegistered) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+    }
+    return durationUs;
   }
 
   @Override
@@ -744,6 +750,16 @@ public final class TextRenderer extends BaseRenderer implements Callback {
 
   private void clearOutput() {
     updateOutput(new CueGroup(ImmutableList.of(), getPresentationTimeUs(lastRendererPositionUs)));
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override

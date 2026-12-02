@@ -17,25 +17,28 @@ package androidx.media3.extractor.text.webvtt;
 
 import static androidx.media3.common.Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
 import androidx.media3.common.C;
 import androidx.media3.common.text.Cue;
+import androidx.media3.container.BoxUtils;
 import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleParser.OutputOptions;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.truth.Expect;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link Mp4WebvttParser}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class Mp4WebvttParserTest {
 
   private static final byte[] SINGLE_CUE_SAMPLE = {
@@ -200,6 +203,23 @@ public final class Mp4WebvttParserTest {
     assertThat(result.startTimeUs).isEqualTo(C.TIME_UNSET);
     assertThat(result.durationUs).isEqualTo(C.TIME_UNSET);
     assertThat(result.endTimeUs).isEqualTo(C.TIME_UNSET);
+  }
+
+  @Test
+  public void parse_multiLineNegativeLine_adjustsForLineBreaks(@TestParameter boolean sttgFirst) {
+    Mp4WebvttParser parser = new Mp4WebvttParser();
+    byte[] sttgBox = BoxUtils.wrapIntoBox("sttg", "line:-3".getBytes(UTF_8));
+    byte[] paylBox = BoxUtils.wrapIntoBox("payl", "Line 1\nLine 2\n".getBytes(UTF_8));
+    byte[] vttcBox =
+        sttgFirst
+            ? BoxUtils.wrapIntoBox("vttc", sttgBox, paylBox)
+            : BoxUtils.wrapIntoBox("vttc", paylBox, sttgBox);
+
+    Cue cue = Iterables.getOnlyElement(parseToSingleCuesWithTiming(parser, vttcBox).cues);
+
+    assertThat(cue.text.toString()).isEqualTo("Line 1\nLine 2");
+    assertThat(cue.line).isEqualTo(-2f);
+    assertThat(cue.lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
   }
 
   // Negative tests.

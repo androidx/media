@@ -209,8 +209,8 @@ public final class Util {
               + "([Zz]|((\\+|\\-)(\\d?\\d):?(\\d\\d)?))?");
   private static final Pattern XS_DURATION_PATTERN =
       Pattern.compile(
-          "^(-)?P(([0-9]*)Y)?(([0-9]*)M)?(([0-9]*)D)?"
-              + "(T(([0-9]*)H)?(([0-9]*)M)?(([0-9.]*)S)?)?$");
+          "^(-)?P(?:([0-9]*)Y)?(?:([0-9]*)M)?(?:([0-9]*)D)?"
+              + "(?:T(?:([0-9]*)H)?(?:([0-9]*)M)?(?:([0-9.]*)S)?)?$");
   private static final Pattern ESCAPED_CHARACTER_PATTERN = Pattern.compile("%([A-Fa-f0-9]{2})");
 
   // https://docs.microsoft.com/en-us/azure/media-services/previous/media-services-deliver-content-overview#URLs
@@ -1837,33 +1837,103 @@ public final class Util {
   /**
    * Parses an xs:duration attribute value, returning the parsed duration in milliseconds.
    *
+   * <p>Plain decimal numbers without a {@code P} prefix are interpreted as hours. Sub-millisecond
+   * precision is truncated toward zero, and values overflowing a signed 64-bit {@code long}
+   * saturate at {@link Long#MAX_VALUE} or {@link Long#MIN_VALUE}.
+   *
    * @param value The attribute value to decode.
    * @return The parsed duration in milliseconds.
+   * @throws NumberFormatException If {@code value} cannot be parsed.
    */
   @UnstableApi
   public static long parseXsDuration(String value) {
     Matcher matcher = XS_DURATION_PATTERN.matcher(value);
     if (matcher.matches()) {
-      boolean negated = !TextUtils.isEmpty(matcher.group(1));
+      long sign = matcher.start(1) != -1 ? -1 : 1;
       // Durations containing years and months aren't completely defined. We assume there are
       // 30.4368 days in a month, and 365.242 days in a year.
-      String years = matcher.group(3);
-      double durationSeconds = (years != null) ? Double.parseDouble(years) * 31556908 : 0;
-      String months = matcher.group(5);
-      durationSeconds += (months != null) ? Double.parseDouble(months) * 2629739 : 0;
-      String days = matcher.group(7);
-      durationSeconds += (days != null) ? Double.parseDouble(days) * 86400 : 0;
-      String hours = matcher.group(10);
-      durationSeconds += (hours != null) ? Double.parseDouble(hours) * 3600 : 0;
-      String minutes = matcher.group(12);
-      durationSeconds += (minutes != null) ? Double.parseDouble(minutes) * 60 : 0;
-      String seconds = matcher.group(14);
-      durationSeconds += (seconds != null) ? Double.parseDouble(seconds) : 0;
-      long durationMillis = (long) (durationSeconds * 1000);
-      return negated ? -durationMillis : durationMillis;
-    } else {
-      return (long) (Double.parseDouble(value) * 3600 * 1000);
+      long durationMs =
+          parseDurationGroupMs(value, matcher, /* group= */ 2, sign * 31_556_908_000L);
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs,
+              parseDurationGroupMs(value, matcher, /* group= */ 3, sign * 2_629_739_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 4, sign * 86_400_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 5, sign * 3_600_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 6, sign * 60_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 7, sign * 1_000L));
+      return durationMs;
     }
+    int start = 0;
+    int end = value.length();
+    while (start < end && value.charAt(start) <= ' ') {
+      start++;
+    }
+    while (end > start && value.charAt(end - 1) <= ' ') {
+      end--;
+    }
+    if (start == end) {
+      throw new NumberFormatException(value);
+    }
+    long signedHourMs = 3_600_000L;
+    char firstChar = value.charAt(start);
+    if (firstChar == '-') {
+      signedHourMs = -3_600_000L;
+      start++;
+    } else if (firstChar == '+') {
+      start++;
+    }
+    return parseDecimalDurationMs(value, start, end, signedHourMs);
+  }
+
+  private static long parseDurationGroupMs(
+      String value, Matcher matcher, int group, long signedUnitMs) {
+    int start = matcher.start(group);
+    return start == -1 ? 0 : parseDecimalDurationMs(value, start, matcher.end(group), signedUnitMs);
+  }
+
+  private static long parseDecimalDurationMs(String value, int start, int end, long signedUnitMs) {
+    long wholeUnits = 0;
+    int dotIndex = -1;
+    boolean hasDigits = false;
+    for (int i = start; i < end; i++) {
+      char c = value.charAt(i);
+      if (c == '.') {
+        if (dotIndex != -1) {
+          throw new NumberFormatException(value);
+        }
+        dotIndex = i;
+      } else if (c >= '0' && c <= '9') {
+        hasDigits = true;
+        if (dotIndex == -1) {
+          wholeUnits = LongMath.saturatedAdd(LongMath.saturatedMultiply(wholeUnits, 10), c - '0');
+        }
+      } else {
+        throw new NumberFormatException(value);
+      }
+    }
+    if (!hasDigits) {
+      throw new NumberFormatException(value);
+    }
+    long fractionalMs = 0;
+    if (dotIndex != -1) {
+      // Evaluate right-to-left: repeated / 10 preserves exact truncation toward zero because
+      // (digit * signedUnitMs) is an integer with the same sign as fractionalMs, and cannot
+      // overflow since |signedUnitMs| <= 31_556_908_000L.
+      for (int i = end - 1; i > dotIndex; i--) {
+        fractionalMs = ((value.charAt(i) - '0') * signedUnitMs + fractionalMs) / 10;
+      }
+    }
+    return LongMath.saturatedAdd(
+        LongMath.saturatedMultiply(wholeUnits, signedUnitMs), fractionalMs);
   }
 
   /**

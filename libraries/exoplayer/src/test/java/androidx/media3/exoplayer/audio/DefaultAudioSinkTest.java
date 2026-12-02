@@ -3095,7 +3095,10 @@ public final class DefaultAudioSinkTest {
           }
         };
     defaultAudioSink =
-        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+        new DefaultAudioSink.Builder(context)
+            .setAudioOutputProvider(audioOutputProvider)
+            .setAudioProcessors(new AudioProcessor[] {new TeeAudioProcessor(arrayAudioBufferSink)})
+            .build();
     configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
 
     boolean handledFirstBuffer =
@@ -3285,8 +3288,7 @@ public final class DefaultAudioSinkTest {
             .build();
     configureDefaultAudioSink(
         CHANNEL_COUNT_STEREO, /* trimStartFrames= */ 100, /* trimEndFrames= */ 0);
-    // First buffer trims 100 start frames and writes the remaining 44,000 frames (past the 20ms
-    // volume ramp-up window).
+    // First buffer trims 100 start frames and writes the remaining 44,000 frames.
     ByteBuffer firstBuffer = create1Sec44100HzSilenceBuffer();
     assertThat(
             defaultAudioSink.handleBuffer(
@@ -3668,6 +3670,49 @@ public final class DefaultAudioSinkTest {
 
     assertThat(support).isEqualTo(AudioOffloadSupport.DEFAULT_UNSUPPORTED);
     assertThat(getFormatSupportCalled.get()).isFalse();
+  }
+
+  @Test
+  public void handleBuffer_withCustomAudioOutput_writesUnmodifiedPcmFromFirstFrame()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ArrayList<ByteBuffer> writtenBuffers = new ArrayList<>();
+    ArrayList<byte[]> writtenBytes = new ArrayList<>();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(context).build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            return new ForwardingAudioOutput(super.getAudioOutput(config)) {
+              @Override
+              public boolean write(
+                  ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs) {
+                writtenBuffers.add(buffer);
+                byte[] bytes = new byte[buffer.remaining()];
+                buffer.duplicate().get(bytes);
+                writtenBytes.add(bytes);
+                buffer.position(buffer.limit());
+                return true;
+              }
+            };
+          }
+        };
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    defaultAudioSink.play();
+    ByteBuffer noiseBuffer = create44100HzNoiseBuffer(/* durationMs= */ 20);
+    byte[] expectedBytes = new byte[noiseBuffer.remaining()];
+    noiseBuffer.duplicate().get(expectedBytes);
+
+    boolean handled =
+        defaultAudioSink.handleBuffer(
+            noiseBuffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1);
+
+    assertThat(handled).isTrue();
+    assertThat(writtenBuffers).containsExactly(noiseBuffer);
+    assertThat(writtenBytes).hasSize(1);
+    assertThat(writtenBytes.get(0)).isEqualTo(expectedBytes);
   }
 
   private void configureDefaultAudioSink(int channelCount) throws AudioSink.ConfigurationException {

@@ -81,7 +81,7 @@ import java.util.List;
       }
     }
     // Steps 4 - 10 of https://www.w3.org/TR/webvtt1/#cue-computed-line
-    // (steps 1 - 3 are handled by WebvttCueParser#computeLine(float, int))
+    // (steps 1 - 3 are handled by WebvttCueParser.WebvttCueInfoBuilder#computeLine)
     cuesWithUnsetLine.sort(Comparator.comparingLong(c -> c.startTimeUs));
     for (int i = 0; i < cuesWithUnsetLine.size(); i++) {
       Cue cue = cuesWithUnsetLine.get(i).cue;

@@ -28,6 +28,7 @@ import static org.junit.Assert.assertThrows;
 import android.content.Context;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaDataSource;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
@@ -75,6 +76,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
@@ -1448,6 +1450,42 @@ public class MediaExtractorCompatTest {
     assertThat(mediaExtractorCompat.advance()).isFalse();
   }
 
+  @Test
+  public void release_calledTwice_closesMediaDataSourceOnce() throws IOException {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      extractorOutput.endTracks();
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    CountingMediaDataSource mediaDataSource = new CountingMediaDataSource();
+    mediaExtractorCompat.setDataSource(mediaDataSource);
+
+    mediaExtractorCompat.release();
+    mediaExtractorCompat.release();
+
+    assertThat(mediaDataSource.getCloseCount()).isEqualTo(1);
+  }
+
+  @Test
+  public void setDataSource_calledTwice_throwsAndKeepsFirstMediaDataSource() throws IOException {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      extractorOutput.endTracks();
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    CountingMediaDataSource firstDataSource = new CountingMediaDataSource();
+    CountingMediaDataSource secondDataSource = new CountingMediaDataSource();
+    mediaExtractorCompat.setDataSource(firstDataSource);
+
+    assertThrows(
+        IllegalStateException.class, () -> mediaExtractorCompat.setDataSource(secondDataSource));
+    assertThat(firstDataSource.getCloseCount()).isEqualTo(0);
+    assertThat(secondDataSource.getCloseCount()).isEqualTo(0);
+
+    mediaExtractorCompat.release();
+
+    assertThat(firstDataSource.getCloseCount()).isEqualTo(1);
+    assertThat(secondDataSource.getCloseCount()).isEqualTo(0);
+  }
+
   // Happy-path extraction with the Context-less MediaExtractorCompat() constructor is tested by
   // MediaExtractorContractTest.
 
@@ -1653,5 +1691,29 @@ public class MediaExtractorCompatTest {
 
     @Override
     public void release() {}
+  }
+
+  private static final class CountingMediaDataSource extends MediaDataSource {
+
+    private final AtomicInteger closeCount = new AtomicInteger();
+
+    private int getCloseCount() {
+      return closeCount.get();
+    }
+
+    @Override
+    public int readAt(long position, byte[] buffer, int offset, int size) {
+      return C.RESULT_END_OF_INPUT;
+    }
+
+    @Override
+    public long getSize() {
+      return C.LENGTH_UNSET;
+    }
+
+    @Override
+    public void close() {
+      closeCount.incrementAndGet();
+    }
   }
 }

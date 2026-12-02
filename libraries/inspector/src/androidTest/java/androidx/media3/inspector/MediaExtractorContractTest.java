@@ -55,6 +55,7 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
@@ -209,37 +210,39 @@ public class MediaExtractorContractTest {
 
   @Test
   public void setDataSource_withMediaDataSource_returnsCorrectTrackCount() throws IOException {
-    byte[] fileData = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
     MediaDataSource mediaDataSource =
-        new MediaDataSource() {
-          @Override
-          public int readAt(long position, byte[] buffer, int offset, int size) {
-            if (size == 0) {
-              return 0;
-            }
-
-            if (position > getSize()) {
-              return C.RESULT_END_OF_INPUT;
-            }
-
-            size = min(size, (int) (getSize() - position));
-
-            System.arraycopy(fileData, (int) position, buffer, offset, size);
-            return size;
-          }
-
-          @Override
-          public long getSize() {
-            return fileData.length;
-          }
-
-          @Override
-          public void close() {}
-        };
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"));
 
     mediaExtractorProxy.setDataSource(mediaDataSource);
 
     assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void release_withMediaDataSource_closesMediaDataSource() throws IOException {
+    ByteArrayMediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"));
+    mediaExtractorProxy.setDataSource(mediaDataSource);
+    mediaExtractorProxy.selectTrack(0);
+    mediaExtractorProxy.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+    assertThat(mediaExtractorProxy.advance()).isTrue();
+    assertThat(mediaDataSource.isClosed()).isFalse();
+
+    mediaExtractorProxy.release();
+
+    assertThat(mediaDataSource.isClosed()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_invalidMediaDataSource_closesMediaDataSource() {
+    ByteArrayMediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(new byte[] {1, 2, 3, 4});
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaDataSource.isClosed()).isTrue();
   }
 
   @Test
@@ -326,6 +329,18 @@ public class MediaExtractorContractTest {
     mediaExtractorProxy.setLogSessionId(logSessionId);
 
     assertThat(mediaExtractorProxy.getLogSessionId()).isEqualTo(logSessionId);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void setLogSessionId_none_clearsPreviouslySetSessionId() {
+    MediaMetricsManager mediaMetricsManager = context.getSystemService(MediaMetricsManager.class);
+    PlaybackSession playbackSession = mediaMetricsManager.createPlaybackSession();
+    mediaExtractorProxy.setLogSessionId(playbackSession.getSessionId());
+
+    mediaExtractorProxy.setLogSessionId(LogSessionId.LOG_SESSION_ID_NONE);
+
+    assertThat(mediaExtractorProxy.getLogSessionId()).isEqualTo(LogSessionId.LOG_SESSION_ID_NONE);
   }
 
   @Test
@@ -970,6 +985,46 @@ public class MediaExtractorContractTest {
       this.schemeType = schemeType;
       this.uuid = uuid;
       this.data = data;
+    }
+  }
+
+  private static final class ByteArrayMediaDataSource extends MediaDataSource {
+    private final byte[] data;
+    private final AtomicBoolean closed;
+
+    private ByteArrayMediaDataSource(byte[] data) {
+      this.data = data;
+      this.closed = new AtomicBoolean();
+    }
+
+    private boolean isClosed() {
+      return closed.get();
+    }
+
+    @Override
+    public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
+      if (closed.get()) {
+        throw new IOException("MediaDataSource is closed.");
+      }
+      if (size == 0) {
+        return 0;
+      }
+      if (position >= data.length) {
+        return C.RESULT_END_OF_INPUT;
+      }
+      int bytesToRead = min(size, (int) (data.length - position));
+      System.arraycopy(data, (int) position, buffer, offset, bytesToRead);
+      return bytesToRead;
+    }
+
+    @Override
+    public long getSize() {
+      return data.length;
+    }
+
+    @Override
+    public void close() {
+      closed.set(true);
     }
   }
 }

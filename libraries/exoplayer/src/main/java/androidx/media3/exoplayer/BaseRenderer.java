@@ -90,6 +90,7 @@ public abstract class BaseRenderer implements Renderer, RendererCapabilities {
   private Timeline timeline;
   private MediaSource.@Nullable MediaPeriodId mediaPeriodId;
   private long streamEndPositionUs;
+  private SampleStream.@Nullable Listener sampleStreamListener;
 
   @GuardedBy("lock")
   private RendererCapabilities.@Nullable Listener rendererCapabilitiesListener;
@@ -270,6 +271,7 @@ public abstract class BaseRenderer implements Renderer, RendererCapabilities {
   @Override
   public final void release() {
     checkState(state == STATE_DISABLED);
+    sampleStreamListener = null;
     onRelease();
   }
 
@@ -659,6 +661,42 @@ public abstract class BaseRenderer implements Renderer, RendererCapabilities {
    */
   protected final boolean isSourceReady() {
     return hasReadStreamToEnd() ? streamIsFinal : checkNotNull(stream).isReady();
+  }
+
+  /**
+   * Registers the {@link WakeupListener} to trigger when a {@link SampleStream.Listener}
+   * notification requested via {@link #requestSampleStreamWakeup()} fires.
+   *
+   * <p>Subclasses that use {@link #requestSampleStreamWakeup()} should call this method from {@link
+   * #handleMessage(int, Object)} when receiving {@link #MSG_SET_WAKEUP_LISTENER}.
+   *
+   * @param wakeupListener The {@link WakeupListener} to notify, or {@code null} to clear it.
+   */
+  protected final void registerSampleStreamWakeupListener(@Nullable WakeupListener wakeupListener) {
+    sampleStreamListener = wakeupListener != null ? wakeupListener::onWakeup : null;
+  }
+
+  /**
+   * Requests a one-shot {@link SampleStream.Listener} notification on the enabled {@link
+   * SampleStream} that will trigger the renderer's {@link WakeupListener}, if a {@link
+   * WakeupListener} has been registered via {@link
+   * #registerSampleStreamWakeupListener(WakeupListener)} and the stream has not been read to end.
+   *
+   * <p>This method may be called when the renderer is in the following states: {@link
+   * #STATE_ENABLED}, {@link #STATE_STARTED}. As permitted by {@link
+   * SampleStream#requestSampleAvailableNotification(SampleStream.Listener)}, a registered
+   * notification may still fire once after {@link #stop()}, {@link #disable()}, or {@link
+   * #replaceStream}.
+   *
+   * @return Whether a one-shot wakeup notification was registered on the enabled {@link
+   *     SampleStream}.
+   */
+  protected final boolean requestSampleStreamWakeup() {
+    SampleStream.@Nullable Listener listener = sampleStreamListener;
+    if (listener == null || hasReadStreamToEnd()) {
+      return false;
+    }
+    return checkNotNull(stream).requestSampleAvailableNotification(listener);
   }
 
   /** Called when the renderer capabilities are changed. */

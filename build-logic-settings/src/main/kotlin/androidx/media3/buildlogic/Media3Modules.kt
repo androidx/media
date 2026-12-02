@@ -263,6 +263,7 @@ object Media3Modules {
       "demo-composition" to Media3Module("demos/composition", includeInCompositeBuild = false),
       "demo-effect" to Media3Module("demos/effect", includeInCompositeBuild = false),
       "demo-gl" to Media3Module("demos/gl", includeInCompositeBuild = false),
+      "demo-motion-photo" to Media3Module("demos/motion_photo", includeInCompositeBuild = false),
       "demo-session" to Media3Module("demos/session", includeInCompositeBuild = false),
       "demo-session-automotive" to
         Media3Module("demos/session_automotive", includeInCompositeBuild = false),

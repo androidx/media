@@ -21,6 +21,9 @@ import static androidx.media3.exoplayer.source.SampleStream.FLAG_STRICT_DURATION
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -44,6 +47,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -366,16 +371,45 @@ public class ClippingMediaPeriodTest {
   }
 
   private static FakeMediaPeriod getFakeMediaPeriod(TrackGroupArray trackGroups) {
+    return getFakeMediaPeriod(trackGroups, ImmutableList.of(END_OF_STREAM_ITEM));
+  }
+
+  private static FakeMediaPeriod getFakeMediaPeriod(
+      TrackGroupArray trackGroups,
+      ImmutableList<FakeSampleStream.FakeSampleStreamItem> sampleStreamItems) {
+    return getFakeMediaPeriod(
+        trackGroups, sampleStreamItems, /* bufferedPositionUs= */ C.TIME_UNSET);
+  }
+
+  private static FakeMediaPeriod getFakeMediaPeriod(
+      TrackGroupArray trackGroups,
+      ImmutableList<FakeSampleStream.FakeSampleStreamItem> sampleStreamItems,
+      long bufferedPositionUs) {
+    return getFakeMediaPeriod(trackGroups, sampleStreamItems, () -> bufferedPositionUs);
+  }
+
+  private static FakeMediaPeriod getFakeMediaPeriod(
+      TrackGroupArray trackGroups,
+      ImmutableList<FakeSampleStream.FakeSampleStreamItem> sampleStreamItems,
+      LongSupplier bufferedPositionUsSupplier) {
     return new FakeMediaPeriod(
         trackGroups,
         new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
-        /* trackDataFactory= */ (format, mediaPeriodId) -> ImmutableList.of(END_OF_STREAM_ITEM),
+        /* trackDataFactory= */ (format, mediaPeriodId) -> sampleStreamItems,
         new MediaSourceEventListener.EventDispatcher()
             .withParameters(
                 /* windowIndex= */ 0, new MediaSource.MediaPeriodId(/* periodUid= */ new Object())),
         DrmSessionManager.DRM_UNSUPPORTED,
         new DrmSessionEventListener.EventDispatcher(),
-        /* deferOnPrepared= */ false);
+        /* deferOnPrepared= */ false) {
+      @Override
+      public long getBufferedPositionUs() {
+        long bufferedPositionUs = bufferedPositionUsSupplier.getAsLong();
+        return bufferedPositionUs != C.TIME_UNSET
+            ? bufferedPositionUs
+            : super.getBufferedPositionUs();
+      }
+    };
   }
 
   private static FakeMediaPeriod getUnseekableFakeMediaPeriod(TrackGroupArray trackGroups) {
@@ -861,5 +895,166 @@ public class ClippingMediaPeriodTest {
 
     assertThat(supportsStreamPrerollFlags).isFalse();
     assertThat(sampleStreams[0].getFlags()).isEqualTo(FLAG_STRICT_DURATION);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_emptyChild_notifiesOnWrite() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    FakeMediaPeriod childPeriod =
+        getFakeMediaPeriod(
+            trackGroups,
+            ImmutableList.of(oneByteSample(/* timeUs= */ 100, C.BUFFER_FLAG_KEY_FRAME)));
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(listener);
+    boolean unusedContinue =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_afterSentEos_returnsFalse() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    FakeMediaPeriod childPeriod =
+        getFakeMediaPeriod(
+            trackGroups,
+            ImmutableList.of(oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME)),
+            /* bufferedPositionUs= */ 100);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unusedContinue =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    while (!buffer.isEndOfStream()) {
+      buffer.clear();
+      int unusedRead = sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    }
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_bufferedPastEndUs_returnsFalse() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    FakeMediaPeriod childPeriod =
+        getFakeMediaPeriod(trackGroups, ImmutableList.of(), /* bufferedPositionUs= */ 600);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_bufferedPastEndUs_clearsPendingListener()
+      throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    AtomicLong bufferedPositionUs = new AtomicLong(100);
+    FakeMediaPeriod childPeriod =
+        getFakeMediaPeriod(
+            trackGroups,
+            ImmutableList.of(oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME)),
+            bufferedPositionUs::get);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    boolean firstRegistered = sampleStreams[0].requestSampleAvailableNotification(firstListener);
+    bufferedPositionUs.set(600);
+
+    boolean secondRegistered = sampleStreams[0].requestSampleAvailableNotification(() -> {});
+    boolean unusedContinue =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isFalse();
+    verify(firstListener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_periodClippingEndPosition_delegatesToChild()
+      throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    FakeMediaPeriod childPeriod =
+        new FakeMediaPeriod(
+            trackGroups,
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* trackDataFactory= */ (format, mediaPeriodId) ->
+                ImmutableList.of(oneByteSample(/* timeUs= */ 100, C.BUFFER_FLAG_KEY_FRAME)),
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(
+                    /* windowIndex= */ 0,
+                    new MediaSource.MediaPeriodId(/* periodUid= */ new Object())),
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* deferOnPrepared= */ false) {
+          @Override
+          public long setEndPositionUs(long endPositionUs) {
+            return endPositionUs;
+          }
+
+          @Override
+          public long getBufferedPositionUs() {
+            return C.TIME_END_OF_SOURCE;
+          }
+        };
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(listener);
+    boolean unusedContinue =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
   }
 }

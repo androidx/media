@@ -1,6 +1,6 @@
 [versions]
-releaseVersion = "1.12.0-rc01"
-releaseVersionCode = "1012000201"
+releaseVersion = "1.12.0"
+releaseVersionCode = "1012000300"
 # SDK
 appTargetSdkVersion = "37"
 minSdkVersion = "24"

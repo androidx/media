@@ -267,6 +267,11 @@ public class FakeSampleStream implements SampleStream {
   }
 
   @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return sampleQueue.requestSampleAvailableNotification(listener, loadingFinished);
+  }
+
+  @Override
   public boolean isReady() {
     return sampleQueue.isReady(loadingFinished);
   }

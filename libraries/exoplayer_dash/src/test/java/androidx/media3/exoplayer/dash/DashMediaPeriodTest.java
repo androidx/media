@@ -252,7 +252,7 @@ public final class DashMediaPeriodTest {
                 adaptationSets.get(0).representations.get(0).format,
                 adaptationSets.get(0).representations.get(1).format),
             new TrackGroup(
-                /* id= */ "123:cc:0",
+                /* id= */ "123:cc:1",
                 cea608FormatBuilder
                     .setId("123:cea608:1")
                     .setLanguage("eng")
@@ -260,7 +260,7 @@ public final class DashMediaPeriodTest {
                     .setPrimaryTrackGroupId("123")
                     .build()),
             new TrackGroup(
-                /* id= */ "123:cc:1",
+                /* id= */ "123:cc:3",
                 cea608FormatBuilder
                     .setId("123:cea608:3")
                     .setLanguage("deu")
@@ -288,7 +288,7 @@ public final class DashMediaPeriodTest {
                 adaptationSets.get(0).representations.get(0).format,
                 adaptationSets.get(0).representations.get(1).format),
             new TrackGroup(
-                /* id= */ "123:cc:0",
+                /* id= */ "123:cc:1",
                 cea608FormatBuilder
                     .setId("123:cea708:1")
                     .setLanguage("eng")
@@ -296,11 +296,106 @@ public final class DashMediaPeriodTest {
                     .setPrimaryTrackGroupId("123")
                     .build()),
             new TrackGroup(
-                /* id= */ "123:cc:1",
+                /* id= */ "123:cc:2",
                 cea608FormatBuilder
                     .setId("123:cea708:2")
                     .setLanguage("deu")
                     .setAccessibilityChannel(2)
+                    .setPrimaryTrackGroupId("123")
+                    .build()));
+
+    MediaPeriodAsserts.assertTrackGroups(dashMediaPeriod, expectedTrackGroups);
+  }
+
+  @Test
+  public void getTrackGroups_cea608WithoutValue_usesFallbackId() throws IOException {
+    String manifestXml =
+        TestUtil.getString(
+                ApplicationProvider.getApplicationContext(),
+                "media/mpd/sample_mpd_cea_608_accessibility")
+            .replace(" value=\"CC1=eng;CC3=deu\"", "");
+    DashManifest manifest = parseManifestXml(manifestXml);
+    DashMediaPeriod dashMediaPeriod = createDashMediaPeriod(manifest, /* periodIndex= */ 0);
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
+
+    TrackGroupArray expectedTrackGroups =
+        new TrackGroupArray(
+            new TrackGroup(
+                /* id= */ "123",
+                adaptationSets.get(0).representations.get(0).format,
+                adaptationSets.get(0).representations.get(1).format),
+            new TrackGroup(
+                /* id= */ "123:cc",
+                new Format.Builder()
+                    .setSampleMimeType(MimeTypes.APPLICATION_CEA608)
+                    .setId("123:cea608")
+                    .setPrimaryTrackGroupId("123")
+                    .build()));
+
+    MediaPeriodAsserts.assertTrackGroups(dashMediaPeriod, expectedTrackGroups);
+  }
+
+  @Test
+  public void getTrackGroups_duplicateCea608Channels_keepsFirst() throws IOException {
+    String manifestXml =
+        TestUtil.getString(
+                ApplicationProvider.getApplicationContext(),
+                "media/mpd/sample_mpd_cea_608_accessibility")
+            .replace("CC1=eng;CC3=deu", "CC3=deu;CC1=eng;CC3=fra");
+    DashManifest manifest = parseManifestXml(manifestXml);
+    DashMediaPeriod dashMediaPeriod = createDashMediaPeriod(manifest, /* periodIndex= */ 0);
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
+
+    Format.Builder cea608FormatBuilder =
+        new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_CEA608);
+    TrackGroupArray expectedTrackGroups =
+        new TrackGroupArray(
+            new TrackGroup(
+                /* id= */ "123",
+                adaptationSets.get(0).representations.get(0).format,
+                adaptationSets.get(0).representations.get(1).format),
+            new TrackGroup(
+                /* id= */ "123:cc:3",
+                cea608FormatBuilder
+                    .setId("123:cea608:3")
+                    .setLanguage("deu")
+                    .setAccessibilityChannel(3)
+                    .setPrimaryTrackGroupId("123")
+                    .build()),
+            new TrackGroup(
+                /* id= */ "123:cc:1",
+                cea608FormatBuilder
+                    .setId("123:cea608:1")
+                    .setLanguage("eng")
+                    .setAccessibilityChannel(1)
+                    .setPrimaryTrackGroupId("123")
+                    .build()));
+
+    MediaPeriodAsserts.assertTrackGroups(dashMediaPeriod, expectedTrackGroups);
+  }
+
+  @Test
+  public void getTrackGroups_duplicateCea608WithInvalidEntry_usesFallback() throws IOException {
+    String manifestXml =
+        TestUtil.getString(
+                ApplicationProvider.getApplicationContext(),
+                "media/mpd/sample_mpd_cea_608_accessibility")
+            .replace("CC1=eng;CC3=deu", "CC1=eng;CC1=deu;invalid");
+    DashManifest manifest = parseManifestXml(manifestXml);
+    DashMediaPeriod dashMediaPeriod = createDashMediaPeriod(manifest, /* periodIndex= */ 0);
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
+
+    TrackGroupArray expectedTrackGroups =
+        new TrackGroupArray(
+            new TrackGroup(
+                /* id= */ "123",
+                adaptationSets.get(0).representations.get(0).format,
+                adaptationSets.get(0).representations.get(1).format),
+            new TrackGroup(
+                /* id= */ "123:cc",
+                new Format.Builder()
+                    .setSampleMimeType(MimeTypes.APPLICATION_CEA608)
+                    .setId("123:cea608")
                     .setPrimaryTrackGroupId("123")
                     .build()));
 
@@ -469,9 +564,7 @@ public final class DashMediaPeriodTest {
         TestUtil.getString(ApplicationProvider.getApplicationContext(), "media/mpd/sample_mpd_vod")
             .replace("mimeType=\"video/mp4\"", "mimeType=\"" + MimeTypes.VIDEO_APV + "\"")
             .replace("codecs=\"avc1.4d401e\"", "");
-    DashManifest manifest =
-        new DashManifestParser()
-            .parse(Uri.EMPTY, new ByteArrayInputStream(apvManifestXml.getBytes(UTF_8)));
+    DashManifest manifest = parseManifestXml(apvManifestXml);
     DashMediaPeriod dashMediaPeriod = createDashMediaPeriod(manifest, /* periodIndex= */ 0);
     TrackGroupArray trackGroups = dashMediaPeriod.getTrackGroups();
     ExoTrackSelection selection = new FixedTrackSelection(trackGroups.get(0), /* track= */ 0);
@@ -620,5 +713,10 @@ public final class DashMediaPeriodTest {
     InputStream inputStream =
         TestUtil.getInputStream(ApplicationProvider.getApplicationContext(), fileName);
     return new DashManifestParser().parse(Uri.EMPTY, inputStream);
+  }
+
+  private static DashManifest parseManifestXml(String manifestXml) throws IOException {
+    return new DashManifestParser()
+        .parse(Uri.EMPTY, new ByteArrayInputStream(manifestXml.getBytes(UTF_8)));
   }
 }

@@ -1006,8 +1006,96 @@ public class UtilTest {
 
   @Test
   public void parseXsDuration_returnsParsedDurationInMillis() {
-    assertThat(parseXsDuration("PT150.279S")).isEqualTo(150279L);
-    assertThat(parseXsDuration("PT1.500S")).isEqualTo(1500L);
+    assertThat(parseXsDuration("PT150.279S")).isEqualTo(150_279L);
+    assertThat(parseXsDuration("PT1.500S")).isEqualTo(1_500L);
+    assertThat(parseXsDuration("PT2S")).isEqualTo(2_000L);
+    assertThat(parseXsDuration("PT1.5S")).isEqualTo(1_500L);
+    assertThat(parseXsDuration("PT1.05S")).isEqualTo(1_050L);
+    assertThat(parseXsDuration("PT.5S")).isEqualTo(500L);
+    assertThat(parseXsDuration("PT1.S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("PT1.001S")).isEqualTo(1_001L);
+    assertThat(parseXsDuration("PT1.013S")).isEqualTo(1_013L);
+    assertThat(parseXsDuration("-PT1.013S")).isEqualTo(-1_013L);
+    assertThat(parseXsDuration("PT1H2M3.001S")).isEqualTo(3_723_001L);
+    assertThat(parseXsDuration("P1Y2M3DT4H5M6.007S")).isEqualTo(37_090_292_007L);
+    assertThat(parseXsDuration("-P1Y2M3DT4H5M6.007S")).isEqualTo(-37_090_292_007L);
+    assertThat(parseXsDuration("PT")).isEqualTo(0L);
+    assertThat(parseXsDuration("PT1.00100000000000000000S")).isEqualTo(1_001L);
+    assertThat(parseXsDuration("P3425130501M")).isEqualTo(9_007_199_258_569_239_000L);
+  }
+
+  @Test
+  public void parseXsDuration_subMillisecondPrecision_truncatesTowardZero() {
+    assertThat(parseXsDuration("PT1.0006S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("PT1.0004S")).isEqualTo(1_000L);
+    assertThat(parseXsDuration("-PT1.0006S")).isEqualTo(-1_000L);
+    assertThat(parseXsDuration("-PT0.0009S")).isEqualTo(0L);
+    assertThat(parseXsDuration("0.000001")).isEqualTo(3L);
+    assertThat(parseXsDuration("0.0000002")).isEqualTo(0L);
+    assertThat(parseXsDuration("-0.0000002")).isEqualTo(0L);
+    assertThat(parseXsDuration("0.0000003")).isEqualTo(1L);
+    assertThat(parseXsDuration("-0.0000003")).isEqualTo(-1L);
+    assertThat(parseXsDuration("0.0002777777777777777")).isEqualTo(999L);
+    assertThat(parseXsDuration("0.0002777777777777778")).isEqualTo(1_000L);
+  }
+
+  @Test
+  public void parseXsDuration_plainNumber_returnsHoursInMillis() {
+    assertThat(parseXsDuration("2")).isEqualTo(7_200_000L);
+    assertThat(parseXsDuration("1.5")).isEqualTo(5_400_000L);
+    assertThat(parseXsDuration("+1.5")).isEqualTo(5_400_000L);
+    assertThat(parseXsDuration("-1.5")).isEqualTo(-5_400_000L);
+    assertThat(parseXsDuration("0.011")).isEqualTo(39_600L);
+    assertThat(parseXsDuration("-0.011")).isEqualTo(-39_600L);
+    assertThat(parseXsDuration("0.019")).isEqualTo(68_400L);
+    assertThat(parseXsDuration(" 0.011 ")).isEqualTo(39_600L);
+    assertThat(parseXsDuration(".5")).isEqualTo(1_800_000L);
+    assertThat(parseXsDuration("1.")).isEqualTo(3_600_000L);
+  }
+
+  @Test
+  public void parseXsDuration_overflow_saturatesToLongBounds() {
+    assertThat(parseXsDuration("PT9223372036854775.807S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("PT9223372036854775.808S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.807S")).isEqualTo(-Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.808S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("-PT9223372036854775.809S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("PT2562047788015H12M55.808S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT2562047788015H12M55.809S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("P999999999Y")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-P999999999Y")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("PT18446744073709551615S")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-PT18446744073709551615S")).isEqualTo(Long.MIN_VALUE);
+    assertThat(parseXsDuration("999999999999999")).isEqualTo(Long.MAX_VALUE);
+    assertThat(parseXsDuration("-999999999999999")).isEqualTo(Long.MIN_VALUE);
+  }
+
+  @Test
+  public void parseXsDuration_invalidInput_throwsNumberFormatException(
+      @TestParameter({
+            "",
+            "   ",
+            "invalid",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "5.0E-4",
+            "PY",
+            "PTS",
+            "PT.S",
+            "PT1.2.3S",
+            "P999999999YT1.2.3S",
+            ".",
+            "+.",
+            "-.",
+            "+",
+            "-",
+            "1.2.3",
+            "1.5abc",
+            "999999999999999999999999abc"
+          })
+          String invalidInput) {
+    assertThrows(NumberFormatException.class, () -> parseXsDuration(invalidInput));
   }
 
   @Test

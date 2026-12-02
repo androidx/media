@@ -17,7 +17,6 @@ package androidx.media3.exoplayer.audio;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
-import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -136,9 +135,6 @@ public final class DefaultAudioSink implements AudioSink {
    * skipped silence will be concatenated to the delayed one.
    */
   private static final int REPORT_SKIPPED_SILENCE_DELAY_MS = 100;
-
-  /** The time used to ramp up the AudioOutput's volume when starting to play. */
-  private static final int AUDIO_OUTPUT_VOLUME_RAMP_TIME_MS = 20;
 
   /**
    * @deprecated Use {@link androidx.media3.common.audio.AudioProcessorChain}.
@@ -606,7 +602,6 @@ public final class DefaultAudioSink implements AudioSink {
   private @Nullable ByteBuffer inputBuffer;
   private int inputBufferAccessUnitCount;
   private ByteBuffer trimmedOutputBuffer;
-  private ByteBuffer volumeRampBuffer;
   private @Nullable ByteBuffer outputBuffer;
   private boolean handledEndOfStream;
   private boolean stoppedAudioOutput;
@@ -642,7 +637,6 @@ public final class DefaultAudioSink implements AudioSink {
     toFloatPcmAudioProcessor = new ToFloatPcmAudioProcessor();
     availableAudioProcessors = ImmutableList.of(channelMappingAudioProcessor);
     trimmedOutputBuffer = AudioProcessor.EMPTY_BUFFER;
-    volumeRampBuffer = AudioProcessor.EMPTY_BUFFER;
     volume = 1f;
     audioSessionId = C.AUDIO_SESSION_ID_UNSET;
     auxEffectInfo = new AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f);
@@ -1234,7 +1228,7 @@ public final class DefaultAudioSink implements AudioSink {
    * output or there is no more input to feed.
    *
    * <p>If neither {@link #trimmingAudioProcessor} nor the {@link AudioProcessingPipeline} is
-   * active/operational, input buffers are passed straight to {@link #setOutputBuffer(ByteBuffer)}.
+   * active/operational, input buffers are passed straight to {@link #drainOutputBuffer(long)}.
    *
    * @param avSyncPresentationTimeUs The tunneling AV sync presentation time for the current buffer,
    *     or {@link C#TIME_END_OF_SOURCE} when draining remaining buffers at the end of the stream.
@@ -1254,7 +1248,7 @@ public final class DefaultAudioSink implements AudioSink {
         if (!bufferToWrite.hasRemaining()) {
           return;
         }
-        setOutputBuffer(bufferToWrite);
+        outputBuffer = bufferToWrite;
         drainOutputBuffer(avSyncPresentationTimeUs);
         if (outputBuffer != null) {
           // drainOutputBuffer method is providing back pressure.
@@ -1266,7 +1260,7 @@ public final class DefaultAudioSink implements AudioSink {
     while (!audioProcessingPipeline.isEnded()) {
       ByteBuffer bufferToWrite = audioProcessingPipeline.getOutput();
       while (bufferToWrite.hasRemaining()) {
-        setOutputBuffer(bufferToWrite);
+        outputBuffer = bufferToWrite;
         drainOutputBuffer(avSyncPresentationTimeUs);
         if (outputBuffer != null) {
           // drainOutputBuffer method is providing back pressure.
@@ -1361,22 +1355,6 @@ public final class DefaultAudioSink implements AudioSink {
     audioProcessingPipeline.queueEndOfStream();
     processBuffers(C.TIME_END_OF_SOURCE);
     return audioProcessingPipeline.isEnded() && outputBuffer == null;
-  }
-
-  /**
-   * Sets a new output buffer.
-   *
-   * <p>Must only be called if the existing {@link #outputBuffer} is null (i.e. has been fully
-   * drained with {@link #drainOutputBuffer}.
-   *
-   * @param buffer The buffer to set.
-   */
-  private void setOutputBuffer(ByteBuffer buffer) {
-    checkState(outputBuffer == null);
-    if (!buffer.hasRemaining()) {
-      return;
-    }
-    outputBuffer = maybeRampUpVolume(buffer);
   }
 
   /**
@@ -1785,7 +1763,6 @@ public final class DefaultAudioSink implements AudioSink {
     toInt16PcmAudioProcessor.reset();
     toFloatPcmAudioProcessor.reset();
     trimmedOutputBuffer = AudioProcessor.EMPTY_BUFFER;
-    volumeRampBuffer = AudioProcessor.EMPTY_BUFFER;
 
     if (audioProcessingPipeline != null) {
       audioProcessingPipeline.reset();
@@ -2080,33 +2057,6 @@ public final class DefaultAudioSink implements AudioSink {
       }
       audioOutput.stop();
     }
-  }
-
-  private ByteBuffer maybeRampUpVolume(ByteBuffer buffer) {
-    if (!buffer.hasRemaining()) {
-      return buffer;
-    }
-    if (!configuration.isPcm()) {
-      return buffer;
-    }
-    long rampDurationUs = msToUs(AUDIO_OUTPUT_VOLUME_RAMP_TIME_MS);
-    int rampFrameCount =
-        (int) Util.durationUsToSampleCount(rampDurationUs, configuration.outputConfig.sampleRate);
-    long writtenFrames = getWrittenFrames();
-    if (writtenFrames >= rampFrameCount) {
-      return buffer;
-    }
-    int requiredSize = buffer.remaining();
-    if (volumeRampBuffer.capacity() < requiredSize) {
-      volumeRampBuffer = ByteBuffer.allocateDirect(requiredSize).order(ByteOrder.nativeOrder());
-    }
-    return PcmAudioUtil.rampUpVolume(
-        buffer,
-        volumeRampBuffer,
-        configuration.outputConfig.encoding,
-        configuration.outputPcmFrameSize,
-        (int) writtenFrames,
-        rampFrameCount);
   }
 
   private boolean hasAudioOutputPendingData(long writtenFrames) {
