@@ -22,7 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -61,20 +61,17 @@ internal fun ImageCue(cue: Cue, viewportSize: IntSize, modifier: Modifier = Modi
 
   val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
-  Layout(
-    modifier = modifier,
-    content = {
-      Image(
-        bitmap = imageBitmap,
-        contentDescription = stringResource(R.string.subtitle_bitmap_cue),
-        // Override the default Fit to respect scaled cues size calculations.
-        contentScale = ContentScale.FillBounds,
-      )
-    },
-  ) { measurables, _ ->
-    val placeable = measurables[0].measure(Constraints.fixed(size.width, size.height))
-    layout(size.width, size.height) { placeable.place(0, 0) }
-  }
+  Image(
+    bitmap = imageBitmap,
+    contentDescription = stringResource(R.string.subtitle_bitmap_cue),
+    modifier =
+      modifier.layout { measurable, _ ->
+        val placeable = measurable.measure(Constraints.fixed(size.width, size.height))
+        layout(size.width, size.height) { placeable.place(0, 0) }
+      },
+    // Override the default Fit to respect scaled cues size calculations.
+    contentScale = ContentScale.FillBounds,
+  )
 }
 
 /**
