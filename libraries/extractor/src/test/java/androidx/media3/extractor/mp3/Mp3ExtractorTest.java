@@ -16,7 +16,6 @@
 package androidx.media3.extractor.mp3;
 
 import static com.google.common.base.Preconditions.checkState;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assume.assumeFalse;
@@ -41,11 +40,10 @@ import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.base.Ascii;
-import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Bytes;
 import com.google.testing.junit.testparameterinjector.TestParameter;
-import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
@@ -229,27 +227,21 @@ public final class Mp3ExtractorTest {
           ExtractorAsserts.SimulationConfig simulationConfig)
       throws Exception {
     String file = "media/mp3/bear-cbr-variable-frame-size-no-seek-table.mp3";
+    int peekLimit =
+        flagConfig == CbrSeekerFlagConfig.NONE && !simulationConfig.simulateUnknownLength
+            ? 8192
+            : 1500;
     ExtractorAsserts.assertBehavior(
         () -> new Mp3Extractor(flagConfig.flags),
         file,
-        /* peekLimit= */ 1500,
+        peekLimit,
         new AssertionConfig.Builder().setDumpFilesPrefix(getDumpFilePath(file, flagConfig)).build(),
         simulationConfig);
   }
 
-  private static final class KnowLengthConfigProvider extends TestParameterValuesProvider {
-    @Override
-    protected ImmutableList<ExtractorAsserts.SimulationConfig> provideValues(
-        TestParameterValuesProvider.Context context) {
-      return ExtractorAsserts.configs().stream()
-          .filter(config -> !config.simulateUnknownLength)
-          .collect(toImmutableList());
-    }
-  }
-
   @Test
-  public void mp3Sample_withIndexSeekingFlag_usesCbrSeekerForKnownLength(
-      @TestParameter(valuesProvider = KnowLengthConfigProvider.class)
+  public void mp3VbrSampleWithoutSeekTable_withIndexSeekingFlag_usesIndexSeeker(
+      @TestParameter(valuesProvider = ExtractorAsserts.ConfigProvider.class)
           ExtractorAsserts.SimulationConfig simulationConfig)
       throws Exception {
     ExtractorAsserts.assertBehavior(
@@ -257,6 +249,317 @@ public final class Mp3ExtractorTest {
         "media/mp3/bear-vbr-no-seek-table.mp3",
         /* peekLimit= */ 1500,
         simulationConfig);
+  }
+
+  @Test
+  public void read_headerlessCbrWithIndexSeeking_usesCbrSeekerForKnownLength() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-variable-frame-size-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING),
+            fileBytes,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.isSeekable()).isTrue();
+  }
+
+  private enum HeaderlessVbrSeekerCase {
+    DEFAULT_FLAGS(/* flags= */ 0, Seeker.UnseekableSeeker.class, /* expectSeekable= */ false),
+    INDEX_SEEKING(
+        Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING, IndexSeeker.class, /* expectSeekable= */ true),
+    CBR_SEEKING(
+        Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        ConstantBitrateSeeker.class,
+        /* expectSeekable= */ true),
+    INDEX_AND_CBR_SEEKING(
+        Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING | Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        IndexSeeker.class,
+        /* expectSeekable= */ true);
+
+    private final @Mp3Extractor.Flags int flags;
+    private final Class<? extends Seeker> expectedSeekerClass;
+    private final boolean expectSeekable;
+
+    HeaderlessVbrSeekerCase(
+        @Mp3Extractor.Flags int flags,
+        Class<? extends Seeker> expectedSeekerClass,
+        boolean expectSeekable) {
+      this.flags = flags;
+      this.expectedSeekerClass = expectedSeekerClass;
+      this.expectSeekable = expectSeekable;
+    }
+  }
+
+  @Test
+  public void read_headerlessVbr_usesExpectedSeeker(@TestParameter HeaderlessVbrSeekerCase testCase)
+      throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(testCase.flags), fileBytes, /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(testCase.expectedSeekerClass);
+    assertThat(output.seekMap.isSeekable()).isEqualTo(testCase.expectSeekable);
+  }
+
+  @Test
+  public void read_headerlessVbrWithFlagDisabled_assumesCbr(
+      @TestParameter HeaderlessVbrSeekerCase testCase) throws Exception {
+    Flags.disableFlag(Flags.FLAG_DETECT_HEADERLESS_VBR_MP3);
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(testCase.flags), fileBytes, /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.isSeekable()).isTrue();
+  }
+
+  @Test
+  public void read_headerlessVbrDefaultFlags_returnsUnseekableSeekMap() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(new Mp3Extractor(), fileBytes, /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
+    assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void read_headerlessVbrWithTlenDefaultFlags_usesTlenDuration(
+      @TestParameter boolean simulateUnknownLength) throws Exception {
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            TestUtil.getByteArray(
+                ApplicationProvider.getApplicationContext(),
+                "media/mp3/bear-vbr-no-seek-table.mp3"),
+            "2800");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(new Mp3Extractor(), fileBytes, simulateUnknownLength);
+
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(2_800_000);
+  }
+
+  @Test
+  public void read_headerlessVbrWithTlenCbrSeeking_usesTlenDuration() throws Exception {
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            TestUtil.getByteArray(
+                ApplicationProvider.getApplicationContext(),
+                "media/mp3/bear-vbr-no-seek-table.mp3"),
+            "2800");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING),
+            fileBytes,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(2_800_000);
+  }
+
+  @Test
+  public void read_headerlessVbrUnknownLengthIndexAndCbrAlways_usesIndexSeeker() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(
+                Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING
+                    | Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS),
+            fileBytes,
+            /* simulateUnknownLength= */ true);
+
+    assertThat(output.seekMap).isInstanceOf(IndexSeeker.class);
+  }
+
+  private enum SkipVbrPeekCase {
+    DEFAULT_UNKNOWN_LENGTH(
+        /* flags= */ 0,
+        /* simulateUnknownLength= */ true,
+        ConstantBitrateSeeker.class,
+        /* expectSeekable= */ false),
+    CBR_SEEKING_UNKNOWN_LENGTH(
+        Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        /* simulateUnknownLength= */ true,
+        ConstantBitrateSeeker.class,
+        /* expectSeekable= */ false),
+    INDEX_SEEKING_UNKNOWN_LENGTH(
+        Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING,
+        /* simulateUnknownLength= */ true,
+        IndexSeeker.class,
+        /* expectSeekable= */ true),
+    CBR_SEEKING_KNOWN_LENGTH(
+        Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        /* simulateUnknownLength= */ false,
+        ConstantBitrateSeeker.class,
+        /* expectSeekable= */ true),
+    CBR_SEEKING_ALWAYS_UNKNOWN_LENGTH(
+        Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS,
+        /* simulateUnknownLength= */ true,
+        ConstantBitrateSeeker.class,
+        /* expectSeekable= */ true);
+
+    private final @Mp3Extractor.Flags int flags;
+    private final boolean simulateUnknownLength;
+    private final Class<? extends Seeker> expectedSeekerClass;
+    private final boolean expectSeekable;
+
+    SkipVbrPeekCase(
+        @Mp3Extractor.Flags int flags,
+        boolean simulateUnknownLength,
+        Class<? extends Seeker> expectedSeekerClass,
+        boolean expectSeekable) {
+      this.flags = flags;
+      this.simulateUnknownLength = simulateUnknownLength;
+      this.expectedSeekerClass = expectedSeekerClass;
+      this.expectSeekable = expectSeekable;
+    }
+  }
+
+  @Test
+  public void read_headerlessCbr_skipsVbrPeek(@TestParameter SkipVbrPeekCase testCase)
+      throws Exception {
+    // 25 * 384 B = 9,600 B: synchronize() peeks 4 frames (1,156 B <= 1,200 B), whereas VBR
+    // detection would peek 8,068 B and fail the peekLimit assertion.
+    byte[] fileBytes = buildMpeg1Layer3Frames(/* frameCount= */ 25, /* bitrateKbps= */ 128);
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(testCase.flags),
+            fileBytes,
+            testCase.simulateUnknownLength,
+            /* peekLimit= */ 1200);
+
+    assertThat(output.seekMap).isInstanceOf(testCase.expectedSeekerClass);
+  }
+
+  @Test
+  public void read_headerlessVbrSkippedPeek_matchesDisableCbr(
+      @TestParameter SkipVbrPeekCase testCase) throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(testCase.flags), fileBytes, testCase.simulateUnknownLength);
+    FakeExtractorOutput disableCbrOutput =
+        extractUntilSeekMap(
+            new Mp3Extractor(
+                testCase.flags | Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION),
+            fileBytes,
+            testCase.simulateUnknownLength);
+
+    assertThat(output.seekMap).isInstanceOf(testCase.expectedSeekerClass);
+    assertThat(output.seekMap.isSeekable()).isEqualTo(testCase.expectSeekable);
+    assertThat(output.seekMap.isSeekable()).isEqualTo(disableCbrOutput.seekMap.isSeekable());
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(disableCbrOutput.seekMap.getDurationUs());
+  }
+
+  private enum ShortHeaderlessCbrCase {
+    // 4 complete 32 kbps frames (96 B each): exact EOF in peekEndOfStreamOrHeader.
+    EXACT_EOF(/* totalBytes= */ 4 * 96),
+    // 4 complete frames + 2 trailing bytes: EOFException caught in peekEndOfStreamOrHeader.
+    TRUNCATED_TRAILING_HEADER(/* totalBytes= */ 4 * 96 + 2),
+    // 4 complete frames + 4-byte 5th header: advancePeekPosition returns false at exact EOF.
+    TRUNCATED_AFTER_HEADER(/* totalBytes= */ 4 * 96 + 4),
+    // 4 complete frames + 10 bytes of 5th frame: EOFException caught in peekIsVariableBitrate.
+    TRUNCATED_MID_FRAME(/* totalBytes= */ 4 * 96 + 10);
+
+    private final int totalBytes;
+
+    ShortHeaderlessCbrCase(int totalBytes) {
+      this.totalBytes = totalBytes;
+    }
+  }
+
+  @Test
+  public void read_shortHeaderlessCbr_assumesCbr(@TestParameter ShortHeaderlessCbrCase testCase)
+      throws Exception {
+    byte[] fileBytes =
+        Arrays.copyOf(
+            buildMpeg1Layer3Frames(/* frameCount= */ 5, /* bitrateKbps= */ 32),
+            testCase.totalBytes);
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING),
+            fileBytes,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+  }
+
+  private enum HeaderlessVbrPeekCapCase {
+    // 85 * 96 B = 8,160 B; 86th frame header ends at 8,164 B (<= 8 KB cap).
+    WITHIN_BYTE_CAP(/* initialFrameCount= */ 85, IndexSeeker.class),
+    // 86 * 96 B = 8,256 B; 87th frame header exceeds the 8 KB cap.
+    PAST_BYTE_CAP(/* initialFrameCount= */ 86, ConstantBitrateSeeker.class);
+
+    private final int initialFrameCount;
+    private final Class<? extends Seeker> expectedSeekerClass;
+
+    HeaderlessVbrPeekCapCase(int initialFrameCount, Class<? extends Seeker> expectedSeekerClass) {
+      this.initialFrameCount = initialFrameCount;
+      this.expectedSeekerClass = expectedSeekerClass;
+    }
+  }
+
+  @Test
+  public void read_headerlessVbrNearPeekCap_usesExpectedSeeker(
+      @TestParameter HeaderlessVbrPeekCapCase testCase) throws Exception {
+    byte[] fileBytes =
+        Bytes.concat(
+            buildMpeg1Layer3Frames(testCase.initialFrameCount, /* bitrateKbps= */ 32),
+            buildMpeg1Layer3Frames(/* frameCount= */ 1, /* bitrateKbps= */ 128));
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING),
+            fileBytes,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(testCase.expectedSeekerClass);
+  }
+
+  @Test
+  public void read_headerlessVbrPastPeekCapWithDisableCbrAssumption_usesIndexSeeker()
+      throws Exception {
+    byte[] fileBytes =
+        Bytes.concat(
+            buildMpeg1Layer3Frames(/* frameCount= */ 86, /* bitrateKbps= */ 32),
+            buildMpeg1Layer3Frames(/* frameCount= */ 1, /* bitrateKbps= */ 128));
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(
+                Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION
+                    | Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING),
+            fileBytes,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(IndexSeeker.class);
   }
 
   @Test
@@ -281,7 +584,8 @@ public final class Mp3ExtractorTest {
   public void read_disableCbrAssumptionOnly_returnsUnseekableSeekMap() throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
 
     FakeExtractorOutput output =
         extractUntilSeekMap(
@@ -292,7 +596,7 @@ public final class Mp3ExtractorTest {
     assertThat(output.seekMap.isSeekable()).isFalse();
     assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
     assertThat(output.seekMap.getSeekPoints(/* timeUs= */ 0).first)
-        .isEqualTo(new SeekPoint(/* timeUs= */ 0, /* position= */ 224));
+        .isEqualTo(new SeekPoint(/* timeUs= */ 0, /* position= */ 192));
     assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(Format.NO_VALUE);
   }
 
@@ -300,7 +604,8 @@ public final class Mp3ExtractorTest {
   public void read_disableCbrAssumptionAndIndexSeeking_usesIndexSeeker() throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
     @Mp3Extractor.Flags
     int flags =
         Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION
@@ -315,14 +620,15 @@ public final class Mp3ExtractorTest {
     assertThat(initialOutput.seekMap.isSeekable()).isTrue();
     assertThat(initialOutput.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
     assertThat(fullOutput.seekMap).isInstanceOf(IndexSeeker.class);
-    assertThat(fullOutput.seekMap.getDurationUs()).isEqualTo(2_807_979);
+    assertThat(fullOutput.seekMap.getDurationUs()).isEqualTo(2_783_979);
   }
 
   @Test
   public void read_disableCbrAssumptionAndCbrSeeking_usesCbrSeeker() throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
 
     FakeExtractorOutput output =
         extractUntilSeekMap(
@@ -340,7 +646,8 @@ public final class Mp3ExtractorTest {
   public void read_disableCbrAssumptionCbrSeekingUnknownLength_unseekable() throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
 
     FakeExtractorOutput output =
         extractUntilSeekMap(
@@ -359,7 +666,8 @@ public final class Mp3ExtractorTest {
   public void read_disableCbrAssumptionCbrSeekingAlwaysUnknownLength_usesCbr() throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
 
     FakeExtractorOutput output =
         extractUntilSeekMap(
@@ -378,7 +686,8 @@ public final class Mp3ExtractorTest {
       throws Exception {
     byte[] fileBytes =
         TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mp3/bear-vbr-no-seek-table.mp3");
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3");
 
     FakeExtractorOutput output =
         extractUntilSeekMap(
@@ -432,7 +741,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
 
     FakeExtractorOutput output =
@@ -443,7 +752,7 @@ public final class Mp3ExtractorTest {
 
     assertThat(output.seekMap.isSeekable()).isFalse();
     assertThat(output.seekMap.getDurationUs()).isEqualTo(2_800_000);
-    assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(109_029);
+    assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(127_269);
   }
 
   @Test
@@ -452,7 +761,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
 
     FakeExtractorOutput output =
@@ -466,7 +775,7 @@ public final class Mp3ExtractorTest {
     assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
     assertThat(output.seekMap.isSeekable()).isTrue();
     assertThat(output.seekMap.getDurationUs()).isEqualTo(2_800_000);
-    assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(109_029);
+    assertThat(output.trackOutputs.get(0).lastFormat.averageBitrate).isEqualTo(127_269);
   }
 
   @Test
@@ -476,7 +785,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
     @Mp3Extractor.Flags
     int flags =
@@ -491,7 +800,7 @@ public final class Mp3ExtractorTest {
     assertThat(initialOutput.seekMap).isInstanceOf(IndexSeeker.class);
     assertThat(initialOutput.seekMap.getDurationUs()).isEqualTo(2_800_000);
     assertThat(fullOutput.seekMap).isInstanceOf(IndexSeeker.class);
-    assertThat(fullOutput.seekMap.getDurationUs()).isEqualTo(2_807_979);
+    assertThat(fullOutput.seekMap.getDurationUs()).isEqualTo(2_783_979);
   }
 
   @Test
@@ -500,7 +809,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
 
     FakeExtractorOutput output =
@@ -523,7 +832,7 @@ public final class Mp3ExtractorTest {
         prependId3v22TleFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
 
     FakeExtractorOutput output =
@@ -547,7 +856,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             tlenValue);
 
     FakeExtractorOutput output =
@@ -588,7 +897,7 @@ public final class Mp3ExtractorTest {
         prependId3v23TlenFrame(
             TestUtil.getByteArray(
                 ApplicationProvider.getApplicationContext(),
-                "media/mp3/bear-vbr-no-seek-table.mp3"),
+                "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
             "2800");
 
     FakeExtractorOutput output =
@@ -634,7 +943,7 @@ public final class Mp3ExtractorTest {
     ExtractorAsserts.assertBehavior(
         Mp3Extractor::new,
         "media/mp3/bear-cbr-no-seek-table-trailing-garbage.mp3",
-        /* peekLimit= */ 1500,
+        /* peekLimit= */ 8192,
         simulationConfig);
   }
 
@@ -797,12 +1106,20 @@ public final class Mp3ExtractorTest {
 
   private static FakeExtractorOutput extractUntilSeekMap(
       Mp3Extractor extractor, byte[] fileBytes, boolean simulateUnknownLength) throws Exception {
+    return extractUntilSeekMap(
+        extractor, fileBytes, simulateUnknownLength, /* peekLimit= */ C.LENGTH_UNSET);
+  }
+
+  private static FakeExtractorOutput extractUntilSeekMap(
+      Mp3Extractor extractor, byte[] fileBytes, boolean simulateUnknownLength, int peekLimit)
+      throws Exception {
     FakeExtractorOutput output = new FakeExtractorOutput();
     extractor.init(output);
     FakeExtractorInput input =
         new FakeExtractorInput.Builder()
             .setData(fileBytes)
             .setSimulateUnknownLength(simulateUnknownLength)
+            .setPeekLimit(peekLimit)
             .build();
     PositionHolder positionHolder = new PositionHolder();
 
@@ -828,6 +1145,27 @@ public final class Mp3ExtractorTest {
             "TLE",
             Bytes.concat(new byte[] {0}, tleValue.getBytes(ISO_8859_1))),
         mp3Bytes);
+  }
+
+  private static byte[] buildMpeg1Layer3Frames(int frameCount, int bitrateKbps) {
+    // 4-bit bitrate_index from the MPEG1 Layer III bitrate table (ISO/IEC 11172-3).
+    int bitrateIndex;
+    if (bitrateKbps == 32) {
+      bitrateIndex = 1;
+    } else if (bitrateKbps == 128) {
+      bitrateIndex = 9;
+    } else {
+      throw new IllegalArgumentException("Unsupported bitrateKbps: " + bitrateKbps);
+    }
+    // MPEG1 (version=3), Layer III (layer=1), no CRC (1), 48 kHz (samplingRateIndex=1), stereo (0).
+    int headerData = 0xFFFB_0400 | (bitrateIndex << 12);
+    int frameSize = MpegAudioUtil.getFrameSize(headerData);
+    checkState(frameSize != C.LENGTH_UNSET);
+    ByteBuffer output = ByteBuffer.allocate(frameCount * frameSize);
+    for (int i = 0; i < frameCount; i++) {
+      output.putInt(i * frameSize, headerData);
+    }
+    return output.array();
   }
 
   private static int findMpegFramePositionBeforeTag(ByteBuffer data, int tagOffset) {

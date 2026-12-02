@@ -44,6 +44,12 @@
         metadata, and ignore malformed non-integer or non-positive `TLEN` values
         instead of throwing `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
+    *   MP3: Detect variable-bitrate streams without VBR headers when the
+        initial audio frame headers have differing bitrates, avoiding inaccurate
+        CBR duration and seek estimates. Such streams are now unseekable by
+        default (with unknown duration unless ID3 `TLEN` is present), and fall
+        back to `FLAG_ENABLE_INDEX_SEEKING` or
+        `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
