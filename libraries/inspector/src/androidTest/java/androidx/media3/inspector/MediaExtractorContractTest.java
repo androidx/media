@@ -522,6 +522,29 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void seekTo_withInvalidModeAndNoTrackSelected_throwsIllegalArgumentException()
+      throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.seekTo(
+                /* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC + 1));
+  }
+
+  @Test
+  public void seekTo_withInvalidModeAndNoDataSource_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.seekTo(
+                /* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC + 1));
+  }
+
+  @Test
   public void seekTo_withClosestSyncAtMidpoint_seeksToLaterSyncSample() throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_ac3.mp4")) {
       mediaExtractorProxy.setDataSource(afd);
