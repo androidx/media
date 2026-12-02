@@ -45,6 +45,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.common.util.WavUtil;
 import androidx.media3.container.DolbyVisionConfig;
 import androidx.media3.container.NalUnitUtil;
+import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.AacUtil;
 import androidx.media3.extractor.Av1Config;
 import androidx.media3.extractor.AvcConfig;
@@ -2583,6 +2584,9 @@ public class MatroskaExtractor implements Extractor {
         case CODEC_ID_OPUS:
           mimeType = MimeTypes.AUDIO_OPUS;
           maxInputSize = OPUS_MAX_INPUT_SIZE;
+          // Opus is always decoded at 48 kHz. The track's SamplingFrequency may instead hold the
+          // original input sample rate, which decoders can reject (e.g. 44.1 kHz).
+          sampleRate = OpusUtil.SAMPLE_RATE;
           initializationData = new ArrayList<>(3);
           initializationData.add(getCodecPrivate(codecId));
           initializationData.add(

@@ -84,6 +84,9 @@
         default (with unknown duration unless ID3 `TLEN` is present), and fall
         back to `FLAG_ENABLE_INDEX_SEEKING` or
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
+    *   Matroska: Always use 48 kHz as the sample rate of Opus tracks, instead
+        of the track's `SamplingFrequency`, which can hold the original input
+        sample rate (e.g. 44.1 kHz) and cause decoders to reject the track.
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
