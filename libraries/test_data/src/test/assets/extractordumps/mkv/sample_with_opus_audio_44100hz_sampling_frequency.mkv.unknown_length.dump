@@ -1,0 +1,228 @@
+seekMap:
+  isSeekable = true
+  duration = 1008000
+  getPosition(0) = [[timeUs=0, position=472]]
+  getPosition(1) = [[timeUs=0, position=472]]
+  getPosition(504000) = [[timeUs=0, position=472]]
+  getPosition(1008000) = [[timeUs=0, position=472]]
+numberOfTracks = 1
+track 1:
+  total output bytes = 165
+  sample count = 51
+  format 0:
+    id = 1
+    containerMimeType = video/x-matroska
+    sampleMimeType = audio/opus
+    maxInputSize = 5760
+    channelCount = 2
+    sampleRate = 48000
+    language = und
+    initializationData:
+      data = length 19, hash 2694414E
+      data = length 8, hash CA22068C
+      data = length 8, hash 79C07075
+  sample 0:
+    time = 0
+    flags = 1
+    data = length 3, hash 653A
+  sample 1:
+    time = 21000
+    flags = 1
+    data = length 3, hash 653A
+  sample 2:
+    time = 41000
+    flags = 1
+    data = length 3, hash 653A
+  sample 3:
+    time = 61000
+    flags = 1
+    data = length 3, hash 653A
+  sample 4:
+    time = 81000
+    flags = 1
+    data = length 3, hash 653A
+  sample 5:
+    time = 101000
+    flags = 1
+    data = length 3, hash 653A
+  sample 6:
+    time = 121000
+    flags = 1
+    data = length 3, hash 653A
+  sample 7:
+    time = 141000
+    flags = 1
+    data = length 3, hash 653A
+  sample 8:
+    time = 161000
+    flags = 1
+    data = length 3, hash 653A
+  sample 9:
+    time = 181000
+    flags = 1
+    data = length 3, hash 653A
+  sample 10:
+    time = 201000
+    flags = 1
+    data = length 3, hash 653A
+  sample 11:
+    time = 221000
+    flags = 1
+    data = length 3, hash 653A
+  sample 12:
+    time = 241000
+    flags = 1
+    data = length 3, hash 653A
+  sample 13:
+    time = 261000
+    flags = 1
+    data = length 3, hash 653A
+  sample 14:
+    time = 281000
+    flags = 1
+    data = length 3, hash 653A
+  sample 15:
+    time = 301000
+    flags = 1
+    data = length 3, hash 653A
+  sample 16:
+    time = 321000
+    flags = 1
+    data = length 3, hash 653A
+  sample 17:
+    time = 341000
+    flags = 1
+    data = length 3, hash 653A
+  sample 18:
+    time = 361000
+    flags = 1
+    data = length 3, hash 653A
+  sample 19:
+    time = 381000
+    flags = 1
+    data = length 3, hash 653A
+  sample 20:
+    time = 401000
+    flags = 1
+    data = length 3, hash 653A
+  sample 21:
+    time = 421000
+    flags = 1
+    data = length 3, hash 653A
+  sample 22:
+    time = 441000
+    flags = 1
+    data = length 3, hash 653A
+  sample 23:
+    time = 461000
+    flags = 1
+    data = length 3, hash 653A
+  sample 24:
+    time = 481000
+    flags = 1
+    data = length 3, hash 653A
+  sample 25:
+    time = 501000
+    flags = 1
+    data = length 3, hash 653A
+  sample 26:
+    time = 521000
+    flags = 1
+    data = length 3, hash 653A
+  sample 27:
+    time = 541000
+    flags = 1
+    data = length 3, hash 653A
+  sample 28:
+    time = 561000
+    flags = 1
+    data = length 3, hash 653A
+  sample 29:
+    time = 581000
+    flags = 1
+    data = length 3, hash 653A
+  sample 30:
+    time = 601000
+    flags = 1
+    data = length 3, hash 653A
+  sample 31:
+    time = 621000
+    flags = 1
+    data = length 3, hash 653A
+  sample 32:
+    time = 641000
+    flags = 1
+    data = length 3, hash 653A
+  sample 33:
+    time = 661000
+    flags = 1
+    data = length 3, hash 653A
+  sample 34:
+    time = 681000
+    flags = 1
+    data = length 3, hash 653A
+  sample 35:
+    time = 701000
+    flags = 1
+    data = length 3, hash 653A
+  sample 36:
+    time = 721000
+    flags = 1
+    data = length 3, hash 653A
+  sample 37:
+    time = 741000
+    flags = 1
+    data = length 3, hash 653A
+  sample 38:
+    time = 761000
+    flags = 1
+    data = length 3, hash 653A
+  sample 39:
+    time = 781000
+    flags = 1
+    data = length 3, hash 653A
+  sample 40:
+    time = 801000
+    flags = 1
+    data = length 3, hash 653A
+  sample 41:
+    time = 821000
+    flags = 1
+    data = length 3, hash 653A
+  sample 42:
+    time = 841000
+    flags = 1
+    data = length 3, hash 653A
+  sample 43:
+    time = 861000
+    flags = 1
+    data = length 3, hash 653A
+  sample 44:
+    time = 881000
+    flags = 1
+    data = length 3, hash 653A
+  sample 45:
+    time = 901000
+    flags = 1
+    data = length 3, hash 653A
+  sample 46:
+    time = 921000
+    flags = 1
+    data = length 3, hash 653A
+  sample 47:
+    time = 941000
+    flags = 1
+    data = length 3, hash 653A
+  sample 48:
+    time = 961000
+    flags = 1
+    data = length 3, hash 653A
+  sample 49:
+    time = 981000
+    flags = 1
+    data = length 3, hash 653A
+  sample 50:
+    time = 1001000
+    flags = 268435457
+    data = length 15, hash BBDEE948
+tracksEnded = true
