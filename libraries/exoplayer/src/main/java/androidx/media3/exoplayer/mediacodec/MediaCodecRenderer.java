@@ -751,9 +751,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         onProcessedStreamChange();
       }
     } else {
+      @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+      int previousStreamQueuedInputCount =
+          extensionCodec != null ? extensionCodec.getQueuedNonEosInputCount() : C.INDEX_UNSET;
       pendingOutputStreamChanges.add(
           new OutputStreamInfo(
               /* previousStreamLastBufferTimeUs= */ largestQueuedPresentationTimeUs,
+              previousStreamQueuedInputCount,
               startPositionUs,
               offsetUs,
               durationUs,
@@ -776,6 +780,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
       if (extensionCodec != null) {
         extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+        extensionCodec.setOutputStreamOffsetUs(outputStreamInfo.streamOffsetUs);
       }
       return;
     }
@@ -795,6 +800,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
     outputStreamInfo.formatQueue.clear();
     outputStreamInfo.queuedBufferAfterReset = false;
+    if (outputStreamInfo != OutputStreamInfo.UNSET) {
+      outputStreamInfo.resetPositionUs = positionUs;
+      outputStreamInfo.hasQueuedFirstSample = false;
+    }
   }
 
   @Override
@@ -1085,6 +1094,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
       if (extensionCodec != null) {
         extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+        extensionCodec.setOutputStreamOffsetUs(getLastOutputStreamInfo().streamOffsetUs);
       }
     } finally {
       resetCodecStateForFlush();
@@ -1097,7 +1107,6 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     largestQueuedPresentationTimeWithinDurationUs = C.TIME_UNSET;
     OutputStreamInfo lastOutputStreamInfo = getLastOutputStreamInfo();
     lastOutputStreamInfo.lastBufferTimeUs = C.TIME_UNSET;
-    lastOutputStreamInfo.hasQueuedFirstSample = false;
     lastProcessedOutputBufferTimeUs = C.TIME_UNSET;
   }
 
@@ -1430,6 +1439,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         }
         if (extensionCodec != null) {
           extensionCodec.setOutputStartTimeUs(getLastResetPositionUs());
+          extensionCodec.setOutputStreamOffsetUs(getLastOutputStreamInfo().streamOffsetUs);
         }
         codecRegisteredOnBufferAvailableListener =
             codec.registerOnBufferAvailableListener(new MediaCodecRendererCodecAdapterListener());
@@ -1713,7 +1723,12 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
     if (!lastOutputStreamInfo.hasQueuedFirstSample) {
       lastOutputStreamInfo.hasQueuedFirstSample = true;
-      if (extensionCodec != null && presentationTimeUs == lastOutputStreamInfo.streamOffsetUs) {
+      if (extensionCodec != null
+          && lastOutputStreamInfo.streamOffsetUs != C.TIME_UNSET
+          && (presentationTimeUs <= lastOutputStreamInfo.streamOffsetUs
+              || (lastOutputStreamInfo.resetPositionUs != C.TIME_UNSET
+                  && lastOutputStreamInfo.resetPositionUs
+                      <= lastOutputStreamInfo.streamOffsetUs))) {
         buffer.addFlag(C.BUFFER_FLAG_FIRST_SAMPLE);
       }
     }
@@ -2434,14 +2449,31 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   }
 
   private void maybeAdvancePendingOutputStreamChangesForExtensionCodec(long presentationTimeUs) {
-    if (ExtensionCodecAdapter.maybeUnwrap(codec) == null) {
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+    if (extensionCodec == null) {
       return;
     }
-    while (!pendingOutputStreamChanges.isEmpty()
-        && presentationTimeUs > pendingOutputStreamChanges.peek().previousStreamLastBufferTimeUs) {
-      onProcessedOutputBufferTimeUs(
-          pendingOutputStreamChanges.peek().previousStreamLastBufferTimeUs);
+    while (!pendingOutputStreamChanges.isEmpty() && hasQueuedSampleInPendingOutputStreams()) {
+      OutputStreamInfo nextStreamInfo = checkNotNull(pendingOutputStreamChanges.peek());
+      if (presentationTimeUs <= nextStreamInfo.previousStreamLastBufferTimeUs) {
+        break;
+      }
+      if (nextStreamInfo.previousStreamQueuedInputCount != C.INDEX_UNSET
+          && extensionCodec.getDequeuedOrSkippedNonEosOutputCount()
+              <= nextStreamInfo.previousStreamQueuedInputCount) {
+        break;
+      }
+      onProcessedOutputBufferTimeUs(nextStreamInfo.previousStreamLastBufferTimeUs);
     }
+  }
+
+  private boolean hasQueuedSampleInPendingOutputStreams() {
+    for (OutputStreamInfo pendingStreamInfo : pendingOutputStreamChanges) {
+      if (pendingStreamInfo.hasQueuedFirstSample) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void onProcessedOutputBufferTimeUs(long presentationTimeUs) {
@@ -2618,6 +2650,10 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               + outputStreamInfo.streamOffsetUs);
     }
     this.outputStreamInfo = outputStreamInfo;
+    @Nullable ExtensionCodecAdapter extensionCodec = ExtensionCodecAdapter.maybeUnwrap(codec);
+    if (extensionCodec != null) {
+      extensionCodec.setOutputStreamOffsetUs(outputStreamInfo.streamOffsetUs);
+    }
     if (outputStreamInfo.streamOffsetUs != C.TIME_UNSET) {
       needToNotifyOutputFormatChangeAfterStreamChange = true;
       onOutputStreamOffsetUsChanged(outputStreamInfo.streamOffsetUs);
@@ -3057,11 +3093,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
             /* streamFlags= */ 0);
 
     private final long previousStreamLastBufferTimeUs;
+    private final int previousStreamQueuedInputCount;
     private final long startPositionUs;
     private final long streamOffsetUs;
     private final TimedValueQueue<Format> formatQueue;
 
     private long durationUs;
+    private long resetPositionUs;
     private @SampleStream.Flags int streamFlags;
     private boolean queuedBufferAfterReset;
     private boolean hasQueuedFirstSample;
@@ -3073,8 +3111,26 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         long streamOffsetUs,
         long durationUs,
         @SampleStream.Flags int streamFlags) {
+      this(
+          previousStreamLastBufferTimeUs,
+          /* previousStreamQueuedInputCount= */ C.INDEX_UNSET,
+          startPositionUs,
+          streamOffsetUs,
+          durationUs,
+          streamFlags);
+    }
+
+    private OutputStreamInfo(
+        long previousStreamLastBufferTimeUs,
+        int previousStreamQueuedInputCount,
+        long startPositionUs,
+        long streamOffsetUs,
+        long durationUs,
+        @SampleStream.Flags int streamFlags) {
       this.previousStreamLastBufferTimeUs = previousStreamLastBufferTimeUs;
+      this.previousStreamQueuedInputCount = previousStreamQueuedInputCount;
       this.startPositionUs = startPositionUs;
+      this.resetPositionUs = startPositionUs;
       this.streamOffsetUs = streamOffsetUs;
       this.durationUs = durationUs;
       this.streamFlags = streamFlags;
