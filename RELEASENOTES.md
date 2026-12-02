@@ -44,6 +44,9 @@
         source fails, matching the platform `MediaExtractor`.
 *   Inspector Frame:
 *   Audio:
+    *   Fix an issue where video playback slows down after a shorter audio track
+        ends before the video track on devices with non-zero audio output
+        latency.
     *   Add `RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED` to advertise PCM
         audio offload support. You can enable this using
         `Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)`. Note that when
