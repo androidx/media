@@ -24,6 +24,8 @@ import androidx.media3.common.TrackGroup;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.decoder.DecoderInputBuffer;
+import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.SampleStream;
@@ -39,6 +41,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.SocketFactory;
@@ -483,6 +486,344 @@ public final class RtspMediaPeriodTest {
     assertThat(mediaPeriod.getBufferedPositionUs()).isEqualTo(640_000);
   }
 
+  @Test
+  public void requestSampleAvailableNotification_packetArrival_notifiesListener() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory rtpDataChannelFactory = new FakeRtpDataChannelFactory();
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false));
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    rtpDataChannelFactory.getDataChannel().enqueuePackets(rtpPacketStreamDump.packets);
+    RobolectricUtil.runMainLooperUntil(() -> notificationCount.get() > 0);
+
+    assertThat(registered).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_packetThenEos_notifiesOnce() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory rtpDataChannelFactory = new FakeRtpDataChannelFactory();
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false));
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    rtpDataChannelFactory.getDataChannel().enqueuePackets(rtpPacketStreamDump.packets);
+    RobolectricUtil.runMainLooperUntil(() -> notificationCount.get() == 1);
+    rtpDataChannelFactory.getDataChannel().signalEndOfInput();
+    RobolectricUtil.runMainLooperUntil(() -> !mediaPeriod.isLoading());
+
+    assertThat(registered).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinished_returnsFalse() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory rtpDataChannelFactory = new FakeRtpDataChannelFactory();
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false));
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    rtpDataChannelFactory.getDataChannel().signalEndOfInput();
+    RobolectricUtil.runMainLooperUntil(() -> !mediaPeriod.isLoading());
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_tcpRetry_notifiesListener() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory fallbackChannelFactory =
+        new FakeRtpDataChannelFactory(/* transport= */ "RTP/AVP/TCP;unicast;interleaved=0-1");
+    FakeRtpDataChannelFactory rtpDataChannelFactory =
+        new FakeRtpDataChannelFactory(fallbackChannelFactory);
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false) {
+              @Override
+              public RtspResponse getSetupResponse(Uri requestedUri, RtspHeaders headers) {
+                String transport = headers.get(RtspHeaders.TRANSPORT);
+                if (transport == null || !transport.contains("TCP")) {
+                  return new RtspResponse(/* status= */ 461, RtspHeaders.EMPTY);
+                }
+                return super.getSetupResponse(requestedUri, headers);
+              }
+            });
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    RobolectricUtil.runMainLooperUntil(() -> notificationCount.get() > 0);
+
+    assertThat(registered).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_endOfInput_notifiesListener() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory rtpDataChannelFactory = new FakeRtpDataChannelFactory();
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false));
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    rtpDataChannelFactory.getDataChannel().signalEndOfInput();
+    RobolectricUtil.runMainLooperUntil(() -> notificationCount.get() > 0);
+
+    assertThat(registered).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_tcpRetryNoFallback_notifies() throws Exception {
+    FakeRtpDataChannelFactory rtpDataChannelFactory =
+        new FakeRtpDataChannelFactory(/* fallbackFactory= */ (RtpDataChannel.Factory) null);
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ null,
+                /* isWwwAuthenticationMode= */ false) {
+              @Override
+              public RtspResponse getSetupResponse(Uri requestedUri, RtspHeaders headers) {
+                return new RtspResponse(/* status= */ 461, RtspHeaders.EMPTY);
+              }
+            });
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registeredBeforeError =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    RobolectricUtil.runMainLooperUntil(() -> notificationCount.get() > 0);
+    boolean registeredAfterError = sampleStreams[0].requestSampleAvailableNotification(() -> {});
+
+    assertThat(registeredBeforeError).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(1);
+    assertThat(registeredAfterError).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_readData_doesNotNotify() throws Exception {
+    AtomicBoolean getPlayResponseReference = new AtomicBoolean();
+    FakeRtpDataChannelFactory rtpDataChannelFactory = new FakeRtpDataChannelFactory();
+    rtspServer =
+        new RtspServer(
+            new TestResponseProvider(
+                rtpPacketStreamDump,
+                /* getPlayResponseReference= */ getPlayResponseReference,
+                /* isWwwAuthenticationMode= */ false));
+    mediaPeriod =
+        new RtspMediaPeriod(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            rtpDataChannelFactory,
+            RtspTestUtils.getTestUri(rtspServer.startAndGetPortNumber()),
+            /* listener= */ timing -> {},
+            /* userAgent= */ "ExoPlayer:RtspPeriodTest",
+            /* socketFactory= */ SocketFactory.getDefault(),
+            /* debugLoggingEnabled= */ false);
+    mediaPeriod.prepare(mediaPeriodCallback, /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(() -> trackGroupAtomicReference.get() != null);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    mediaPeriod.selectTracks(
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(trackGroupAtomicReference.get(), /* track= */ 0)
+        },
+        /* mayRetainStreamFlags= */ new boolean[] {false},
+        sampleStreams,
+        /* streamResetFlags= */ new boolean[] {true},
+        /* positionUs= */ 0);
+    RobolectricUtil.runMainLooperUntil(getPlayResponseReference::get);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStreams[0].requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+    rtpDataChannelFactory.getDataChannel().signalEndOfInput();
+    RobolectricUtil.runMainLooperUntil(() -> !mediaPeriod.isLoading());
+
+    assertThat(registered).isTrue();
+    assertThat(notificationCount.get()).isEqualTo(0);
+  }
+
   private static class TestResponseProvider implements RtspServer.ResponseProvider {
     private static final String SESSION_ID = "00000000";
 
@@ -567,8 +908,14 @@ public final class RtspMediaPeriodTest {
   }
 
   private static final class FakeRtpDataChannel implements RtpDataChannel {
+    private final String transport;
     private final LinkedBlockingQueue<byte[]> packetQueue = new LinkedBlockingQueue<>();
     private final AtomicBoolean allPacketsProcessed = new AtomicBoolean();
+    private volatile boolean endOfInput;
+
+    private FakeRtpDataChannel(String transport) {
+      this.transport = transport;
+    }
 
     private void enqueuePackets(List<String> hexPackets) {
       allPacketsProcessed.set(false);
@@ -580,13 +927,18 @@ public final class RtspMediaPeriodTest {
       packetQueue.add(new byte[0]);
     }
 
+    private void signalEndOfInput() {
+      endOfInput = true;
+      packetQueue.add(new byte[0]);
+    }
+
     private boolean areAllPacketsProcessed() {
       return allPacketsProcessed.get();
     }
 
     @Override
     public String getTransport() {
-      return "RTP/AVP;unicast;client_port=1234-1235";
+      return transport;
     }
 
     @Override
@@ -624,18 +976,23 @@ public final class RtspMediaPeriodTest {
     @Override
     public int read(byte[] buffer, int offset, int length) {
       try {
-        byte[] packet = packetQueue.take();
-        if (packet.length == 0) {
-          if (packetQueue.isEmpty()) {
-            allPacketsProcessed.set(true);
+        while (true) {
+          byte[] packet = packetQueue.take();
+          if (packet.length == 0) {
+            if (endOfInput) {
+              return C.RESULT_END_OF_INPUT;
+            }
+            if (packetQueue.isEmpty()) {
+              allPacketsProcessed.set(true);
+            }
+            // Block the read thread until a packet is available or interrupted, simulating a UDP
+            // socket.
+            continue;
           }
-          // Block the read thread until a packet is available or interrupted, simulating a UDP
-          // socket.
-          packet = packetQueue.take();
+          int bytesToRead = min(length, packet.length);
+          System.arraycopy(packet, /* srcPos= */ 0, buffer, offset, bytesToRead);
+          return bytesToRead;
         }
-        int bytesToRead = min(length, packet.length);
-        System.arraycopy(packet, /* srcPos= */ 0, buffer, offset, bytesToRead);
-        return bytesToRead;
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return C.RESULT_END_OF_INPUT;
@@ -644,7 +1001,28 @@ public final class RtspMediaPeriodTest {
   }
 
   private static final class FakeRtpDataChannelFactory implements RtpDataChannel.Factory {
-    private final FakeRtpDataChannel dataChannel = new FakeRtpDataChannel();
+    private static final String DEFAULT_UDP_TRANSPORT = "RTP/AVP;unicast;client_port=1234-1235";
+
+    private final FakeRtpDataChannel dataChannel;
+    private final RtpDataChannel.@Nullable Factory fallbackFactory;
+
+    private FakeRtpDataChannelFactory() {
+      this(DEFAULT_UDP_TRANSPORT, new TransferRtpDataChannelFactory(DEFAULT_TIMEOUT_MS));
+    }
+
+    private FakeRtpDataChannelFactory(String transport) {
+      this(transport, new TransferRtpDataChannelFactory(DEFAULT_TIMEOUT_MS));
+    }
+
+    private FakeRtpDataChannelFactory(RtpDataChannel.@Nullable Factory fallbackFactory) {
+      this(DEFAULT_UDP_TRANSPORT, fallbackFactory);
+    }
+
+    private FakeRtpDataChannelFactory(
+        String transport, RtpDataChannel.@Nullable Factory fallbackFactory) {
+      this.dataChannel = new FakeRtpDataChannel(transport);
+      this.fallbackFactory = fallbackFactory;
+    }
 
     @Override
     public RtpDataChannel createAndOpenDataChannel(int trackId) {
@@ -656,8 +1034,8 @@ public final class RtspMediaPeriodTest {
     }
 
     @Override
-    public RtpDataChannel.Factory createFallbackDataChannelFactory() {
-      return new TransferRtpDataChannelFactory(DEFAULT_TIMEOUT_MS);
+    public RtpDataChannel.@Nullable Factory createFallbackDataChannelFactory() {
+      return fallbackFactory;
     }
   }
 }

@@ -55,6 +55,7 @@ import java.io.IOException;
 import java.net.BindException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.SocketFactory;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
@@ -394,6 +395,11 @@ import org.jspecify.annotations.Nullable;
 
   // SampleStream methods.
 
+  /* package */ boolean requestSampleAvailableNotification(
+      int sampleQueueIndex, SampleStream.Listener listener) {
+    return rtspLoaderWrappers.get(sampleQueueIndex).requestSampleAvailableNotification(listener);
+  }
+
   /* package */ boolean isReady(int trackGroupIndex) {
     return !suppressRead() && rtspLoaderWrappers.get(trackGroupIndex).isSampleQueueReady();
   }
@@ -556,15 +562,20 @@ import org.jspecify.annotations.Nullable;
       }
 
       // Cancel the loader wrapper associated with the completed loadable.
+      SampleStream.@Nullable Listener pendingListener = null;
       for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
         RtspLoaderWrapper loaderWrapper = rtspLoaderWrappers.get(i);
         if (loaderWrapper.loadInfo.loadable == loadable) {
+          pendingListener = loaderWrapper.takePendingSampleAvailableListener();
           loaderWrapper.cancelLoad();
           break;
         }
       }
 
       rtspClient.signalPlaybackEnded();
+      if (pendingListener != null) {
+        pendingListener.onSampleAvailable();
+      }
     }
 
     @Override
@@ -595,6 +606,7 @@ import org.jspecify.annotations.Nullable;
       } else if (!isBindException) {
         playbackException =
             new RtspPlaybackException(/* message= */ loadable.rtspMediaTrack.uri.toString(), error);
+        notifyPendingSampleAvailableListeners();
       }
       return Loader.DONT_RETRY;
     }
@@ -686,6 +698,7 @@ import org.jspecify.annotations.Nullable;
         retryWithRtpTcp();
       } else {
         playbackException = error;
+        notifyPendingSampleAvailableListeners();
       }
     }
 
@@ -709,6 +722,16 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
+  private void notifyPendingSampleAvailableListeners() {
+    for (int i = 0; i < rtspLoaderWrappers.size(); i++) {
+      SampleStream.@Nullable Listener pendingListener =
+          rtspLoaderWrappers.get(i).takePendingSampleAvailableListener();
+      if (pendingListener != null) {
+        pendingListener.onSampleAvailable();
+      }
+    }
+  }
+
   private void retryWithRtpTcp() {
     // Retry should only run once.
     isUsingRtpTcp = true;
@@ -720,6 +743,7 @@ import org.jspecify.annotations.Nullable;
     if (fallbackRtpDataChannelFactory == null) {
       playbackException =
           new RtspPlaybackException("No fallback data channel factory for TCP retry");
+      notifyPendingSampleAvailableListeners();
       return;
     }
 
@@ -734,6 +758,12 @@ import org.jspecify.annotations.Nullable;
         RtspLoaderWrapper newLoaderWrapper =
             new RtspLoaderWrapper(
                 loaderWrapper.loadInfo.mediaTrack, /* trackId= */ i, fallbackRtpDataChannelFactory);
+        SampleStream.@Nullable Listener pendingListener =
+            loaderWrapper.takePendingSampleAvailableListener();
+        if (pendingListener != null
+            && !newLoaderWrapper.requestSampleAvailableNotification(pendingListener)) {
+          pendingListener.onSampleAvailable();
+        }
         newLoaderWrappers.add(newLoaderWrapper);
         newLoaderWrapper.startLoading();
         if (selectedLoadInfos.contains(loaderWrapper.loadInfo)) {
@@ -764,6 +794,11 @@ import org.jspecify.annotations.Nullable;
 
     public SampleStreamImpl(int track) {
       this.track = track;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      return RtspMediaPeriod.this.requestSampleAvailableNotification(track, listener);
     }
 
     @Override
@@ -799,6 +834,7 @@ import org.jspecify.annotations.Nullable;
     private final SampleQueue sampleQueue;
     private boolean canceled;
     private boolean released;
+    private @Nullable OneShotSampleAvailableListener pendingSampleAvailableListener;
 
     /**
      * Creates a new instance.
@@ -827,12 +863,41 @@ import org.jspecify.annotations.Nullable;
           loadInfo.loadable, /* callback= */ internalListener, /* defaultMinRetryCount= */ 0);
     }
 
+    private boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      checkNotNull(listener);
+      clearPendingSampleAvailableListener();
+      if (playbackException != null) {
+        return false;
+      }
+      OneShotSampleAvailableListener wrappedListener = new OneShotSampleAvailableListener(listener);
+      if (!sampleQueue.requestSampleAvailableNotification(
+          wrappedListener, /* loadingFinished= */ canceled)) {
+        return false;
+      }
+      pendingSampleAvailableListener = wrappedListener;
+      return true;
+    }
+
+    private void clearPendingSampleAvailableListener() {
+      if (pendingSampleAvailableListener != null) {
+        pendingSampleAvailableListener.clear();
+        pendingSampleAvailableListener = null;
+      }
+    }
+
+    private SampleStream.@Nullable Listener takePendingSampleAvailableListener() {
+      @Nullable OneShotSampleAvailableListener wrapper = pendingSampleAvailableListener;
+      pendingSampleAvailableListener = null;
+      return wrapper != null ? wrapper.take() : null;
+    }
+
     public boolean isSampleQueueReady() {
       return sampleQueue.isReady(/* loadingFinished= */ canceled);
     }
 
     public @ReadDataResult int read(
         FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+      clearPendingSampleAvailableListener();
       return sampleQueue.read(formatHolder, buffer, readFlags, /* loadingFinished= */ canceled);
     }
 
@@ -845,6 +910,7 @@ import org.jspecify.annotations.Nullable;
     /** Cancels loading. */
     public void cancelLoad() {
       if (!canceled) {
+        clearPendingSampleAvailableListener();
         loadInfo.loadable.cancelLoad();
         canceled = true;
 
@@ -875,9 +941,34 @@ import org.jspecify.annotations.Nullable;
       if (released) {
         return;
       }
+      clearPendingSampleAvailableListener();
       loader.release();
       sampleQueue.release();
       released = true;
+    }
+  }
+
+  private static final class OneShotSampleAvailableListener implements SampleStream.Listener {
+    private final AtomicReference<SampleStream.@Nullable Listener> listenerRef;
+
+    private OneShotSampleAvailableListener(SampleStream.Listener listener) {
+      this.listenerRef = new AtomicReference<>(listener);
+    }
+
+    @Override
+    public void onSampleAvailable() {
+      SampleStream.@Nullable Listener listener = listenerRef.getAndSet(null);
+      if (listener != null) {
+        listener.onSampleAvailable();
+      }
+    }
+
+    private SampleStream.@Nullable Listener take() {
+      return listenerRef.getAndSet(null);
+    }
+
+    private void clear() {
+      listenerRef.set(null);
     }
   }
 
