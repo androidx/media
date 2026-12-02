@@ -23,7 +23,6 @@
   <uses-permission android:name="android.permission.READ_EXTERNAL_MEDIA"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
-  <uses-sdk/>
 
   <application
       android:allowBackup="false"
@@ -39,9 +38,5 @@
       android:foregroundServiceType="mediaProjection"
       android:exported="false"/>
   </application>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.transformer.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
 
 </manifest>
