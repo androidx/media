@@ -82,7 +82,6 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.demo.compose.R
 import androidx.media3.demo.compose.buttons.CcButton
 import androidx.media3.demo.compose.buttons.FullscreenButton
-import androidx.media3.demo.compose.buttons.LabeledProgressSlider
 import androidx.media3.demo.compose.buttons.SettingsBottomSheet
 import androidx.media3.demo.compose.buttons.SettingsButton
 import androidx.media3.demo.compose.text.CastingOverlay
@@ -102,6 +101,7 @@ import androidx.media3.ui.compose.material3.PlayerDefaults
 import androidx.media3.ui.compose.material3.buttons.LiveButton
 import androidx.media3.ui.compose.material3.buttons.MuteButton
 import androidx.media3.ui.compose.material3.indicator.DurationText
+import androidx.media3.ui.compose.material3.indicator.ProgressSlider
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPlaybackSpeedState
 import androidx.media3.ui.compose.state.rememberPresentationState
@@ -337,8 +337,11 @@ internal fun LongFormPlayerScreen(
                 }
               },
               progressSlider = {
+                // TODO(b/542712430): Can't use the default progressSlider, because
+                // ScrubbingModeUtil doesn't recognize a CastPlayer, so pass the local ExoPlayer
+                // during local playback.
                 val sliderPlayer = if (isRemotePlayback) player else localPlayer
-                LabeledProgressSlider(sliderPlayer)
+                ProgressSlider(sliderPlayer)
               },
             )
           },

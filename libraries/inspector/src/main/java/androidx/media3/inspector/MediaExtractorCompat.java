@@ -310,6 +310,9 @@ public final class MediaExtractorCompat {
   /**
    * Sets the data source using the media stream obtained from the given {@link MediaDataSource}.
    *
+   * <p>Note: This extractor is responsible for closing the {@link MediaDataSource} when {@link
+   * #release()} is called, or if setting the data source fails.
+   *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully

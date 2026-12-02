@@ -3628,6 +3628,15 @@ import org.jspecify.annotations.Nullable;
     if (queue.isLoading(mediaPeriod)) {
       queue.reevaluateBuffer(rendererPositionUs);
       maybeContinueLoading();
+      MediaPeriodHolder loadingPeriod = queue.getLoadingPeriod();
+      // Wake doSomeWork when loading finishes if the playback loop is sleeping for offload or
+      // longer than BUFFERING_MAXIMUM_INTERVAL_MS (indicated by useEstimatedPosition), so sparse
+      // renderers waiting on SampleStream.Listener read end-of-stream promptly.
+      if (loadingPeriod != null
+          && loadingPeriod.getNextLoadPositionUs() == C.TIME_END_OF_SOURCE
+          && playbackInfo.useEstimatedPosition) {
+        handler.sendEmptyMessage(MSG_DO_SOME_WORK);
+      }
     } else if (queue.isPreloading(mediaPeriod)) {
       maybeContinuePreloading();
     }

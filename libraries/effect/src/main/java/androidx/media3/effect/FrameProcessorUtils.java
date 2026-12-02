@@ -36,6 +36,8 @@ import androidx.media3.common.util.GlUtil.GlException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.ImagePlanesFrame;
 import androidx.media3.common.video.ImagePlanesFrame.Plane;
 import androidx.media3.common.video.SyncFenceWrapper;
 import com.google.common.util.concurrent.FutureCallback;
@@ -233,8 +235,13 @@ public final class FrameProcessorUtils {
   }
 
   /**
-   * Awaits the acquire fence on the {@link AsyncFrame}. Returns {@code true} if the fence was
-   * signaled before the timeout, {@code false} otherwise.
+   * Awaits the acquire fence on the {@link AsyncFrame} and closes it. Returns {@code true} if the
+   * fence was signaled before the timeout (or a GPU-side wait was enqueued), {@code false}
+   * otherwise.
+   *
+   * <p>Only GPU-backed {@link HardwareBufferFrame} instances can synchronize via a GPU-side wait;
+   * CPU-backed frames (such as {@link ImagePlanesFrame}) always perform a CPU wait before their
+   * {@link ByteBuffer}s are read or written.
    */
   public static boolean waitAndCloseFence(AsyncFrame asyncFrame) {
     @Nullable SyncFenceWrapper acquireFence = asyncFrame.acquireFence;
@@ -242,7 +249,10 @@ public final class FrameProcessorUtils {
       return true;
     }
 
-    boolean fenceSignaled = acquireFence.awaitMs(TIMEOUT_MS);
+    boolean fenceSignaled =
+        asyncFrame.frame instanceof HardwareBufferFrame
+            ? acquireFence.awaitEglSyncOrCpuMs(TIMEOUT_MS)
+            : acquireFence.awaitMs(TIMEOUT_MS);
     acquireFence.close();
     return fenceSignaled;
   }

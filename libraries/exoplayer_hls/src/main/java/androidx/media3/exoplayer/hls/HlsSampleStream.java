@@ -92,6 +92,12 @@ import java.io.IOException;
     return sampleStreamWrapper.getStreamFlags(trackGroupIndex);
   }
 
+  @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return hasValidSampleQueueIndex()
+        && sampleStreamWrapper.requestSampleAvailableNotification(sampleQueueIndex, listener);
+  }
+
   // Internal methods.
 
   private boolean hasValidSampleQueueIndex() {

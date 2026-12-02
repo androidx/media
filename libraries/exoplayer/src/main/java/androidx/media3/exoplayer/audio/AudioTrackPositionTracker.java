@@ -177,6 +177,12 @@ import org.jspecify.annotations.Nullable;
   private boolean hasBeenStarted;
 
   /**
+   * The number of written frames at which the position was last clamped to the written duration, or
+   * {@link C#INDEX_UNSET} if the position is not clamped.
+   */
+  private long clampedWrittenFrames;
+
+  /**
    * Creates a new audio track position tracker.
    *
    * @param listener A listener for position tracking events.
@@ -205,7 +211,7 @@ import org.jspecify.annotations.Nullable;
     playheadOffsets = new long[MAX_PLAYHEAD_OFFSET_COUNT];
     lastSystemTimeUs = C.TIME_UNSET;
     lastPositionUs = C.TIME_UNSET;
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     outputSampleRate = audioTrack.getSampleRate();
     isOutputPcm = Util.isEncodingLinearPcm(outputEncoding);
     bufferSizeUs =
@@ -222,6 +228,7 @@ import org.jspecify.annotations.Nullable;
     latencyUs = 0;
     audioTrackPlaybackSpeed = 1f;
     onPositionAdvancingFromPositionUs = C.TIME_UNSET;
+    clampedWrittenFrames = C.INDEX_UNSET;
   }
 
   /**
@@ -245,6 +252,23 @@ import org.jspecify.annotations.Nullable;
    */
   public long getCurrentPositionUs(long writtenFrames) {
     AudioTrack audioTrack = checkNotNull(this.audioTrack);
+    long maxPositionUs = sampleCountToDurationUs(writtenFrames, outputSampleRate);
+    if (writtenFrames == clampedWrittenFrames) {
+      // Keep tracking the raw playback head while clamped, so that wraparounds and unexpected
+      // playback head resets (which unclamp the position) are still detected.
+      maybeUpdateRawPlaybackHeadPosition();
+      if (writtenFrames == clampedWrittenFrames) {
+        // No new frames were written since the position was clamped to the written duration.
+        // Don't re-estimate the position, as the reset sync params would move it back by the
+        // latency.
+        return maxPositionUs;
+      }
+    } else if (clampedWrittenFrames != C.INDEX_UNSET) {
+      // New frames were written after clamping; reset the timestamp poller so its initialization
+      // timeouts start fresh rather than expiring immediately after a long clamped period.
+      clampedWrittenFrames = C.INDEX_UNSET;
+      audioTimestampPoller.reset();
+    }
     if (audioTrack.getPlayState() == PLAYSTATE_PLAYING) {
       maybeSampleSyncParams();
     }
@@ -258,12 +282,9 @@ import org.jspecify.annotations.Nullable;
             ? audioTimestampPoller.getTimestampPositionUs(systemTimeUs, audioTrackPlaybackSpeed)
             : getPlaybackHeadPositionEstimateUs(systemTimeUs);
 
-    long maxPositionUs = sampleCountToDurationUs(writtenFrames, outputSampleRate);
     if (positionUs >= maxPositionUs) {
-      positionUs = maxPositionUs;
-      resetSyncParams();
-      audioTimestampPoller.reset();
-      return positionUs;
+      clampToWrittenDuration(writtenFrames);
+      return maxPositionUs;
     }
 
     int audioTrackPlayState = audioTrack.getPlayState();
@@ -294,6 +315,11 @@ import org.jspecify.annotations.Nullable;
                   expectedPositionUs - maxAllowedDriftUs,
                   expectedPositionUs + maxAllowedDriftUs);
         }
+      }
+
+      if (positionUs >= maxPositionUs) {
+        clampToWrittenDuration(writtenFrames);
+        return maxPositionUs;
       }
 
       lastSystemTimeUs = systemTimeUs;
@@ -370,7 +396,7 @@ import org.jspecify.annotations.Nullable;
   /** Resets the position tracker. Should be called when the audio track is flushed. */
   public void reset() {
     resetSyncParams();
-    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener);
+    audioTimestampPoller = new AudioTimestampPoller(audioTrack, listener, clock);
     rawPlaybackHeadPosition = 0;
     rawPlaybackHeadWrapCount = 0;
     expectRawPlaybackHeadReset = false;
@@ -382,6 +408,7 @@ import org.jspecify.annotations.Nullable;
     audioTrackPlaybackSpeed = 1f;
     onPositionAdvancingFromPositionUs = C.TIME_UNSET;
     hasBeenStarted = false;
+    clampedWrittenFrames = C.INDEX_UNSET;
   }
 
   private void maybeTriggerOnPositionAdvancingCallback(long positionUs) {
@@ -493,6 +520,12 @@ import org.jspecify.annotations.Nullable;
     lastSystemTimeUs = C.TIME_UNSET;
   }
 
+  private void clampToWrittenDuration(long writtenFrames) {
+    clampedWrittenFrames = writtenFrames > 0 ? writtenFrames : C.INDEX_UNSET;
+    resetSyncParams();
+    audioTimestampPoller.reset();
+  }
+
   private long getPlaybackHeadPositionUs() {
     return sampleCountToDurationUs(getPlaybackHeadPosition(), outputSampleRate);
   }
@@ -510,13 +543,24 @@ import org.jspecify.annotations.Nullable;
       long simulatedPlaybackHeadPositionAfterStop = getSimulatedPlaybackHeadPositionAfterStop();
       return min(endPlaybackHeadPosition, simulatedPlaybackHeadPositionAfterStop);
     }
+    maybeUpdateRawPlaybackHeadPosition();
+    return rawPlaybackHeadPosition + sumRawPlaybackHeadPosition + (rawPlaybackHeadWrapCount << 32);
+  }
+
+  /**
+   * Updates the raw playback head position from the {@link AudioTrack} if the track isn't stopped
+   * and enough time has passed since the last update.
+   */
+  private void maybeUpdateRawPlaybackHeadPosition() {
+    if (stopTimestampUs != C.TIME_UNSET) {
+      return;
+    }
     long currentTimeMs = clock.elapsedRealtime();
     if (currentTimeMs - lastRawPlaybackHeadPositionSampleTimeMs
         >= RAW_PLAYBACK_HEAD_POSITION_UPDATE_INTERVAL_MS) {
       updateRawPlaybackHeadPosition(currentTimeMs);
       lastRawPlaybackHeadPositionSampleTimeMs = currentTimeMs;
     }
-    return rawPlaybackHeadPosition + sumRawPlaybackHeadPosition + (rawPlaybackHeadWrapCount << 32);
   }
 
   private long getSimulatedPlaybackHeadPositionAfterStop() {
@@ -569,6 +613,8 @@ import org.jspecify.annotations.Nullable;
       } else {
         resetSyncParams();
         audioTimestampPoller.reset();
+        // The position clamped to the written duration is no longer valid after the reset.
+        clampedWrittenFrames = C.INDEX_UNSET;
       }
     }
     this.rawPlaybackHeadPosition = rawPlaybackHeadPosition;

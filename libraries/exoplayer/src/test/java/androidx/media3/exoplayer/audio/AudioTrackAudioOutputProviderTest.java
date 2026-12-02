@@ -21,6 +21,10 @@ import static androidx.media3.exoplayer.audio.AudioOutputProvider.FORMAT_UNSUPPO
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.annotation.SuppressLint;
@@ -34,17 +38,23 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.ConfigurationException;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.AudioDeviceInfoBuilder;
 import org.robolectric.shadows.ShadowAudioTrack;
@@ -410,6 +420,103 @@ public class AudioTrackAudioOutputProviderTest {
         audioOutputProvider.getAudioOutput(audioOutputProvider.getOutputConfig(config));
 
     assertThat(audioTrackProviderCalled.get()).isTrue();
+  }
+
+  @SuppressWarnings("deprecation") // Testing AudioTrack buffer reuse via deprecated provider.
+  @Test
+  public void getAudioOutput_consecutiveOutputs_reusesVolumeRampBuffer() throws Exception {
+    List<AudioTrack> createdTracks = new ArrayList<>();
+    @SuppressLint("WrongConstant") // Converting Media3 constant to AudioTrack constant
+    DefaultAudioSink.AudioTrackProvider audioTrackProvider =
+        (audioTrackConfig, audioAttributes, audioSessionId, context) -> {
+          AudioTrack audioTrack =
+              spy(
+                  new AudioTrack.Builder()
+                      .setAudioAttributes(audioAttributes.getPlatformAudioAttributes())
+                      .setAudioFormat(
+                          new AudioFormat.Builder()
+                              .setEncoding(audioTrackConfig.encoding)
+                              .setSampleRate(audioTrackConfig.sampleRate)
+                              .setChannelMask(audioTrackConfig.channelConfig)
+                              .build())
+                      .setBufferSizeInBytes(audioTrackConfig.bufferSize)
+                      .build());
+          createdTracks.add(audioTrack);
+          return audioTrack;
+        };
+    AudioTrackAudioOutputProvider provider =
+        new AudioTrackAudioOutputProvider.Builder(context)
+            .setAudioTrackProvider(audioTrackProvider)
+            .build();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format).setAudioAttributes(TEST_ATTRIBUTES).build();
+    OutputConfig outputConfig = provider.getOutputConfig(config);
+    int sampleBytes10Ms = 441 * 4;
+    ByteBuffer firstInput =
+        ByteBuffer.allocateDirect(sampleBytes10Ms).order(ByteOrder.nativeOrder());
+    ByteBuffer secondInput =
+        ByteBuffer.allocateDirect(sampleBytes10Ms).order(ByteOrder.nativeOrder());
+
+    AudioOutput firstOutput = provider.getAudioOutput(outputConfig);
+    firstOutput.play();
+    boolean wroteFirst =
+        firstOutput.write(firstInput, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    firstOutput.release();
+    AudioOutput secondOutput = provider.getAudioOutput(outputConfig);
+    secondOutput.play();
+    boolean wroteSecond =
+        secondOutput.write(
+            secondInput, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    secondOutput.release();
+    runMainLooperUntil(() -> !provider.hasPendingReleases());
+
+    ArgumentCaptor<ByteBuffer> firstBufferCaptor = ArgumentCaptor.forClass(ByteBuffer.class);
+    ArgumentCaptor<ByteBuffer> secondBufferCaptor = ArgumentCaptor.forClass(ByteBuffer.class);
+    assertThat(wroteFirst).isTrue();
+    assertThat(wroteSecond).isTrue();
+    assertThat(createdTracks).hasSize(2);
+    verify(createdTracks.get(0))
+        .write(firstBufferCaptor.capture(), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    verify(createdTracks.get(1))
+        .write(secondBufferCaptor.capture(), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    assertThat(secondBufferCaptor.getValue()).isSameInstanceAs(firstBufferCaptor.getValue());
+  }
+
+  @Test
+  public void release_clearsVolumeRampBuffer() throws Exception {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build();
+    FormatConfig config =
+        new FormatConfig.Builder(format).setAudioAttributes(TEST_ATTRIBUTES).build();
+    AudioOutput audioOutput =
+        audioOutputProvider.getAudioOutput(audioOutputProvider.getOutputConfig(config));
+    audioOutput.play();
+    ByteBuffer inputBuffer = ByteBuffer.allocateDirect(441 * 4).order(ByteOrder.nativeOrder());
+    boolean wroteAll =
+        audioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    assertThat(wroteAll).isTrue();
+    audioOutput.release();
+    runMainLooperUntil(() -> !audioOutputProvider.hasPendingReleases());
+    assertThat(audioOutputProvider.volumeRampBuffer.getBuffer())
+        .isNotSameInstanceAs(AudioProcessor.EMPTY_BUFFER);
+
+    audioOutputProvider.release();
+
+    assertThat(audioOutputProvider.volumeRampBuffer.getBuffer())
+        .isSameInstanceAs(AudioProcessor.EMPTY_BUFFER);
   }
 
   // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.

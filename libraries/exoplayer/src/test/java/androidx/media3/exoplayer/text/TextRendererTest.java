@@ -21,6 +21,8 @@ import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLoop
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
@@ -31,6 +33,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -41,8 +44,14 @@ import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MediaSourceEventListener;
+import androidx.media3.exoplayer.source.SampleStream;
+import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.extractor.text.CueEncoder;
+import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeSampleStream;
 import androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem;
@@ -56,7 +65,10 @@ import com.google.common.collect.Range;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
@@ -73,6 +85,15 @@ public class TextRendererTest {
 
   private static final Format LEGACY_TEXT_FORMAT =
       new Format.Builder().setSampleMimeType(MimeTypes.TEXT_VTT).build();
+
+  private static final Renderer.WakeupListener NO_OP_WAKEUP_LISTENER =
+      new Renderer.WakeupListener() {
+        @Override
+        public void onSleep() {}
+
+        @Override
+        public void onWakeup() {}
+      };
 
   private final CueEncoder cueEncoder = new CueEncoder();
   private final List<TextRenderer> renderersToCleanUp = new ArrayList<>();
@@ -1241,23 +1262,7 @@ public class TextRendererTest {
                 (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
                     new Renderer[] {
                       new TextRenderer(textOutput, eventHandler.getLooper()),
-                      new NoSampleRenderer() {
-                        @Override
-                        public String getName() {
-                          return "RenderCountRenderer";
-                        }
-
-                        @Override
-                        public void render(long positionUs, long elapsedRealtimeUs) {
-                          renderCount.incrementAndGet();
-                        }
-
-                        @Override
-                        public long getDurationToProgressUs(
-                            long positionUs, long elapsedRealtimeUs) {
-                          return Long.MAX_VALUE;
-                        }
-                      }
+                      createRenderCountingRenderer(renderCount)
                     })
             .build();
     player.addListener(
@@ -1284,6 +1289,459 @@ public class TextRendererTest {
 
     assertThat(renderedCueTexts).containsExactly("period1", "", "period2", "").inOrder();
     assertThat(renderCount.get()).isIn(Range.open(0, 50));
+  }
+
+  @Test
+  public void getDurationToProgressUs_sampleWrittenAfterRequest_notifiesWakeup() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedCues = encodeSingleCue("test", /* durationUs= */ 500_000);
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    FakeSampleStream fakeSampleStream = enableRenderer(renderer, TEXT_FORMAT, ImmutableList.of());
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, wakeupListener);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    fakeSampleStream.append(
+        ImmutableList.of(
+            sample(/* timeUs= */ 500_000, C.BUFFER_FLAG_KEY_FRAME, encodedCues),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_IDLE_DURATION_TO_PROGRESS_US);
+    verify(wakeupListener).onWakeup();
+  }
+
+  @Test
+  public void getDurationToProgressUs_activeCueAndEmptySource_returnsCueEnd() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedCues = encodeSingleCue("test", /* durationUs= */ 800_000);
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    enableRenderer(
+        renderer,
+        TEXT_FORMAT,
+        ImmutableList.of(sample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME, encodedCues)));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    renderer.render(/* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(700_000L);
+  }
+
+  @Test
+  public void getDurationToProgressUs_activeCueWithinDefault_skipsWakeup() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedCues = encodeSingleCue("test", /* durationUs= */ 105_000);
+    AtomicBoolean cueConsumed = new AtomicBoolean(false);
+    AtomicReference<SampleStream.@Nullable Listener> registeredListener = new AtomicReference<>();
+    SampleStream trackingStream =
+        new SampleStream() {
+          @Override
+          public boolean isReady() {
+            return !cueConsumed.get();
+          }
+
+          @Override
+          public void maybeThrowError() {}
+
+          @Override
+          public int readData(
+              FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+            if (cueConsumed.get()) {
+              return C.RESULT_NOTHING_READ;
+            }
+            buffer.setFlags(C.BUFFER_FLAG_KEY_FRAME);
+            buffer.timeUs = 0;
+            if ((readFlags & FLAG_OMIT_SAMPLE_DATA) == 0) {
+              buffer.ensureSpaceForWrite(encodedCues.length);
+              buffer.data.put(encodedCues);
+            }
+            if ((readFlags & FLAG_PEEK) == 0) {
+              cueConsumed.set(true);
+            }
+            return C.RESULT_BUFFER_READ;
+          }
+
+          @Override
+          public int skipData(long positionUs) {
+            return 0;
+          }
+
+          @Override
+          public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+            registeredListener.set(listener);
+            return true;
+          }
+        };
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    renderersToCleanUp.add(renderer);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {TEXT_FORMAT},
+        trackingStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    renderer.render(/* positionUs= */ 95_000, /* elapsedRealtimeUs= */ 0);
+
+    long durationAtBoundaryUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 95_000, /* elapsedRealtimeUs= */ 0);
+    long durationWithinDefaultUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationAtBoundaryUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+    assertThat(durationWithinDefaultUs).isEqualTo(5_000L);
+    assertThat(registeredListener.get()).isNull();
+  }
+
+  @Test
+  public void getDurationToProgressUs_defaultSampleStream_returnsDefault() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    renderersToCleanUp.add(renderer);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {TEXT_FORMAT},
+        createCustomEmptySampleStreamWithoutNotifications(),
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+  }
+
+  @Test
+  public void getDurationToProgressUs_activeCueDefaultStream_capsAtDefault() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedCues = encodeSingleCue("test", /* durationUs= */ 800_000);
+    AtomicBoolean cueConsumed = new AtomicBoolean(false);
+    SampleStream customStreamWithoutNotifications =
+        new SampleStream() {
+          @Override
+          public boolean isReady() {
+            return !cueConsumed.get();
+          }
+
+          @Override
+          public void maybeThrowError() {}
+
+          @Override
+          public int readData(
+              FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+            if (cueConsumed.get()) {
+              return C.RESULT_NOTHING_READ;
+            }
+            buffer.setFlags(C.BUFFER_FLAG_KEY_FRAME);
+            buffer.timeUs = 0;
+            if ((readFlags & FLAG_OMIT_SAMPLE_DATA) == 0) {
+              buffer.ensureSpaceForWrite(encodedCues.length);
+              buffer.data.put(encodedCues);
+            }
+            if ((readFlags & FLAG_PEEK) == 0) {
+              cueConsumed.set(true);
+            }
+            return C.RESULT_BUFFER_READ;
+          }
+
+          @Override
+          public int skipData(long positionUs) {
+            return 0;
+          }
+        };
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    renderersToCleanUp.add(renderer);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {TEXT_FORMAT},
+        customStreamWithoutNotifications,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    renderer.render(/* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+  }
+
+  @Test
+  public void getDurationToProgressUs_flagDisabled_doesNotRequestNotification() throws Exception {
+    Flags.disableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    AtomicReference<SampleStream.@Nullable Listener> registeredListener = new AtomicReference<>();
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    renderersToCleanUp.add(renderer);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {TEXT_FORMAT},
+        createTrackingEmptySampleStream(registeredListener, /* registrationResult= */ true),
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+    assertThat(registeredListener.get()).isNull();
+  }
+
+  @Test
+  public void resetPosition_afterEndOfStream_requestsWakeupAndNotifiesListener() throws Exception {
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedCues = encodeSingleCue("test", /* durationUs= */ 500_000);
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    TextRenderer renderer = new TextRenderer(cueGroup -> {}, /* outputLooper= */ null);
+    Timeline timeline = createSinglePeriodTimeline(/* durationUs= */ 5_000_000);
+    FakeSampleStream fakeSampleStream =
+        enableRenderer(
+            renderer,
+            TEXT_FORMAT,
+            ImmutableList.of(
+                sample(/* timeUs= */ 100_000, C.BUFFER_FLAG_KEY_FRAME, encodedCues),
+                END_OF_STREAM_ITEM),
+            /* positionUs= */ 0,
+            /* offsetUs= */ 0,
+            timeline);
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, wakeupListener);
+    renderer.setCurrentStreamFinal();
+    renderer.start();
+    renderer.render(/* positionUs= */ 4_500_000, /* elapsedRealtimeUs= */ 0);
+    renderer.render(/* positionUs= */ 4_500_000, /* elapsedRealtimeUs= */ 0);
+    boolean hasReadStreamToEndBeforeReset = renderer.hasReadStreamToEnd();
+
+    fakeSampleStream.reset();
+    renderer.resetPosition(/* positionUs= */ 0, /* sampleStreamIsResetToKeyFrame= */ true);
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    long durationAfterResetUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+
+    assertThat(hasReadStreamToEndBeforeReset).isTrue();
+    assertThat(durationAfterResetUs).isEqualTo(Renderer.DEFAULT_IDLE_DURATION_TO_PROGRESS_US);
+    verify(wakeupListener).onWakeup();
+  }
+
+  @Test
+  public void play_emptyStreamAndDynamicScheduling_wakesAndRendersLateCue() throws Exception {
+    Flags.enableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
+    Flags.enableFlag(Flags.FLAG_TEXT_RENDERER_DURATION_TO_PROGRESS);
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    Format defaultTextFormat =
+        TEXT_FORMAT.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build();
+    // Active [2,300ms, 2,600ms): expires before the ~3,010ms idle wakeup if onWakeup() is broken.
+    byte[] lateCue = encodeSingleCue("late-cue", /* durationUs= */ 300_000);
+    AtomicReference<FakeSampleStream> textStreamRef = new AtomicReference<>();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(
+            createSinglePeriodTimeline(/* durationUs= */ 5_000_000), defaultTextFormat) {
+          @Override
+          protected FakeMediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                (unusedFormat, unusedMediaPeriodId) -> ImmutableList.of(),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              protected FakeSampleStream createSampleStream(
+                  Allocator allocator,
+                  MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+                  DrmSessionManager drmSessionManager,
+                  DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                  Format initialFormat,
+                  List<FakeSampleStreamItem> fakeSampleStreamItems) {
+                FakeSampleStream stream =
+                    super.createSampleStream(
+                        allocator,
+                        mediaSourceEventDispatcher,
+                        drmSessionManager,
+                        drmEventDispatcher,
+                        initialFormat,
+                        fakeSampleStreamItems);
+                textStreamRef.set(stream);
+                return stream;
+              }
+
+              @Override
+              public long getBufferedPositionUs() {
+                // Report buffered ahead of playback so DefaultLoadControl enters STATE_READY on a
+                // single-track period whose text SampleQueue initially has no samples.
+                return super.getBufferedPositionUs() == C.TIME_END_OF_SOURCE
+                    ? C.TIME_END_OF_SOURCE
+                    : 5_000_000L;
+              }
+            };
+          }
+        };
+    List<String> renderedCueTexts = new ArrayList<>();
+    AtomicInteger renderCount = new AtomicInteger();
+    AtomicInteger renderCountAtSampleInjection = new AtomicInteger();
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setClock(clock)
+            .setRenderersFactory(
+                (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
+                    new Renderer[] {
+                      new TextRenderer(textOutput, eventHandler.getLooper()),
+                      createRenderCountingRenderer(renderCount)
+                    })
+            .build();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onCues(CueGroup cueGroup) {
+            String text = cueGroup.cues.isEmpty() ? "" : cueGroup.cues.get(0).text.toString();
+            if (renderedCueTexts.isEmpty() && text.isEmpty()) {
+              return;
+            }
+            renderedCueTexts.add(text);
+          }
+        });
+    player.setMediaSource(mediaSource);
+
+    try {
+      player.prepare();
+      player.play();
+      advance(player).untilState(Player.STATE_READY);
+      // Inject the sample on the playback looper at 2,200ms (mid-sleep between the ~2,010ms and
+      // ~3,010ms idle wakeups) without sending a PlayerMessage that would wake doSomeWork().
+      clock
+          .createHandler(player.getPlaybackLooper(), /* callback= */ null)
+          .postDelayed(
+              () -> {
+                renderCountAtSampleInjection.set(renderCount.get());
+                FakeSampleStream stream = textStreamRef.get();
+                stream.append(
+                    ImmutableList.of(
+                        sample(/* timeUs= */ 2_300_000, C.BUFFER_FLAG_KEY_FRAME, lateCue),
+                        END_OF_STREAM_ITEM));
+                stream.writeData(/* startPositionUs= */ 0);
+              },
+              /* delayMs= */ 2_200);
+      advance(player).untilState(Player.STATE_ENDED);
+    } finally {
+      player.release();
+    }
+
+    // Expects ~2 initial renders plus 2 one-second idle wakeups (versus ~220 with 10ms polling).
+    assertThat(renderCountAtSampleInjection.get()).isIn(Range.open(0, 15));
+    assertThat(renderedCueTexts).containsExactly("late-cue", "").inOrder();
+  }
+
+  private static Renderer createRenderCountingRenderer(AtomicInteger renderCount) {
+    return new NoSampleRenderer() {
+      @Override
+      public String getName() {
+        return "RenderCountRenderer";
+      }
+
+      @Override
+      public void render(long positionUs, long elapsedRealtimeUs) {
+        renderCount.incrementAndGet();
+      }
+
+      @Override
+      public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+        return Long.MAX_VALUE;
+      }
+    };
+  }
+
+  private static SampleStream createCustomEmptySampleStreamWithoutNotifications() {
+    return new SampleStream() {
+      @Override
+      public boolean isReady() {
+        return false;
+      }
+
+      @Override
+      public void maybeThrowError() {}
+
+      @Override
+      public int readData(
+          FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+        return C.RESULT_NOTHING_READ;
+      }
+
+      @Override
+      public int skipData(long positionUs) {
+        return 0;
+      }
+    };
+  }
+
+  private static SampleStream createTrackingEmptySampleStream(
+      AtomicReference<SampleStream.@Nullable Listener> registeredListener,
+      boolean registrationResult) {
+    return new SampleStream() {
+      @Override
+      public boolean isReady() {
+        return false;
+      }
+
+      @Override
+      public void maybeThrowError() {}
+
+      @Override
+      public int readData(
+          FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+        return C.RESULT_NOTHING_READ;
+      }
+
+      @Override
+      public int skipData(long positionUs) {
+        return 0;
+      }
+
+      @Override
+      public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+        registeredListener.set(listener);
+        return registrationResult;
+      }
+    };
   }
 
   private byte[] encodeSingleCue(String text, long durationUs) {

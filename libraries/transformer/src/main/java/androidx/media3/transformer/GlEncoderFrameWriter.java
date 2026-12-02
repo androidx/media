@@ -537,11 +537,9 @@ import org.jspecify.annotations.Nullable;
           return;
         }
 
-        if (writeCompleteFence != null) {
-          boolean signaled = writeCompleteFence.awaitMs(FENCE_WAIT_TIMEOUT_MS);
-          if (!signaled) {
-            Log.w(TAG, "Timed out waiting for fence.");
-          }
+        if (writeCompleteFence != null
+            && !writeCompleteFence.awaitEglSyncOrCpuMs(FENCE_WAIT_TIMEOUT_MS)) {
+          Log.w(TAG, "Timed out waiting for fence.");
         }
 
         // TODO: b/523223680 - Reuse textures for the same HardwareBuffer.

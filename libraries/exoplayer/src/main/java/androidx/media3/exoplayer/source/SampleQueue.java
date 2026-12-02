@@ -135,6 +135,9 @@ public class SampleQueue implements TrackOutput {
   private long resumeEndTimestampUs;
   private int resumeEndDuplicateCount;
 
+  @GuardedBy("this")
+  private SampleStream.@Nullable Listener sampleAvailableListener;
+
   /**
    * Creates a sample queue without DRM resource management.
    *
@@ -229,6 +232,7 @@ public class SampleQueue implements TrackOutput {
   /** Calls {@link #reset(boolean) reset(true)} and releases any resources owned by the queue. */
   @CallSuper
   public void release() {
+    clearSampleAvailableListener();
     reset(/* resetUpstreamFormat= */ true);
     releaseDrmSessionReferences();
   }
@@ -378,6 +382,7 @@ public class SampleQueue implements TrackOutput {
   /** Calls {@link #discardToEnd()} and releases any resources owned by the queue. */
   @CallSuper
   public void preRelease() {
+    clearSampleAvailableListener();
     discardToEnd();
     releaseDrmSessionReferences();
   }
@@ -717,6 +722,30 @@ public class SampleQueue implements TrackOutput {
     sampleDataQueue.discardDownstreamTo(discardSampleMetadataToEnd());
   }
 
+  /**
+   * Requests a one-shot {@link SampleStream.Listener#onSampleAvailable()} notification when a
+   * sample or format change may have become available.
+   *
+   * <p>Returns {@code true} and registers {@code listener} only when no sample, format change, or
+   * end-of-stream signal is currently present. Any previously pending listener is replaced or
+   * cleared, and the registered listener is cleared once notified or when {@link #read}, {@link
+   * #preRelease()}, or {@link #release()} is called.
+   *
+   * @param listener The {@link SampleStream.Listener} to notify once.
+   * @param loadingFinished Whether no more samples will be written to the sample queue.
+   * @return Whether {@code listener} was registered for a one-shot notification.
+   */
+  public final synchronized boolean requestSampleAvailableNotification(
+      SampleStream.Listener listener, boolean loadingFinished) {
+    checkNotNull(listener);
+    if (hasNothingToRead(loadingFinished)) {
+      sampleAvailableListener = listener;
+      return true;
+    }
+    sampleAvailableListener = null;
+    return false;
+  }
+
   // Called by the loading thread.
 
   /**
@@ -749,9 +778,19 @@ public class SampleQueue implements TrackOutput {
     Format adjustedUpstreamFormat = getAdjustedUpstreamFormat(format);
     upstreamFormatAdjustmentRequired = false;
     unadjustedUpstreamFormat = format;
-    boolean upstreamFormatChanged = setUpstreamFormat(adjustedUpstreamFormat);
+    boolean upstreamFormatChanged;
+    SampleStream.@Nullable Listener listenerToNotify = null;
+    synchronized (this) {
+      upstreamFormatChanged = setUpstreamFormat(adjustedUpstreamFormat);
+      if (upstreamFormatChanged) {
+        listenerToNotify = consumeSampleAvailableListenerIfReadable();
+      }
+    }
     if (upstreamFormatChangeListener != null && upstreamFormatChanged) {
       upstreamFormatChangeListener.onUpstreamFormatChanged(adjustedUpstreamFormat);
+    }
+    if (listenerToNotify != null) {
+      listenerToNotify.onSampleAvailable();
     }
   }
 
@@ -836,7 +875,11 @@ public class SampleQueue implements TrackOutput {
     }
 
     long absoluteOffset = sampleDataQueue.getTotalBytesWritten() - size - offset;
-    commitSample(timeUs, flags, absoluteOffset, size, cryptoData);
+    SampleStream.@Nullable Listener listenerToNotify =
+        commitSample(timeUs, flags, absoluteOffset, size, cryptoData);
+    if (listenerToNotify != null) {
+      listenerToNotify.onSampleAvailable();
+    }
   }
 
   /**
@@ -891,6 +934,7 @@ public class SampleQueue implements TrackOutput {
       boolean loadingFinished,
       SampleExtrasHolder extrasHolder) {
     buffer.waitingForKeys = false;
+    sampleAvailableListener = null;
     int readIndex = getReadIndex();
     int readEndTimeAbsoluteIndex = getReadEndTimeAbsoluteIndex(loadingFinished);
     boolean readEndTimeReached =
@@ -944,7 +988,8 @@ public class SampleQueue implements TrackOutput {
     return C.RESULT_BUFFER_READ;
   }
 
-  private synchronized boolean setUpstreamFormat(Format format) {
+  @GuardedBy("this")
+  private boolean setUpstreamFormat(Format format) {
     upstreamFormatRequired = false;
     if (Objects.equals(format, upstreamFormat)) {
       // The format is unchanged. If format and upstreamFormat are different objects, we keep the
@@ -1005,7 +1050,38 @@ public class SampleQueue implements TrackOutput {
     }
   }
 
-  private synchronized void commitSample(
+  private synchronized void clearSampleAvailableListener() {
+    sampleAvailableListener = null;
+  }
+
+  @GuardedBy("this")
+  @SuppressWarnings("ReferenceEquality") // See comments in setUpstreamFormat.
+  private boolean hasNothingToRead(boolean loadingFinished) {
+    int readIndex = getReadIndex();
+    int readEndTimeAbsoluteIndex = getReadEndTimeAbsoluteIndex(loadingFinished);
+    if (readEndTimeAbsoluteIndex != C.INDEX_UNSET && readIndex >= readEndTimeAbsoluteIndex) {
+      return false;
+    }
+    if (isReadEndTimeIndexMaybeReached(loadingFinished)) {
+      return true;
+    }
+    return !hasNextSample()
+        && !loadingFinished
+        && !isLastSampleQueued
+        && (upstreamFormat == null || upstreamFormat == downstreamFormat);
+  }
+
+  @GuardedBy("this")
+  private SampleStream.@Nullable Listener consumeSampleAvailableListenerIfReadable() {
+    if (sampleAvailableListener != null && !hasNothingToRead(/* loadingFinished= */ false)) {
+      SampleStream.@Nullable Listener listenerToNotify = sampleAvailableListener;
+      sampleAvailableListener = null;
+      return listenerToNotify;
+    }
+    return null;
+  }
+
+  private synchronized SampleStream.@Nullable Listener commitSample(
       long timeUs,
       @C.BufferFlags int sampleFlags,
       long offset,
@@ -1046,6 +1122,7 @@ public class SampleQueue implements TrackOutput {
     }
 
     length++;
+    return consumeSampleAvailableListenerIfReadable();
   }
 
   private void growCapacity() {

@@ -14,7 +14,7 @@
      limitations under the License.
 -->
 <resources>
-  <string name="app_name">Media3 Session Demo</string>
+  <string name="app_name">M3 Session</string>
   <string name="current_playlist_name">Current playlist</string>
   <string name="open_player_content_description">Click to view your playlist</string>
   <string name="added_media_item_format">Added %1$s to playlist</string>

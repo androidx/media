@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 The Android Open Source Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <group>
+    <clip-path android:pathData="M0,0 H108 V108 H0 Z M50.70,64.50 a13.80,13.80 0 1,0 27.60,0 a13.80,13.80 0 1,0 -27.60,0 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M32.1,32.7 C32.1,29.4 35.7,27.3 38.6,29.0 L71.5,48.2 C74.4,49.9 74.4,54.1 71.5,55.8 L38.6,75.0 C35.7,76.7 32.1,74.6 32.1,71.3 Z" />
+  </group>
+  <group
+      android:translateX="55.860"
+      android:translateY="55.860"
+      android:scaleX="0.72"
+      android:scaleY="0.72">
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M-3.83,12.00 a15.83,15.83 0 1,0 31.67,0 a15.83,15.83 0 1,0 -31.67,0 Z M5.5,4.8 L18.5,4.8 L20.6,10.2 L20.8,10.2 A1.0,1.0 0 0,1 21.8,11.2 L21.8,16.8 A1.0,1.0 0 0,1 20.8,17.8 L20.2,17.8 L20.2,19.0 A1.0,1.0 0 0,1 19.2,20.0 L17.8,20.0 A1.0,1.0 0 0,1 16.8,19.0 L16.8,17.8 L7.2,17.8 L7.2,19.0 A1.0,1.0 0 0,1 6.2,20.0 L4.8,20.0 A1.0,1.0 0 0,1 3.8,19.0 L3.8,17.8 L3.2,17.8 A1.0,1.0 0 0,1 2.2,16.8 L2.2,11.2 A1.0,1.0 0 0,1 3.2,10.2 L3.4,10.2 Z M7.0,6.6 L17.0,6.6 L18.6,10.4 L5.4,10.4 Z M4.45,14.20 a1.55,1.55 0 1,0 3.10,0 a1.55,1.55 0 1,0 -3.10,0 Z M16.45,14.20 a1.55,1.55 0 1,0 3.10,0 a1.55,1.55 0 1,0 -3.10,0 Z" />
+  </group>
+</vector>

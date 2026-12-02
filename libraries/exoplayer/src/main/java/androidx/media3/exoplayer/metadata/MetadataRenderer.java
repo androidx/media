@@ -31,6 +31,7 @@ import androidx.media3.common.Timeline;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -198,11 +199,18 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
     if (nextSourceReadPositionUs == C.TIME_UNSET) {
       // SampleStream cannot be read yet (e.g. before first render, still loading, or waiting for
-      // end-of-stream to become final), so poll at the default active rate while started or when a
-      // source read is pending.
-      return isStarted || sourceReadPending
-          ? DEFAULT_DURATION_TO_PROGRESS_US
-          : DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+      // end-of-stream to become final), so poll at the default active rate unless the SampleStream
+      // will notify the renderer's wakeup listener when a sample becomes available.
+      if (sourceReadPending) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+      if (!isStarted) {
+        return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+      }
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      return wakeupRegistered
+          ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
+          : DEFAULT_DURATION_TO_PROGRESS_US;
     }
 
     // Wake when the next sample or end-of-stream signal enters the read-ahead window.
@@ -307,6 +315,16 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   public boolean isReady() {
     return true;
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override

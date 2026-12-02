@@ -252,5 +252,10 @@ import org.jspecify.annotations.Nullable;
     public @SampleStream.Flags int getFlags() {
       return sampleStream.getFlags();
     }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return sampleStream.requestSampleAvailableNotification(listener);
+    }
   }
 }

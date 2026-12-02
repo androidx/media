@@ -12,6 +12,12 @@
         `ExternallyLoadedMediaSource` (for example an image loaded via
         `ExternalLoader`) is combined with other sources in a
         `MergingMediaSource` while the external load is pending or has failed.
+    *   Add
+        `DefaultPreloadManager.Builder.setRemoveCachedContentOnSourceRelease()`
+        to allow retaining cached content when managed sources are released from
+        `DefaultPreloadManager`.
+    *   Fix an issue where `DefaultPreloadManager.release()` could drop pending
+        pre-cache cleanup or cancellation tasks.
     *   Fix an issue where skipping the current ad while
         `setEnforceAdPlaybackOnTimelineRefresh(false)` is set skips all
         remaining ads in the same ad group
@@ -43,8 +49,14 @@
         instead of throwing `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
 *   Inspector:
+    *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
+        `setDataSource(MediaDataSource)` on `release()` or when setting the data
+        source fails, matching the platform `MediaExtractor`.
 *   Inspector Frame:
 *   Audio:
+    *   Fix an issue where video playback slows down after a shorter audio track
+        ends before the video track on devices with non-zero audio output
+        latency.
     *   Add `RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED` to advertise PCM
         audio offload support. You can enable this using
         `Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)`. Note that when
@@ -59,8 +71,24 @@
         cause audible fluttering when time-stretching or pitch-shifting loud
         16-bit PCM audio
         ([#3565](https://github.com/androidx/media/issues/3565)).
+    *   Fix an issue during consecutive offloaded audio playback where
+        `AudioTrack` timestamps could continue polling at 10-second intervals
+        across a track transition, losing up to 10 seconds from the reported
+        playback position.
+    *   Move initial PCM volume ramp-up from `DefaultAudioSink` to
+        `AudioTrackAudioOutput` so custom `AudioOutput` implementations receive
+        unmodified PCM samples after startup and flushes
+        ([#3394](https://github.com/androidx/media/issues/3394)).
 *   Video:
+    *   Consider HEVC profile compatibility flags when determining codec profile
+        support from HEVC codec strings (for example `hvc1.0.4.H150.90`),
+        allowing tracks that declare Main or Main 10 compatibility to be
+        recognized as supported
+        ([#3568](https://github.com/androidx/media/issues/3568)).
 *   Text:
+    *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
+        line breaks so the first line aligns with the specified viewport line,
+        matching the WebVTT specification.
 *   Metadata:
     *   Fix issue in `Id3Decoder` where a malformed sub-frame with an invalid
         declared size could cause the enclosing `CHAP` or `CTOC` frame to be
@@ -110,6 +138,13 @@
         ([#2237](https://github.com/androidx/media/issues/2237)). This is
         guarded by `Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES`, which is
         enabled in canary mode.
+    *   Fix overlapping text cues with unset or line-number positioning in the
+        subtitles of the `Player` composable in `media3-ui-compose-material3`
+        ([#2237](https://github.com/androidx/media/issues/2237)).
+    *   Add `thumb` and `track` parameters to `ProgressSlider`. The defaults,
+        `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
+        the seek position above the thumb while seeking and the buffered
+        position on the track, which no longer has a gap around the thumb.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
@@ -122,6 +157,9 @@
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
 *   DASH extension:
+    *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
+        with fractional seconds (such as `Period@start`)
+        ([#3538](https://github.com/androidx/media/pull/3538)).
 *   Smooth Streaming extension:
 *   RTSP extension:
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
@@ -142,6 +180,8 @@
 *   Test Utilities:
 *   Demo app:
 *   Remove deprecated symbols:
+    *   Remove `AnalyticsListener.onLoadingChanged(EventTime, boolean)`. Use
+        `AnalyticsListener.onIsLoadingChanged(EventTime, boolean)` instead.
     *   Remove `androidx.media3.exoplayer.SimpleExoPlayer` and
         `androidx.media3.exoplayer.SimpleExoPlayer.Builder`. Use
         `androidx.media3.exoplayer.ExoPlayer` and
@@ -150,6 +190,8 @@
         `androidx.media3.common.util.BitmapLoader` instead.
     *   Remove `BaseMediaSource.createEventDispatcher(MediaPeriodId, long)`. Use
         `BaseMediaSource.createEventDispatcher(MediaPeriodId)` instead.
+    *   Remove `CommandButton.fromBundle(Bundle)`. Use
+        `CommandButton.fromBundle(Bundle, int)` instead.
     *   Remove `Cue.toBundle()`. Use `Cue.toSerializableBundle()` or
         `Cue.toBinderBasedBundle()` instead.
     *   Remove `DefaultDrmSessionManagerProvider.setDrmUserAgent(String)`. Pass
@@ -165,6 +207,8 @@
         instead.
     *   Remove `HttpDataSourceTestEnv.getNonexistentUrl()`. Use
         `HttpDataSourceTestEnv.getNotFoundResources()` instead.
+    *   Remove `LoadControl.getBackBufferDurationUs()`. Use
+        `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
     *   Remove
@@ -181,6 +225,8 @@
         `SinglePeriodTimeline(long, boolean, boolean, boolean, Object, Object)`.
         Use `SinglePeriodTimeline(long, boolean, boolean, boolean, Object,
         MediaItem)` instead.
+    *   Remove `Timeline.getPeriodPosition(Window, Period, int, long)`. Use
+        `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,
         SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
         int)` instead.

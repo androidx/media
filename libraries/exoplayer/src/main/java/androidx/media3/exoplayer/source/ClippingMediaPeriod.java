@@ -45,6 +45,8 @@ import org.jspecify.annotations.Nullable;
 @UnstableApi
 public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callback {
 
+  private static final SampleStream.Listener NO_OP_LISTENER = () -> {};
+
   /** The {@link MediaPeriod} wrapped by this clipping media period. */
   public final MediaPeriod mediaPeriod;
 
@@ -404,6 +406,18 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
 
     private void clearSentEos() {
       sentEos = false;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      if (!isPeriodClippingEndPosition
+          && (sentEos
+              || (endUs != C.TIME_END_OF_SOURCE
+                  && getBufferedPositionUs() == C.TIME_END_OF_SOURCE))) {
+        boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
+        return false;
+      }
+      return childStream.requestSampleAvailableNotification(listener);
     }
 
     @Override

@@ -29,6 +29,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.Arrays;
 import org.checkerframework.dataflow.qual.Pure;
 
 /**
@@ -454,11 +455,11 @@ public final class Flags {
     STATIC_FLAG_STATES.put(FLAG_ENABLE_STUCK_PLAYING_DETECTION, true);
   }
 
-  @SuppressWarnings("NonFinalStaticField") // Intentional statically shared mutable state.
-  private static boolean canaryModeEnabled = true;
+  private static final FlagState DEFAULT_STATE =
+      new FlagState(/* canaryModeEnabled= */ true, new SparseBooleanArray());
 
   @SuppressWarnings("NonFinalStaticField") // Intentional statically shared mutable state.
-  private static SparseBooleanArray overrides = new SparseBooleanArray();
+  private static FlagState state = DEFAULT_STATE;
 
   /**
    * Sets whether canary mode is enabled globally.
@@ -473,13 +474,16 @@ public final class Flags {
    * @param enabled Whether to enable canary mode.
    */
   public static synchronized void setCanaryModeEnabled(boolean enabled) {
-    canaryModeEnabled = enabled;
+    if (state.canaryModeEnabled == enabled) {
+      return;
+    }
+    state = new FlagState(enabled, state.overrides);
   }
 
   /** Returns whether canary mode is currently enabled. */
   @Pure
   public static boolean isCanaryModeEnabled() {
-    return canaryModeEnabled;
+    return state.canaryModeEnabled;
   }
 
   /**
@@ -492,16 +496,19 @@ public final class Flags {
   public static synchronized void enableFlag(@Flag int flag) {
     checkArgument(flag > 0);
     if (Util.contains(STATIC_FLAG_STATES, flag) && STATIC_FLAG_STATES.get(flag)) {
-      if (Util.contains(overrides, flag)) {
-        SparseBooleanArray newOverrides = overrides.clone();
+      if (Util.contains(state.overrides, flag)) {
+        SparseBooleanArray newOverrides = state.overrides.clone();
         newOverrides.delete(flag);
-        overrides = newOverrides;
+        state = new FlagState(state.canaryModeEnabled, newOverrides);
       }
       return;
     }
-    SparseBooleanArray newOverrides = overrides.clone();
+    if (state.overrides.get(flag, /* valueIfKeyNotFound= */ false)) {
+      return;
+    }
+    SparseBooleanArray newOverrides = state.overrides.clone();
     newOverrides.put(flag, true);
-    overrides = newOverrides;
+    state = new FlagState(state.canaryModeEnabled, newOverrides);
   }
 
   /**
@@ -514,16 +521,19 @@ public final class Flags {
   public static synchronized void disableFlag(@Flag int flag) {
     checkArgument(flag > 0);
     if (Util.contains(STATIC_FLAG_STATES, flag) && !STATIC_FLAG_STATES.get(flag)) {
-      if (Util.contains(overrides, flag)) {
-        SparseBooleanArray newOverrides = overrides.clone();
+      if (Util.contains(state.overrides, flag)) {
+        SparseBooleanArray newOverrides = state.overrides.clone();
         newOverrides.delete(flag);
-        overrides = newOverrides;
+        state = new FlagState(state.canaryModeEnabled, newOverrides);
       }
       return;
     }
-    SparseBooleanArray newOverrides = overrides.clone();
+    if (!state.overrides.get(flag, /* valueIfKeyNotFound= */ true)) {
+      return;
+    }
+    SparseBooleanArray newOverrides = state.overrides.clone();
     newOverrides.put(flag, false);
-    overrides = newOverrides;
+    state = new FlagState(state.canaryModeEnabled, newOverrides);
   }
 
   /**
@@ -544,17 +554,12 @@ public final class Flags {
   @Pure
   public static boolean isEnabled(@Flag int flag) {
     checkArgument(flag > 0);
-    SparseBooleanArray overrides = Flags.overrides;
-    // 1. Check explicit overrides first.
-    if (Util.contains(overrides, flag)) {
-      return overrides.get(flag);
+    FlagState currentState = state;
+    int[] nonDefault = currentState.nonDefaultFlagIds;
+    if (nonDefault.length > 0 && Arrays.binarySearch(nonDefault, flag) >= 0) {
+      return !currentState.canaryModeEnabled;
     }
-    // 2. Check static flag states.
-    if (Util.contains(STATIC_FLAG_STATES, flag)) {
-      return STATIC_FLAG_STATES.get(flag);
-    }
-    // 3. Default to canary mode state.
-    return canaryModeEnabled;
+    return currentState.canaryModeEnabled;
   }
 
   /**
@@ -562,7 +567,7 @@ public final class Flags {
    * the canary mode default.
    */
   public static @Flag int[] getEnabledOverrides() {
-    return getOverrides(/* enabled= */ true);
+    return getOverrides(state.overrides, /* enabled= */ true);
   }
 
   /**
@@ -570,7 +575,7 @@ public final class Flags {
    * the canary mode default.
    */
   public static @Flag int[] getDisabledOverrides() {
-    return getOverrides(/* enabled= */ false);
+    return getOverrides(state.overrides, /* enabled= */ false);
   }
 
   /**
@@ -581,11 +586,12 @@ public final class Flags {
    * listed.
    */
   public static String getLogString() {
+    FlagState currentState = state;
     StringBuilder sb = new StringBuilder();
-    sb.append("[Canary:").append(canaryModeEnabled ? "ON" : "OFF");
+    sb.append("[Canary:").append(currentState.canaryModeEnabled ? "ON" : "OFF");
 
-    @Flag int[] enabledOverrides = getEnabledOverrides();
-    @Flag int[] disabledOverrides = getDisabledOverrides();
+    @Flag int[] enabledOverrides = getOverrides(currentState.overrides, /* enabled= */ true);
+    @Flag int[] disabledOverrides = getOverrides(currentState.overrides, /* enabled= */ false);
     if (enabledOverrides.length > 0 || disabledOverrides.length > 0) {
       sb.append(", Overrides:");
       if (enabledOverrides.length > 0) {
@@ -604,8 +610,7 @@ public final class Flags {
     return sb.toString();
   }
 
-  private static @Flag int[] getOverrides(boolean enabled) {
-    SparseBooleanArray overrides = Flags.overrides;
+  private static @Flag int[] getOverrides(SparseBooleanArray overrides, boolean enabled) {
     int count = 0;
     for (int i = 0; i < overrides.size(); i++) {
       if (overrides.valueAt(i) == enabled) {
@@ -643,9 +648,59 @@ public final class Flags {
    */
   @VisibleForTesting
   public static synchronized void resetForTesting() {
-    canaryModeEnabled = true;
-    overrides = new SparseBooleanArray();
+    state = DEFAULT_STATE;
   }
 
   private Flags() {} // Prevents instantiation.
+
+  /**
+   * Immutable snapshot of flag state.
+   *
+   * <p>Publishing new instances via final fields guarantees safe publication of {@link #overrides}
+   * and {@link #nonDefaultFlagIds} to lock-free readers without {@code volatile} reads (JLS
+   * &sect;17.5).
+   */
+  private static final class FlagState {
+
+    private final boolean canaryModeEnabled;
+    private final SparseBooleanArray overrides;
+    private final int[] nonDefaultFlagIds;
+
+    private FlagState(boolean canaryModeEnabled, SparseBooleanArray overrides) {
+      this.canaryModeEnabled = canaryModeEnabled;
+      this.overrides = overrides;
+      this.nonDefaultFlagIds = buildNonDefaultFlagIds(canaryModeEnabled, overrides);
+    }
+
+    private static int[] buildNonDefaultFlagIds(
+        boolean canaryModeEnabled, SparseBooleanArray overrides) {
+      int count = 0;
+      for (int i = 0; i < overrides.size(); i++) {
+        if (overrides.valueAt(i) != canaryModeEnabled) {
+          count++;
+        }
+      }
+      for (int i = 0; i < STATIC_FLAG_STATES.size(); i++) {
+        if (STATIC_FLAG_STATES.valueAt(i) != canaryModeEnabled
+            && !Util.contains(overrides, STATIC_FLAG_STATES.keyAt(i))) {
+          count++;
+        }
+      }
+      int[] nonDefaultFlagIds = new int[count];
+      int index = 0;
+      for (int i = 0; i < overrides.size(); i++) {
+        if (overrides.valueAt(i) != canaryModeEnabled) {
+          nonDefaultFlagIds[index++] = overrides.keyAt(i);
+        }
+      }
+      for (int i = 0; i < STATIC_FLAG_STATES.size(); i++) {
+        int flag = STATIC_FLAG_STATES.keyAt(i);
+        if (STATIC_FLAG_STATES.valueAt(i) != canaryModeEnabled && !Util.contains(overrides, flag)) {
+          nonDefaultFlagIds[index++] = flag;
+        }
+      }
+      Arrays.sort(nonDefaultFlagIds);
+      return nonDefaultFlagIds;
+    }
+  }
 }

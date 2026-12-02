@@ -22,6 +22,7 @@ import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
 import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -29,15 +30,24 @@ import static org.mockito.Mockito.verify;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.hardware.HardwareBuffer;
 import android.media.metrics.LogSessionId;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import androidx.annotation.RequiresApi;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.HardwareBufferNativeHelpers;
 import androidx.media3.common.video.ImagePlanesFrame;
 import androidx.media3.common.video.ImagePlanesFrame.Plane;
 import androidx.media3.common.video.SyncFenceWrapper;
@@ -227,8 +237,90 @@ public final class GlEncoderFrameWriterAndroidTest {
     glEncoderFrameWriter.signalEndOfStream();
     eosCondition.block(TEST_TIMEOUT_MS);
 
-    verify(writeCompleteFence).awaitMs(anyLong());
+    verify(writeCompleteFence).awaitEglSyncOrCpuMs(anyLong());
     verify(writeCompleteFence).close();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28)
+  public void queueInputFrame_withEglSyncWriteCompleteFence_usesGpuWaitWithoutCpuWait()
+      throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_KHR_wait_sync"));
+    List<String> events = new ArrayList<>();
+    HardwareBufferNativeHelpers trackingHelpers =
+        new HardwareBufferNativeHelpers() {
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(bitmap, hb);
+          }
+
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyHardwareBufferToHardwareBuffer(
+              HardwareBuffer srcHb, HardwareBuffer dstHb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyHardwareBufferToHardwareBuffer(
+                srcHb, dstHb);
+          }
+
+          @Override
+          public long nativeCreateEglSyncFence(long displayHandle) {
+            return HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+          }
+
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            events.add("cpuWait");
+            return HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+                displayHandle, eglSyncHandle, timeoutNs);
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            boolean waited =
+                HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+            events.add(waited ? "gpuWait" : "gpuWaitFailed");
+            return waited;
+          }
+
+          @Override
+          public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+            events.add("destroy");
+            HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+          }
+        };
+    EGLContext producerContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface producerSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(producerContext, eglDisplay);
+    @Nullable SyncFenceWrapper writeCompleteFence = null;
+    try {
+      long displayHandle = eglDisplay.getNativeHandle();
+      long eglSyncHandle = trackingHelpers.nativeCreateEglSyncFence(displayHandle);
+      assertThat(eglSyncHandle).isNotEqualTo(0L);
+      writeCompleteFence = SyncFenceWrapper.of(displayHandle, eglSyncHandle, trackingHelpers);
+      GLES20.glFlush();
+      GlUtil.checkGlError();
+
+      glEncoderFrameWriter.configure(TEST_ENCODING_FORMAT, Frame.USAGE_VIDEO_ENCODE);
+      AsyncFrame frame =
+          glEncoderFrameWriter.dequeueInputFrame(/* wakeupExecutor= */ directExecutor(), () -> {});
+      glEncoderFrameWriter.queueInputFrame(frame.frame, writeCompleteFence);
+      glEncoderFrameWriter.signalEndOfStream();
+      assertThat(eosCondition.block(TEST_TIMEOUT_MS)).isTrue();
+
+      assertThat(events).containsExactly("gpuWait", "destroy").inOrder();
+      assertThat(errorException.get()).isNull();
+    } finally {
+      glEncoderFrameWriter.close();
+      if (writeCompleteFence != null) {
+        writeCompleteFence.close();
+      }
+      GlUtil.destroyEglSurface(eglDisplay, producerSurface);
+      GlUtil.destroyEglContext(eglDisplay, producerContext);
+    }
   }
 
   @Test

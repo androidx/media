@@ -22,6 +22,7 @@ import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_1080P_5_SECOND_HLG1
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_720P_4_SECOND_HDR10;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE_FP16;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
 import static androidx.media3.test.utils.FormatSupportAssumptions.assumeFormatsSupported;
@@ -286,6 +287,11 @@ public final class DefaultVideoFrameProcessorTextureOutputPixelTest {
     BitmapOverlay bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(inputBitmap);
     SpannableString overlayText = new SpannableString("W R G B");
     overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    overlayText.setSpan(
         new ForegroundColorSpan(Color.WHITE),
         /* start= */ 0,
         /* end= */ 1,
@@ -403,6 +409,11 @@ public final class DefaultVideoFrameProcessorTextureOutputPixelTest {
     assumeFormatsSupported(context, testId, /* inputFormat= */ format, /* outputFormat= */ null);
     ColorInfo colorInfo = checkNotNull(format.colorInfo);
     SpannableString overlayText = new SpannableString("W R G B");
+    overlayText.setSpan(
+        createRobotoTypefaceSpan(),
+        /* start= */ 0,
+        /* end= */ overlayText.length(),
+        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
     overlayText.setSpan(
         new ForegroundColorSpan(Color.WHITE),
         /* start= */ 0,

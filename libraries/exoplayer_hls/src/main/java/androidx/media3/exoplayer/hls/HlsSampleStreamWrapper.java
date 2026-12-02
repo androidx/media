@@ -652,6 +652,12 @@ import org.jspecify.annotations.Nullable;
 
   // SampleStream implementation.
 
+  public boolean requestSampleAvailableNotification(
+      int sampleQueueIndex, SampleStream.Listener listener) {
+    return sampleQueues[sampleQueueIndex].requestSampleAvailableNotification(
+        listener, loadingFinished);
+  }
+
   public boolean isReady(int sampleQueueIndex) {
     return !isPendingReset() && sampleQueues[sampleQueueIndex].isReady(loadingFinished);
   }

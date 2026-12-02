@@ -24,18 +24,15 @@
 package androidx.media3.docsamples.cast
 
 import android.app.Activity
+import android.app.Application
 import android.app.Service
 import android.content.Context
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,19 +40,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.media3.cast.Cast
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.MediaRouteButton
 import androidx.media3.cast.MediaRouteButtonFactory
 import androidx.media3.cast.MediaRouteButtonViewProvider
+import androidx.media3.cast.rememberMediaRouteButtonState
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.docsamples.R
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.material3.Player
+import androidx.media3.ui.compose.material3.PlayerDefaults
 import androidx.mediarouter.app.MediaRouteButton
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
@@ -63,8 +64,18 @@ import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executor
 
 /** Snippets for create-castplayer.md. */
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalApi::class)
 object CreateCastPlayerKt {
+
+  // [START initialize_cast]
+  class MainApplication : Application() {
+    override fun onCreate() {
+      super.onCreate()
+      Cast.getSingletonInstance(this).initialize()
+    }
+  }
+
+  // [END initialize_cast]
 
   private class CreatePlayerExample(val context: Context) : Service() {
     private var mediaSession: MediaSession? = null
@@ -87,25 +98,22 @@ object CreateCastPlayerKt {
   // [START composable_media_button]
   @Composable
   fun PlayerComposeView(player: Player, modifier: Modifier = Modifier) {
-    var controlsVisible by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    val mediaRouteButtonState = rememberMediaRouteButtonState()
 
-    Box(
-      modifier = modifier.clickable { controlsVisible = true },
-      contentAlignment = Alignment.Center,
-    ) {
-      PlayerSurface(player = player, modifier = modifier)
-      AnimatedVisibility(visible = controlsVisible, enter = fadeIn(), exit = fadeOut()) {
-        Box(modifier = Modifier.fillMaxSize()) {
-          MediaRouteButton(modifier = Modifier.align(Alignment.TopEnd))
-          PrimaryControls(player = player, modifier = Modifier.align(Alignment.Center))
+    Player(
+      player = player,
+      modifier = modifier.clickable { showControls = !showControls },
+      showControls = showControls || mediaRouteButtonState.isPickerVisible,
+      topControls = {
+        PlayerDefaults.TopControls(player, Modifier.fillMaxWidth()) {
+          MediaRouteButton(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            state = mediaRouteButtonState,
+          )
         }
-      }
-    }
-  }
-
-  @Composable
-  fun PrimaryControls(player: Player, modifier: Modifier = Modifier) {
-    // ...
+      },
+    )
   }
 
   // [END composable_media_button]

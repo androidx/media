@@ -17,6 +17,7 @@ package androidx.media3.effect;
 
 import static androidx.media3.effect.EffectsTestUtil.generateAndProcessFrames;
 import static androidx.media3.effect.EffectsTestUtil.getAndAssertOutputBitmaps;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.content.Context;
@@ -26,7 +27,6 @@ import android.text.SpannableString;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.TypefaceSpan;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.test.utils.TextureBitmapReader;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -66,7 +66,7 @@ public class GaussianBlurWithFrameOverlaidTest {
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(
-            new TypefaceSpan(/* family= */ "sans-serif"),
+            createRobotoTypefaceSpan(),
             /* start= */ 0,
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);

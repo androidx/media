@@ -271,30 +271,18 @@ public interface LoadControl {
    * @return The duration of media to retain in the buffer prior to the current playback position,
    *     in microseconds.
    */
-  @SuppressWarnings("deprecation") // Calling deprecated version of this method.
-  default long getBackBufferDurationUs(PlayerId playerId) {
-    return getBackBufferDurationUs();
-  }
-
-  /**
-   * @deprecated Implements {@link #getBackBufferDurationUs(PlayerId)} instead.
-   */
-  @Deprecated
-  default long getBackBufferDurationUs() {
-    // Media3 ExoPlayer will never call this method. This default implementation provides an
-    // implementation to please the compiler only.
-    throw new IllegalStateException("getBackBufferDurationUs not implemented");
-  }
+  long getBackBufferDurationUs(PlayerId playerId);
 
   /**
    * Returns whether media should be retained from the keyframe before the current playback position
-   * minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that position.
+   * minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
+   * position.
    *
    * <p>Warning: Returning true will cause the back-buffer size to depend on the spacing of
    * keyframes in the media being played. Returning true is not recommended unless you control the
    * media and are comfortable with the back-buffer size exceeding {@link
-   * #getBackBufferDurationUs()} by as much as the maximum duration between adjacent keyframes in
-   * the media.
+   * #getBackBufferDurationUs(PlayerId)} by as much as the maximum duration between adjacent
+   * keyframes in the media.
    *
    * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
    * not currently supported.
@@ -302,7 +290,7 @@ public interface LoadControl {
    * @param playerId The {@linkplain PlayerId ID of the player} that requests whether to retain the
    *     back buffer from key frame.
    * @return Whether media should be retained from the keyframe before the current playback position
-   *     minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that
+   *     minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
    *     position.
    */
   @SuppressWarnings("deprecation") // Calling deprecated version of this method.

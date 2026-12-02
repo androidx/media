@@ -27,6 +27,9 @@ import static java.lang.Long.MAX_VALUE;
 import static java.lang.Long.MIN_VALUE;
 import static java.util.Arrays.copyOfRange;
 import static org.junit.Assert.assertArrayEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.os.Looper;
@@ -53,6 +56,7 @@ import com.google.common.primitives.Bytes;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -2422,6 +2426,258 @@ public final class SampleQueueTest {
         .containsExactly(payload.length);
     assertThat(inputBuffer.data).isEqualTo(ByteBuffer.wrap(payload));
     assertThat(inputBuffer.supplementalData).isEqualTo(ByteBuffer.wrap(supplemental));
+  }
+
+  @Test
+  public void read_whenNotificationRequested_clearsPendingListener() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    int emptyReadResult =
+        sampleQueue.read(
+            formatHolder,
+            inputBuffer,
+            FLAG_PEEK | FLAG_OMIT_SAMPLE_DATA,
+            /* loadingFinished= */ false);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    assertThat(emptyReadResult).isEqualTo(RESULT_NOTHING_READ);
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void sampleMetadata_whenNotificationRequested_notifiesListenerOnce() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinishedEmptyQueue_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ true);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_afterLastSampleRead_returnsFalse() {
+    sampleQueue.format(FORMAT_1);
+    writeSample(
+        new byte[] {1},
+        /* timestampUs= */ 1_000,
+        C.BUFFER_FLAG_KEY_FRAME | C.BUFFER_FLAG_LAST_SAMPLE);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_unreadUpstreamFormat_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void sampleMetadata_discardedNonKeyframe_preservesPendingListenerUntilKeyframe() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, /* sampleFlags= */ 0);
+    int callbackCountAfterDiscardedSample = callbackCount.get();
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isTrue();
+    assertThat(callbackCountAfterDiscardedSample).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_unreadSampleQueued_returnsFalse() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+    writeSample(new byte[] {2}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(registered).isFalse();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void format_whenNotificationRequestedAndUpstreamFormatChanges_notifiesListenerOnce() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+
+    sampleQueue.format(FORMAT_1_COPY);
+    int callbackCountAfterUnchangedFormat = callbackCount.get();
+    sampleQueue.format(FORMAT_2);
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    assertThat(callbackCountAfterUnchangedFormat).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_pendingReadEndCandidate_notifiesOnConfirm() {
+    AtomicInteger callbackCount = new AtomicInteger();
+    sampleQueue.setReadEndTimeUs(1_000);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    writeSample(new byte[] {1}, /* timestampUs= */ 500, C.BUFFER_FLAG_KEY_FRAME);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    inputBuffer.clear();
+    writeSample(new byte[] {2}, /* timestampUs= */ 1_500, /* sampleFlags= */ 0);
+
+    boolean registeredWhileCandidatePending =
+        sampleQueue.requestSampleAvailableNotification(
+            callbackCount::incrementAndGet, /* loadingFinished= */ false);
+    writeSample(new byte[] {3}, /* timestampUs= */ 1_800, /* sampleFlags= */ 0);
+    int callbackCountAfterSecondCandidate = callbackCount.get();
+    writeSample(new byte[] {4}, /* timestampUs= */ 2_000, C.BUFFER_FLAG_KEY_FRAME);
+    boolean registeredAfterConfirmed =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+    int confirmedReadResult =
+        sampleQueue.read(
+            formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+
+    assertThat(registeredWhileCandidatePending).isTrue();
+    assertThat(callbackCountAfterSecondCandidate).isEqualTo(0);
+    assertThat(callbackCount.get()).isEqualTo(1);
+    assertThat(registeredAfterConfirmed).isFalse();
+    assertThat(confirmedReadResult).isEqualTo(RESULT_BUFFER_READ);
+    assertThat(inputBuffer.isEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void preRelease_whenNotificationRequested_clearsListenerWithoutNotifying() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    sampleQueue.preRelease();
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void release_whenNotificationRequested_clearsListenerWithoutNotifying() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(listener, /* loadingFinished= */ false);
+
+    sampleQueue.release();
+    sampleQueue.format(FORMAT_1);
+
+    assertThat(registered).isTrue();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_newListener_replacesPendingListener() {
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener secondListener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean firstRegistered =
+        sampleQueue.requestSampleAvailableNotification(firstListener, /* loadingFinished= */ false);
+
+    boolean secondRegistered =
+        sampleQueue.requestSampleAvailableNotification(
+            secondListener, /* loadingFinished= */ false);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isTrue();
+    verify(firstListener, never()).onSampleAvailable();
+    verify(secondListener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_returnsFalse_clearsPendingListener() {
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener secondListener = mock(SampleStream.Listener.class);
+    sampleQueue.format(FORMAT_1);
+    assertReadFormat(/* formatRequired= */ false, FORMAT_1);
+    boolean firstRegistered =
+        sampleQueue.requestSampleAvailableNotification(firstListener, /* loadingFinished= */ false);
+
+    boolean secondRegistered =
+        sampleQueue.requestSampleAvailableNotification(secondListener, /* loadingFinished= */ true);
+    writeSample(new byte[] {1}, /* timestampUs= */ 1_000, C.BUFFER_FLAG_KEY_FRAME);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isFalse();
+    verify(firstListener, never()).onSampleAvailable();
+    verify(secondListener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_waitingForDrmKeys_returnsFalse() {
+    when(mockDrmSession.getState()).thenReturn(DrmSession.STATE_OPENED);
+    when(mockDrmSession.playClearSamplesWithoutKeys()).thenReturn(true);
+    sampleQueue.format(FORMAT_ENCRYPTED);
+    sampleQueue.sampleData(new ParsableByteArray(new byte[] {0, 1}), /* length= */ 2);
+    sampleQueue.sampleMetadata(
+        /* timeUs= */ 0,
+        BUFFER_FLAG_KEY_FRAME | BUFFER_FLAG_ENCRYPTED,
+        /* size= */ 2,
+        /* offset= */ 0,
+        CRYPTO_DATA);
+    sampleQueue.read(formatHolder, inputBuffer, /* readFlags= */ 0, /* loadingFinished= */ false);
+    inputBuffer.clear();
+    int result =
+        sampleQueue.read(
+            formatHolder,
+            inputBuffer,
+            FLAG_PEEK | FLAG_OMIT_SAMPLE_DATA,
+            /* loadingFinished= */ false);
+
+    boolean registered =
+        sampleQueue.requestSampleAvailableNotification(() -> {}, /* loadingFinished= */ false);
+
+    assertThat(result).isEqualTo(RESULT_NOTHING_READ);
+    assertThat(inputBuffer.waitingForKeys).isTrue();
+    assertThat(registered).isFalse();
   }
 
   // Internal methods.

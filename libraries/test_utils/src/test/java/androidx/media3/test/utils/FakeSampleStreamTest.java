@@ -15,7 +15,11 @@
  */
 package androidx.media3.test.utils;
 
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -60,5 +64,54 @@ public final class FakeSampleStreamTest {
     fakeSampleStream.setFlags(SampleStream.FLAG_STRICT_DURATION);
 
     assertThat(fakeSampleStream.getFlags()).isEqualTo(SampleStream.FLAG_STRICT_DURATION);
+  }
+
+  @Test
+  public void writeData_sampleAndEndOfStream_notifiesOnceAndDisablesAfterEos() {
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            new Format.Builder().build(),
+            /* fakeSampleStreamItems= */ ImmutableList.of());
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registeredBeforeWrite = fakeSampleStream.requestSampleAvailableNotification(listener);
+
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    boolean registeredAfterEos = fakeSampleStream.requestSampleAvailableNotification(listener);
+
+    assertThat(registeredBeforeWrite).isTrue();
+    assertThat(registeredAfterEos).isFalse();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void reset_afterEndOfStream_reEnablesNotificationRequestAndNotifiesOnWrite() {
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            new Format.Builder().build(),
+            /* fakeSampleStreamItems= */ ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    // Write past the sample timestamp so only END_OF_STREAM_ITEM is reached (no format or sample).
+    fakeSampleStream.writeData(/* startPositionUs= */ 1_000);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    boolean registeredBeforeReset = fakeSampleStream.requestSampleAvailableNotification(listener);
+
+    fakeSampleStream.reset();
+    boolean registeredAfterReset = fakeSampleStream.requestSampleAvailableNotification(listener);
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+
+    assertThat(registeredBeforeReset).isFalse();
+    assertThat(registeredAfterReset).isTrue();
+    verify(listener).onSampleAvailable();
   }
 }
