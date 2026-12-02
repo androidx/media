@@ -29,6 +29,12 @@
         the application thread. Exceptions thrown by `AssetLoader.Factory` are
         now reported to `Transformer.Listener.onError` instead of being thrown
         from `Transformer.start`.
+    *   Fix visual artifacts and unexpected downscaling when exporting
+        backward-compatible Dolby Vision (such as Profile 8.4 HLG) videos on
+        devices whose vendor Dolby Vision decoder applies display-targeted
+        post-processing. This is guarded by
+        `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
+        which is enabled in canary mode.
 *   Track Selection:
 *   Extractors:
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
