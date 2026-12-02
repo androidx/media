@@ -12,6 +12,12 @@
         `ExternallyLoadedMediaSource` (for example an image loaded via
         `ExternalLoader`) is combined with other sources in a
         `MergingMediaSource` while the external load is pending or has failed.
+    *   Add
+        `DefaultPreloadManager.Builder.setRemoveCachedContentOnSourceRelease()`
+        to allow retaining cached content when managed sources are released from
+        `DefaultPreloadManager`.
+    *   Fix an issue where `DefaultPreloadManager.release()` could drop pending
+        pre-cache cleanup or cancellation tasks.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
