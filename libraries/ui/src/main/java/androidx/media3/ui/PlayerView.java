@@ -91,6 +91,16 @@ import org.jspecify.annotations.Nullable;
  * A high level view for {@link Player} media playbacks. It displays video, subtitles and album art
  * during playback, and displays playback controls using a {@link PlayerControlView}.
  *
+ * <p><b>Prefer Jetpack Compose for new integrations:</b> Most new apps and Compose-based UIs should
+ * use the {@code androidx.media3.ui.compose.material3.Player} composable (from {@code
+ * media3-ui-compose-material3}) or foundational composables such as {@code ContentFrame} and {@code
+ * PlayerSurface} (from {@code media3-ui-compose}) instead of {@code PlayerView}, and should avoid
+ * wrapping {@code PlayerView} in Compose's {@code AndroidView}. Continue using {@code PlayerView}
+ * for existing View-based UIs or features without full Compose parity yet (such as ad overlays
+ * using {@link AdViewProvider}, advanced {@link SubtitleView} styling, image playback, or
+ * spherical/decoder GL surfaces). See the <a
+ * href="https://developer.android.com/media/media3/ui/compose">Media3 Compose UI guide</a>.
+ *
  * <p>A PlayerView can be customized by setting attributes (or calling corresponding methods), or
  * overriding drawables.
  *

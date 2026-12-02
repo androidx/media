@@ -102,6 +102,11 @@ import org.jspecify.annotations.Nullable;
 /**
  * A view for controlling {@link Player} instances.
  *
+ * <p><b>Prefer Jetpack Compose for new integrations:</b> Most new apps and Compose-based UIs should
+ * use Media3's Jetpack Compose controls from {@code media3-ui-compose-material3} or state holders
+ * from {@code media3-ui-compose} instead of {@code PlayerControlView}. See the <a
+ * href="https://developer.android.com/media/media3/ui/compose">Media3 Compose UI guide</a>.
+ *
  * <p>A {@code PlayerControlView} can be customized by setting attributes (or calling corresponding
  * methods), or overriding drawables. Note that {@code PlayerControlView} is not intended to be used
  * a standalone component outside of {@link PlayerView}.

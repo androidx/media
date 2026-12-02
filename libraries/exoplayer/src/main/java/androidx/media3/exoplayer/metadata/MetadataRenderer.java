@@ -19,7 +19,6 @@ import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
@@ -28,6 +27,8 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.BaseRenderer;
@@ -65,10 +66,11 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
   private final MetadataDecoderFactory decoderFactory;
   private final MetadataOutput output;
-  private final @Nullable Handler outputHandler;
+  private final @Nullable Looper outputLooper;
   private final MetadataInputBuffer buffer;
   private final boolean outputMetadataEarly;
 
+  private @Nullable HandlerWrapper outputHandler;
   private @Nullable MetadataDecoder decoder;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
@@ -131,8 +133,11 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       boolean outputMetadataEarly) {
     super(C.TRACK_TYPE_METADATA);
     this.output = checkNotNull(output);
+    this.outputLooper = outputLooper;
     this.outputHandler =
-        outputLooper == null ? null : Util.createHandler(outputLooper, /* callback= */ this);
+        outputLooper == null
+            ? null
+            : Clock.DEFAULT.createHandler(outputLooper, /* callback= */ this);
     this.decoderFactory = checkNotNull(decoderFactory);
     this.outputMetadataEarly = outputMetadataEarly;
     buffer = new MetadataInputBuffer();
@@ -145,6 +150,15 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   public String getName() {
     return TAG;
+  }
+
+  @Override
+  protected void onInit() {
+    if (outputLooper != null) {
+      // Replace the default handler created in the constructor so that output messages respect the
+      // player's Clock.
+      outputHandler = getClock().createHandler(outputLooper, /* callback= */ this);
+    }
   }
 
   @Override

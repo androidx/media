@@ -24,22 +24,15 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Metadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.Timeline
-import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
-import androidx.media3.common.util.Util.msToUs
-import androidx.media3.extractor.metadata.MotionPhotoMetadata
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.test.utils.createTestTracks
-import androidx.media3.test.utils.createVideoFormat
 import androidx.media3.ui.compose.motionphoto.MotionPhotoConfig.Boundary
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
@@ -1698,7 +1691,7 @@ class MotionPhotoStateTest {
               )
               .build(),
         )
-      player.setOriginalDuration("motion_photo", 1_000L)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
       player.pause()
       player.setPosition(300L)
       val clippedItemUid = player.currentTimeline.getWindow(0, Timeline.Window()).uid
@@ -2100,7 +2093,7 @@ class MotionPhotoStateTest {
       waitForIdle()
 
       assertThat(player.currentTimeline.getWindow(0, Timeline.Window()).uid)
-        .isEqualTo("motion_photo")
+        .isEqualTo(MOTION_PHOTO_WINDOW_UID)
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(600L)
       assertThat(player.currentPosition).isEqualTo(0L)
     }
@@ -2996,7 +2989,7 @@ class MotionPhotoStateTest {
         object : ForwardingPlayer(fakePlayer) {
           override fun prepare() {
             super.prepare()
-            fakePlayer.setOriginalDuration("motion_photo", 1_000L)
+            fakePlayer.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
             fakePlayer.setTracks(
               createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
             )
@@ -3063,7 +3056,7 @@ class MotionPhotoStateTest {
         object : ForwardingPlayer(fakePlayer) {
           override fun prepare() {
             super.prepare()
-            fakePlayer.setOriginalDuration("motion_photo", 1_000L)
+            fakePlayer.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
           }
         }
       val seekPositionsMs = recordSeekPositionsMs(player)
@@ -3088,7 +3081,7 @@ class MotionPhotoStateTest {
       )
       val seekPositionsMs = recordSeekPositionsMs(player)
 
-      player.setOriginalDuration("motion_photo", 1_000L)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
       waitForIdle()
 
       assertThat(seekPositionsMs).isEmpty()
@@ -3157,12 +3150,12 @@ class MotionPhotoStateTest {
       mainClock.autoAdvance = false
       state.showStillPhoto()
       advanceTimeAndWait(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
-      player.setOriginalDuration("motion_photo", C.TIME_UNSET)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, C.TIME_UNSET)
       player.setPlaybackState(Player.STATE_ENDED)
       waitForIdle()
       val seekPositionsMs = recordSeekPositionsMs(player)
 
-      player.setOriginalDuration("motion_photo", 1_000L)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
       waitForIdle()
 
       assertThat(seekPositionsMs).isEmpty()
@@ -3185,13 +3178,13 @@ class MotionPhotoStateTest {
         player,
         initialConfig = MotionPhotoConfig(rangeEnd = Boundary.END_OF_VIDEO.minusMs(100L)),
       )
-      player.setOriginalDuration("motion_photo", C.TIME_UNSET)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, C.TIME_UNSET)
       player.setPosition(400L)
       player.setPlaybackState(Player.STATE_ENDED)
       waitForIdle()
       val seekPositionsMs = recordSeekPositionsMs(player)
 
-      player.setOriginalDuration("motion_photo", 1_000L)
+      player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
       waitForIdle()
 
       assertThat(seekPositionsMs).containsExactly(0L)
@@ -4494,7 +4487,7 @@ class MotionPhotoStateTest {
     state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
     waitForIdle()
     val positionWhileRangeEmptyMs = player.currentPosition
-    player.setOriginalDuration("motion_photo", 1_000L)
+    player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
     waitForIdle()
 
     assertThat(positionWhileRangeEmptyMs).isEqualTo(0L)
@@ -4788,24 +4781,14 @@ class MotionPhotoStateTest {
     isSeekable: Boolean = true,
     throwWhenCommandUnavailable: Boolean = false,
   ): FakePlayer =
-    FakePlayer(
-        bufferingDelayMs = bufferingDelayMs,
-        throwWhenCommandUnavailable = throwWhenCommandUnavailable,
-        playlist =
-          listOf(
-            MediaItemData.Builder("motion_photo")
-              .setMediaItem(mediaItem)
-              .setDurationUs(msToUs(durationMs))
-              .setIsSeekable(isSeekable)
-              .setTracks(tracks)
-              .build()
-          ),
-      )
-      .apply {
-        if (durationMs != C.TIME_UNSET) {
-          setOriginalDuration("motion_photo", durationMs)
-        }
-      }
+    createMotionPhotoFakePlayer(
+      mediaItem = mediaItem,
+      durationMs = durationMs,
+      tracks = tracks,
+      bufferingDelayMs = bufferingDelayMs,
+      isSeekable = isSeekable,
+      throwWhenCommandUnavailable = throwWhenCommandUnavailable,
+    )
 
   private fun asSeekablePlayer(fakePlayer: FakePlayer): Player =
     object : ForwardingPlayer(fakePlayer) {
@@ -4835,44 +4818,6 @@ class MotionPhotoStateTest {
     waitForIdle()
     advanceTimeAndWait(transitionDurationMs)
   }
-
-  /**
-   * Creates tracks shaped like the ones ExoPlayer reports for the output of the JPEG motion photo
-   * extractor: an unselected image track carrying the [MotionPhotoMetadata], which no renderer
-   * supports as it has no sample MIME type, next to the selected video track.
-   */
-  private fun createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs: Long): Tracks =
-    Tracks(
-      listOf(
-        Tracks.Group(
-          TrackGroup(
-            Format.Builder()
-              .setContainerMimeType(MimeTypes.IMAGE_JPEG)
-              .setMetadata(
-                Metadata(
-                  MotionPhotoMetadata(
-                    /* photoStartPosition= */ 0L,
-                    /* photoSize= */ 1_000L,
-                    /* photoPresentationTimestampUs= */ photoPresentationTimestampUs,
-                    /* videoStartPosition= */ 1_000L,
-                    /* videoSize= */ 5_000L,
-                  )
-                )
-              )
-              .build()
-          ),
-          /* adaptiveSupported= */ false,
-          intArrayOf(C.FORMAT_UNSUPPORTED_TYPE),
-          booleanArrayOf(false),
-        ),
-        Tracks.Group(
-          TrackGroup(createVideoFormat(1920, 1080)),
-          /* adaptiveSupported= */ false,
-          intArrayOf(C.FORMAT_HANDLED),
-          booleanArrayOf(true),
-        ),
-      )
-    )
 
   /**
    * Returns a list that records the clipping end position whenever [player]'s current media item

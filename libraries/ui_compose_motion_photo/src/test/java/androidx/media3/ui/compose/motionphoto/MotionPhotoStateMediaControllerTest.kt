@@ -19,22 +19,12 @@ package androidx.media3.ui.compose.motionphoto
 import android.content.Context
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
-import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Metadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
-import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.Timeline
-import androidx.media3.common.TrackGroup
-import androidx.media3.common.Tracks
-import androidx.media3.common.util.Util.msToUs
-import androidx.media3.extractor.metadata.MotionPhotoMetadata
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.test.utils.FakePlayer
-import androidx.media3.test.utils.createVideoFormat
 import androidx.media3.ui.compose.motionphoto.MotionPhotoConfig.Boundary
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -89,6 +79,7 @@ class MotionPhotoStateMediaControllerTest {
   fun rememberMotionPhotoState_playToPhoto_resolvesPhotoFrameClipping() = runComposeUiTest {
     val player =
       createMotionPhotoFakePlayer(
+        mediaItem = testMediaItem,
         durationMs = 1_000L,
         tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L),
       )
@@ -120,6 +111,7 @@ class MotionPhotoStateMediaControllerTest {
   fun playMotion_afterFirstFrame_startsPlaybackAndHidesPhoto() = runComposeUiTest {
     val player =
       createMotionPhotoFakePlayer(
+        mediaItem = testMediaItem,
         durationMs = 1_000L,
         tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L),
       )
@@ -147,6 +139,7 @@ class MotionPhotoStateMediaControllerTest {
   fun config_updatedToPlayToPhoto_updatesClippingInPlace() = runComposeUiTest {
     val player =
       createMotionPhotoFakePlayer(
+        mediaItem = testMediaItem,
         durationMs = 2_000L,
         tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L),
       )
@@ -166,7 +159,7 @@ class MotionPhotoStateMediaControllerTest {
 
     assertThat(player.mediaItemCount).isEqualTo(1)
     assertThat(player.currentTimeline.getWindow(/* windowIndex= */ 0, Timeline.Window()).uid)
-      .isEqualTo("motion_photo")
+      .isEqualTo(MOTION_PHOTO_WINDOW_UID)
     assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionUs).isEqualTo(0L)
     assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
       .isEqualTo(600_000L + PHOTO_FRAME_TIMESTAMP_TOLERANCE_US)
@@ -176,6 +169,7 @@ class MotionPhotoStateMediaControllerTest {
   fun config_endOnlyDurationBoundaryWhilePlaying_keepsPlayingAndPhotoHidden() = runComposeUiTest {
     val player =
       createMotionPhotoFakePlayer(
+        mediaItem = testMediaItem,
         durationMs = 2_000L,
         tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L),
       )
@@ -216,7 +210,7 @@ class MotionPhotoStateMediaControllerTest {
 
     assertThat(player.mediaItemCount).isEqualTo(1)
     assertThat(player.currentTimeline.getWindow(/* windowIndex= */ 0, Timeline.Window()).uid)
-      .isEqualTo("motion_photo")
+      .isEqualTo(MOTION_PHOTO_WINDOW_UID)
     assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(1_600_000L)
     assertThat(playWhenReadyChanges).isEmpty()
     assertThat(player.playWhenReady).isTrue()
@@ -231,52 +225,4 @@ class MotionPhotoStateMediaControllerTest {
     ShadowLooper.idleMainLooper()
     return controllerFuture.get().also { controller = it }
   }
-
-  private fun createMotionPhotoFakePlayer(durationMs: Long, tracks: Tracks): FakePlayer =
-    FakePlayer(
-        bufferingDelayMs = 0L,
-        playlist =
-          listOf(
-            MediaItemData.Builder("motion_photo")
-              .setMediaItem(testMediaItem)
-              .setDurationUs(msToUs(durationMs))
-              .setIsSeekable(true)
-              .setTracks(tracks)
-              .build()
-          ),
-      )
-      .apply { setOriginalDuration("motion_photo", durationMs) }
-
-  private fun createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs: Long): Tracks =
-    Tracks(
-      listOf(
-        Tracks.Group(
-          TrackGroup(
-            Format.Builder()
-              .setContainerMimeType(MimeTypes.IMAGE_JPEG)
-              .setMetadata(
-                Metadata(
-                  MotionPhotoMetadata(
-                    /* photoStartPosition= */ 0L,
-                    /* photoSize= */ 1_000L,
-                    /* photoPresentationTimestampUs= */ photoPresentationTimestampUs,
-                    /* videoStartPosition= */ 1_000L,
-                    /* videoSize= */ 5_000L,
-                  )
-                )
-              )
-              .build()
-          ),
-          /* adaptiveSupported= */ false,
-          intArrayOf(C.FORMAT_UNSUPPORTED_TYPE),
-          booleanArrayOf(false),
-        ),
-        Tracks.Group(
-          TrackGroup(createVideoFormat(1920, 1080)),
-          /* adaptiveSupported= */ false,
-          intArrayOf(C.FORMAT_HANDLED),
-          booleanArrayOf(true),
-        ),
-      )
-    )
 }

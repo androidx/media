@@ -44,6 +44,12 @@
         metadata, and ignore malformed non-integer or non-positive `TLEN` values
         instead of throwing `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
+    *   MP3: Detect variable-bitrate streams without VBR headers when the
+        initial audio frame headers have differing bitrates, avoiding inaccurate
+        CBR duration and seek estimates. Such streams are now unseekable by
+        default (with unknown duration unless ID3 `TLEN` is present), and fall
+        back to `FLAG_ENABLE_INDEX_SEEKING` or
+        `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
     *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
         complete audio frame at end of input so trailing metadata (such as
         APEv2 tags) does not inflate reported duration or seek ranges
@@ -95,6 +101,10 @@
         skipped.
 *   Image:
 *   DataSource:
+    *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
+        `FileDescriptorDataSource`, fixing data corruption when multiple
+        `MediaExtractorCompat` instances read interleaved from a shared
+        `FileDescriptor`.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -240,107 +250,27 @@
 
 ## 1.12
 
-### 1.12.0-rc01 (2026-11-25)
+### 1.12.0 (2026-12-09)
 
-This release includes the following changes since
-[1.12.0-beta01](#1120-beta01-2026-11-11):
-
-*   ExoPlayer:
-    *   `SampleStream.FLAG_OMIT_SAMPLE_DATA` now ensures that
-        `DecoderInputBuffer.cryptoInfo` is populated for encrypted samples.
-        Custom `SampleStream` implementations must be updated to adhere to this
-        contract.
-    *   Fix `CryptoInfo.numBytesOfEncryptedData` over-reporting the encrypted
-        payload size for full-sample encrypted samples with supplemental data
-        (such as encrypted WebM/Matroska streams with block additions).
-    *   Fix an issue where calling `seekTo` while an ad is playing could freeze
-        `getCurrentPosition()` if another player operation (such as
-        `setPlayWhenReady`) was still pending on the playback thread
-        ([#3512](https://github.com/androidx/media/issues/3512)).
-    *   Add support for dynamic scheduling in `MetadataRenderer` to better align
-        scheduling work and CPU wake-cycles to when metadata samples can be read
-        or output. You can enable this using
-        `Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS)`.
-    *   Fix issue where `ExoPlayer.isLoading()` remains `true` when playback
-        transitions to `STATE_ENDED` or `STATE_IDLE`, causing an
-        `IllegalArgumentException` in `ForwardingSimpleBasePlayer`
-        ([#3467](https://github.com/androidx/media/issues/3467)).
-    *   Immediately wake up the playback loop to handle asynchronous
-        `MediaCodec` errors instead of waiting for the next scheduled rendering
-        iteration.
-    *   Fix an issue where `Player.getCurrentPosition()` could freeze during
-        audio offload playback
-        ([#3546](https://github.com/androidx/media/issues/3546)).
-*   Extractors:
-    *   Matroska: Fix `ParserException` when parsing files with a non-standard
-        `0x80` element outside `ChapterAtom`, such as `MuxingApp` written by
-        `libmkv` 0.6.4 / HandBrake 0.9.4
-        ([#3562](https://github.com/androidx/media/issues/3562)).
-*   Inspector:
-    *   Fix `MediaExtractorCompat.getSampleCryptoInfo` to copy all array fields
-        into the caller's `MediaCodec.CryptoInfo`, matching the platform
-        `MediaExtractor` and preventing subsequent calls or reads from
-        overwriting previously returned arrays.
-    *   Fix `ParserException` in `MetadataRetriever` when retrieving metadata
-        from MP4 and MOV files with MPEG (MP1, MP2, MP3) or DTS audio tracks.
-*   Text:
-    *   Fix `IndexOutOfBoundsException` when parsing a WebVTT cue with multiple
-        `<ruby>` tags nested inside another tag
-        ([#3549](https://github.com/androidx/media/issues/3549)).
-*   Session:
-    *   Fix a bug where controllers from apps with notification listener access
-        were marked as untrusted when the controller package wasn't explicitly
-        queried in the session app's manifest (fixed for platform and legacy
-        controllers on API 33+, and for all controllers on API 30+ when the
-        listener service is exported)
-        ([#3507](https://github.com/androidx/media/issues/3507)).
-*   UI:
-    *   Fix an issue where `PlayerSurface` and `ContentFrame` with
-        `SURFACE_TYPE_SURFACE_VIEW` turned surrounding Compose backgrounds black
-        on Android 11 and earlier
-        ([#2638](https://github.com/androidx/media/issues/2638),
-        [#3285](https://github.com/androidx/media/issues/3285),
-        [#3466](https://github.com/androidx/media/issues/3466)).
-    *   Configure a width-based fractional seek tolerance in
-        `ExoPlayer.getScrubbingModeParameters()` when `ProgressSlider` in
-        `media3-ui-compose-material3` is used with `ExoPlayer`.
-    *   Fix `PlayerControlView` settings popup alignment when the control view
-        or its parent has padding or window insets applied
-        ([#234](https://github.com/androidx/media/issues/234)).
-    *   Apply the user's system caption style and text size in `SubtitleView`
-        (and therefore `PlayerView`) even if the system "Show captions" setting
-        is off, so that subtitles turned on in the app match the user's
-        preferences. This is guarded by
-        `Flags.FLAG_APPLY_USER_CAPTION_STYLE_IF_CAPTIONS_DISABLED`, which is
-        enabled in canary mode.
-*   OkHttp extension:
-    *   Fix the error code of failures in `OkHttpDataSource.open` before a
-        response arrives, which was always
-        `ERROR_CODE_IO_NETWORK_CONNECTION_FAILED`. For example, a timeout now
-        gets `ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT`, and a cleartext request
-        that the network security policy blocks now throws
-        `CleartextNotPermittedException`.
-*   HLS extension:
-    *   Fix playback failure for multivariant playlists that declare a
-        non-positive `FRAME-RATE` (for example `FRAME-RATE=0.000`), which are
-        now parsed as having an unknown frame rate
-        ([#3540](https://github.com/androidx/media/issues/3540)).
-*   Cast extension:
-    *   Fix an issue where `RemoteCastPlayer` cleared its timeline before
-        transferring playback state back to the local player in `CastPlayer`
-        when the receiver app stopped externally
-        ([#2182](https://github.com/androidx/media/issues/2182)).
-
-### 1.12.0-beta01 (2026-11-11)
-
-This release includes the following changes since
-[1.12.0-alpha02](#1120-alpha02-2026-10-26):
+This release includes the following changes since the
+[1.11.1 release](#1111-2026-09-10):
 
 *   Common Library:
+    *   Add `C.COLOR_SPACE_DISPLAY_P3` and support Display P3 color space in
+        `MediaFormatUtil` and `ColorInfo` ISO color mappings.
+    *   Add a central `Flags` registry to manage experimental feature flags and
+        staged rollout (`Flags.setCanaryModeEnabled`). Migrated many existing
+        `@ExperimentalApi` methods to use the new flags API.
+    *   Add `MediaMetadata.playlistId`,
+        `MediaMetadata.Builder.setPlaylistId(String)`,
+        `MediaMetadata.categories`, and
+        `MediaMetadata.Builder.setCategories(List<String>)`.
     *   Reduce `C.DEFAULT_BUFFER_SEGMENT_SIZE` from `65536` to `65520` so each
         buffer allocation (including its `byte[]` object header) fits in whole
         OS pages in ART's large object space, reducing sample buffer memory
         usage by ~6% on 4 KiB-page devices and ~20% on 16 KiB-page devices.
+    *   Replace `androidx.media3.common.util.NonNullApi` with JSpecify
+        `org.jspecify.annotations.NullMarked`.
     *   Replace `androidx.media3.common.util.NullableType` with JSpecify
         `org.jspecify.annotations.Nullable`.
     *   Remove `androidx.media3.common.util.UnknownNull` in favor of JSpecify
@@ -362,250 +292,6 @@ This release includes the following changes since
         other than the player's application thread (for example, during Compose
         UI test teardown)
         ([#3005](https://github.com/androidx/media/issues/3005)).
-*   ExoPlayer:
-    *   Fix an issue where a renderer enabled early for an upcoming media period
-        could start rendering before playback transitions to that period.
-    *   Kotlin subclasses of `CompositeMediaSource` that use nullable child
-        source IDs (such as `Void?`) must specify a nullable type argument
-        (e.g., `CompositeMediaSource<Void?>`).
-    *   Verify in `AdsMediaSource` that `AdPlaybackState.removedAdGroupCount`
-        does not decrease across `AdPlaybackState` updates.
-    *   Fix an issue where transitioning between media periods that use
-        different renderers could prematurely enable the incoming renderer
-        before the outgoing renderer finished rendering (for example, throwing
-        `IllegalStateException` ("Multiple renderer media clocks enabled."))
-        when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
-    *   Fix an issue where transitioning to an ad at a custom playback speed
-        could delay advancing all renderers to the ad period when
-        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
-    *   Fix issues with pre-warming renderers during media period transitions
-        and track reselections.
-    *   Add `MediaPeriod.supportsStreamPrerollFlags()` (defaulting to `false`)
-        so that custom `MediaPeriod` implementations can opt in to reporting
-        initial discontinuities using `SampleStream.getFlags()`, falling back to
-        `MediaPeriod.readDiscontinuity()` when not supported and
-        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
-    *   Fix an issue where skipping an ad followed by another ad in the same ad
-        group was reported with `DISCONTINUITY_REASON_AUTO_TRANSITION` instead
-        of `DISCONTINUITY_REASON_SKIP`, or not reported at all when
-        `AdsMediaSource` uses lazy content source preparation.
-*   Transformer:
-    *   Add CodecDB (`androidx.media3.transformer.codecdb`), which recommends
-        video encoder configurations (codec, encoder settings and bitrate) for
-        the current device from measured encoder quality data.
-*   Extractors:
-    *   ADTS: Fix `AdtsExtractor` deriving the audio format from a false sync
-        word in the payload of a partial first frame, which could cause playback
-        of live AAC streams joined mid-frame to fail or stall
-        ([#3464](https://github.com/androidx/media/issues/3464)).
-    *   Fix `ArrayIndexOutOfBoundsException` in `FragmentedMp4Extractor` when a
-        fragment contains a `trun` box with no samples
-        ([#3471](https://github.com/androidx/media/issues/3471)).
-    *   ADTS: Add `FLAG_DISABLE_ID3_METADATA` to `AdtsExtractor` to stop ID3
-        data in the stream from being output as an `application/id3` track.
-    *   MP4: Fix gapless playback of AAC tracks whose muxer (such as FFmpeg)
-        shortens the last `stts` entry to exclude the encoder padding, which
-        caused the padding to be derived as 0 from the `elst` edit list and the
-        end of the last frame to be played
-        ([#3489](https://github.com/androidx/media/issues/3489)).
-    *   Fix large upfront peek buffer allocations and `OutOfMemoryError` when
-        sniffing corrupt or non-media files that start with `ID3`
-        ([#3502](https://github.com/androidx/media/issues/3502)).
-*   Inspector:
-    *   Fix an issue where cancelling the future returned by
-        `MetadataRetriever.retrieveDurationUs()` prevented `close()` from
-        releasing the underlying `MediaSource`
-        ([#3468](https://github.com/androidx/media/issues/3468)).
-    *   Fix `MediaExtractorCompat` to return `MediaFormat.KEY_FRAME_RATE` as an
-        integer, matching the platform `MediaExtractor`.
-*   Audio:
-    *   Fix an issue where buffered skipped silence was included in
-        `AudioSink.getCurrentPositionUs(boolean)` and reported using
-        `AudioSink.Listener.onSilenceSkipped()` before playback reached the
-        skipped region ([#3472](https://github.com/androidx/media/issues/3472)).
-    *   Set codec provenance using `AudioTrack.Builder.setCodecProvenance` on
-        API 37+ when playing spatialized multichannel PCM audio decoded from a
-        compressed format.
-    *   Fix `AudioTrack` initialization retries being skipped when 1 second of
-        audio is at least as large as the initial buffer size, which made DTS-HD
-        passthrough fail on devices with limited audio memory
-        ([#3487](https://github.com/androidx/media/issues/3487)).
-*   Video:
-    *   Allow falling back to an H.265/HEVC decoder for backward-compatible
-        Dolby Vision Profile 7 streams, and no longer fall back to an AV1
-        decoder for Profile 10 streams whose base layer signals full range with
-        unspecified transfer characteristics
-        ([#3486](https://github.com/androidx/media/issues/3486)).
-    *   Fix decoder selection in `MediaCodecUtil` to avoid selecting primary
-        decoders that don't functionally support the format's profile (such as a
-        Dolby Vision decoder for a different profile) when no decoder fully
-        supports the format
-        ([#3486](https://github.com/androidx/media/issues/3486)).
-*   Text:
-    *   Reduce memory usage in `DvbParser` by rendering subtitle regions
-        directly into region-sized bitmaps instead of retaining a full-screen
-        scratch bitmap.
-*   Effect:
-    *   Fix a `NullPointerException` in `DefaultVideoFrameProcessor` when
-        flushing (for example, while seeking or scrubbing in
-        `CompositionPlayer`)
-        ([#3470](https://github.com/androidx/media/pull/3470)).
-    *   Fix `DefaultGlObjectsProvider.release` throwing a `GlException` when the
-        provider is reused after a release
-        ([#2016](https://github.com/androidx/media/issues/2016)).
-*   Muxers:
-    *   Validate the track `Format` when adding a track to `Mp4Muxer` or
-        `FragmentedMp4Muxer`, instead of failing later when writing samples or
-        closing the muxer.
-    *   Make repeated calls to `Muxer.close()` a no-op in all library `Muxer`
-        implementations, and treat the muxer as closed even if `close()` throws.
-        Calling any other method after `close()` now throws an
-        `IllegalStateException`.
-*   IMA extension:
-    *   Support the IMA SDK's `ResizablePlayer` interface to allow interactive
-        ads to resize and reposition the video player view within the ad
-        container, and add
-        `ImaAdsLoader.requestAds(DataSpec, Object, AdViewProvider)` (deprecating
-        `ImaAdsLoader.requestAds(DataSpec, Object, ViewGroup)`).
-*   Session:
-    *   Stabilize media button preferences APIs.
-    *   Reduce memory usage by no longer retaining compressed artwork data in
-        `CacheBitmapLoader`.
-    *   Avoid redundant `MediaSession.setQueue(null)` calls on timeline updates
-        when the platform session queue is already `null` (for example, when
-        `Player.COMMAND_GET_TIMELINE` is unavailable).
-    *   Fix an issue where `MediaSessionService` did not let a service
-        implementation the option to recover properly by not attempting to
-        create a new session
-        ([#3490](https://github.com/androidx/media/issues/3490)).
-    *   Report `Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE` instead of
-        `Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED` when a legacy
-        `MediaSessionCompat` metadata update modifies the active queue item's
-        metadata or duration without changing the queue.
-    *   Fix missing artwork for legacy sessions that set a `null`
-        `METADATA_KEY_DISPLAY_ICON` (or artwork URI) alongside a valid
-        `METADATA_KEY_ALBUM_ART`: null artwork values are now skipped when
-        converting legacy metadata.
-*   UI:
-    *   Add a `subtitles` Composable slot to `ContentFrame` and `Player`, with
-        default support in `media3-ui-compose-material3` for rendering bitmap
-        and horizontal text subtitle cues.
-    *   Add `SubtitleView.setTextDirectionHeuristic` to allow customizing the
-        text direction heuristic used for bidirectional subtitle text wrapping
-        ([#3454](https://github.com/androidx/media/issues/3454)).
-    *   Animate all control slots in `Player` in `media3-ui-compose-material3`,
-        including custom ones, and remove the `visible` parameter from
-        `PlayerDefaults.TopControls`, `CenterControls` and `BottomControls`.
-        This is a breaking change on an unstable API.
-    *   Support `AdViewProvider.getAdVideoView()` in `PlayerView` by wrapping
-        `exo_content_frame` in `exo_content_frame_container`.
-    *   Reduce memory usage in `SubtitleView` by releasing cached subtitle
-        bitmaps and text layouts when cues are cleared, and fix an issue where
-        stale subtitle text could remain visible when a cue has insufficient
-        width to lay out.
-*   HLS extension:
-    *   Fix issues where reloading a failed or canceled HLS media chunk could
-        retain partially buffered samples without discarding or splicing, or
-        reset the load position to an outdated seek position
-        ([#3362](https://github.com/androidx/media/issues/3362)).
-    *   Fix `IllegalStateException` when seeking to the start of a buffered
-        segment after an adaptive track switch.
-    *   Fix several playback issues when switching pathways with HLS Content
-        Steering ([#3465](https://github.com/androidx/media/issues/3465)).
-*   DASH extension:
-    *   Fix duplicated or garbled CEA-608 subtitles when a stream has multiple
-        embedded caption tracks
-        ([#887](https://github.com/androidx/media/issues/887)).
-*   Cast extension:
-    *   Fix an issue where `RemoteCastPlayer` load requests were dropped by
-        Android TV receivers
-        ([#3462](https://github.com/androidx/media/issues/3462)).
-    *   Update `com.google.android.gms:play-services-cast-framework` dependency
-        to `23.0.0`.
-    *   Add `CastParams.Builder.setSystemOutputSwitcherEnabled(boolean)` to
-        configure whether Cast devices appear in the system output switcher
-        without requiring `MediaTransferReceiver` to be declared in
-        `AndroidManifest.xml`, and enable the system output switcher by default
-        for apps targeting API 37+ on devices running API 37+.
-    *   Support predefined Cast `MediaMetadata` fields in
-        `DefaultMediaItemConverter` by mapping fields without a dedicated
-        `MediaItem.mediaMetadata` property to and from
-        `MediaItem.mediaMetadata.extras`, and preserve custom extras in
-        `MediaInfo.customData`.
-    *   Stop throwing exceptions in `DefaultMediaItemConverter` when a playback
-        URI is missing or conversion fails, preserving the media ID and metadata
-        in the `CastPlayer` timeline for Cast queue items without a playback
-        URI.
-    *   Add `SessionAvailabilityListener.onCastSessionAvailable(boolean)` to
-        indicate whether an available Cast session was started using
-        [intent to join](https://developers.google.com/cast/docs/android_sender/intent_to_join),
-        and preserve remote playback state instead of overwriting it with local
-        player state when joining a Cast session using intent to join in
-        `CastPlayer`.
-    *   Populate `MediaInfo` and timeline durations from
-        `MediaMetadata.durationMs` for non-live items in
-        `DefaultMediaItemConverter` and `RemoteCastPlayer`, and retain
-        receiver-resolved durations and livestream status across queue seeks.
-*   Demo app:
-    *   Allow reordering playlist items by dragging in the session demo app.
-*   Remove deprecated symbols:
-    *   Remove `androidx.media3.transformer.TextureAssetLoader`. Use
-        `androidx.media3.transformer.RawAssetLoader` instead.
-    *   Remove public `DefaultDecoderFactory` constructors. Use
-        `DefaultDecoderFactory.Builder` instead.
-    *   Remove `DefaultLoadErrorHandlingPolicy.DEFAULT_TRACK_BLACKLIST_MS`. Use
-        `DefaultLoadErrorHandlingPolicy.DEFAULT_TRACK_EXCLUSION_MS` instead.
-    *   Remove
-        `DefaultVideoFrameProcessor.Factory.Builder.setRequireRegisteringAllInputFrames(boolean)`.
-        Use
-        `VideoFrameProcessor.INPUT_TYPE_SURFACE_AUTOMATIC_FRAME_REGISTRATION`
-        instead.
-    *   Remove
-        `EditedMediaItemSequence.Builder.experimentalSetForceAudioTrack(boolean)`
-        and
-        `EditedMediaItemSequence.Builder.experimentalSetForceVideoTrack(boolean)`.
-        Use `EditedMediaItemSequence.Builder(Set)` instead.
-    *   Remove `EditedMediaItemSequence.forceAudioTrack`. Use
-        `trackTypes.contains(C.TRACK_TYPE_AUDIO)` instead.
-    *   Remove `EditedMediaItemSequence.forceVideoTrack`. Use
-        `trackTypes.contains(C.TRACK_TYPE_VIDEO)` instead.
-    *   Remove `ExportResult.durationMs` and
-        `ExportResult.Builder.setDurationMs`. Use
-        `ExportResult.approximateDurationMs` and
-        `ExportResult.Builder.setApproximateDurationMs` instead.
-    *   Remove `SilenceSkippingAudioProcessor.DEFAULT_PADDING_SILENCE_US`.
-        Specify silence behavior using `silenceRetentionRatio` instead.
-    *   Remove `Timeline.getPeriodPosition(Window, Period, int, long, long)`.
-        Use `Timeline.getPeriodPositionUs(Window, Period, int, long, long)`
-        instead.
-
-### 1.12.0-alpha02 (2026-10-26)
-
-This release includes the following changes since
-[1.12.0-alpha01](#1120-alpha01-2026-10-21):
-
-*   Effect Play services:
-    *   Introduce a new `media3-effect-play-services` module providing Google
-        Play services media effects, including `EnhancementSessionDecorator` for
-        video enhancement and `StudioSoundAudioProcessor` for audio source
-        separation.
-
-### 1.12.0-alpha01 (2026-10-21)
-
-This release includes the following changes since [1.11.1](#1111-2026-09-10):
-
-*   Common Library:
-    *   Add `C.COLOR_SPACE_DISPLAY_P3` and support Display P3 color space in
-        `MediaFormatUtil` and `ColorInfo` ISO color mappings.
-    *   Add a central `Flags` registry to manage experimental feature flags and
-        staged rollout (`Flags.setCanaryModeEnabled`). Migrated many existing
-        `@ExperimentalApi` methods to use the new flags API.
-    *   Add `MediaMetadata.playlistId`,
-        `MediaMetadata.Builder.setPlaylistId(String)`,
-        `MediaMetadata.categories`, and
-        `MediaMetadata.Builder.setCategories(List<String>)`.
-    *   Replace `androidx.media3.common.util.NonNullApi` with JSpecify
-        `org.jspecify.annotations.NullMarked`.
 *   ExoPlayer:
     *   Fix an issue where DASH multi-period playback gets stuck when the next
         period's first chunk fails to load
@@ -681,6 +367,57 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         metadata tracks in MP4 files.
     *   Fix an issue where slow-preparing media periods in a playlist could be
         skipped.
+    *   Fix an issue where a renderer enabled early for an upcoming media period
+        could start rendering before playback transitions to that period.
+    *   Kotlin subclasses of `CompositeMediaSource` that use nullable child
+        source IDs (such as `Void?`) must specify a nullable type argument
+        (e.g., `CompositeMediaSource<Void?>`).
+    *   Verify in `AdsMediaSource` that `AdPlaybackState.removedAdGroupCount`
+        does not decrease across `AdPlaybackState` updates.
+    *   Fix an issue where transitioning between media periods that use
+        different renderers could prematurely enable the incoming renderer
+        before the outgoing renderer finished rendering (for example, throwing
+        `IllegalStateException` ("Multiple renderer media clocks enabled."))
+        when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
+    *   Fix an issue where transitioning to an ad at a custom playback speed
+        could delay advancing all renderers to the ad period when
+        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
+    *   Fix issues with pre-warming renderers during media period transitions
+        and track reselections.
+    *   Add `MediaPeriod.supportsStreamPrerollFlags()` (defaulting to `false`)
+        so that custom `MediaPeriod` implementations can opt in to reporting
+        initial discontinuities using `SampleStream.getFlags()`, falling back to
+        `MediaPeriod.readDiscontinuity()` when not supported and
+        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled.
+    *   Fix an issue where skipping an ad followed by another ad in the same ad
+        group was reported with `DISCONTINUITY_REASON_AUTO_TRANSITION` instead
+        of `DISCONTINUITY_REASON_SKIP`, or not reported at all when
+        `AdsMediaSource` uses lazy content source preparation.
+    *   `SampleStream.FLAG_OMIT_SAMPLE_DATA` now ensures that
+        `DecoderInputBuffer.cryptoInfo` is populated for encrypted samples.
+        Custom `SampleStream` implementations must be updated to adhere to this
+        contract.
+    *   Fix `CryptoInfo.numBytesOfEncryptedData` over-reporting the encrypted
+        payload size for full-sample encrypted samples with supplemental data
+        (such as encrypted WebM/Matroska streams with block additions).
+    *   Fix an issue where calling `seekTo` while an ad is playing could freeze
+        `getCurrentPosition()` if another player operation (such as
+        `setPlayWhenReady`) was still pending on the playback thread
+        ([#3512](https://github.com/androidx/media/issues/3512)).
+    *   Add support for dynamic scheduling in `MetadataRenderer` to better align
+        scheduling work and CPU wake-cycles to when metadata samples can be read
+        or output. You can enable this using
+        `Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS)`.
+    *   Fix issue where `ExoPlayer.isLoading()` remains `true` when playback
+        transitions to `STATE_ENDED` or `STATE_IDLE`, causing an
+        `IllegalArgumentException` in `ForwardingSimpleBasePlayer`
+        ([#3467](https://github.com/androidx/media/issues/3467)).
+    *   Immediately wake up the playback loop to handle asynchronous
+        `MediaCodec` errors instead of waiting for the next scheduled rendering
+        iteration.
+    *   Fix an issue where `Player.getCurrentPosition()` could freeze during
+        audio offload playback
+        ([#3546](https://github.com/androidx/media/issues/3546)).
 *   CompositionPlayer:
     *   Support configuring the frame rate of video frame aggregation using
         `Composition.Builder.setVideoFrameAggregationParameters` for playback
@@ -702,6 +439,9 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
     *   Respect `Transformer#setAudioMimeType(AUDIO_RAW)` when `AudioProcessors`
         are used. Prior to this fix, requesting `MimeTypes.AUDIO_RAW` and
         applying an `AudioProcessor` resulted in compressed output.
+    *   Add CodecDB (`androidx.media3.transformer.codecdb`), which recommends
+        video encoder configurations (codec, encoder settings and bitrate) for
+        the current device from measured encoder quality data.
 *   Track Selection:
     *   Fix an issue where an SDR track was incorrectly preferred over a
         supported Dolby Vision track on some devices
@@ -755,11 +495,44 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         timestamps after seeking to a page that starts with a continued packet.
     *   Ogg: Fix decode errors and ~1s timestamp jumps in chained Ogg Opus
         streams by ignoring mid-stream Opus ID and comment header packets.
+    *   ADTS: Fix `AdtsExtractor` deriving the audio format from a false sync
+        word in the payload of a partial first frame, which could cause playback
+        of live AAC streams joined mid-frame to fail or stall
+        ([#3464](https://github.com/androidx/media/issues/3464)).
+    *   Fix `ArrayIndexOutOfBoundsException` in `FragmentedMp4Extractor` when a
+        fragment contains a `trun` box with no samples
+        ([#3471](https://github.com/androidx/media/issues/3471)).
+    *   ADTS: Add `FLAG_DISABLE_ID3_METADATA` to `AdtsExtractor` to stop ID3
+        data in the stream from being output as an `application/id3` track.
+    *   MP4: Fix gapless playback of AAC tracks whose muxer (such as FFmpeg)
+        shortens the last `stts` entry to exclude the encoder padding, which
+        caused the padding to be derived as 0 from the `elst` edit list and the
+        end of the last frame to be played
+        ([#3489](https://github.com/androidx/media/issues/3489)).
+    *   Fix large upfront peek buffer allocations and `OutOfMemoryError` when
+        sniffing corrupt or non-media files that start with `ID3`
+        ([#3502](https://github.com/androidx/media/issues/3502)).
+    *   Matroska: Fix `ParserException` when parsing files with a non-standard
+        `0x80` element outside `ChapterAtom`, such as `MuxingApp` written by
+        `libmkv` 0.6.4 / HandBrake 0.9.4
+        ([#3562](https://github.com/androidx/media/issues/3562)).
 *   Inspector:
     *   Support retrieving XMP metadata from MP4 files using
         `MetadataRetriever`.
     *   Support extracting `mebx` boxed timed metadata tracks in
         `MediaExtractorCompat` as `MimeTypes.APPLICATION_MEBX`.
+    *   Fix an issue where cancelling the future returned by
+        `MetadataRetriever.retrieveDurationUs()` prevented `close()` from
+        releasing the underlying `MediaSource`
+        ([#3468](https://github.com/androidx/media/issues/3468)).
+    *   Fix `MediaExtractorCompat` to return `MediaFormat.KEY_FRAME_RATE` as an
+        integer, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getSampleCryptoInfo` to copy all array fields
+        into the caller's `MediaCodec.CryptoInfo`, matching the platform
+        `MediaExtractor` and preventing subsequent calls or reads from
+        overwriting previously returned arrays.
+    *   Fix `ParserException` in `MetadataRetriever` when retrieving metadata
+        from MP4 and MOV files with MPEG (MP1, MP2, MP3) or DTS audio tracks.
 *   Inspector Frame:
     *   Fix clipping of wide-gamut BT.2020 colors in the SDR base image when
         extracting Ultra HDR frames with `FrameExtractor`. Out-of-gamut colors
@@ -785,9 +558,30 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
     *   Avoid unnecessary audio buffer copies in `TrimmingAudioProcessor` after
         start-of-stream encoder delay trimming has completed and no
         end-of-stream padding needs to be trimmed.
+    *   Fix an issue where buffered skipped silence was included in
+        `AudioSink.getCurrentPositionUs(boolean)` and reported using
+        `AudioSink.Listener.onSilenceSkipped()` before playback reached the
+        skipped region ([#3472](https://github.com/androidx/media/issues/3472)).
+    *   Set codec provenance using `AudioTrack.Builder.setCodecProvenance` on
+        API 37+ when playing spatialized multichannel PCM audio decoded from a
+        compressed format.
+    *   Fix `AudioTrack` initialization retries being skipped when 1 second of
+        audio is at least as large as the initial buffer size, which made DTS-HD
+        passthrough fail on devices with limited audio memory
+        ([#3487](https://github.com/androidx/media/issues/3487)).
 *   Video:
     *   Fix reporting of late video frames with identical release timestamps so
         that they are reported as dropped instead of skipped.
+    *   Allow falling back to an H.265/HEVC decoder for backward-compatible
+        Dolby Vision Profile 7 streams, and no longer fall back to an AV1
+        decoder for Profile 10 streams whose base layer signals full range with
+        unspecified transfer characteristics
+        ([#3486](https://github.com/androidx/media/issues/3486)).
+    *   Fix decoder selection in `MediaCodecUtil` to avoid selecting primary
+        decoders that don't functionally support the format's profile (such as a
+        Dolby Vision decoder for a different profile) when no decoder fully
+        supports the format
+        ([#3486](https://github.com/androidx/media/issues/3486)).
 *   Text:
     *   Add `MediaItem.SubtitleConfiguration.timeOffsetUs` to shift the
         timestamps of sideloaded subtitles relative to the media. The offset can
@@ -798,9 +592,25 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         `DefaultSubtitleParserFactory` to detect the character encoding of
         standalone SubRip subtitles without a byte order mark
         ([#2247](https://github.com/androidx/media/issues/2247)).
+    *   Reduce memory usage in `DvbParser` by rendering subtitle regions
+        directly into region-sized bitmaps instead of retaining a full-screen
+        scratch bitmap.
+    *   Fix `IndexOutOfBoundsException` when parsing a WebVTT cue with multiple
+        `<ruby>` tags nested inside another tag
+        ([#3549](https://github.com/androidx/media/issues/3549)).
 *   Effect:
-    *   Implement `SoundSeparationAudioProcessor` for audio source separation
-        using StudioSound GMSCore module.
+    *   Fix a `NullPointerException` in `DefaultVideoFrameProcessor` when
+        flushing (for example, while seeking or scrubbing in
+        `CompositionPlayer`)
+        ([#3470](https://github.com/androidx/media/pull/3470)).
+    *   Fix `DefaultGlObjectsProvider.release` throwing a `GlException` when the
+        provider is reused after a release
+        ([#2016](https://github.com/androidx/media/issues/2016)).
+*   Effect Play services:
+    *   Introduce a new `media3-effect-play-services` module providing Google
+        Play services media effects, including `EnhancementSessionDecorator` for
+        video enhancement and `StudioSoundAudioProcessor` for audio source
+        separation.
 *   Muxers:
     *   Fix `dOps` box writing for Opus in `Mp4Muxer` and `FragmentedMp4Muxer`
         where `PreSkip`, `InputSampleRate`, and `OutputGain` were written in
@@ -829,9 +639,21 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         `FragmentedMp4Muxer` when adding tracks.
     *   Support 24-bit and 32-bit integer PCM audio tracks in `Mp4Muxer` and
         `FragmentedMp4Muxer`.
+    *   Validate the track `Format` when adding a track to `Mp4Muxer` or
+        `FragmentedMp4Muxer`, instead of failing later when writing samples or
+        closing the muxer.
+    *   Make repeated calls to `Muxer.close()` a no-op in all library `Muxer`
+        implementations, and treat the muxer as closed even if `close()` throws.
+        Calling any other method after `close()` now throws an
+        `IllegalStateException`.
 *   IMA extension:
     *   Forward player pause and resume events to the IMA SDK in
         `ImaServerSideAdInsertionMediaSource`.
+    *   Support the IMA SDK's `ResizablePlayer` interface to allow interactive
+        ads to resize and reposition the video player view within the ad
+        container, and add
+        `ImaAdsLoader.requestAds(DataSpec, Object, AdViewProvider)` (deprecating
+        `ImaAdsLoader.requestAds(DataSpec, Object, ViewGroup)`).
 *   Session:
     *   Add `MediaConstants.EXTRAS_KEY_PLAYLIST_ID`,
         `MediaConstants.EXTRAS_KEY_PLAYLIST_TITLE`,
@@ -862,6 +684,30 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         within the same `Looper` iteration when controlling a legacy
         `MediaSessionCompat` (for example, calling `setMediaItem`, `prepare`,
         and `play` together now dispatches a single `onPlayFrom*` callback).
+    *   Stabilize media button preferences APIs.
+    *   Reduce memory usage by no longer retaining compressed artwork data in
+        `CacheBitmapLoader`.
+    *   Avoid redundant `MediaSession.setQueue(null)` calls on timeline updates
+        when the platform session queue is already `null` (for example, when
+        `Player.COMMAND_GET_TIMELINE` is unavailable).
+    *   Fix an issue where `MediaSessionService` did not give a service
+        implementation the option to recover properly by not attempting to
+        create a new session
+        ([#3490](https://github.com/androidx/media/issues/3490)).
+    *   Report `Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE` instead of
+        `Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED` when a legacy
+        `MediaSessionCompat` metadata update modifies the active queue item's
+        metadata or duration without changing the queue.
+    *   Fix missing artwork for legacy sessions that set a `null`
+        `METADATA_KEY_DISPLAY_ICON` (or artwork URI) alongside a valid
+        `METADATA_KEY_ALBUM_ART`: null artwork values are now skipped when
+        converting legacy metadata.
+    *   Fix a bug where controllers from apps with notification listener access
+        were marked as untrusted when the controller package wasn't explicitly
+        queried in the session app's manifest (fixed for platform and legacy
+        controllers on API 33+, and for all controllers on API 30+ when the
+        listener service is exported)
+        ([#3507](https://github.com/androidx/media/issues/3507)).
 *   UI:
     *   Fix RTL subtitle punctuation positioning and span range preservation
         when bidirectional text wrapping is enabled
@@ -903,11 +749,52 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         exposing `isLive` and `liveOffsetMs`. Add `LiveButton` Composable to
         `media3-ui-compose-material3`
         ([#2213](https://github.com/google/ExoPlayer/issues/2213)).
+    *   Add a `subtitles` Composable slot to `ContentFrame` and `Player`, with
+        default support in `media3-ui-compose-material3` for rendering bitmap
+        and horizontal text subtitle cues.
+    *   Add `SubtitleView.setTextDirectionHeuristic` to allow customizing the
+        text direction heuristic used for bidirectional subtitle text wrapping
+        ([#3454](https://github.com/androidx/media/issues/3454)).
+    *   Animate all control slots in `Player` in `media3-ui-compose-material3`,
+        including custom ones, and remove the `visible` parameter from
+        `PlayerDefaults.TopControls`, `CenterControls` and `BottomControls`.
+        This is a breaking change on an unstable API.
+    *   Support `AdViewProvider.getAdVideoView()` in `PlayerView` by wrapping
+        `exo_content_frame` in `exo_content_frame_container`.
+    *   Reduce memory usage in `SubtitleView` by releasing cached subtitle
+        bitmaps and text layouts when cues are cleared, and fix an issue where
+        stale subtitle text could remain visible when a cue has insufficient
+        width to lay out.
+    *   Fix an issue where `PlayerSurface` and `ContentFrame` with
+        `SURFACE_TYPE_SURFACE_VIEW` turned surrounding Compose backgrounds black
+        on Android 11 and earlier
+        ([#2638](https://github.com/androidx/media/issues/2638),
+        [#3285](https://github.com/androidx/media/issues/3285),
+        [#3466](https://github.com/androidx/media/issues/3466)).
+    *   Configure a width-based fractional seek tolerance in
+        `ExoPlayer.getScrubbingModeParameters()` when `ProgressSlider` in
+        `media3-ui-compose-material3` is used with `ExoPlayer`.
+    *   Fix `PlayerControlView` settings popup alignment when the control view
+        or its parent has padding or window insets applied
+        ([#234](https://github.com/androidx/media/issues/234)).
+    *   Apply the user's system caption style and text size in `SubtitleView`
+        (and therefore `PlayerView`) even if the system "Show captions" setting
+        is off, so that subtitles turned on in the app match the user's
+        preferences. This is guarded by
+        `Flags.FLAG_APPLY_USER_CAPTION_STYLE_IF_CAPTIONS_DISABLED`, which is
+        enabled in canary mode.
 *   Ktor extension:
     *   Fix an issue where `KtorDataSource` could treat mid-stream connection
         failures as end-of-input instead of throwing an
         `HttpDataSourceException`
         ([#3460](https://github.com/androidx/media/pull/3460)).
+*   OkHttp extension:
+    *   Fix the error code of failures in `OkHttpDataSource.open` before a
+        response arrives, which was always
+        `ERROR_CODE_IO_NETWORK_CONNECTION_FAILED`. For example, a timeout now
+        gets `ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT`, and a cleartext request
+        that the network security policy blocks now throws
+        `CleartextNotPermittedException`.
 *   HLS extension:
     *   Parse `VIDEO-RANGE` (`PQ` and `HLG`) on `EXT-X-STREAM-INF` and
         `EXT-X-I-FRAME-STREAM-INF` into `Format.colorInfo`
@@ -925,6 +812,18 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
     *   Fix an issue where resolving an `X-ASSET-LIST` interstitial overwrote
         the content resume offset contributions of other interstitials in the
         same ad group.
+    *   Fix issues where reloading a failed or canceled HLS media chunk could
+        retain partially buffered samples without discarding or splicing, or
+        reset the load position to an outdated seek position
+        ([#3362](https://github.com/androidx/media/issues/3362)).
+    *   Fix `IllegalStateException` when seeking to the start of a buffered
+        segment after an adaptive track switch.
+    *   Fix several playback issues when switching pathways with HLS Content
+        Steering ([#3465](https://github.com/androidx/media/issues/3465)).
+    *   Fix playback failure for multivariant playlists that declare a
+        non-positive `FRAME-RATE` (for example `FRAME-RATE=0.000`), which are
+        now parsed as having an unknown frame rate
+        ([#3540](https://github.com/androidx/media/issues/3540)).
 *   DASH extension:
     *   Support parsing Alternative MPD Insertion
         (`urn:mpeg:dash:event:alternativeMPD:insert:2025`) and Replacement
@@ -954,6 +853,9 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
     *   Fix a `NullPointerException` that could occur when parsing a DASH
         manifest with a missing attribute in `<UTCTiming>` element
         ([#3436](https://github.com/androidx/media/issues/3436)).
+    *   Fix duplicated or garbled CEA-608 subtitles when a stream has multiple
+        embedded caption tracks
+        ([#887](https://github.com/androidx/media/issues/887)).
 *   RTSP extension:
     *   Fix an `IllegalStateException` crash that occurred when processing
         delayed network responses after the RTSP client was closed.
@@ -1009,18 +911,97 @@ This release includes the following changes since [1.11.1](#1111-2026-09-10):
         `RemoteCastPlayer` before loading media items (for example, during
         local-to-remote playback transfer in `CastPlayer`)
         ([#889](https://github.com/androidx/media/issues/889)).
+    *   Fix an issue where `RemoteCastPlayer` load requests were dropped by
+        Android TV receivers
+        ([#3462](https://github.com/androidx/media/issues/3462)).
+    *   Update `com.google.android.gms:play-services-cast-framework` dependency
+        to `23.0.0`.
+    *   Add `CastParams.Builder.setSystemOutputSwitcherEnabled(boolean)` to
+        configure whether Cast devices appear in the system output switcher
+        without requiring `MediaTransferReceiver` to be declared in
+        `AndroidManifest.xml`, and enable the system output switcher by default
+        for apps targeting API 37+ on devices running API 37+.
+    *   Support predefined Cast `MediaMetadata` fields in
+        `DefaultMediaItemConverter` by mapping fields without a dedicated
+        `MediaItem.mediaMetadata` property to and from
+        `MediaItem.mediaMetadata.extras`, and preserve custom extras in
+        `MediaInfo.customData`.
+    *   Stop throwing exceptions in `DefaultMediaItemConverter` when a playback
+        URI is missing or conversion fails, preserving the media ID and metadata
+        in the `CastPlayer` timeline for Cast queue items without a playback
+        URI.
+    *   Add `SessionAvailabilityListener.onCastSessionAvailable(boolean)` to
+        indicate whether an available Cast session was started using
+        [intent to join](https://developers.google.com/cast/docs/android_sender/intent_to_join),
+        and preserve remote playback state instead of overwriting it with local
+        player state when joining a Cast session using intent to join in
+        `CastPlayer`.
+    *   Populate `MediaInfo` and timeline durations from
+        `MediaMetadata.durationMs` for non-live items in
+        `DefaultMediaItemConverter` and `RemoteCastPlayer`, and retain
+        receiver-resolved durations and livestream status across queue seeks.
+    *   Fix an issue where `RemoteCastPlayer` cleared its timeline before
+        transferring playback state back to the local player in `CastPlayer`
+        when the receiver app stopped externally
+        ([#2182](https://github.com/androidx/media/issues/2182)).
 *   Demo app:
     *   Add support for DRM-protected media items and an additional HLS sample
         stream to the session demo app catalog.
     *   Configure `RemoteCastPlayer` with a `CastTrackSelector` in the session
         demo app to enable subtitle and audio track selection while casting.
+    *   Allow reordering playlist items by dragging in the session demo app.
 *   Remove deprecated symbols:
+    *   Remove `androidx.media3.transformer.TextureAssetLoader`. Use
+        `androidx.media3.transformer.RawAssetLoader` instead.
     *   Remove `DashUtil.buildDataSpec(Representation, RangedUri, int)` and
         `DashUtil.buildDataSpec(Representation, String, RangedUri, int)`. Use
         `DashUtil.buildDataSpec(Representation, BaseUrl, RangedUri, int,
         Map<String, String>)` instead.
+    *   Remove public `DefaultDecoderFactory` constructors. Use
+        `DefaultDecoderFactory.Builder` instead.
+    *   Remove `DefaultLoadErrorHandlingPolicy.DEFAULT_TRACK_BLACKLIST_MS`. Use
+        `DefaultLoadErrorHandlingPolicy.DEFAULT_TRACK_EXCLUSION_MS` instead.
+    *   Remove
+        `DefaultVideoFrameProcessor.Factory.Builder.setRequireRegisteringAllInputFrames(boolean)`.
+        Use
+        `VideoFrameProcessor.INPUT_TYPE_SURFACE_AUTOMATIC_FRAME_REGISTRATION`
+        instead.
+    *   Remove
+        `EditedMediaItemSequence.Builder.experimentalSetForceAudioTrack(boolean)`
+        and
+        `EditedMediaItemSequence.Builder.experimentalSetForceVideoTrack(boolean)`.
+        Use `EditedMediaItemSequence.Builder(Set)` instead.
+    *   Remove `EditedMediaItemSequence.forceAudioTrack`. Use
+        `trackTypes.contains(C.TRACK_TYPE_AUDIO)` instead.
+    *   Remove `EditedMediaItemSequence.forceVideoTrack`. Use
+        `trackTypes.contains(C.TRACK_TYPE_VIDEO)` instead.
+    *   Remove `ExportResult.durationMs` and
+        `ExportResult.Builder.setDurationMs`. Use
+        `ExportResult.approximateDurationMs` and
+        `ExportResult.Builder.setApproximateDurationMs` instead.
+    *   Remove `SilenceSkippingAudioProcessor.DEFAULT_PADDING_SILENCE_US`.
+        Specify silence behavior using `silenceRetentionRatio` instead.
+    *   Remove `Timeline.getPeriodPosition(Window, Period, int, long, long)`.
+        Use `Timeline.getPeriodPositionUs(Window, Period, int, long, long)`
+        instead.
 *   Build:
     *   Increase Gradle `minSdk` to 24.
+
+### 1.12.0-rc01 (2026-11-25)
+
+Use the 1.12.0 [stable version](#1120-2026-12-09).
+
+### 1.12.0-beta01 (2026-11-11)
+
+Use the 1.12.0 [stable version](#1120-2026-12-09).
+
+### 1.12.0-alpha02 (2026-10-26)
+
+Use the 1.12.0 [stable version](#1120-2026-12-09).
+
+### 1.12.0-alpha01 (2026-10-21)
+
+Use the 1.12.0 [stable version](#1120-2026-12-09).
 
 ## 1.11
 

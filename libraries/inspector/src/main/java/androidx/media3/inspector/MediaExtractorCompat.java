@@ -381,6 +381,10 @@ public final class MediaExtractorCompat {
   /**
    * All selected tracks seek near the requested {@code timeUs} according to the specified {@code
    * mode}.
+   *
+   * @param timeUs The time to seek to, in microseconds.
+   * @param mode The {@link SeekMode}.
+   * @throws IllegalArgumentException If {@code mode} is not a valid {@link SeekMode}.
    */
   public void seekTo(long timeUs, @SeekMode int mode) {
     delegate.seekTo(timeUs, mode);
