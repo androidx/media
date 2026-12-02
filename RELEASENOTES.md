@@ -12,6 +12,9 @@
         `ExternallyLoadedMediaSource` (for example an image loaded via
         `ExternalLoader`) is combined with other sources in a
         `MergingMediaSource` while the external load is pending or has failed.
+    *   Fix an issue where `pauseAtEndOfMediaItems` reads into the next media
+        item before pausing when the last period of a window is short
+        ([#3583](https://github.com/androidx/media/issues/3583)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`

@@ -2900,6 +2900,7 @@ import org.jspecify.annotations.Nullable;
     @Nullable MediaPeriodHolder prewarmingPeriodHolder = queue.getEarliestPrewarmingPeriod();
     if (prewarmingPeriodHolder == null
         || !prewarmingPeriodHolder.prepared
+        || willPauseAtEndOfUpcomingPeriod(prewarmingPeriodHolder)
         || prewarmingPeriodHolder.getNext() == null
         || !prewarmingPeriodHolder.getNext().prepared
         || !canAdvancePrewarmingPeriodSynchronously(prewarmingPeriodHolder)) {
@@ -2930,6 +2931,7 @@ import org.jspecify.annotations.Nullable;
     @Nullable MediaPeriodHolder prewarmingPeriodHolder = queue.getPrewarmingPeriod(index);
     if (prewarmingPeriodHolder == null
         || !prewarmingPeriodHolder.prepared
+        || willPauseAtEndOfUpcomingPeriod(prewarmingPeriodHolder)
         || !Objects.equals(prewarmingPeriodHolder, queue.getReadingPeriod(index))
         || prewarmingPeriodHolder.getNext() == null
         || !prewarmingPeriodHolder.getNext().prepared
@@ -3058,10 +3060,11 @@ import org.jspecify.annotations.Nullable;
       return;
     }
 
-    if (readingPeriodHolder.getNext() == null || pendingPauseAtEndOfPeriod) {
+    boolean stopReadingAtEndOfPeriod = shouldStopReadingAtEndOfPeriod(readingPeriodHolder);
+    if (readingPeriodHolder.getNext() == null || stopReadingAtEndOfPeriod) {
       // We don't have a successor to advance the reading period to or we want to let them end
       // intentionally to pause at the end of the period.
-      if (readingPeriodHolder.info.isFinal || pendingPauseAtEndOfPeriod) {
+      if (readingPeriodHolder.info.isFinal || stopReadingAtEndOfPeriod) {
         if (renderer.isReadingFromPeriod(readingPeriodHolder)) {
           // Defer setting the stream as final until the renderer has actually consumed the whole
           // stream in case of playlist changes that cause the stream to be no longer final.
@@ -3134,10 +3137,11 @@ import org.jspecify.annotations.Nullable;
       return;
     }
 
-    if (readingPeriodHolder.getNext() == null || pendingPauseAtEndOfPeriod) {
+    boolean stopReadingAtEndOfPeriod = shouldStopReadingAtEndOfPeriod(readingPeriodHolder);
+    if (readingPeriodHolder.getNext() == null || stopReadingAtEndOfPeriod) {
       // We don't have a successor to advance the reading period to or we want to let them end
       // intentionally to pause at the end of the period.
-      if (readingPeriodHolder.info.isFinal || pendingPauseAtEndOfPeriod) {
+      if (readingPeriodHolder.info.isFinal || stopReadingAtEndOfPeriod) {
         for (RendererHolder renderer : renderers) {
           if (!renderer.isReadingFromPeriod(readingPeriodHolder)) {
             continue;
@@ -3538,6 +3542,16 @@ import org.jspecify.annotations.Nullable;
     @Nullable MediaPeriodHolder playingPeriod = queue.getPlayingPeriod();
     pendingPauseAtEndOfPeriod =
         playingPeriod != null && playingPeriod.info.isLastInTimelineWindow && pauseAtEndOfWindow;
+  }
+
+  private boolean shouldStopReadingAtEndOfPeriod(MediaPeriodHolder periodHolder) {
+    return pendingPauseAtEndOfPeriod || willPauseAtEndOfUpcomingPeriod(periodHolder);
+  }
+
+  private boolean willPauseAtEndOfUpcomingPeriod(MediaPeriodHolder periodHolder) {
+    return pauseAtEndOfWindow
+        && periodHolder.info.isLastInTimelineWindow
+        && !Objects.equals(periodHolder, queue.getPlayingPeriod());
   }
 
   private boolean shouldAdvancePlayingPeriod() {

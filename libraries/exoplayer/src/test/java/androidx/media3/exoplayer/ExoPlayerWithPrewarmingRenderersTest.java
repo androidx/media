@@ -51,6 +51,7 @@ import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
 import androidx.media3.exoplayer.metadata.MetadataOutput;
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
@@ -153,6 +154,56 @@ public class ExoPlayerWithPrewarmingRenderersTest {
     assertThat(secondaryVideoState1).isEqualTo(Renderer.STATE_ENABLED);
     assertThat(videoState2).isEqualTo(Renderer.STATE_DISABLED);
     assertThat(secondaryVideoState2).isEqualTo(Renderer.STATE_STARTED);
+  }
+
+  @Test
+  public void
+      pauseAtEndOfMediaItems_withAudioOnlyLastPeriod_doesNotEnableVideoRenderersBeforePausing()
+          throws Exception {
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(
+                new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock))
+            .build();
+    Renderer videoRenderer = player.getRenderer(/* index= */ 0);
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(
+        ImmutableList.of(
+            new ConcatenatingMediaSource2.Builder()
+                .add(
+                    new FakeMediaSource(
+                        new FakeTimeline(),
+                        ExoPlayerTestRunner.VIDEO_FORMAT,
+                        ExoPlayerTestRunner.AUDIO_FORMAT))
+                .add(
+                    new FakeMediaSource(
+                        new FakeTimeline(
+                            new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+                        ExoPlayerTestRunner.AUDIO_FORMAT))
+                .build(),
+            new FakeMediaSource(
+                new FakeTimeline(),
+                ExoPlayerTestRunner.VIDEO_FORMAT,
+                ExoPlayerTestRunner.AUDIO_FORMAT)));
+    player.prepare();
+
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    @Renderer.State int videoStateAtPause = videoRenderer.getState();
+    @Renderer.State int secondaryVideoStateAtPause = secondaryVideoRenderer.getState();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(videoStateAtPause).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(secondaryVideoStateAtPause).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
   }
 
   @Test
