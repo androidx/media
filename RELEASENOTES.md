@@ -221,6 +221,8 @@
         `SinglePeriodTimeline(long, boolean, boolean, boolean, Object, Object)`.
         Use `SinglePeriodTimeline(long, boolean, boolean, boolean, Object,
         MediaItem)` instead.
+    *   Remove `Timeline.getPeriodPosition(Window, Period, int, long)`. Use
+        `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,
         SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
         int)` instead.

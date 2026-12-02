@@ -35,7 +35,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import com.google.errorprone.annotations.InlineMe;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -1307,17 +1306,6 @@ public abstract class Timeline {
       boolean shuffleModeEnabled) {
     return getNextPeriodIndex(periodIndex, period, window, repeatMode, shuffleModeEnabled)
         == C.INDEX_UNSET;
-  }
-
-  /**
-   * @deprecated Use {@link #getPeriodPositionUs(Window, Period, int, long)} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  @InlineMe(replacement = "this.getPeriodPositionUs(window, period, windowIndex, windowPositionUs)")
-  public final Pair<Object, Long> getPeriodPosition(
-      Window window, Period period, int windowIndex, long windowPositionUs) {
-    return getPeriodPositionUs(window, period, windowIndex, windowPositionUs);
   }
 
   /**
