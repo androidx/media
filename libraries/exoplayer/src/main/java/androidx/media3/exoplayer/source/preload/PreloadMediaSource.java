@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.TimelineWithUpdatedMediaItem;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.source.WrappingMediaSource;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
@@ -337,6 +338,17 @@ public final class PreloadMediaSource extends WrappingMediaSource {
             preloadingMediaPeriodAndKey = null;
           }
         });
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
+  @Override
+  public void updateMediaItem(MediaItem mediaItem) {
+    checkState(Looper.myLooper() == preloadHandler.getLooper());
+    @Nullable Timeline oldTimeline = timeline;
+    super.updateMediaItem(mediaItem);
+    if (timeline != null && timeline == oldTimeline) {
+      timeline = TimelineWithUpdatedMediaItem.create(timeline, mediaItem);
+    }
   }
 
   @Override

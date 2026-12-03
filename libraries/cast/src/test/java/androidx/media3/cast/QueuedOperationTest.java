@@ -24,7 +24,6 @@ import androidx.media3.cast.CastTimeline.ItemData;
 import androidx.media3.cast.CastTimeline.ItemUid;
 import androidx.media3.cast.QueuedOperation.AddMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.MoveMediaItemsOperation;
-import androidx.media3.cast.QueuedOperation.QueueSnapshot;
 import androidx.media3.cast.QueuedOperation.RemoveMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.SeekOperation;
 import androidx.media3.cast.QueuedOperation.SetMediaItemsOperation;
@@ -74,7 +73,8 @@ public final class QueuedOperationTest {
         new SetMediaItemsOperation(
             ImmutableList.of(item1, item2), /* startIndex= */ 1, /* startPositionMs= */ 12_345L);
 
-    QueueSnapshot snapshot = operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot snapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(snapshot.currentWindowIndex).isEqualTo(1);
     assertThat(snapshot.maskedPositionMs).isEqualTo(12_345L);
@@ -106,7 +106,8 @@ public final class QueuedOperationTest {
         new SetMediaItemsOperation(
             ImmutableList.of(item1, item2), /* startIndex= */ 0, /* startPositionMs= */ 0L);
 
-    QueueSnapshot snapshot = operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot snapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(snapshot.timeline.getWindowCount()).isEqualTo(2);
     Window window0 = snapshot.timeline.getWindow(/* windowIndex= */ 0, new Window());
@@ -135,10 +136,10 @@ public final class QueuedOperationTest {
             /* startIndex= */ 1,
             /* startPositionMs= */ C.TIME_UNSET);
 
-    QueueSnapshot unclippedSnapshot =
-        unclippedOperation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
-    QueueSnapshot clippedSnapshot =
-        clippedOperation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot unclippedSnapshot =
+        unclippedOperation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot clippedSnapshot =
+        clippedOperation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(unclippedSnapshot.currentWindowIndex).isEqualTo(0);
     assertThat(unclippedSnapshot.maskedPositionMs).isEqualTo(0L);
@@ -158,7 +159,8 @@ public final class QueuedOperationTest {
         new SetMediaItemsOperation(
             ImmutableList.of(item1, item2), /* startIndex= */ 0, /* startPositionMs= */ 0L);
 
-    QueueSnapshot snapshot = operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot snapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     Window window0 = snapshot.timeline.getWindow(/* windowIndex= */ 0, new Window());
     Window window1 = snapshot.timeline.getWindow(/* windowIndex= */ 1, new Window());
@@ -194,7 +196,8 @@ public final class QueuedOperationTest {
             /* startIndex= */ 0,
             /* startPositionMs= */ 0L);
 
-    QueueSnapshot snapshot = operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot snapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     Window window0 = snapshot.timeline.getWindow(/* windowIndex= */ 0, new Window());
     Window window1 = snapshot.timeline.getWindow(/* windowIndex= */ 1, new Window());
@@ -214,7 +217,8 @@ public final class QueuedOperationTest {
         new SetMediaItemsOperation(
             ImmutableList.of(), /* startIndex= */ 0, /* startPositionMs= */ 0L);
 
-    QueueSnapshot snapshot = operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot snapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(snapshot.timeline.isEmpty()).isTrue();
     assertThat(snapshot.timeline.getWindowCount()).isEqualTo(0);
@@ -223,14 +227,15 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_prepend_insertsAtBeginningAndShiftsWindowIndex() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 1, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 1, "A", "B");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     MediaItem itemC = createMediaItem("C");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(/* insertBeforePeriodUid= */ uidA, ImmutableList.of(itemC));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     CastTimeline updatedTimeline = updatedSnapshot.timeline;
@@ -246,13 +251,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_middle_insertsAtGivenIndex() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     MediaItem itemC = createMediaItem("C");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(/* insertBeforePeriodUid= */ uidB, ImmutableList.of(itemC));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(3);
@@ -264,12 +270,13 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_append_insertsAtEnd() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     MediaItem itemC = createMediaItem("C");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(/* insertBeforePeriodUid= */ null, ImmutableList.of(itemC));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(3);
@@ -280,13 +287,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_missingAnchorUid_returnsSameSnapshot() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     MediaItem itemC = createMediaItem("C");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ ItemUid.generateItemUid(), ImmutableList.of(itemC));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot).isSameInstanceAs(initialSnapshot);
@@ -298,8 +306,8 @@ public final class QueuedOperationTest {
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(/* insertBeforePeriodUid= */ null, ImmutableList.of(itemA));
 
-    QueueSnapshot updatedSnapshot =
-        operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot updatedSnapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(1);
     assertThat(getMediaIdAt(updatedSnapshot.timeline, 0)).isEqualTo("A");
@@ -320,8 +328,8 @@ public final class QueuedOperationTest {
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ null, ImmutableList.of(clippedItem));
 
-    QueueSnapshot updatedSnapshot =
-        operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot updatedSnapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     assertThat(updatedSnapshot.currentWindowIndex).isEqualTo(0);
     assertThat(updatedSnapshot.maskedPositionMs).isEqualTo(5_000L);
@@ -330,9 +338,10 @@ public final class QueuedOperationTest {
   @Test
   public void
       addMediaItems_createMaskedSnapshot_afterRemovingLastItemWithClipping_masksDefaultPosition() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
-    QueueSnapshot emptiedSnapshot =
+    CastPlayerStateSnapshot emptiedSnapshot =
         new RemoveMediaItemsOperation(ImmutableList.of(uidA))
             .createMaskedSnapshot(initialSnapshot, timelineTracker);
     MediaItem clippedItem =
@@ -345,7 +354,7 @@ public final class QueuedOperationTest {
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ null, ImmutableList.of(clippedItem));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         addOperation.createMaskedSnapshot(emptiedSnapshot, timelineTracker);
 
     assertThat(emptiedSnapshot.timeline.isEmpty()).isTrue();
@@ -356,14 +365,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_createMaskedSnapshot_singleItem_removesItemAndShiftsWindowIndex() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 2, "A", "B", "C");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     Object uidC = initialSnapshot.timeline.getWindow(2, new Window()).uid;
     RemoveMediaItemsOperation operation = new RemoveMediaItemsOperation(ImmutableList.of(uidB));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(2);
@@ -377,14 +386,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_createMaskedSnapshot_range_removesItems() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C", "D");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     Object uidC = initialSnapshot.timeline.getWindow(2, new Window()).uid;
     RemoveMediaItemsOperation operation =
         new RemoveMediaItemsOperation(ImmutableList.of(uidB, uidC));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(2);
@@ -394,13 +403,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_createMaskedSnapshot_all_returnsEmptySnapshot() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 1, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 1, "A", "B");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     RemoveMediaItemsOperation operation =
         new RemoveMediaItemsOperation(ImmutableList.of(uidA, uidB));
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.isEmpty()).isTrue();
@@ -410,10 +420,11 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_createMaskedSnapshot_emptyRange_returnsSameSnapshot() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     RemoveMediaItemsOperation operation = new RemoveMediaItemsOperation(ImmutableList.of());
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot).isSameInstanceAs(initialSnapshot);
@@ -421,7 +432,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_createMaskedSnapshot_forward_movesItemsAndTracksPlayingWindow() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C", "D");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidD = initialSnapshot.timeline.getWindow(3, new Window()).uid;
@@ -429,7 +440,7 @@ public final class QueuedOperationTest {
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidA), /* insertBeforePeriodUid= */ uidD);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(4);
@@ -443,7 +454,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_createMaskedSnapshot_backward_movesItemsCorrectly() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C", "D");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     Object uidD = initialSnapshot.timeline.getWindow(3, new Window()).uid;
@@ -451,7 +462,7 @@ public final class QueuedOperationTest {
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidD), /* insertBeforePeriodUid= */ uidB);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(4);
@@ -463,7 +474,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_createMaskedSnapshot_slice_movesMultipleItems() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C", "D");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
@@ -472,7 +483,7 @@ public final class QueuedOperationTest {
         new MoveMediaItemsOperation(
             ImmutableList.of(uidA, uidB), /* insertBeforePeriodUid= */ null);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(4);
@@ -484,14 +495,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_createMaskedSnapshot_samePosition_returnsSameSnapshot() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     Object uidC = initialSnapshot.timeline.getWindow(2, new Window()).uid;
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidB), /* insertBeforePeriodUid= */ uidC);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot).isSameInstanceAs(initialSnapshot);
@@ -523,12 +534,12 @@ public final class QueuedOperationTest {
             itemB,
             "B"));
     CastTimeline initialTimeline = new CastTimeline(ImmutableList.of(uidA, uidB), itemDataMap);
-    QueueSnapshot initialSnapshot =
-        new QueueSnapshot(initialTimeline, /* currentWindowIndex= */ 0, C.TIME_UNSET);
+    CastPlayerStateSnapshot initialSnapshot =
+        new CastPlayerStateSnapshot.Builder().setTimeline(initialTimeline).build();
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidA), /* insertBeforePeriodUid= */ null);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline.getWindowCount()).isEqualTo(2);
@@ -551,14 +562,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void seek_createMaskedSnapshot_updatesWindowIndexAndMaskedPosition() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C");
     Object uidC = initialSnapshot.timeline.getWindow(2, new Window()).uid;
     SeekOperation seekOperation =
         new SeekOperation(
             /* positionMs= */ 45_000L, /* targetPeriodUid= */ uidC, /* isWindowChange= */ true);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         seekOperation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.timeline).isSameInstanceAs(initialSnapshot.timeline);
@@ -592,15 +603,18 @@ public final class QueuedOperationTest {
             itemB,
             "B"));
     CastTimeline timeline = new CastTimeline(ImmutableList.of(uidA, uidB), itemDataMap);
-    QueueSnapshot initialSnapshot =
-        new QueueSnapshot(timeline, /* currentWindowIndex= */ 0, /* maskedPositionMs= */ 10_000L);
+    CastPlayerStateSnapshot initialSnapshot =
+        new CastPlayerStateSnapshot.Builder()
+            .setTimeline(timeline)
+            .setMaskedPositionMs(10_000L)
+            .build();
     SeekOperation seekOperation =
         new SeekOperation(
             /* positionMs= */ C.TIME_UNSET,
             /* targetPeriodUid= */ uidB,
             /* isWindowChange= */ true);
 
-    QueueSnapshot updatedSnapshot =
+    CastPlayerStateSnapshot updatedSnapshot =
         seekOperation.createMaskedSnapshot(initialSnapshot, timelineTracker);
 
     assertThat(updatedSnapshot.currentWindowIndex).isEqualTo(1);
@@ -636,13 +650,15 @@ public final class QueuedOperationTest {
             /* positionMs= */ C.TIME_UNSET,
             /* targetPeriodUid= */ uid,
             /* isWindowChange= */ false);
-    QueueSnapshot unusedFirstSnapshot =
+    CastPlayerStateSnapshot unusedFirstSnapshot =
         seekOperation.createMaskedSnapshot(
-            new QueueSnapshot(
-                timelineWithClippedItem, /* currentWindowIndex= */ 0, /* maskedPositionMs= */ 0L),
+            new CastPlayerStateSnapshot.Builder()
+                .setTimeline(timelineWithClippedItem)
+                .setMaskedPositionMs(0L)
+                .build(),
             timelineTracker);
 
-    QueueSnapshot secondSnapshot =
+    CastPlayerStateSnapshot secondSnapshot =
         seekOperation.createMaskedSnapshot(
             createSampleSnapshot(/* currentWindowIndex= */ 0, "other"), timelineTracker);
     PendingResult<MediaChannelResult> unusedResult =
@@ -656,15 +672,16 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_calledTwice_isIdempotent() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     MediaItem itemC = createMediaItem("C");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(/* insertBeforePeriodUid= */ uidB, ImmutableList.of(itemC));
 
-    QueueSnapshot firstMaskedSnapshot =
+    CastPlayerStateSnapshot firstMaskedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
-    QueueSnapshot secondMaskedSnapshot =
+    CastPlayerStateSnapshot secondMaskedSnapshot =
         operation.createMaskedSnapshot(firstMaskedSnapshot, timelineTracker);
 
     assertThat(secondMaskedSnapshot).isSameInstanceAs(firstMaskedSnapshot);
@@ -673,7 +690,8 @@ public final class QueuedOperationTest {
 
   @Test
   public void addMediaItems_createMaskedSnapshot_whenSomeItemsAlreadyPresent_insertsOnlyMissing() {
-    QueueSnapshot initialSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     MediaItem itemC = createMediaItem("C");
     MediaItem itemD = createMediaItem("D");
     AddMediaItemsOperation operation =
@@ -681,17 +699,19 @@ public final class QueuedOperationTest {
             /* insertBeforePeriodUid= */ null, ImmutableList.of(itemC, itemD));
 
     // First call registers synthetic UIDs for C (index 2) and D (index 3).
-    QueueSnapshot firstMasked = operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
+    CastPlayerStateSnapshot firstMasked =
+        operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
     Object uidC = firstMasked.timeline.getWindow(2, new Window()).uid;
 
     // Simulate a partial receiver snapshot where C is already present (for example, [A, B, C])
     // but D is not.
-    QueueSnapshot partialSnapshot =
+    CastPlayerStateSnapshot partialSnapshot =
         new RemoveMediaItemsOperation(
                 ImmutableList.of(firstMasked.timeline.getWindow(3, new Window()).uid))
             .createMaskedSnapshot(firstMasked, timelineTracker);
 
-    QueueSnapshot remasked = operation.createMaskedSnapshot(partialSnapshot, timelineTracker);
+    CastPlayerStateSnapshot remasked =
+        operation.createMaskedSnapshot(partialSnapshot, timelineTracker);
 
     assertThat(remasked.timeline.getWindowCount()).isEqualTo(4);
     assertThat(remasked.timeline.getWindow(2, new Window()).uid).isEqualTo(uidC);
@@ -701,14 +721,14 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_createMaskedSnapshot_calledTwice_isIdempotent() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 2, "A", "B", "C");
     Object uidB = initialSnapshot.timeline.getWindow(1, new Window()).uid;
     RemoveMediaItemsOperation operation = new RemoveMediaItemsOperation(ImmutableList.of(uidB));
 
-    QueueSnapshot firstMaskedSnapshot =
+    CastPlayerStateSnapshot firstMaskedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
-    QueueSnapshot secondMaskedSnapshot =
+    CastPlayerStateSnapshot secondMaskedSnapshot =
         operation.createMaskedSnapshot(firstMaskedSnapshot, timelineTracker);
 
     assertThat(secondMaskedSnapshot).isSameInstanceAs(firstMaskedSnapshot);
@@ -718,16 +738,16 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_createMaskedSnapshot_calledTwice_isIdempotent() {
-    QueueSnapshot initialSnapshot =
+    CastPlayerStateSnapshot initialSnapshot =
         createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B", "C", "D");
     Object uidA = initialSnapshot.timeline.getWindow(0, new Window()).uid;
     Object uidD = initialSnapshot.timeline.getWindow(3, new Window()).uid;
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidA), /* insertBeforePeriodUid= */ uidD);
 
-    QueueSnapshot firstMaskedSnapshot =
+    CastPlayerStateSnapshot firstMaskedSnapshot =
         operation.createMaskedSnapshot(initialSnapshot, timelineTracker);
-    QueueSnapshot secondMaskedSnapshot =
+    CastPlayerStateSnapshot secondMaskedSnapshot =
         operation.createMaskedSnapshot(firstMaskedSnapshot, timelineTracker);
 
     assertThat(secondMaskedSnapshot).isSameInstanceAs(firstMaskedSnapshot);
@@ -741,7 +761,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void setMediaItems_shouldReloadOnQueueEnd_returnsTrue() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    CastPlayerStateSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
     SetMediaItemsOperation operation =
         new SetMediaItemsOperation(
             ImmutableList.of(createMediaItem("B")), /* startIndex= */ 0, /* startPositionMs= */ 0L);
@@ -751,7 +771,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void seek_shouldReloadOnQueueEnd_whenTargetUidPresent_returnsTrue() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    CastPlayerStateSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
     Object uidA = baseSnapshot.timeline.getWindow(0, new Window()).uid;
     SeekOperation operation =
         new SeekOperation(
@@ -762,7 +782,7 @@ public final class QueuedOperationTest {
 
   @Test
   public void seek_shouldReloadOnQueueEnd_whenTargetUidMissing_returnsFalse() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    CastPlayerStateSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
     SeekOperation operation =
         new SeekOperation(
             /* positionMs= */ 45_000L,
@@ -778,12 +798,12 @@ public final class QueuedOperationTest {
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("A")));
 
-    assertThat(operation.shouldReloadOnQueueEnd(QueueSnapshot.EMPTY)).isTrue();
+    assertThat(operation.shouldReloadOnQueueEnd(CastPlayerStateSnapshot.EMPTY)).isTrue();
   }
 
   @Test
   public void addMediaItems_shouldReloadOnQueueEnd_whenBaseTimelineIsNonEmpty_returnsFalse() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    CastPlayerStateSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("B")));
@@ -793,7 +813,8 @@ public final class QueuedOperationTest {
 
   @Test
   public void moveMediaItems_shouldReloadOnQueueEnd_returnsFalse() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot baseSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     Object uidA = baseSnapshot.timeline.getWindow(0, new Window()).uid;
     MoveMediaItemsOperation operation =
         new MoveMediaItemsOperation(ImmutableList.of(uidA), /* insertBeforePeriodUid= */ null);
@@ -803,7 +824,8 @@ public final class QueuedOperationTest {
 
   @Test
   public void removeMediaItems_shouldReloadOnQueueEnd_returnsFalse() {
-    QueueSnapshot baseSnapshot = createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
+    CastPlayerStateSnapshot baseSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A", "B");
     Object uidA = baseSnapshot.timeline.getWindow(0, new Window()).uid;
     RemoveMediaItemsOperation operation = new RemoveMediaItemsOperation(ImmutableList.of(uidA));
 
@@ -861,8 +883,8 @@ public final class QueuedOperationTest {
             ImmutableList.of(createMediaItem("A"), createMediaItem("B")),
             /* startIndex= */ 1,
             /* startPositionMs= */ C.TIME_UNSET);
-    QueueSnapshot unusedSnapshot =
-        operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot unusedSnapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     PendingResult<MediaChannelResult> unusedResult =
         operation.execute(
@@ -888,8 +910,8 @@ public final class QueuedOperationTest {
     AddMediaItemsOperation operation =
         new AddMediaItemsOperation(
             /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("A")));
-    QueueSnapshot unusedSnapshot =
-        operation.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    CastPlayerStateSnapshot unusedSnapshot =
+        operation.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
 
     PendingResult<MediaChannelResult> unusedResult =
         operation.execute(
@@ -1096,9 +1118,12 @@ public final class QueuedOperationTest {
             /* positionMs= */ C.TIME_UNSET,
             /* targetPeriodUid= */ uid,
             /* isWindowChange= */ false);
-    QueueSnapshot unusedSnapshot =
+    CastPlayerStateSnapshot unusedSnapshot =
         seekOperation.createMaskedSnapshot(
-            new QueueSnapshot(timeline, /* currentWindowIndex= */ 0, /* maskedPositionMs= */ 0L),
+            new CastPlayerStateSnapshot.Builder()
+                .setTimeline(timeline)
+                .setMaskedPositionMs(0L)
+                .build(),
             timelineTracker);
 
     PendingResult<MediaChannelResult> unused =
@@ -1259,7 +1284,7 @@ public final class QueuedOperationTest {
             new MediaSeekOptions.Builder().setPosition(15_000L).setIsSeekToInfinite(false).build());
   }
 
-  private QueueSnapshot createSampleSnapshot(int currentWindowIndex, String... mediaIds) {
+  private CastPlayerStateSnapshot createSampleSnapshot(int currentWindowIndex, String... mediaIds) {
     ImmutableList.Builder<MediaItem> items = ImmutableList.builder();
     for (String id : mediaIds) {
       items.add(createMediaItem(id));
@@ -1267,7 +1292,7 @@ public final class QueuedOperationTest {
     SetMediaItemsOperation setOp =
         new SetMediaItemsOperation(
             items.build(), currentWindowIndex, /* startPositionMs= */ C.TIME_UNSET);
-    return setOp.createMaskedSnapshot(QueueSnapshot.EMPTY, timelineTracker);
+    return setOp.createMaskedSnapshot(CastPlayerStateSnapshot.EMPTY, timelineTracker);
   }
 
   private static MediaItem createMediaItem(String id) {

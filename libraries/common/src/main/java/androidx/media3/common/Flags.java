@@ -139,6 +139,7 @@ public final class Flags {
    *   <li>{@link #FLAG_USE_MP3_ID3_TLEN_DURATION}
    *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
    *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
+   *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
    * </ul>
    */
   @Documented
@@ -171,6 +172,7 @@ public final class Flags {
         FLAG_USE_MP3_ID3_TLEN_DURATION,
         FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
         FLAG_DETECT_HEADERLESS_VBR_MP3,
+        FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
       })
   public @interface Flag {}
 
@@ -446,7 +448,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/592106140): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_DETECT_HEADERLESS_VBR_MP3 = 24;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 25;
+  /**
+   * Flag to prefer hardware base-layer decoders (such as HEVC Main10 for Profile 8 or AVC High for
+   * Profile 9) over {@code video/dolby-vision} decoders in {@code Transformer}.
+   *
+   * <p>When enabled, {@code DefaultDecoderFactory} prefers hardware-accelerated base-layer decoders
+   * for unconditionally single-layer, backward-compatible Dolby Vision profiles (Profile 8 and
+   * Profile 9), while retaining {@code video/dolby-vision} decoders for fallback and other
+   * profiles.
+   */
+  @ExperimentalApi // TODO(b/592165693): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER = 25;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 26;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -71,10 +71,9 @@ public final class MediaSessionManager {
    * Checks whether the remote user is a trusted app.
    *
    * <p>An app is trusted if it runs as {@link Process#SYSTEM_UID} or {@link Process#myUid()}, holds
-   * {@code android.permission.STATUS_BAR_SERVICE}, {@code
-   * android.Manifest.permission.MEDIA_CONTENT_CONTROL}, or {@code
-   * android.Manifest.permission.EXECUTE_APP_FUNCTIONS} (from API 36), or has an enabled
-   * notification listener for the current user.
+   * {@code android.permission.STATUS_BAR_SERVICE} or {@code
+   * android.Manifest.permission.MEDIA_CONTENT_CONTROL}, or has an enabled notification listener for
+   * the current user.
    *
    * @param userInfo The remote user info of the calling controller.
    * @param isPackageNameVerified Whether {@link RemoteUserInfo#getPackageName()} has already been
@@ -267,13 +266,6 @@ public final class MediaSessionManager {
               PERMISSION_STATUS_BAR_SERVICE, packageName, pid, uid, isPackageNameVerified)
           || isPermissionGranted(
               PERMISSION_MEDIA_CONTENT_CONTROL, packageName, pid, uid, isPackageNameVerified)
-          || (SDK_INT >= 36
-              && isPermissionGranted(
-                  android.Manifest.permission.EXECUTE_APP_FUNCTIONS,
-                  packageName,
-                  pid,
-                  uid,
-                  isPackageNameVerified))
           || isEnabledNotificationListener(packageName, uid, isPackageNameVerified);
     }
 

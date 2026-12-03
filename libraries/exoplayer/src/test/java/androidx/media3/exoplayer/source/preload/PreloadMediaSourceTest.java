@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.source.preload;
 
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -94,6 +95,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -806,6 +808,142 @@ public final class PreloadMediaSourceTest {
     verify(mockPreloadControl).onSourcePrepared(eq(preloadMediaSource));
     verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
     verify(mockPreloadControl).onUsedByPlayer(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void prepareSource_afterPreloadAndUpdateMediaItem_emitsUpdatedItem() {
+    FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    PreloadMediaSource.Factory preloadMediaSourceFactory =
+        new PreloadMediaSource.Factory(
+            mediaSourceFactory,
+            mockPreloadControl,
+            trackSelector,
+            bandwidthMeter,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            Util.getCurrentOrMainLooper());
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    mediaSourceFactory.getLastCreatedSource().setCanUpdateMediaItems(true);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    MediaItem updatedItem1 = mediaItem.buildUpon().setTag("updatedTag1").build();
+    MediaItem updatedItem2 = mediaItem.buildUpon().setTag("updatedTag2").build();
+
+    preloadMediaSource.updateMediaItem(updatedItem1);
+    preloadMediaSource.updateMediaItem(updatedItem2);
+    AtomicReference<Timeline> emittedTimelineRef = new AtomicReference<>();
+    MediaSource.MediaSourceCaller externalCaller =
+        (source, timeline) -> emittedTimelineRef.set(timeline);
+    preloadMediaSource.prepareSource(externalCaller, PlayerId.UNSET, bandwidthMeter);
+
+    Timeline.Window window =
+        checkNotNull(emittedTimelineRef.get())
+            .getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem2);
+    preloadMediaSource.releaseSource(externalCaller);
+  }
+
+  @Test
+  public void prepareSource_afterUpdateAndReleaseWhilePreloaded_emitsUpdatedItem() {
+    FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    PreloadMediaSource.Factory preloadMediaSourceFactory =
+        new PreloadMediaSource.Factory(
+            mediaSourceFactory,
+            mockPreloadControl,
+            trackSelector,
+            bandwidthMeter,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            Util.getCurrentOrMainLooper());
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    mediaSourceFactory.getLastCreatedSource().setCanUpdateMediaItems(true);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    MediaSource.MediaSourceCaller firstCaller = (source, timeline) -> {};
+    preloadMediaSource.prepareSource(firstCaller, PlayerId.UNSET, bandwidthMeter);
+    MediaItem updatedItem = mediaItem.buildUpon().setTag("updatedTag").build();
+
+    preloadMediaSource.updateMediaItem(updatedItem);
+    preloadMediaSource.releaseSource(firstCaller);
+    AtomicReference<Timeline> emittedTimelineRef = new AtomicReference<>();
+    MediaSource.MediaSourceCaller secondCaller =
+        (source, timeline) -> emittedTimelineRef.set(timeline);
+    preloadMediaSource.prepareSource(secondCaller, PlayerId.UNSET, bandwidthMeter);
+
+    Timeline.Window window =
+        checkNotNull(emittedTimelineRef.get())
+            .getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+    preloadMediaSource.releaseSource(secondCaller);
+  }
+
+  @Test
+  public void updateMediaItem_beforePreloadTracksSelected_updatesLoadControlTimeline() {
+    FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    PreloadMediaSource.Factory preloadMediaSourceFactory =
+        new PreloadMediaSource.Factory(
+            mediaSourceFactory,
+            mockPreloadControl,
+            trackSelector,
+            bandwidthMeter,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            Util.getCurrentOrMainLooper());
+    preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    FakeMediaSource wrappedMediaSource = mediaSourceFactory.getLastCreatedSource();
+    wrappedMediaSource.setCanUpdateMediaItems(true);
+    wrappedMediaSource.setPeriodDefersOnPreparedCallback(true);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    FakeMediaPeriod preloadingPeriod =
+        (FakeMediaPeriod) checkNotNull(wrappedMediaSource.getLastCreatedActiveMediaPeriod());
+    MediaItem updatedItem = mediaItem.buildUpon().setTag("updatedTag").build();
+
+    preloadMediaSource.updateMediaItem(updatedItem);
+    preloadingPeriod.setPreparationComplete();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    ArgumentCaptor<LoadControl.Parameters> parametersCaptor =
+        ArgumentCaptor.forClass(LoadControl.Parameters.class);
+    verify(loadControl).onTracksSelected(parametersCaptor.capture(), any(), any());
+    Timeline.Window window =
+        parametersCaptor.getValue().timeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+  }
+
+  @Test
+  public void updateMediaItem_notOnPreloadThread_throwsIllegalStateException() {
+    HandlerThread preloadThread = new HandlerThread("preload");
+    preloadThread.start();
+    FakeMediaSourceFactory mediaSourceFactory = new FakeMediaSourceFactory();
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    PreloadMediaSource.Factory preloadMediaSourceFactory =
+        new PreloadMediaSource.Factory(
+            mediaSourceFactory,
+            mockPreloadControl,
+            trackSelector,
+            bandwidthMeter,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            preloadThread.getLooper());
+    PreloadMediaSource preloadMediaSource = preloadMediaSourceFactory.createMediaSource(mediaItem);
+    this.preloadMediaSource = preloadMediaSource;
+    mediaSourceFactory.getLastCreatedSource().setCanUpdateMediaItems(true);
+    preloadMediaSource.preload(/* startPositionUs= */ C.TIME_UNSET);
+    shadowOf(preloadThread.getLooper()).idle();
+    MediaItem updatedItem = mediaItem.buildUpon().setTag("updatedTag").build();
+
+    assertThrows(
+        IllegalStateException.class, () -> preloadMediaSource.updateMediaItem(updatedItem));
+
+    preloadThread.quit();
   }
 
   @Test

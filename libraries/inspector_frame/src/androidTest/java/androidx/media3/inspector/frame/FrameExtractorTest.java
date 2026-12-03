@@ -33,9 +33,11 @@ import static org.junit.Assert.assertThrows;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.graphics.Bitmap;
+import androidx.media3.common.Format;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.effect.DefaultGlObjectsProvider;
@@ -46,11 +48,18 @@ import androidx.media3.effect.Presentation;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.source.ClippingMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MergingMediaSource;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.inspector.frame.FrameExtractor.Frame;
+import androidx.media3.test.utils.FakeMediaSource;
+import androidx.media3.test.utils.FakeMediaSourceFactory;
+import androidx.media3.test.utils.FakeSampleStream;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -66,6 +75,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Rule;
@@ -869,5 +879,277 @@ public class FrameExtractorTest {
           .hasMessageThat()
           .isEqualTo("Frame extraction from DRM-protected media is not supported.");
     }
+  }
+
+  @Test
+  public void extractFrame_noDecoderForVideo_reportsErrorAndDoesNotBlockNext() throws Exception {
+    AtomicBoolean allowDecoders = new AtomicBoolean(false);
+    MediaCodecSelector mediaCodecSelector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+            allowDecoders.get()
+                ? MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(
+                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                : ImmutableList.of();
+
+    Frame nextFrame;
+    try (FrameExtractor unsupportedExtractor =
+        new FrameExtractor.Builder(
+                context, MediaItem.fromUri(MP4_ONLY_PREROLL_SYNC_SAMPLE_EDIT_LIST.uri))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  unsupportedExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  unsupportedExtractor
+                      .getFrame(/* positionMs= */ 1_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any supported video tracks.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any supported video tracks.");
+
+      // Keep unsupportedExtractor open and reuse the same MediaCodecSelector so the shared
+      // internal player is reused without being recreated.
+      allowDecoders.set(true);
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaCodecSelector(mediaCodecSelector)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_noTracks_reportsErrorAndDoesNotBlockNext() throws Exception {
+    MediaItem noTracksMediaItem = MediaItem.fromUri("fake://no-tracks");
+    FakeMediaSourceFactory fakeFactory = new FakeMediaSourceFactory();
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            noTracksMediaItem, () -> fakeFactory.createMediaSource(noTracksMediaItem));
+
+    Frame nextFrame;
+    try (FrameExtractor noTracksExtractor =
+        new FrameExtractor.Builder(context, noTracksMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () -> noTracksExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  noTracksExtractor
+                      .getFrame(/* positionMs= */ 1_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any video tracks.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalArgumentException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Media item does not contain any video tracks.");
+
+      // Keep noTracksExtractor open and reuse the same MediaSource.Factory so the shared
+      // internal player is reused without being recreated.
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaSourceFactory(mediaSourceFactory)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_emptyVideoTrack_reportsErrorAndDoesNotBlockNext() throws Exception {
+    MediaItem emptyVideoMediaItem = MediaItem.fromUri("fake://empty-video-track");
+    // Non-zero timeline duration with a valid video track that immediately hits EOS keeps
+    // the paused internal player in STATE_READY instead of transitioning to STATE_ENDED.
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            emptyVideoMediaItem,
+            () ->
+                new FakeMediaSource.Builder()
+                    .setTimeline(
+                        new FakeTimeline(
+                            new FakeTimeline.TimelineWindowDefinition.Builder()
+                                .setMediaItem(emptyVideoMediaItem)
+                                .setWindowPositionInFirstPeriodUs(0)
+                                .build()))
+                    .setFormats(
+                        new Format.Builder()
+                            .setSampleMimeType(MimeTypes.VIDEO_H264)
+                            .setWidth(640)
+                            .setHeight(480)
+                            .build())
+                    .setTrackDataFactory((format, mediaPeriodId) ->
+                        ImmutableList.of(FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM))
+                    .build());
+
+    Frame nextFrame;
+    try (FrameExtractor emptyVideoExtractor =
+        new FrameExtractor.Builder(context, emptyVideoMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS));
+      ExecutionException thrown3 =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  emptyVideoExtractor
+                      .getFrame(/* positionMs= */ 5_000)
+                      .get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown3).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown3)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+
+      // Keep emptyVideoExtractor open and reuse the same MediaSource.Factory so the shared
+      // internal player is reused without being recreated.
+      try (FrameExtractor validExtractor =
+          new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+              .setMediaSourceFactory(mediaSourceFactory)
+              .build()) {
+        nextFrame = validExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      }
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(0);
+  }
+
+  @Test
+  public void extractFrame_seekPastVideoTrackEndWithinDuration_doesNotReturnPreviousFrame()
+      throws Exception {
+    MediaItem shortVideoMediaItem = MediaItem.fromUri("fake://short-video-in-long-timeline");
+    MediaSource.Factory defaultFactory =
+        new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory());
+    // Merge a 10s empty timeline with a 5s clip of FILE_PATH so seeking to 9s lands past the
+    // clipped video end (EOS with 0 frames) while keeping the paused player in STATE_READY.
+    MediaSource.Factory mediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            shortVideoMediaItem,
+            () ->
+                new MergingMediaSource(
+                    new FakeMediaSource.Builder()
+                        .setTimeline(
+                            new FakeTimeline(
+                                new FakeTimeline.TimelineWindowDefinition.Builder()
+                                    .setMediaItem(shortVideoMediaItem)
+                                    .setWindowPositionInFirstPeriodUs(0)
+                                    .build()))
+                        .build(),
+                    new ClippingMediaSource.Builder(
+                            defaultFactory.createMediaSource(MediaItem.fromUri(FILE_PATH)))
+                        .setEndPositionMs(5_000)
+                        .build()));
+
+    try (FrameExtractor frameExtractor =
+        new FrameExtractor.Builder(context, shortVideoMediaItem)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()) {
+      Frame firstFrame = frameExtractor.getFrame(/* positionMs= */ 0).get(TIMEOUT_SECONDS, SECONDS);
+      assertThat(firstFrame.presentationTimeMs).isEqualTo(0);
+
+      ExecutionException thrown1 =
+          assertThrows(
+              ExecutionException.class,
+              () -> frameExtractor.getFrame(/* positionMs= */ 9_000).get(TIMEOUT_SECONDS, SECONDS));
+      // Retry at the clamped seek position (5s) so ExoPlayer takes the STATE_READY deduplication
+      // path; lastSeekDedupeFrame must have been cleared on failure rather than returning frame 0.
+      ExecutionException thrown2 =
+          assertThrows(
+              ExecutionException.class,
+              () -> frameExtractor.getFrame(/* positionMs= */ 5_000).get(TIMEOUT_SECONDS, SECONDS));
+
+      assertThat(thrown1).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown1)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+      assertThat(thrown2).hasCauseThat().isInstanceOf(IllegalStateException.class);
+      assertThat(thrown2)
+          .hasCauseThat()
+          .hasMessageThat()
+          .isEqualTo("Reached end of stream without extracting a frame.");
+    }
+  }
+
+  private MediaSource.Factory createMediaSourceFactoryWithOverride(
+      MediaItem overrideItem, Supplier<MediaSource> overrideSourceSupplier) {
+    return new MediaSource.Factory() {
+      private final MediaSource.Factory defaultFactory =
+          new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory());
+
+      @Override
+      public MediaSource.Factory setDrmSessionManagerProvider(
+          DrmSessionManagerProvider drmSessionManagerProvider) {
+        defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider);
+        return this;
+      }
+
+      @Override
+      public MediaSource.Factory setLoadErrorHandlingPolicy(
+          LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+        defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy);
+        return this;
+      }
+
+      @Override
+      public int[] getSupportedTypes() {
+        return defaultFactory.getSupportedTypes();
+      }
+
+      @Override
+      public MediaSource createMediaSource(MediaItem mediaItem) {
+        return overrideItem.equals(mediaItem)
+            ? overrideSourceSupplier.get()
+            : defaultFactory.createMediaSource(mediaItem);
+      }
+    };
   }
 }

@@ -91,7 +91,7 @@ public final class MaskingMediaSource extends WrappingMediaSource {
     } else {
       timeline = MaskingTimeline.createWithPlaceholderTimeline(mediaItem);
     }
-    mediaSource.updateMediaItem(mediaItem);
+    super.updateMediaItem(mediaItem);
   }
 
   @Override

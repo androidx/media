@@ -138,6 +138,7 @@ public final class ExternallyLoadedMediaSource extends BaseMediaSource {
 
   @Override
   public synchronized void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     this.mediaItem = mediaItem;
   }
 

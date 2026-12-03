@@ -204,7 +204,8 @@ import org.jspecify.annotations.Nullable;
 
   private @Nullable ExoPlayer player;
 
-  private FrameExtractor.@Nullable Frame lastSeekDedupeFrame;
+  private volatile FrameExtractor.@Nullable Frame lastSeekDedupeFrame;
+  private volatile boolean rendererEndedWithoutFrame;
 
   private MediaCodecSelector currentMediaCodecSelector;
 
@@ -249,18 +250,7 @@ import org.jspecify.annotations.Nullable;
         executionSequencer.submit(
             () -> {
               if (referenceCount.decrementAndGet() == 0) {
-                if (player != null) {
-                  player.release();
-                  player = null;
-                }
-                currentMediaCodecSelector = MediaCodecSelector.PREFER_SOFTWARE;
-                extractHdrFrames = false;
-                enableUltraHdr = false;
-                currentGlObjectsProvider = null;
-                currentMediaSourceFactory = null;
-                currentVideoEffects = ImmutableList.of();
-                lastSeekDedupeFrame = null;
-                thumbnailPresentationTimeMs = C.TIME_UNSET;
+                releasePlayer();
               }
               return null;
             },
@@ -295,6 +285,7 @@ import org.jspecify.annotations.Nullable;
           boolean isThumbnailRequest = request.positionMs == C.TIME_UNSET;
 
           if (needsPrepare) {
+            rendererEndedWithoutFrame = false;
             ListenableFuture<FrameExtractor.Frame> prepareFuture =
                 processTask(
                     request.copyWithPositionMs(/* positionMs= */ 0),
@@ -371,9 +362,12 @@ import org.jspecify.annotations.Nullable;
       }
     }
 
-    if (hasDrmVideoTrack && !hasSelectedClearVideoTrack) {
-      throw new UnsupportedOperationException(
-          "Frame extraction from DRM-protected media is not supported.");
+    if (!hasSelectedClearVideoTrack) {
+      if (hasDrmVideoTrack) {
+        throw new UnsupportedOperationException(
+            "Frame extraction from DRM-protected media is not supported.");
+      }
+      throw new IllegalArgumentException("Media item does not contain any supported video tracks.");
     }
   }
 
@@ -412,6 +406,52 @@ import org.jspecify.annotations.Nullable;
       }
       return "FrameExtractorInternal.processTask - scheduled";
     });
+  }
+
+  private void failActiveTask(Throwable error) {
+    failActiveTask(error, /* releasePlayer= */ false, /* endedWithoutFrame= */ false);
+  }
+
+  private void failActiveTask(Throwable error, boolean releasePlayer, boolean endedWithoutFrame) {
+    CallbackToFutureAdapter.@Nullable Completer<FrameExtractor.Frame> completer =
+        activeTaskCompleter.getAndSet(null);
+    if (completer != null) {
+      try {
+        if (releasePlayer) {
+          releasePlayer();
+        } else {
+          lastSeekDedupeFrame = null;
+          if (endedWithoutFrame) {
+            rendererEndedWithoutFrame = true;
+          }
+        }
+      } finally {
+        completer.setException(error);
+      }
+    }
+  }
+
+  private void failActiveTaskOnEndOfStream() {
+    failActiveTask(
+        new IllegalStateException("Reached end of stream without extracting a frame."),
+        /* releasePlayer= */ false,
+        /* endedWithoutFrame= */ true);
+  }
+
+  private void releasePlayer() {
+    if (player != null) {
+      player.release();
+      player = null;
+    }
+    currentMediaCodecSelector = MediaCodecSelector.PREFER_SOFTWARE;
+    extractHdrFrames = false;
+    enableUltraHdr = false;
+    currentGlObjectsProvider = null;
+    currentMediaSourceFactory = null;
+    currentVideoEffects = ImmutableList.of();
+    lastSeekDedupeFrame = null;
+    rendererEndedWithoutFrame = false;
+    thumbnailPresentationTimeMs = C.TIME_UNSET;
   }
 
   private void ensurePlayerInitialized(FrameExtractionRequest request, boolean needsNewPlayer) {
@@ -507,11 +547,7 @@ import org.jspecify.annotations.Nullable;
 
     @Override
     public void onPlayerError(EventTime eventTime, PlaybackException error) {
-      CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-          internal.activeTaskCompleter.getAndSet(null);
-      if (frameBeingExtractedCompleter != null) {
-        frameBeingExtractedCompleter.setException(error);
-      }
+      internal.failActiveTask(error);
     }
 
     @Override
@@ -532,17 +568,24 @@ import org.jspecify.annotations.Nullable;
             } else {
               frameBeingExtractedCompleter.setException(
                   new IllegalStateException(
-                      "Expected to deduplicate frame, but no previous frame was found."));
+                      internal.rendererEndedWithoutFrame
+                          ? "Reached end of stream without extracting a frame."
+                          : "Expected to deduplicate frame, but no previous frame was found."));
+            }
+          }
+        } else {
+          @Nullable ExoPlayer player = internal.player;
+          if (player != null) {
+            Tracks tracks = player.getCurrentTracks();
+            if (!tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+              // Covers cases where the player reaches STATE_READY with no video track selected
+              // (for example, media items with empty tracks, which are skipped in onTracksChanged).
+              failIfTracksUnsupported(tracks);
             }
           }
         }
       } else if (state == Player.STATE_ENDED) {
-        CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-            internal.activeTaskCompleter.getAndSet(null);
-        if (frameBeingExtractedCompleter != null) {
-          frameBeingExtractedCompleter.setException(
-              new IllegalStateException("Reached end of stream without extracting a frame."));
-        }
+        internal.failActiveTaskOnEndOfStream();
       }
     }
 
@@ -551,14 +594,22 @@ import org.jspecify.annotations.Nullable;
       if (tracks.isEmpty()) {
         return;
       }
+      failIfTracksUnsupported(tracks);
+    }
+
+    private void failIfTracksUnsupported(Tracks tracks) {
+      if (internal.activeTaskCompleter.get() == null) {
+        return;
+      }
       try {
         assertTracksSupported(tracks);
       } catch (RuntimeException e) {
-        CallbackToFutureAdapter.Completer<FrameExtractor.Frame> frameBeingExtractedCompleter =
-            internal.activeTaskCompleter.getAndSet(null);
-        if (frameBeingExtractedCompleter != null) {
-          frameBeingExtractedCompleter.setException(e);
-        }
+        // Release the player if the video renderer was enabled (for example, an actively selected
+        // DRM track) so in-flight renderer work cannot race with subsequent requests.
+        internal.failActiveTask(
+            e,
+            /* releasePlayer= */ tracks.isTypeSelected(C.TRACK_TYPE_VIDEO),
+            /* endedWithoutFrame= */ false);
       }
     }
   }
@@ -1025,12 +1076,14 @@ import org.jspecify.annotations.Nullable;
 
   /** A custom MediaCodecVideoRenderer that renders only one frame per position reset. */
   private static final class FrameExtractorRenderer extends MediaCodecVideoRenderer {
+    private final Handler playerHandler;
     private final boolean toneMapHdrToSdr;
     private final @Nullable GlObjectsProvider glObjectsProvider;
     private final AtomicBoolean extractedFrameNeedsRendering;
     private final FrameExtractorInternal internal;
 
     private boolean frameRenderedSinceLastPositionReset;
+    private boolean notifiedEndOfStreamSinceLastPositionReset;
     private List<Effect> effectsFromPlayer;
     private @Nullable Effect rotation;
 
@@ -1050,6 +1103,7 @@ import org.jspecify.annotations.Nullable;
               .setEventHandler(playerHandler)
               .setEventListener(videoRendererEventListener)
               .setMaxDroppedFramesToNotify(0));
+      this.playerHandler = playerHandler;
       this.toneMapHdrToSdr = toneMapHdrToSdr;
       this.glObjectsProvider = glObjectsProvider;
       this.extractedFrameNeedsRendering = extractedFrameNeedsRendering;
@@ -1087,6 +1141,8 @@ import org.jspecify.annotations.Nullable;
         throws ExoPlaybackException {
       super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
       frameRenderedSinceLastPositionReset = false;
+      notifiedEndOfStreamSinceLastPositionReset = false;
+      internal.rendererEndedWithoutFrame = false;
       setRotation(null);
 
       for (Format format : formats) {
@@ -1201,7 +1257,17 @@ import org.jspecify.annotations.Nullable;
         return;
       }
       frameRenderedSinceLastPositionReset = true;
+      internal.rendererEndedWithoutFrame = false;
       super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs);
+    }
+
+    @Override
+    protected void renderToEndOfStream() {
+      super.renderToEndOfStream();
+      if (!frameRenderedSinceLastPositionReset && !notifiedEndOfStreamSinceLastPositionReset) {
+        notifiedEndOfStreamSinceLastPositionReset = true;
+        playerHandler.post(internal::failActiveTaskOnEndOfStream);
+      }
     }
 
     @Override
@@ -1229,6 +1295,8 @@ import org.jspecify.annotations.Nullable;
         long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
         throws ExoPlaybackException {
       frameRenderedSinceLastPositionReset = false;
+      notifiedEndOfStreamSinceLastPositionReset = false;
+      internal.rendererEndedWithoutFrame = false;
       extractedFrameNeedsRendering.set(true);
       super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
     }

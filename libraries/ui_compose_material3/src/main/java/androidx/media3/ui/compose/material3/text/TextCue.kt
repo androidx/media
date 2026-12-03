@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.HorizontalAlignmentLine
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -138,55 +138,52 @@ internal fun TextCue(
     }
   val textMeasurer = rememberTextMeasurer()
 
-  Layout(
-    modifier = modifier,
-    content = {
-      Text(
-        text = annotatedText,
-        modifier =
-          Modifier.resizeTextCueBox(cue, viewportSize.width, density)
-            // Hide text until initial layout completes to prevent initial flash
-            .graphicsLayer { alpha = if (textLayoutResult != null) 1f else 0f }
-            .background(Color(windowColor))
-            .drawBehind {
-              textLayoutResult?.let { layoutResult ->
-                val outlineLayoutResult =
-                  if (outlineText === annotatedText) {
-                    layoutResult
-                  } else {
-                    textMeasurer.measureLike(layoutResult, outlineText)
-                  }
-                drawBackgroundAndEdge(layoutResult, outlineLayoutResult, subtitleStyle, edgeSizePx)
+  Text(
+    text = annotatedText,
+    modifier =
+      modifier
+        .layout { measurable, _ ->
+          // The box is sized relative to the viewport by resizeTextCueBox, not by the parent.
+          val placeable = measurable.measure(Constraints())
+          val firstLineHeight = textLayoutResult?.let {
+            (it.getLineBottom(0) - it.getLineTop(0)).roundToInt()
+          }
+          layout(
+            placeable.width,
+            placeable.height,
+            alignmentLines =
+              if (firstLineHeight != null) mapOf(FirstLineHeight to firstLineHeight) else emptyMap(),
+          ) {
+            placeable.place(0, 0)
+          }
+        }
+        .resizeTextCueBox(cue, viewportSize.width, density)
+        // Hide text until initial layout completes to prevent initial flash
+        .graphicsLayer { alpha = if (textLayoutResult != null) 1f else 0f }
+        .background(Color(windowColor))
+        .drawBehind {
+          textLayoutResult?.let { layoutResult ->
+            val outlineLayoutResult =
+              if (outlineText === annotatedText) {
+                layoutResult
+              } else {
+                textMeasurer.measureLike(layoutResult, outlineText)
               }
-            },
-        style =
-          createTextStyle(
-            cue,
-            viewportSize.height,
-            density,
-            subtitleStyle,
-            fontFamily,
-            defaultTextSizeFraction,
-            edgeSizePx,
-          ),
-        onTextLayout = { layoutResult -> textLayoutResult = layoutResult },
-      )
-    },
-  ) { measurables, _ ->
-    // The box is sized relative to the viewport by resizeTextCueBox, not by the parent.
-    val placeable = measurables[0].measure(Constraints())
-    val firstLineHeight = textLayoutResult?.let {
-      (it.getLineBottom(0) - it.getLineTop(0)).roundToInt()
-    }
-    layout(
-      placeable.width,
-      placeable.height,
-      alignmentLines =
-        if (firstLineHeight != null) mapOf(FirstLineHeight to firstLineHeight) else emptyMap(),
-    ) {
-      placeable.place(0, 0)
-    }
-  }
+            drawBackgroundAndEdge(layoutResult, outlineLayoutResult, subtitleStyle, edgeSizePx)
+          }
+        },
+    style =
+      createTextStyle(
+        cue,
+        viewportSize.height,
+        density,
+        subtitleStyle,
+        fontFamily,
+        defaultTextSizeFraction,
+        edgeSizePx,
+      ),
+    onTextLayout = { layoutResult -> textLayoutResult = layoutResult },
+  )
 }
 
 private fun createTextStyle(
