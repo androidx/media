@@ -645,19 +645,65 @@ import org.jspecify.annotations.Nullable;
    *     Renderer}.
    */
   public void disable(DefaultMediaClock mediaClock) throws ExoPlaybackException {
-    disableRenderer(primaryRenderer, mediaClock);
-    if (secondaryRenderer != null) {
-      boolean shouldTransferResources =
-          prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
-              || prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY
-              || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY;
-      disableRenderer(secondaryRenderer, mediaClock);
-      maybeResetRenderer(/* resetPrimary= */ false);
-      if (shouldTransferResources) {
-        transferResources(/* transferToPrimary= */ true);
+    boolean shouldTransferResources =
+        secondaryRenderer != null
+            && (prewarmingState == RENDERER_PREWARMING_STATE_TRANSITIONING_TO_PRIMARY
+                || prewarmingState == RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_SECONDARY
+                || prewarmingState == RENDERER_PREWARMING_STATE_PREWARMING_SECONDARY);
+    @Nullable RuntimeException runtimeException = null;
+    @Nullable ExoPlaybackException playbackException = null;
+    try {
+      try {
+        disableRenderer(primaryRenderer, mediaClock);
+      } catch (RuntimeException e) {
+        runtimeException = e;
       }
+      if (secondaryRenderer != null) {
+        try {
+          disableRenderer(secondaryRenderer, mediaClock);
+        } catch (RuntimeException e) {
+          if (runtimeException == null) {
+            runtimeException = e;
+          } else {
+            runtimeException.addSuppressed(e);
+          }
+        }
+        try {
+          maybeResetRenderer(/* resetPrimary= */ false);
+        } catch (RuntimeException e) {
+          if (runtimeException == null) {
+            runtimeException = e;
+          } else {
+            runtimeException.addSuppressed(e);
+          }
+        }
+        if (shouldTransferResources) {
+          try {
+            transferResources(/* transferToPrimary= */ true);
+          } catch (ExoPlaybackException e) {
+            if (runtimeException != null) {
+              runtimeException.addSuppressed(e);
+            } else {
+              playbackException = e;
+            }
+          } catch (RuntimeException e) {
+            if (runtimeException == null) {
+              runtimeException = e;
+            } else {
+              runtimeException.addSuppressed(e);
+            }
+          }
+        }
+      }
+    } finally {
+      prewarmingState = RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY;
     }
-    prewarmingState = RENDERER_PREWARMING_STATE_NOT_PREWARMING_USING_PRIMARY;
+    if (runtimeException != null) {
+      throw runtimeException;
+    }
+    if (playbackException != null) {
+      throw playbackException;
+    }
   }
 
   /** Handles transition of pre-warming state and resources. */
@@ -758,13 +804,19 @@ import org.jspecify.annotations.Nullable;
    *     DefaultMediaClock#onRendererDisabled onRendererDisabled} with the provided {@code
    *     renderer}.
    */
+  @SuppressWarnings("ReferenceEquality")
   private void disableRenderer(Renderer renderer, DefaultMediaClock mediaClock) {
     checkState(primaryRenderer == renderer || secondaryRenderer == renderer);
     if (!isRendererEnabled(renderer)) {
       return;
     }
     mediaClock.onRendererDisabled(renderer);
-    ensureStopped(renderer);
+    @Nullable RuntimeException runtimeException = null;
+    try {
+      ensureStopped(renderer);
+    } catch (RuntimeException e) {
+      runtimeException = e;
+    }
     if (renderer == primaryRenderer) {
       primaryMayRenderStartOfStream = false;
       primaryEnabledSampleStream = null;
@@ -772,7 +824,18 @@ import org.jspecify.annotations.Nullable;
       secondaryMayRenderStartOfStream = false;
       secondaryEnabledSampleStream = null;
     }
-    renderer.disable();
+    try {
+      renderer.disable();
+    } catch (RuntimeException e) {
+      if (runtimeException == null) {
+        runtimeException = e;
+      } else {
+        runtimeException.addSuppressed(e);
+      }
+    }
+    if (runtimeException != null) {
+      throw runtimeException;
+    }
   }
 
   /**

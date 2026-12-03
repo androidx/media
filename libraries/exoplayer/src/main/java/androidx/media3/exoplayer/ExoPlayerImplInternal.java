@@ -913,7 +913,14 @@ import org.jspecify.annotations.Nullable;
             periodToRemoveAfter = periodToRemoveAfter.getNext();
           }
         }
-        queue.removeAfter(periodToRemoveAfter);
+        if (periodToRemoveAfter != null) {
+          for (int i = 0; i < renderers.length; i++) {
+            if (isRendererReadingFromPeriodAfter(i, periodToRemoveAfter)) {
+              disableAndResetRenderer(i);
+            }
+          }
+          queue.removeAfter(periodToRemoveAfter);
+        }
         if (playbackInfo.playbackState != Player.STATE_ENDED) {
           maybeContinueLoading();
           handler.sendEmptyMessage(MSG_DO_SOME_WORK);
@@ -927,13 +934,8 @@ import org.jspecify.annotations.Nullable;
         disableAndResetPrewarmingRenderers();
         MediaPeriodHolder earliestReadingPeriod = checkNotNull(queue.getEarliestReadingPeriod());
         for (int i = 0; i < renderers.length; i++) {
-          if (i == e.rendererIndex || queue.getReadingPeriod(i) != earliestReadingPeriod) {
-            try {
-              disableRenderer(i);
-            } catch (ExoPlaybackException disableException) {
-              Log.e(TAG, "Failed to disable renderer.", disableException);
-            }
-            renderers[i].reset();
+          if (i == e.rendererIndex || isRendererReadingFromPeriodAfter(i, earliestReadingPeriod)) {
+            disableAndResetRenderer(i);
           }
         }
         queue.removeAfter(earliestReadingPeriod);
@@ -952,7 +954,8 @@ import org.jspecify.annotations.Nullable;
           // We encountered a renderer error while reading ahead. Force-update the playback position
           // to the failing item to ensure correct retry or that the user-visible error is reported
           // after the transition.
-          MediaPeriodHolder period = queue.getPlayingPeriod();
+          MediaPeriodHolder oldPlayingPeriod = queue.getPlayingPeriod();
+          MediaPeriodHolder period = oldPlayingPeriod;
           while (period != null && !Objects.equals(period.info.id, e.mediaPeriodId)) {
             period = period.getNext();
           }
@@ -963,16 +966,18 @@ import org.jspecify.annotations.Nullable;
             queue.advancePlayingPeriod();
           }
           MediaPeriodHolder newPlayingPeriodHolder = checkNotNull(queue.getPlayingPeriod());
-          // Send already pending updates if needed before making further changes to PlaybackInfo.
-          maybeNotifyPlaybackInfoChanged(msg.what);
-          playbackInfo =
-              handlePositionDiscontinuity(
-                  newPlayingPeriodHolder.info.id,
-                  newPlayingPeriodHolder.info.startPositionUs,
-                  newPlayingPeriodHolder.info.requestedContentPositionUs,
-                  /* discontinuityStartPositionUs= */ newPlayingPeriodHolder.info.startPositionUs,
-                  /* reportDiscontinuity= */ true,
-                  Player.DISCONTINUITY_REASON_AUTO_TRANSITION);
+          if (!Objects.equals(oldPlayingPeriod, newPlayingPeriodHolder)) {
+            // Send already pending updates if needed before making further changes to PlaybackInfo.
+            maybeNotifyPlaybackInfoChanged(msg.what);
+            playbackInfo =
+                handlePositionDiscontinuity(
+                    newPlayingPeriodHolder.info.id,
+                    newPlayingPeriodHolder.info.startPositionUs,
+                    newPlayingPeriodHolder.info.requestedContentPositionUs,
+                    /* discontinuityStartPositionUs= */ newPlayingPeriodHolder.info.startPositionUs,
+                    /* reportDiscontinuity= */ true,
+                    Player.DISCONTINUITY_REASON_AUTO_TRANSITION);
+          }
         }
 
         if (e.isRecoverable
@@ -2405,9 +2410,26 @@ import org.jspecify.annotations.Nullable;
 
   private void disableRenderer(int rendererIndex) throws ExoPlaybackException {
     int enabledRendererCountBeforeDisabling = renderers[rendererIndex].getEnabledRendererCount();
-    renderers[rendererIndex].disable(mediaClock);
-    maybeTriggerOnRendererReadyChanged(rendererIndex, /* allowsPlayback= */ false);
-    enabledRendererCount -= enabledRendererCountBeforeDisabling;
+    try {
+      renderers[rendererIndex].disable(mediaClock);
+    } finally {
+      maybeTriggerOnRendererReadyChanged(rendererIndex, /* allowsPlayback= */ false);
+      enabledRendererCount -=
+          enabledRendererCountBeforeDisabling - renderers[rendererIndex].getEnabledRendererCount();
+    }
+  }
+
+  private void disableAndResetRenderer(int rendererIndex) {
+    try {
+      disableRenderer(rendererIndex);
+    } catch (RuntimeException | ExoPlaybackException disableException) {
+      Log.e(TAG, "Failed to disable renderer.", disableException);
+    }
+    try {
+      renderers[rendererIndex].reset();
+    } catch (RuntimeException resetException) {
+      Log.e(TAG, "Failed to reset renderer.", resetException);
+    }
   }
 
   private void disableAndResetPrewarmingRenderers() {
@@ -2452,6 +2474,18 @@ import org.jspecify.annotations.Nullable;
     MediaPeriodHolder period = earliestReadingPeriod.getNext();
     while (period != null) {
       if (period.info.id.equals(periodId)) {
+        return true;
+      }
+      period = period.getNext();
+    }
+    return false;
+  }
+
+  private boolean isRendererReadingFromPeriodAfter(
+      int rendererIndex, MediaPeriodHolder basePeriod) {
+    MediaPeriodHolder period = basePeriod.getNext();
+    while (period != null) {
+      if (renderers[rendererIndex].isReadingFromPeriod(period)) {
         return true;
       }
       period = period.getNext();

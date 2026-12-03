@@ -28,6 +28,11 @@
         `AdsMediaSource`, `MergingMediaSource`,
         `ServerSideAdInsertionMediaSource`, or `PreloadMediaSource`, or when
         reusing a `MediaSource` across multiple playlist items.
+    *   Fix renderer error handling during per-stream read-ahead when
+        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled, avoiding uncaught
+        exceptions when disabling or resetting a failing renderer and avoiding a
+        spurious automatic transition when a renderer fails on the currently
+        playing period.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
