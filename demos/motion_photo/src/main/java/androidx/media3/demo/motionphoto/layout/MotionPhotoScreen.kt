@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.demo.motionphoto.MotionPhotoApplication
 import androidx.media3.demo.motionphoto.R
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -157,12 +158,14 @@ internal fun MotionPhotoScreen(
 }
 
 @OptIn(UnstableApi::class, ExperimentalApi::class)
-private fun createMotionPhotoPlayer(context: Context): ExoPlayer =
-  ExoPlayer.Builder(context)
+private fun createMotionPhotoPlayer(context: Context): ExoPlayer {
+  val application = context.applicationContext as MotionPhotoApplication
+  return ExoPlayer.Builder(context)
     .setMediaSourceFactory(
-      DefaultMediaSourceFactory(context)
+      DefaultMediaSourceFactory(application.playerDataSourceFactory)
         .setEnableClippingInMediaPeriod(true)
         .setAlwaysWrapInClippingMediaSource(true)
     )
     .build()
     .apply { addAnalyticsListener(EventLogger()) }
+}
