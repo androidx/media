@@ -16,7 +16,6 @@
 package androidx.media3.cast;
 
 import androidx.media3.cast.CastTimeline.ItemUid;
-import androidx.media3.cast.QueuedOperation.QueueSnapshot;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.common.Player.TimelineChangeReason;
@@ -32,26 +31,28 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Serializes Cast queue mutations and computes optimistic masked {@link QueueSnapshot
- * QueueSnapshots} on top of the receiver state as reported by the Cast SDK.
+ * Coordinates Cast playback operations and computes optimistic masked {@link
+ * CastPlayerStateSnapshot CastPlayerStateSnapshots} on top of the receiver state as reported by the
+ * Cast SDK.
  */
-/* package */ final class CastQueueOrchestrator {
+/* package */ final class CastOperationOrchestrator {
 
-  /** Listener for changes to the exposed {@link QueueSnapshot}. */
+  /** Listener for changes to the exposed {@link CastPlayerStateSnapshot}. */
   public interface StateChangeListener {
     /**
-     * Called when the current {@link QueueSnapshot} changes.
+     * Called when the current {@link CastPlayerStateSnapshot} changes.
      *
-     * @param snapshot The new {@link QueueSnapshot}.
+     * @param snapshot The new {@link CastPlayerStateSnapshot}.
      * @param timelineChangeReason The {@link TimelineChangeReason} if listeners should be notified
      *     of the change, or {@code null} when resetting the snapshot as a result of {@link #reset}
      *     or if the timeline doesn't change.
      */
-    void onQueueSnapshotChanged(
-        QueueSnapshot snapshot, @TimelineChangeReason @Nullable Integer timelineChangeReason);
+    void onStateSnapshotChanged(
+        CastPlayerStateSnapshot snapshot,
+        @TimelineChangeReason @Nullable Integer timelineChangeReason);
   }
 
-  private static final String TAG = "CastQueueOrchestrator";
+  private static final String TAG = "CastOpOrchestrator";
 
   /**
    * Used to fetch the current {@link PlayerTransferState} when executing a {@link QueuedOperation}.
@@ -65,16 +66,19 @@ import org.jspecify.annotations.Nullable;
   private boolean wasQueueEnded;
   private boolean isReloadingFromQueueEnd;
 
-  /** The {@link QueueSnapshot} that represents the receiver state as reported by the Cast SDK. */
-  private QueueSnapshot baseSnapshot;
+  /**
+   * The {@link CastPlayerStateSnapshot} that represents the receiver state as reported by the Cast
+   * SDK.
+   */
+  private CastPlayerStateSnapshot baseSnapshot;
 
   /**
-   * The {@link QueueSnapshot} obtained after applying the masking from all queued operations to
-   * {@link #baseSnapshot}.
+   * The {@link CastPlayerStateSnapshot} obtained after applying the masking from all queued
+   * operations to {@link #baseSnapshot}.
    */
-  private QueueSnapshot maskedSnapshot;
+  private CastPlayerStateSnapshot maskedSnapshot;
 
-  public CastQueueOrchestrator(
+  public CastOperationOrchestrator(
       Supplier<PlayerTransferState> playerTransferStateSupplier,
       MediaItemConverter mediaItemConverter,
       StateChangeListener onStateChangedListener) {
@@ -82,8 +86,8 @@ import org.jspecify.annotations.Nullable;
     this.timelineTracker = new CastTimelineTracker(mediaItemConverter);
     this.onStateChangedListener = onStateChangedListener;
     this.queuedOperations = new ArrayDeque<>();
-    this.baseSnapshot = QueueSnapshot.EMPTY;
-    this.maskedSnapshot = QueueSnapshot.EMPTY;
+    this.baseSnapshot = CastPlayerStateSnapshot.EMPTY;
+    this.maskedSnapshot = CastPlayerStateSnapshot.EMPTY;
   }
 
   /** Returns the {@link ItemUid} for the given receiver item ID. */
@@ -99,11 +103,11 @@ import org.jspecify.annotations.Nullable;
   /**
    * Clears all pending and active operations and resets the orchestrator state.
    *
-   * @param clearSnapshots {@code true} to reset the current {@link QueueSnapshot} to {@link
-   *     QueueSnapshot#EMPTY} (for example, when connecting to a new Cast session so state from a
-   *     previous session is not carried over), or {@code false} to retain the last known {@link
-   *     QueueSnapshot} (for example, when a Cast session ends and the player preserves its final
-   *     timeline and playback state).
+   * @param clearSnapshots {@code true} to reset the current {@link CastPlayerStateSnapshot} to
+   *     {@link CastPlayerStateSnapshot#EMPTY} (for example, when connecting to a new Cast session
+   *     so state from a previous session is not carried over), or {@code false} to retain the last
+   *     known {@link CastPlayerStateSnapshot} (for example, when a Cast session ends and the player
+   *     preserves its final timeline and playback state).
    */
   public void reset(boolean clearSnapshots) {
     queuedOperations.clear();
@@ -111,21 +115,22 @@ import org.jspecify.annotations.Nullable;
     wasQueueEnded = false;
     isReloadingFromQueueEnd = false;
     if (clearSnapshots) {
-      baseSnapshot = QueueSnapshot.EMPTY;
-      maskedSnapshot = QueueSnapshot.EMPTY;
+      baseSnapshot = CastPlayerStateSnapshot.EMPTY;
+      maskedSnapshot = CastPlayerStateSnapshot.EMPTY;
     } else {
       baseSnapshot = maskedSnapshot;
     }
     timelineTracker.reset();
-    onStateChangedListener.onQueueSnapshotChanged(maskedSnapshot, /* timelineChangeReason= */ null);
+    onStateChangedListener.onStateSnapshotChanged(maskedSnapshot, /* timelineChangeReason= */ null);
   }
 
   /**
-   * Enqueues a {@link QueuedOperation}, updates the masked {@link QueueSnapshot}, and dispatches
-   * the next eligible operation to {@code remoteMediaClient} if none is currently active.
+   * Enqueues a {@link QueuedOperation}, updates the masked {@link CastPlayerStateSnapshot}, and
+   * dispatches the next eligible operation to {@code remoteMediaClient} if none is currently
+   * active.
    */
   public void enqueue(QueuedOperation operation, RemoteMediaClient remoteMediaClient) {
-    QueueSnapshot previousSnapshot = maskedSnapshot;
+    CastPlayerStateSnapshot previousSnapshot = maskedSnapshot;
     if (operation.replacesPreviousOperations()) {
       queuedOperations.clear();
       activeOperation = null;
@@ -136,7 +141,7 @@ import org.jspecify.annotations.Nullable;
     maskedSnapshot = operation.createMaskedSnapshot(maskedSnapshot, timelineTracker);
     dispatchNextOperationIfPossible(remoteMediaClient);
     if (!maskedSnapshot.equals(previousSnapshot)) {
-      onStateChangedListener.onQueueSnapshotChanged(
+      onStateChangedListener.onStateSnapshotChanged(
           maskedSnapshot, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED);
     }
   }
@@ -146,11 +151,11 @@ import org.jspecify.annotations.Nullable;
    * #maskedSnapshot}, dispatches any unblocked queued operations, and notifies the state change
    * listener if {@link #maskedSnapshot} has changed.
    *
-   * <p>This method should be called when the receiver queue state changes. For example, upon {@code
+   * <p>This method should be called when the receiver state changes. For example, upon {@code
    * onStatusUpdated()} or {@code mediaQueueChanged()}.
    */
   public void onReceiverStateUpdated(@Nullable RemoteMediaClient remoteMediaClient) {
-    QueueSnapshot previousSnapshot = maskedSnapshot;
+    CastPlayerStateSnapshot previousSnapshot = maskedSnapshot;
     boolean hasQueueEnded = remoteMediaClient != null && CastUtils.hasQueueEnded(remoteMediaClient);
     // When the receiver finishes playing the last item in the queue, it ends its media session and
     // clears its MediaQueue. Retain the existing base timeline positioned at the last window
@@ -161,8 +166,11 @@ import org.jspecify.annotations.Nullable;
         timelineTracker.updateStateOnQueueEnd();
         int lastWindowIndex = Math.max(0, baseSnapshot.timeline.getWindowCount() - 1);
         baseSnapshot =
-            new QueueSnapshot(
-                baseSnapshot.timeline, lastWindowIndex, /* maskedPositionMs= */ C.TIME_UNSET);
+            baseSnapshot
+                .buildUpon()
+                .setCurrentWindowIndex(lastWindowIndex)
+                .setMaskedPositionMs(C.TIME_UNSET)
+                .build();
       }
       wasQueueEnded = true;
       recomputeMaskedSnapshot();
@@ -180,7 +188,13 @@ import org.jspecify.annotations.Nullable;
       boolean isReceiverTimelineComplete = !timelineTracker.hasPendingQueueFetches();
       if (isReceiverTimelineComplete
           || (queuedOperations.isEmpty() && maskedSnapshot.timeline.isEmpty())) {
-        baseSnapshot = new QueueSnapshot(receiverTimeline, receiverWindowIndex, C.TIME_UNSET);
+        baseSnapshot =
+            baseSnapshot
+                .buildUpon()
+                .setTimeline(receiverTimeline)
+                .setCurrentWindowIndex(receiverWindowIndex)
+                .setMaskedPositionMs(C.TIME_UNSET)
+                .build();
         recomputeMaskedSnapshot();
       }
     }
@@ -188,7 +202,7 @@ import org.jspecify.annotations.Nullable;
       dispatchNextOperationIfPossible(remoteMediaClient);
     }
     if (!maskedSnapshot.equals(previousSnapshot)) {
-      onStateChangedListener.onQueueSnapshotChanged(
+      onStateChangedListener.onStateSnapshotChanged(
           maskedSnapshot, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
     }
   }
@@ -212,19 +226,14 @@ import org.jspecify.annotations.Nullable;
       }
       while (!queuedOperations.isEmpty()) {
         QueuedOperation head = queuedOperations.peekFirst();
-        QueueSnapshot targetSnapshot = head.createMaskedSnapshot(baseSnapshot, timelineTracker);
+        CastPlayerStateSnapshot targetSnapshot =
+            head.createMaskedSnapshot(baseSnapshot, timelineTracker);
         // If the operation clears the retained timeline or only mutates an already-ended playlist
         // without initiating playback, complete it locally without calling the receiver so the
         // player stays in STATE_ENDED (or transitions to STATE_IDLE if the timeline becomes empty).
         if (targetSnapshot.timeline.isEmpty() || !head.shouldReloadOnQueueEnd(baseSnapshot)) {
           queuedOperations.removeFirst();
-          baseSnapshot =
-              targetSnapshot.timeline.isEmpty()
-                  ? QueueSnapshot.EMPTY
-                  : new QueueSnapshot(
-                      targetSnapshot.timeline,
-                      targetSnapshot.currentWindowIndex,
-                      /* maskedPositionMs= */ C.TIME_UNSET);
+          baseSnapshot = targetSnapshot.buildUpon().setMaskedPositionMs(C.TIME_UNSET).build();
           recomputeMaskedSnapshot();
           continue;
         }
@@ -291,7 +300,7 @@ import org.jspecify.annotations.Nullable;
       CastUtils.logOperationFailedIfStatusError(TAG, operation.getName(), mediaChannelResult);
       queuedOperations.clear();
       maskedSnapshot = baseSnapshot;
-      onStateChangedListener.onQueueSnapshotChanged(
+      onStateChangedListener.onStateSnapshotChanged(
           maskedSnapshot, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
       return;
     }
@@ -302,7 +311,7 @@ import org.jspecify.annotations.Nullable;
   }
 
   private void recomputeMaskedSnapshot() {
-    QueueSnapshot current = baseSnapshot;
+    CastPlayerStateSnapshot current = baseSnapshot;
     for (QueuedOperation operation : queuedOperations) {
       current = operation.createMaskedSnapshot(current, timelineTracker);
     }
