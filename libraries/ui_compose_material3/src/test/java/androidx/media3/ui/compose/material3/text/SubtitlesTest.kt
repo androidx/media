@@ -36,6 +36,7 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
+import androidx.core.graphics.createBitmap
 import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
@@ -302,6 +303,120 @@ class SubtitlesTest {
       assertThat(node.size.width).isAtMost(40)
       assertThat(node.positionInRoot.x).isWithin(1f).of(160f)
     }
+
+  @Test
+  fun subtitles_imageCueWithoutPositionAndLine_centersImage() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue = Cue.Builder().setBitmap(bitmap).build() // Position/line are DIMEN_UNSET
+
+    setSubtitlesContent(cue, viewportSize = IntSize(200, 150))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+    assertThat(node.positionInRoot.x).isEqualTo(75f) // (200 - 50) / 2
+    assertThat(node.positionInRoot.y).isEqualTo(65f) // (150 - 20) / 2
+  }
+
+  @Test
+  fun subtitles_imageCueWithAnchorTypeStart_positionsCorrectly() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue =
+      Cue.Builder()
+        .setBitmap(bitmap)
+        .setPosition(0.3f)
+        .setPositionAnchor(Cue.ANCHOR_TYPE_START)
+        .setLine(0.4f, Cue.LINE_TYPE_FRACTION)
+        .setLineAnchor(Cue.ANCHOR_TYPE_START)
+        .build()
+
+    setSubtitlesContent(cue, viewportSize = IntSize(200, 150))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+    assertThat(node.positionInRoot.x).isEqualTo(60f) // 200 * 0.3
+    assertThat(node.positionInRoot.y).isEqualTo(60f) // 150 * 0.4
+  }
+
+  @Test
+  fun subtitles_imageCueWithAnchorTypeMiddle_positionsCorrectly() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue =
+      Cue.Builder()
+        .setBitmap(bitmap)
+        .setPosition(0.5f)
+        .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+        .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+        .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+        .build()
+
+    setSubtitlesContent(cue, viewportSize = IntSize(200, 150))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+    // Position 100, but centered around it, so subtract half the bitmap width (50 / 2 = 25)
+    assertThat(node.positionInRoot.x).isEqualTo(75f) // (200 - 50) / 2
+    // Line 75, centered around it, subtract half height (20 / 2 = 10)
+    assertThat(node.positionInRoot.y).isEqualTo(65f) // (150 - 20) / 2
+  }
+
+  @Test
+  fun subtitles_imageCueWithAnchorTypeEnd_positionsCorrectly() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue =
+      Cue.Builder()
+        .setBitmap(bitmap)
+        .setPosition(1.0f)
+        .setPositionAnchor(Cue.ANCHOR_TYPE_END)
+        .setLine(1.0f, Cue.LINE_TYPE_FRACTION)
+        .setLineAnchor(Cue.ANCHOR_TYPE_END)
+        .build()
+
+    setSubtitlesContent(cue, viewportSize = IntSize(200, 150))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+    // Position 200, anchored at end, subtract full width (50)
+    assertThat(node.positionInRoot.x).isEqualTo(150f) // 200 - 50
+    // Line 150, anchored at end, subtract full height (20)
+    assertThat(node.positionInRoot.y).isEqualTo(130f) // 150 - 20
+  }
+
+  @Test
+  fun subtitles_imageCueWithLineNumber_centersImageVertically() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue = Cue.Builder().setBitmap(bitmap).setLine(-1f, Cue.LINE_TYPE_NUMBER).build()
+
+    setSubtitlesContent(cue, viewportSize = IntSize(200, 150))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+    // Line numbers aren't supported for bitmap cues, so the line is treated as unset.
+    assertThat(node.positionInRoot.x).isEqualTo(75f) // (200 - 50) / 2
+    assertThat(node.positionInRoot.y).isEqualTo(65f) // (150 - 20) / 2
+  }
+
+  @Test
+  fun subtitles_imageCueWithZeroSizedViewport_placedAroundZero() = runComposeUiTest {
+    val bitmap = createBitmap(50, 20)
+    val cue = Cue.Builder().setBitmap(bitmap).build()
+
+    setSubtitlesContent(cue, viewportSize = IntSize(0, 0))
+
+    val node =
+      onNodeWithContentDescription(context.getString(R.string.subtitle_bitmap_cue))
+        .fetchSemanticsNode()
+
+    // Intrinsic size should be maintained, but placed relative to a 0x0 viewport.
+    assertThat(node.size.width).isEqualTo(50)
+    assertThat(node.size.height).isEqualTo(20)
+    assertThat(node.positionInRoot.x).isEqualTo(-25f) // (0 - 50) / 2
+    assertThat(node.positionInRoot.y).isEqualTo(-10f) // (0 - 20) / 2
+  }
 
   @Test
   fun subtitles_multiLineNegativeLineCues_stacksWithoutOverlap() = runComposeUiTest {

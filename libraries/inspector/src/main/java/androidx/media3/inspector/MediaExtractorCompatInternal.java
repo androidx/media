@@ -478,6 +478,10 @@ import org.jspecify.annotations.Nullable;
    * mode}.
    */
   /* package */ void seekTo(long timeUs, @MediaExtractorCompat.SeekMode int mode) {
+    checkArgument(
+        mode == SEEK_TO_PREVIOUS_SYNC || mode == SEEK_TO_NEXT_SYNC || mode == SEEK_TO_CLOSEST_SYNC,
+        "Invalid seek mode: %s",
+        mode);
     if (seekMap == null || selectedTrackIndices.isEmpty()) {
       return;
     }

@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -84,7 +83,7 @@ internal val FirstLineHeight = HorizontalAlignmentLine(merger = { old, _ -> old 
  * This component sizes the text box relative to the given [viewportSize], taking into account text
  * alignment and text size, and styles it using [subtitleStyle]. It doesn't position the box within
  * the viewport, which is done by the parent layout (for example with [getTextCueOffset]). The box
- * has the [cue] as its [layoutId] and provides its [FirstLineHeight].
+ * provides its [FirstLineHeight].
  *
  * @param cue The text [Cue] to render. If [Cue.text] is null or empty, this composable renders
  *   nothing.
@@ -140,7 +139,7 @@ internal fun TextCue(
   val textMeasurer = rememberTextMeasurer()
 
   Layout(
-    modifier = modifier.layoutId(cue),
+    modifier = modifier,
     content = {
       Text(
         text = annotatedText,

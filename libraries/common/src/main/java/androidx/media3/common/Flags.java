@@ -138,6 +138,7 @@ public final class Flags {
    *   <li>{@link #FLAG_UNIFIED_DECODER_RENDERER}
    *   <li>{@link #FLAG_USE_MP3_ID3_TLEN_DURATION}
    *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
+   *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
    * </ul>
    */
   @Documented
@@ -169,6 +170,7 @@ public final class Flags {
         FLAG_UNIFIED_DECODER_RENDERER,
         FLAG_USE_MP3_ID3_TLEN_DURATION,
         FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
+        FLAG_DETECT_HEADERLESS_VBR_MP3,
       })
   public @interface Flag {}
 
@@ -432,7 +434,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/590831385): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES = 23;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 24;
+  /**
+   * Flag to detect variable-bitrate MP3 streams without VBR headers in {@code Mp3Extractor} by
+   * inspecting initial audio frame headers.
+   *
+   * <p>When enabled, {@code Mp3Extractor} peeks initial audio frames (up to a bounded byte limit)
+   * and treats streams with differing frame bitrates as variable bitrate instead of assuming a
+   * constant bitrate. When disabled, headerless streams are assumed to have a constant bitrate
+   * unless {@code Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION} is set.
+   */
+  @ExperimentalApi // TODO(b/592106140): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_DETECT_HEADERLESS_VBR_MP3 = 24;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 25;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

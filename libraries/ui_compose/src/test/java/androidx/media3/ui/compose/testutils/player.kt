@@ -36,11 +36,20 @@ internal fun createReadyPlayerWithTwoItems(): FakePlayer =
       ),
   )
 
-internal fun createReadyPlayerWithSingleItem(durationUs: Long = 10_000_000L): FakePlayer =
+internal fun createReadyPlayerWithSingleItem(
+  durationUs: Long = 10_000_000L,
+  isSeekable: Boolean = false,
+): FakePlayer =
   FakePlayer(
     playbackState = STATE_READY,
     playWhenReady = true,
-    playlist = listOf(MediaItemData.Builder("SingleItem").setDurationUs(durationUs).build()),
+    playlist =
+      listOf(
+        MediaItemData.Builder("SingleItem")
+          .setDurationUs(durationUs)
+          .setIsSeekable(isSeekable)
+          .build()
+      ),
   )
 
 internal fun createPlayerWithTracks(
@@ -58,6 +67,7 @@ internal fun createReadyPlayerWithClippedItem(
   originalDurationUs: Long = 10_000_000L,
   clipStartUs: Long = 2_000_000L,
   clipEndUs: Long = 7_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer {
   require(clipStartUs >= 0 && clipEndUs >= clipStartUs && originalDurationUs >= clipEndUs) {
     "Invalid clipping boundaries"
@@ -75,6 +85,7 @@ internal fun createReadyPlayerWithClippedItem(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(windowDurationUs)
           .setPositionInFirstPeriodUs(positionInFirstPeriodUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(
             listOf(
               PeriodData.Builder("Period")
@@ -95,6 +106,7 @@ internal fun createReadyPlayerWithClippedItem(
 internal fun createReadyPlayerWithMultiPeriodItem(
   period0DurationUs: Long = 30_000_000L,
   period1DurationUs: Long = 60_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer {
   val totalDurationUs = period0DurationUs + period1DurationUs
 
@@ -105,6 +117,7 @@ internal fun createReadyPlayerWithMultiPeriodItem(
       listOf(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(totalDurationUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(
             listOf(
               PeriodData.Builder("Period0").setDurationUs(period0DurationUs).build(),
@@ -121,7 +134,8 @@ internal fun createReadyPlayerWithMultiPeriodItem(
  * duration.
  */
 internal fun createReadyPlayerWithUnknownPeriodDuration(
-  durationUs: Long = 10_000_000L
+  durationUs: Long = 10_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer =
   FakePlayer(
     playbackState = STATE_READY,
@@ -130,6 +144,7 @@ internal fun createReadyPlayerWithUnknownPeriodDuration(
       listOf(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(durationUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(listOf(PeriodData.Builder("Period").setDurationUs(C.TIME_UNSET).build()))
           .build()
       ),
@@ -144,6 +159,7 @@ internal fun createReadyPlayerPlayingAd(
   clipStartUs: Long = 2_000_000L,
   clipEndUs: Long = 7_000_000L,
   adDurationUs: Long = 1_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer {
   require(
     clipStartUs >= 0 &&
@@ -166,6 +182,7 @@ internal fun createReadyPlayerPlayingAd(
           MediaItemData.Builder("SingleItem")
             .setDurationUs(windowDurationUs)
             .setPositionInFirstPeriodUs(positionInFirstPeriodUs)
+            .setIsSeekable(isSeekable)
             .setPeriods(
               listOf(
                 PeriodData.Builder("Period")

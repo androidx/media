@@ -37,7 +37,7 @@ public final class OpusLibrary {
         }
       };
 
-  private static @C.CryptoType int cryptoType = C.CRYPTO_TYPE_UNSUPPORTED;
+  private static volatile @C.CryptoType int cryptoType = C.CRYPTO_TYPE_UNSUPPORTED;
 
   private OpusLibrary() {}
 
@@ -52,8 +52,8 @@ public final class OpusLibrary {
    * @param libraries The names of the Opus native libraries.
    */
   public static void setLibraries(@C.CryptoType int cryptoType, String... libraries) {
-    OpusLibrary.cryptoType = cryptoType;
     LOADER.setLibraries(libraries);
+    OpusLibrary.cryptoType = cryptoType;
   }
 
   /** Returns whether the underlying library is available, loading it if necessary. */
