@@ -136,6 +136,11 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
           endUs);
       this.isPeriodClippingEndPosition = periodEndPositionUs == endUs;
     }
+    for (@Nullable ClippingSampleStream sampleStream : sampleStreams) {
+      if (sampleStream != null) {
+        sampleStream.maybeClearSentEos(endUs);
+      }
+    }
   }
 
   /**
@@ -397,21 +402,29 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
   private final class ClippingSampleStream implements SampleStream {
     private final SampleStream childStream;
     private final boolean hasPreroll;
-    private boolean sentEos;
+    private long sentEosEndUs;
 
     private ClippingSampleStream(SampleStream childStream, boolean hasPreroll) {
       this.childStream = childStream;
       this.hasPreroll = hasPreroll;
+      sentEosEndUs = C.TIME_UNSET;
     }
 
     private void clearSentEos() {
-      sentEos = false;
+      sentEosEndUs = C.TIME_UNSET;
+    }
+
+    private void maybeClearSentEos(long newEndUs) {
+      if (sentEosEndUs != C.TIME_UNSET
+          && (newEndUs == C.TIME_END_OF_SOURCE || newEndUs > sentEosEndUs)) {
+        sentEosEndUs = C.TIME_UNSET;
+      }
     }
 
     @Override
     public boolean requestSampleAvailableNotification(Listener listener) {
       if (!isPeriodClippingEndPosition
-          && (sentEos
+          && (sentEosEndUs != C.TIME_UNSET
               || (endUs != C.TIME_END_OF_SOURCE
                   && getBufferedPositionUs() == C.TIME_END_OF_SOURCE))) {
         boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
@@ -444,7 +457,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
         }
         return result;
       }
-      if (sentEos) {
+      if (sentEosEndUs != C.TIME_UNSET) {
         buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);
         return C.RESULT_BUFFER_READ;
       }
@@ -460,13 +473,15 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
         return C.RESULT_FORMAT_READ;
       }
       if (endUs != C.TIME_END_OF_SOURCE
-          && ((result == C.RESULT_BUFFER_READ && buffer.timeUs >= endUs)
+          && ((result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream() && buffer.timeUs >= endUs)
               || (result == C.RESULT_NOTHING_READ
                   && bufferedPositionUs == C.TIME_END_OF_SOURCE
                   && !buffer.waitingForKeys))) {
         buffer.clear();
         buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);
-        sentEos = true;
+        if ((readFlags & FLAG_PEEK) == 0) {
+          sentEosEndUs = endUs;
+        }
         return C.RESULT_BUFFER_READ;
       }
       return result;

@@ -20,7 +20,9 @@ import static androidx.media3.exoplayer.source.SampleStream.FLAG_MAYBE_HAS_PRERO
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_STRICT_DURATION;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static java.lang.Math.max;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1056,5 +1058,388 @@ public class ClippingMediaPeriodTest {
 
     assertThat(registered).isTrue();
     verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void updateClipping_extendingEndPositionAfterEos_clearsSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    AppendableFakeMediaPeriod childPeriod =
+        new AppendableFakeMediaPeriod(
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 200, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 400, C.BUFFER_FLAG_KEY_FRAME)),
+            /* minBufferedPositionUs= */ 600);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    childPeriod.appendSamples(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 800, C.BUFFER_FLAG_KEY_FRAME),
+            END_OF_STREAM_ITEM));
+    unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 1000);
+    List<Long> extendedTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    assertThat(initialTimestamps).containsExactly(0L, 200L, 400L).inOrder();
+    assertThat(extendedTimestamps).containsExactly(600L, 800L).inOrder();
+  }
+
+  @Test
+  public void updateClipping_extendingToEndOfSourceAfterEos_clearsSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    AppendableFakeMediaPeriod childPeriod =
+        new AppendableFakeMediaPeriod(
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 200, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 400, C.BUFFER_FLAG_KEY_FRAME)),
+            /* minBufferedPositionUs= */ 600);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ false);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    childPeriod.appendSamples(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 800, C.BUFFER_FLAG_KEY_FRAME),
+            END_OF_STREAM_ITEM));
+    unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ C.TIME_END_OF_SOURCE);
+    List<Long> extendedTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    assertThat(initialTimestamps).containsExactly(0L, 200L, 400L).inOrder();
+    assertThat(extendedTimestamps).containsExactly(600L, 800L).inOrder();
+  }
+
+  @Test
+  public void updateClipping_toEndOfSourceThenFiniteAfterEos_clearsSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    AppendableFakeMediaPeriod childPeriod =
+        new AppendableFakeMediaPeriod(
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 200, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 400, C.BUFFER_FLAG_KEY_FRAME)),
+            /* minBufferedPositionUs= */ 600);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    childPeriod.appendSamples(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 800, C.BUFFER_FLAG_KEY_FRAME),
+            END_OF_STREAM_ITEM));
+    unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ C.TIME_END_OF_SOURCE);
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 1200);
+    List<Long> extendedTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    assertThat(initialTimestamps).containsExactly(0L, 200L, 400L).inOrder();
+    assertThat(extendedTimestamps).containsExactly(600L, 800L).inOrder();
+  }
+
+  @Test
+  public void updateClipping_reducingEndPositionAfterEos_keepsSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            getFakeMediaPeriod(
+                trackGroups,
+                ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 300, /* flags= */ 0),
+                    END_OF_STREAM_ITEM)),
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 400);
+    buffer.clear();
+    int resultAfterReduce = sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+
+    assertThat(initialTimestamps).containsExactly(0L);
+    assertThat(resultAfterReduce).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(buffer.isEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void updateClipping_reducingThenRaisingBelowSentEos_keepsSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            getFakeMediaPeriod(
+                trackGroups,
+                ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 300, /* flags= */ 0),
+                    END_OF_STREAM_ITEM)),
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 400);
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 450);
+    buffer.clear();
+    int resultAfterRaise = sampleStreams[0].readData(formatHolder, buffer, /* readFlags= */ 0);
+
+    assertThat(initialTimestamps).containsExactly(0L);
+    assertThat(resultAfterRaise).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(buffer.isEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void readData_peekAtEndPosition_doesNotSetSentEos() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    AppendableFakeMediaPeriod childPeriod =
+        new AppendableFakeMediaPeriod(
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 200, C.BUFFER_FLAG_KEY_FRAME)),
+            /* minBufferedPositionUs= */ 600);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSampleTimestamps(sampleStreams[0], formatHolder, buffer, /* maxCount= */ 2);
+
+    buffer.clear();
+    int peekResult = sampleStreams[0].readData(formatHolder, buffer, SampleStream.FLAG_PEEK);
+    boolean peekIsEndOfStream = buffer.isEndOfStream();
+    childPeriod.appendSamples(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 400, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+            END_OF_STREAM_ITEM));
+    unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    List<Long> remainingTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    assertThat(initialTimestamps).containsExactly(0L, 200L).inOrder();
+    assertThat(peekResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(peekIsEndOfStream).isTrue();
+    assertThat(remainingTimestamps).containsExactly(400L);
+  }
+
+  @Test
+  public void readData_peekAtSamplePastEndThenExtend_readsPeekedSample() throws Exception {
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ClippingMediaPeriod clippingMediaPeriod =
+        new ClippingMediaPeriod(
+            getFakeMediaPeriod(
+                trackGroups,
+                ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 200, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 600, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 800, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM)),
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+    SampleStream[] sampleStreams =
+        prepareMediaPeriodAndSelectTracks(
+            clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
+    boolean unused =
+        clippingMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    List<Long> initialTimestamps =
+        readSampleTimestamps(sampleStreams[0], formatHolder, buffer, /* maxCount= */ 2);
+
+    buffer.clear();
+    int peekResult = sampleStreams[0].readData(formatHolder, buffer, SampleStream.FLAG_PEEK);
+    boolean peekIsEndOfStream = buffer.isEndOfStream();
+    clippingMediaPeriod.updateClipping(/* startUs= */ 0, /* endUs= */ 1000);
+    List<Long> remainingTimestamps =
+        readSamplesUntilEndOfStream(sampleStreams[0], formatHolder, buffer);
+
+    assertThat(initialTimestamps).containsExactly(0L, 200L).inOrder();
+    assertThat(peekResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(peekIsEndOfStream).isTrue();
+    assertThat(remainingTimestamps).containsExactly(600L, 800L).inOrder();
+  }
+
+  private static final class AppendableFakeMediaPeriod extends FakeMediaPeriod {
+    private final long minBufferedPositionUs;
+    private @Nullable FakeSampleStream sampleStream;
+
+    private AppendableFakeMediaPeriod(
+        List<FakeSampleStream.FakeSampleStreamItem> initialItems, long minBufferedPositionUs) {
+      super(
+          new TrackGroupArray(VIDEO_TRACK_GROUP),
+          new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+          /* trackDataFactory= */ (format, mediaPeriodId) -> initialItems,
+          new MediaSourceEventListener.EventDispatcher()
+              .withParameters(
+                  /* windowIndex= */ 0,
+                  new MediaSource.MediaPeriodId(/* periodUid= */ new Object())),
+          DrmSessionManager.DRM_UNSUPPORTED,
+          new DrmSessionEventListener.EventDispatcher(),
+          /* deferOnPrepared= */ false);
+      this.minBufferedPositionUs = minBufferedPositionUs;
+    }
+
+    public void appendSamples(List<FakeSampleStream.FakeSampleStreamItem> items) {
+      checkNotNull(sampleStream).append(items);
+    }
+
+    @Override
+    protected FakeSampleStream createSampleStream(
+        Allocator allocator,
+        MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+        DrmSessionManager drmSessionManager,
+        DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+        Format initialFormat,
+        List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+      FakeSampleStream created =
+          super.createSampleStream(
+              allocator,
+              mediaSourceEventDispatcher,
+              drmSessionManager,
+              drmEventDispatcher,
+              initialFormat,
+              fakeSampleStreamItems);
+      sampleStream = created;
+      return created;
+    }
+
+    @Override
+    public long getBufferedPositionUs() {
+      long bufferedPositionUs = super.getBufferedPositionUs();
+      return bufferedPositionUs == C.TIME_END_OF_SOURCE
+          ? C.TIME_END_OF_SOURCE
+          : max(minBufferedPositionUs, bufferedPositionUs);
+    }
+  }
+
+  private static List<Long> readSampleTimestamps(
+      SampleStream sampleStream,
+      FormatHolder formatHolder,
+      DecoderInputBuffer buffer,
+      int maxCount) {
+    ArrayList<Long> timestampsUs = new ArrayList<>();
+    while (timestampsUs.size() < maxCount) {
+      buffer.clear();
+      int result = sampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+      if (result == C.RESULT_BUFFER_READ) {
+        if (buffer.isEndOfStream()) {
+          break;
+        }
+        timestampsUs.add(buffer.timeUs);
+      } else if (result == C.RESULT_NOTHING_READ) {
+        break;
+      }
+    }
+    return timestampsUs;
+  }
+
+  private static List<Long> readSamplesUntilEndOfStream(
+      SampleStream sampleStream, FormatHolder formatHolder, DecoderInputBuffer buffer) {
+    List<Long> timestampsUs =
+        readSampleTimestamps(sampleStream, formatHolder, buffer, /* maxCount= */ Integer.MAX_VALUE);
+    assertThat(buffer.isEndOfStream()).isTrue();
+    return timestampsUs;
   }
 }
