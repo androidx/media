@@ -89,6 +89,7 @@ import com.google.common.math.DoubleMath;
 import java.io.IOException;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -2532,19 +2533,30 @@ import org.jspecify.annotations.Nullable;
     }
 
     if (selectionsChangedForReadPeriod) {
-      // Update streams and rebuffer for the new selection, recreating all streams if reading ahead.
+      // Update streams and rebuffer for the new selection, recreating all streams if reading ahead
+      // (or only streams for renderers reading past the playing period with per-stream
+      // progression).
       MediaPeriodHolder playingPeriodHolder = queue.getPlayingPeriod();
+      boolean[] forceRecreateStreamFlags = new boolean[renderers.length];
+      if (perStreamMediaProgressionEnabled) {
+        for (int i = 0; i < renderers.length; i++) {
+          forceRecreateStreamFlags[i] =
+              !Objects.equals(queue.getReadingPeriod(i), playingPeriodHolder);
+        }
+      }
       @MediaPeriodQueue.UpdatePeriodQueueResult
       int removeAfterResult = queue.removeAfter(playingPeriodHolder);
-      boolean recreateStreams =
-          (removeAfterResult & UPDATE_PERIOD_QUEUE_ALTERED_READING_PERIOD) != 0;
+      if (!perStreamMediaProgressionEnabled
+          && (removeAfterResult & UPDATE_PERIOD_QUEUE_ALTERED_READING_PERIOD) != 0) {
+        Arrays.fill(forceRecreateStreamFlags, true);
+      }
 
       boolean[] streamResetFlags = new boolean[renderers.length];
       long periodPositionUs =
           playingPeriodHolder.applyTrackSelection(
               checkNotNull(newPlayingPeriodTrackSelectorResult),
               playbackInfo.positionUs,
-              recreateStreams,
+              forceRecreateStreamFlags,
               streamResetFlags);
       boolean hasDiscontinuity =
           playbackInfo.playbackState != Player.STATE_ENDED

@@ -33,6 +33,9 @@
         exceptions when disabling or resetting a failing renderer and avoiding a
         spurious automatic transition when a renderer fails on the currently
         playing period.
+    *   Avoid disabling unaffected renderers on track reselections during
+        per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
