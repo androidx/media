@@ -105,6 +105,7 @@ import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -1086,6 +1087,87 @@ public class MediaCodecAudioRendererTest {
         ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
     verify(audioSink).configure(configCaptor.capture());
     assertThat(configCaptor.getValue().originalMimeType).isNull();
+  }
+
+  @Test
+  public void getPositionUs_backwardsDiscontinuityWhileBuffered_doesNotClamp() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(ApplicationProvider.getApplicationContext())
+                .build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            return new ForwardingAudioOutput(super.getAudioOutput(config)) {
+              @Override
+              public long getPositionUs() {
+                return playoutPositionUs.get();
+              }
+            };
+          }
+        };
+    DefaultAudioSink realAudioSink =
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioOutputProvider(audioOutputProvider)
+            .build();
+    MediaCodecAudioRenderer renderer =
+        new MediaCodecAudioRenderer(
+            ApplicationProvider.getApplicationContext(),
+            codecAdapterFactory,
+            mediaCodecSelector,
+            /* enableDecoderFallback= */ false,
+            new Handler(Looper.getMainLooper()),
+            audioRendererEventListener,
+            realAudioSink);
+    renderersToRelease.add(renderer);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    Format rawPcmFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .build();
+    byte[] oneSecondPcm = new byte[44100 * 2 * 2];
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(
+            rawPcmFormat,
+            ImmutableList.of(
+                sample(/* timeUs= */ 10_000_000L, C.BUFFER_FLAG_KEY_FRAME, oneSecondPcm)));
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {rawPcmFormat},
+        fakeSampleStream,
+        /* positionUs= */ 0L,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0L,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+
+    renderer.render(/* positionUs= */ 0L, SystemClock.elapsedRealtime() * 1000);
+    fakeSampleStream.append(
+        ImmutableList.of(
+            sample(/* timeUs= */ 3_000_000L, C.BUFFER_FLAG_KEY_FRAME, oneSecondPcm),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderer.setCurrentStreamFinal();
+    for (int i = 0; i < 10 && !renderer.hasReadStreamToEnd(); i++) {
+      renderer.render(/* positionUs= */ 0L, SystemClock.elapsedRealtime() * 1000);
+    }
+
+    assertThat(renderer.hasReadStreamToEnd()).isTrue();
+    playoutPositionUs.set(250_000L);
+    assertThat(renderer.getPositionUs()).isEqualTo(10_250_000L);
+    playoutPositionUs.set(500_000L);
+    assertThat(renderer.getPositionUs()).isEqualTo(10_500_000L);
+    playoutPositionUs.set(750_000L);
+    assertThat(renderer.getPositionUs()).isEqualTo(10_750_000L);
+    playoutPositionUs.set(1_000_000L);
+    assertThat(renderer.getPositionUs()).isEqualTo(3_000_000L);
+    playoutPositionUs.set(1_250_000L);
+    assertThat(renderer.getPositionUs()).isEqualTo(3_250_000L);
   }
 
   @Test

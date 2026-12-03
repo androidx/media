@@ -595,6 +595,7 @@ public final class DefaultAudioSink implements AudioSink {
   private long currentBufferFramesWritten;
   private boolean startMediaTimeUsNeedsSync;
   private boolean startMediaTimeUsNeedsInit;
+  private boolean pendingPositionDiscontinuity;
   private long startMediaTimeUs;
   private long outputStreamOffsetUs;
   private float volume;
@@ -999,7 +1000,7 @@ public final class DefaultAudioSink implements AudioSink {
           // We're waiting for playout on the current audio output to finish.
           return false;
         }
-        flush(/* resetEncoderDelayPadding= */ false);
+        flush(/* isExternalFlush= */ false);
       } else {
         // The current audio output can be reused for the new configuration.
         configuration = pendingConfiguration;
@@ -1015,7 +1016,8 @@ public final class DefaultAudioSink implements AudioSink {
           if (!startMediaTimeUsNeedsInit) {
             flushTrimmingAudioProcessor();
             // Re-apply playback parameters.
-            applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
+            applyAudioProcessorPlaybackParametersAndSkipSilence(
+                presentationTimeUs, /* notifyPositionDiscontinuity= */ false);
           }
         }
       }
@@ -1046,7 +1048,9 @@ public final class DefaultAudioSink implements AudioSink {
         setAudioOutputPlaybackParameters();
       }
       flushTrimmingAudioProcessor();
-      applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
+      applyAudioProcessorPlaybackParametersAndSkipSilence(
+          presentationTimeUs, pendingPositionDiscontinuity);
+      pendingPositionDiscontinuity = false;
 
       if (playing) {
         play();
@@ -1079,7 +1083,8 @@ public final class DefaultAudioSink implements AudioSink {
           // Don't process any more input until draining completes.
           return false;
         }
-        applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
+        applyAudioProcessorPlaybackParametersAndSkipSilence(
+            presentationTimeUs, /* notifyPositionDiscontinuity= */ false);
         afterDrainParameters = null;
       }
 
@@ -1108,10 +1113,8 @@ public final class DefaultAudioSink implements AudioSink {
         startMediaTimeUs += adjustmentUs;
         startMediaTimeUsNeedsSync = false;
         // Re-apply playback parameters because the startMediaTimeUs changed.
-        applyAudioProcessorPlaybackParametersAndSkipSilence(presentationTimeUs);
-        if (listener != null && adjustmentUs != 0) {
-          listener.onPositionDiscontinuity();
-        }
+        applyAudioProcessorPlaybackParametersAndSkipSilence(
+            presentationTimeUs, /* notifyPositionDiscontinuity= */ adjustmentUs != 0);
       }
 
       if (configuration.isPcm()) {
@@ -1136,7 +1139,7 @@ public final class DefaultAudioSink implements AudioSink {
 
     if (audioOutput.isStalled()) {
       Log.w(TAG, "Resetting stalled audio output");
-      flush(/* resetEncoderDelayPadding= */ false);
+      flush(/* isExternalFlush= */ false);
       return true;
     }
 
@@ -1710,10 +1713,13 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public void flush() {
-    flush(/* resetEncoderDelayPadding= */ true);
+    flush(/* isExternalFlush= */ true);
   }
 
-  private void flush(boolean resetEncoderDelayPadding) {
+  private void flush(boolean isExternalFlush) {
+    if (isExternalFlush) {
+      pendingPositionDiscontinuity = false;
+    }
     boolean promotedPendingConfiguration = false;
     if (pendingConfiguration != null) {
       configuration = pendingConfiguration;
@@ -1721,7 +1727,7 @@ public final class DefaultAudioSink implements AudioSink {
       promotedPendingConfiguration = true;
     }
     if (configuration != null) {
-      if (resetEncoderDelayPadding) {
+      if (isExternalFlush) {
         configuration.encoderDelay = configuration.inputFormat.encoderDelay;
         configuration.encoderPadding = configuration.inputFormat.encoderPadding;
       }
@@ -1734,6 +1740,11 @@ public final class DefaultAudioSink implements AudioSink {
     }
     trimmingAudioProcessor.resetTrimmedFrameCount();
     if (isAudioOutputInitialized()) {
+      if (!isExternalFlush) {
+        for (MediaPositionParameters checkpoint : mediaPositionParametersCheckpoints) {
+          pendingPositionDiscontinuity |= checkpoint.notifyPositionDiscontinuity;
+        }
+      }
       resetSinkStateForFlush();
       audioOutputListener = null;
       // We need to release the audio output on every flush because of known AudioTrack flush issues
@@ -1779,7 +1790,7 @@ public final class DefaultAudioSink implements AudioSink {
   // Internal methods.
 
   private void reconfigureAndFlush() {
-    flush(/* resetEncoderDelayPadding= */ false);
+    flush(/* isExternalFlush= */ false);
     if (configuration != null) {
       OutputConfig outputConfig;
       try {
@@ -1847,7 +1858,8 @@ public final class DefaultAudioSink implements AudioSink {
     }
   }
 
-  private void applyAudioProcessorPlaybackParametersAndSkipSilence(long presentationTimeUs) {
+  private void applyAudioProcessorPlaybackParametersAndSkipSilence(
+      long presentationTimeUs, boolean notifyPositionDiscontinuity) {
     PlaybackParameters audioProcessorPlaybackParameters;
     if (!useAudioOutputPlaybackParams()) {
       playbackParameters =
@@ -1866,7 +1878,8 @@ public final class DefaultAudioSink implements AudioSink {
         new MediaPositionParameters(
             audioProcessorPlaybackParameters,
             /* mediaTimeUs= */ max(0, presentationTimeUs),
-            /* audioOutputPositionUs= */ configuration.framesToDurationUs(getWrittenFrames())));
+            /* audioOutputPositionUs= */ configuration.framesToDurationUs(getWrittenFrames()),
+            notifyPositionDiscontinuity));
     setupAudioProcessors(presentationTimeUs);
     if (listener != null) {
       listener.onSkipSilenceEnabledChanged(skipSilenceEnabled);
@@ -1909,10 +1922,12 @@ public final class DefaultAudioSink implements AudioSink {
    * @return The current media time, in microseconds.
    */
   private long applyMediaPositionParameters(long positionUs) {
+    boolean notifyPositionDiscontinuity = false;
     while (!mediaPositionParametersCheckpoints.isEmpty()
         && positionUs >= mediaPositionParametersCheckpoints.getFirst().audioOutputPositionUs) {
       // We are playing (or about to play) media with the new parameters, so update them.
       mediaPositionParameters = mediaPositionParametersCheckpoints.remove();
+      notifyPositionDiscontinuity |= mediaPositionParameters.notifyPositionDiscontinuity;
     }
 
     long playoutDurationSinceLastCheckpointUs =
@@ -1920,23 +1935,29 @@ public final class DefaultAudioSink implements AudioSink {
     long estimatedMediaDurationSinceLastCheckpointUs =
         Util.getMediaDurationForPlayoutDuration(
             playoutDurationSinceLastCheckpointUs, mediaPositionParameters.playbackParameters.speed);
+    long currentMediaPositionUs;
     if (mediaPositionParametersCheckpoints.isEmpty()) {
       long actualMediaDurationSinceLastCheckpointUs =
           audioProcessorChain.getMediaDuration(playoutDurationSinceLastCheckpointUs);
-      long currentMediaPositionUs =
+      currentMediaPositionUs =
           mediaPositionParameters.mediaTimeUs + actualMediaDurationSinceLastCheckpointUs;
       mediaPositionParameters.mediaPositionDriftUs =
           actualMediaDurationSinceLastCheckpointUs - estimatedMediaDurationSinceLastCheckpointUs;
-      return currentMediaPositionUs;
     } else {
       // The processor chain has been configured with new parameters, but we're still playing audio
       // that was processed using previous parameters. We can't scale the playout duration using the
       // processor chain in this case, so we fall back to scaling using the previous parameters'
       // target speed instead.
-      return mediaPositionParameters.mediaTimeUs
-          + estimatedMediaDurationSinceLastCheckpointUs
-          + mediaPositionParameters.mediaPositionDriftUs;
+      currentMediaPositionUs =
+          mediaPositionParameters.mediaTimeUs
+              + estimatedMediaDurationSinceLastCheckpointUs
+              + mediaPositionParameters.mediaPositionDriftUs;
     }
+    if (notifyPositionDiscontinuity && listener != null) {
+      // Notify synchronously before returning so callers allow the position jump on this read.
+      listener.onPositionDiscontinuity();
+    }
+    return currentMediaPositionUs;
   }
 
   private void maybeRecordSkippedSilence() {
@@ -2179,6 +2200,12 @@ public final class DefaultAudioSink implements AudioSink {
     public final long audioOutputPositionUs;
 
     /**
+     * Whether {@link Listener#onPositionDiscontinuity()} should be called when playout reaches this
+     * checkpoint.
+     */
+    private final boolean notifyPositionDiscontinuity;
+
+    /**
      * An updatable value for the observed drift between the actual media time and the one that can
      * be calculated from the other parameters.
      */
@@ -2192,9 +2219,22 @@ public final class DefaultAudioSink implements AudioSink {
 
     private MediaPositionParameters(
         PlaybackParameters playbackParameters, long mediaTimeUs, long audioOutputPositionUs) {
+      this(
+          playbackParameters,
+          mediaTimeUs,
+          audioOutputPositionUs,
+          /* notifyPositionDiscontinuity= */ false);
+    }
+
+    private MediaPositionParameters(
+        PlaybackParameters playbackParameters,
+        long mediaTimeUs,
+        long audioOutputPositionUs,
+        boolean notifyPositionDiscontinuity) {
       this.playbackParameters = playbackParameters;
       this.mediaTimeUs = mediaTimeUs;
       this.audioOutputPositionUs = audioOutputPositionUs;
+      this.notifyPositionDiscontinuity = notifyPositionDiscontinuity;
     }
   }
 
