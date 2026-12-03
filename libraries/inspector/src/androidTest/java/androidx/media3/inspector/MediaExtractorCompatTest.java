@@ -641,6 +641,23 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  public void setDataSource_encodedSchemeLocalUri_doesNotMakeHttpRequest() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    byte[] fileData = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+    try (MockWebServer mockWebServer = new MockWebServer()) {
+      mockWebServer.enqueue(new MockResponse().setBody(new Buffer().write(fileData)));
+      Uri uri = Uri.parse(mockWebServer.url("/test-path").toString().replace(":", "%3A"));
+      assertThat(uri.getScheme()).isNull();
+      MediaExtractorCompat mediaExtractorCompat = new MediaExtractorCompat(context);
+
+      assertThrows(
+          IOException.class,
+          () -> mediaExtractorCompat.setDataSource(context, uri, /* headers= */ null));
+      assertThat(mockWebServer.getRequestCount()).isEqualTo(0);
+    }
+  }
+
+  @Test
   public void readNonSyncSample_whenSyncSampleIsExpected_noSampleIsQueued() throws IOException {
     TrackOutput[] outputs = new TrackOutput[1];
     byte[] sampleData = new byte[] {(byte) 1, (byte) 2, (byte) 3};
