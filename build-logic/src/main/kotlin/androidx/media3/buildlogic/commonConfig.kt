@@ -66,6 +66,15 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
       // TODO: https://github.com/square/okhttp/issues/9084 - Remove once OkHttp publishes Gradle
       // dependency alignment metadata.
       components.all<OkHttpVersionAlignmentRule>()
+
+      modules {
+        module("org.checkerframework:checker-qual") {
+          replacedBy(
+            "io.github.eisop:checker-qual",
+            "EISOP checker-qual provides the same org.checkerframework.* classes plus EISOP qualifiers.",
+          )
+        }
+      }
     }
 
     compileOptions.apply {
@@ -94,10 +103,6 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
     compilerOptions {
       freeCompilerArgs.add("-Xannotation-default-target=param-property")
       freeCompilerArgs.add("-Xwarning-level=OPT_IN_USAGE:error")
-      // TODO: b/575756481 - Remove once kotlinGradlePlugin is upgraded to 2.3.0+.
-      // play-services-cast-framework 23.0.0 bundles internal .kotlin_module files compiled with
-      // Kotlin 2.4.0 metadata, which is incompatible with Kotlin 2.2.0's metadata version check.
-      freeCompilerArgs.add("-Xskip-metadata-version-check")
     }
   }
 
@@ -116,6 +121,10 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
         }
       }
     }
+  }
+
+  if (media3Module?.checkNullness == true) {
+    configureNullnessCheck(android, libs)
   }
 }
 

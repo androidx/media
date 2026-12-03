@@ -66,7 +66,6 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     public Builder(MediaSource mediaSource) {
       this.mediaSource = checkNotNull(mediaSource);
       this.config = new MediaItem.ClippingConfiguration.Builder();
-      enableClippingInMediaPeriod = Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     }
 
     /**
@@ -239,7 +238,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     /**
      * Sets whether to delegate end-position clipping to {@link MediaPeriod} instances.
      *
-     * <p>The default value is determined by {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD}.
+     * <p>The default value is {@code false}. End-position clipping is delegated to {@link
+     * MediaPeriod} instances if either this method is set to {@code true} or {@link
+     * Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD} is enabled.
      *
      * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
      *     MediaPeriod} instances.
@@ -364,7 +365,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   private ClippingMediaSource(Builder builder) {
     super(builder.mediaSource);
     this.config = builder.config.build();
-    this.enableClippingInMediaPeriod = builder.enableClippingInMediaPeriod;
+    this.enableClippingInMediaPeriod =
+        builder.enableClippingInMediaPeriod
+            || Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     mediaPeriods = new ArrayList<>();
     window = new Timeline.Window();
   }

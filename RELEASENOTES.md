@@ -33,6 +33,9 @@
         exceptions when disabling or resetting a failing renderer and avoiding a
         spurious automatic transition when a renderer fails on the currently
         playing period.
+    *   Avoid disabling unaffected renderers on track reselections during
+        per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
     *   Fix an issue where skipping the current ad while
         `setEnforceAdPlaybackOnTimelineRefresh(false)` is set skips all
         remaining ads in the same ad group
@@ -55,6 +58,10 @@
         `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
         which is enabled in canary mode.
 *   Track Selection:
+    *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
+        (such as LL-HLS preload hints) caused bandwidth allocation to select the
+        lowest quality when a time-to-first-byte estimate is available
+        ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
         auxiliary tracks (`Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS`).
@@ -194,6 +201,10 @@
         and throw `ParserException` instead of `StringIndexOutOfBoundsException`
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
+    *   Fix an issue where live `Window.windowStartTimeMs` could become stale
+        and playback across discontinuities could fail after
+        `#EXT-X-PROGRAM-DATE-TIME` tags scroll out of sliding-window playlists
+        ([#3067](https://github.com/androidx/media/issues/3067)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
@@ -275,6 +286,7 @@
         line with other AndroidX libraries. The libraries now contain Java 11
         bytecode (class file version 55)
         ([#1891](https://github.com/androidx/media/issues/1891)).
+    *   Upgrade Kotlin from 2.2.0 to 2.3.21.
 
 ## 1.12
 

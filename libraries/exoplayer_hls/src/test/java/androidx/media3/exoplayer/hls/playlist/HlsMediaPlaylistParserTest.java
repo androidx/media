@@ -480,9 +480,7 @@ public class HlsMediaPlaylistParserTest {
   }
 
   @Test
-  public void
-      parseMediaPlaylist_withSkippedSegments_startTimeUsPreservedWhenProgramStartTimeRemoved()
-          throws IOException {
+  public void parse_skippedSegmentsAndDateTimeRemoved_shiftsStartTimeUs() throws IOException {
     Uri playlistUri = Uri.parse("https://example.com/test.m3u8");
     String previousPlaylistString =
         "#EXTM3U\n"
@@ -526,7 +524,8 @@ public class HlsMediaPlaylistParserTest {
             new HlsPlaylistParser(HlsMultivariantPlaylist.EMPTY, previousPlaylist)
                 .parse(playlistUri, inputStream);
 
-    assertThat(playlist.startTimeUs).isEqualTo(1_577_995_200_000_000L);
+    assertThat(playlist.startTimeUs).isEqualTo(1_577_995_204_000_080L);
+    assertThat(playlist.hasProgramDateTime).isTrue();
     assertThat(previousPlaylist.startTimeUs).isEqualTo(1_577_995_200_000_000L);
     assertThat(playlist.segments).hasSize(2);
   }
@@ -580,8 +579,206 @@ public class HlsMediaPlaylistParserTest {
                 .parse(playlistUri, inputStream);
 
     assertThat(previousPlaylist.startTimeUs).isEqualTo(1_000_000L);
+    assertThat(previousPlaylist.hasProgramDateTime).isFalse();
     assertThat(playlist.startTimeUs).isEqualTo(0L);
+    assertThat(playlist.hasProgramDateTime).isFalse();
     assertThat(playlist.segments).hasSize(2);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedInSlidingWindow_shiftsStartTimeUs() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:5\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:5.00000,\n"
+            + "fileSequence11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:5\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence13.ts\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isTrue();
+    assertThat(playlist.startTimeUs).isEqualTo(previousPlaylist.startTimeUs + 9_000_000L);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedTrailingParts_doesNotDoubleCountParts() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part12.0.ts\"\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence13.ts\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isTrue();
+    assertThat(playlist.startTimeUs).isEqualTo(previousPlaylist.startTimeUs + 8_000_000L);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedSameSeqEmptySegments_keepsStartTimeUs() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part10.0.ts\"\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part10.0.ts\"\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part10.1.ts\"\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isTrue();
+    assertThat(playlist.startTimeUs).isEqualTo(previousPlaylist.startTimeUs);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedEmptySegmentsNextSeq_unsetsDateTime() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part10.0.ts\"\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=2.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXT-X-PART:DURATION=2.00000,URI=\"part11.0.ts\"\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isFalse();
+    assertThat(playlist.startTimeUs).isEqualTo(0L);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedWithDisjointGap_unsetsDateTimeAndStart() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:13\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence13.ts\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isFalse();
+    assertThat(playlist.startTimeUs).isEqualTo(0L);
+  }
+
+  @Test
+  public void parse_dateTimeRemovedSeqDecreased_unsetsDateTimeAndStart() throws IOException {
+    String previousPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:8\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence8.ts\n";
+    HlsMediaPlaylist previousPlaylist =
+        parseMediaPlaylist(/* previousPlaylist= */ null, previousPlaylistString);
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(previousPlaylist, playlistString);
+
+    assertThat(playlist.hasProgramDateTime).isFalse();
+    assertThat(playlist.startTimeUs).isEqualTo(0L);
+  }
+
+  @Test
+  public void parse_epochZeroProgramDateTime_setsAndPropagatesDateTime() throws IOException {
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:0\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence0.ts\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:10.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence1.ts\n";
+    String nextPlaylistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:4\n"
+            + "#EXT-X-MEDIA-SEQUENCE:1\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence1.ts\n";
+
+    HlsMediaPlaylist playlist = parseMediaPlaylist(/* previousPlaylist= */ null, playlistString);
+    HlsMediaPlaylist refreshedPlaylist = parseMediaPlaylist(playlist, nextPlaylistString);
+
+    assertThat(playlist.hasProgramDateTime).isTrue();
+    assertThat(playlist.startTimeUs).isEqualTo(0L);
+    assertThat(refreshedPlaylist.hasProgramDateTime).isTrue();
+    assertThat(refreshedPlaylist.startTimeUs).isEqualTo(4_000_000L);
   }
 
   @Test
@@ -2974,5 +3171,14 @@ public class HlsMediaPlaylistParserTest {
     assertThat(playlist.segments.get(0).url).isEqualTo("segment_{$undefined_var}.ts");
     assertThat(playlist.segments.get(1).url)
         .isEqualTo("{$undefined_var}_resolved_{$other_undefined}.ts");
+  }
+
+  private static HlsMediaPlaylist parseMediaPlaylist(
+      @Nullable HlsMediaPlaylist previousPlaylist, String playlistString) throws IOException {
+    Uri playlistUri = Uri.parse("https://example.com/test.m3u8");
+    InputStream inputStream = new ByteArrayInputStream(Util.getUtf8Bytes(playlistString));
+    return (HlsMediaPlaylist)
+        new HlsPlaylistParser(HlsMultivariantPlaylist.EMPTY, previousPlaylist)
+            .parse(playlistUri, inputStream);
   }
 }

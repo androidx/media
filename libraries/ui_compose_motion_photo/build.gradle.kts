@@ -38,4 +38,5 @@ dependencies {
   testImplementation(project(":test-utils"))
   testImplementation(libs.robolectric)
   testImplementation(libs.mockito.core)
+  testImplementation(libs.guava.testlib)
 }

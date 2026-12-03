@@ -1355,8 +1355,9 @@ public final class HlsMediaPlaylist extends HlsPlaylist {
 
   /**
    * If {@link #hasProgramDateTime} is true, contains the datetime as microseconds since epoch.
-   * Otherwise, contains the aggregated duration of removed segments up to this snapshot of the
-   * playlist.
+   * Otherwise, contains an approximate start time in microseconds in the same timebase as {@link
+   * HlsPlaylistTracker#getInitialStartTimeUs()} (starting at 0 when no earlier snapshot had a
+   * program date-time, and advancing across removed segments).
    */
   public final long startTimeUs;
 
@@ -1390,7 +1391,11 @@ public final class HlsMediaPlaylist extends HlsPlaylist {
   /** Whether the playlist contains the #EXT-X-ENDLIST tag. */
   public final boolean hasEndTag;
 
-  /** Whether the playlist contains a #EXT-X-PROGRAM-DATE-TIME tag. */
+  /**
+   * Whether the playlist has a known program date-time, either from a {@code
+   * #EXT-X-PROGRAM-DATE-TIME} tag in this playlist or propagated from a previous or primary
+   * playlist.
+   */
   public final boolean hasProgramDateTime;
 
   /**
@@ -1561,6 +1566,15 @@ public final class HlsMediaPlaylist extends HlsPlaylist {
    * @return An identical playlist including the provided discontinuity and timing information.
    */
   public HlsMediaPlaylist copyWith(long startTimeUs, int discontinuitySequence) {
+    return copyWith(startTimeUs, discontinuitySequence, hasProgramDateTime);
+  }
+
+  /**
+   * Returns a playlist identical to this one except for the start time, discontinuity sequence,
+   * {@link #hasDiscontinuitySequence} (set to true), and {@code hasProgramDateTime} values.
+   */
+  /* package */ HlsMediaPlaylist copyWith(
+      long startTimeUs, int discontinuitySequence, boolean hasProgramDateTime) {
     return new HlsMediaPlaylist(
         playlistType,
         baseUri,
@@ -1617,5 +1631,26 @@ public final class HlsMediaPlaylist extends HlsPlaylist {
         renditionReports,
         interstitials,
         lastSeenInitSegment);
+  }
+
+  /**
+   * Computes the start time in microseconds for a playlist starting at {@code mediaSequence} by
+   * advancing {@link #startTimeUs} across segments removed from this playlist, or returns {@link
+   * C#TIME_UNSET} if {@code mediaSequence} precedes {@link #mediaSequence} or leaves a gap after
+   * {@link #segments}.
+   */
+  /* package */ long getAdjustedStartTimeUs(long mediaSequence) {
+    long mediaSequenceOffset = mediaSequence - this.mediaSequence;
+    if (mediaSequenceOffset == 0) {
+      return startTimeUs;
+    } else if (mediaSequenceOffset > 0 && mediaSequenceOffset < segments.size()) {
+      return startTimeUs + segments.get((int) mediaSequenceOffset).relativeStartTimeUs;
+    } else if (mediaSequenceOffset == segments.size()) {
+      // segments is non-empty because mediaSequenceOffset == 0 was handled above. Avoid
+      // durationUs because it includes trailingParts, which belong to mediaSequence.
+      Segment lastSegment = Iterables.getLast(segments);
+      return startTimeUs + lastSegment.relativeStartTimeUs + lastSegment.durationUs;
+    }
+    return C.TIME_UNSET;
   }
 }

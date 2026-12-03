@@ -435,11 +435,10 @@ public class ImaServerSideAdInsertionMediaSourceTest {
           return mockAdsLoader;
         });
     List<AdsLoadedListener> adsLoadedListeners = new ArrayList<>();
-    doAnswer(
-            invocation -> {
-              adsLoadedListeners.add(invocation.getArgument(0));
-              return null;
-            })
+    doAnswer(invocation -> {
+          adsLoadedListeners.add(invocation.getArgument(0));
+          return null;
+        })
         .when(mockAdsLoader)
         .addAdsLoadedListener(any());
     when(mockAdsLoader.requestStream(any()))

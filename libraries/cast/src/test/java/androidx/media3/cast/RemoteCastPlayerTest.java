@@ -209,12 +209,11 @@ public class RemoteCastPlayerTest {
     when(mockRemoteMediaClient.pause()).thenReturn(mockPendingResult);
     defaultSuccessResult = mock(MediaChannelResult.class);
     when(defaultSuccessResult.getStatus()).thenReturn(new Status(CastStatusCodes.SUCCESS));
-    doAnswer(
-            invocation -> {
-              ResultCallback<MediaChannelResult> callback = invocation.getArgument(0);
-              pendingResultCallbacks.add(callback);
-              return null;
-            })
+    doAnswer(invocation -> {
+          ResultCallback<MediaChannelResult> callback = invocation.getArgument(0);
+          pendingResultCallbacks.add(callback);
+          return null;
+        })
         .when(defaultPendingResult)
         .setResultCallback(any());
     when(mockRemoteMediaClient.load(any(MediaLoadRequestData.class)))
@@ -2624,12 +2623,11 @@ public class RemoteCastPlayerTest {
 
   @Test
   public void onStatusUpdated_withPendingTrackSelection_doesNotInvokeTrackSelector() {
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return new CastTrackSelectorResult(
-                  ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return new CastTrackSelectorResult(
+              ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
@@ -2659,12 +2657,11 @@ public class RemoteCastPlayerTest {
 
   @Test
   public void onStatusUpdated_afterMaskingCompletes_acceptsSubsequentUpdates() {
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return new CastTrackSelectorResult(
-                  ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return new CastTrackSelectorResult(
+              ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
@@ -2705,12 +2702,11 @@ public class RemoteCastPlayerTest {
 
   @Test
   public void onSessionChange_clearsMaskingState_acceptsSubsequentUpdates() {
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return new CastTrackSelectorResult(
-                  ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return new CastTrackSelectorResult(
+              ImmutableSet.of(request.trackGroupList.get(1)), request.trackSelectionParameters);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
@@ -2765,12 +2761,11 @@ public class RemoteCastPlayerTest {
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
     when(mockMediaStatus.getActiveTrackIds()).thenReturn(new long[] {1});
     // The selector returns the same active tracks and parameters.
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return new CastTrackSelectorResult(
-                  request.currentlySelectedTrackGroups, request.trackSelectionParameters);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return new CastTrackSelectorResult(
+              request.currentlySelectedTrackGroups, request.trackSelectionParameters);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
 
@@ -2790,15 +2785,14 @@ public class RemoteCastPlayerTest {
         .thenReturn(new long[] {FAKE_MEDIA_TRACK_AUDIO.getId()});
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
 
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              ImmutableSet<TrackGroup> videoTrackSet =
-                  request.trackGroupList.stream()
-                      .filter(it -> it.type == C.TRACK_TYPE_VIDEO)
-                      .collect(toImmutableSet());
-              return new CastTrackSelectorResult(videoTrackSet, TrackSelectionParameters.DEFAULT);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          ImmutableSet<TrackGroup> videoTrackSet =
+              request.trackGroupList.stream()
+                  .filter(it -> it.type == C.TRACK_TYPE_VIDEO)
+                  .collect(toImmutableSet());
+          return new CastTrackSelectorResult(videoTrackSet, TrackSelectionParameters.DEFAULT);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     remoteMediaClientCallback.onStatusUpdated();
@@ -2903,11 +2897,10 @@ public class RemoteCastPlayerTest {
     when(mockMediaStatus.getActiveTrackIds())
         .thenReturn(new long[] {FAKE_MEDIA_TRACK_AUDIO.getId()});
     shadowOf(Looper.getMainLooper()).idle();
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return request.buildResultUpon().setSelections(ImmutableSet.of()).build();
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return request.buildResultUpon().setSelections(ImmutableSet.of()).build();
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
@@ -2928,11 +2921,10 @@ public class RemoteCastPlayerTest {
     when(mockMediaStatus.getActiveTrackIds())
         .thenReturn(new long[] {FAKE_MEDIA_TRACK_AUDIO.getId()});
     shadowOf(Looper.getMainLooper()).idle();
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return request.buildResultUpon().setSelections(ImmutableSet.of()).build();
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return request.buildResultUpon().setSelections(ImmutableSet.of()).build();
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);
@@ -2952,12 +2944,11 @@ public class RemoteCastPlayerTest {
     when(mockMediaStatus.getActiveTrackIds())
         .thenReturn(new long[] {FAKE_MEDIA_TRACK_AUDIO.getId()});
     TrackGroup invalidTrackGroup = new TrackGroup(new Format.Builder().build());
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return new CastTrackSelectorResult(
-                  ImmutableSet.of(invalidTrackGroup), request.trackSelectionParameters);
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return new CastTrackSelectorResult(
+              ImmutableSet.of(invalidTrackGroup), request.trackSelectionParameters);
+        })
         .when(spyTrackSelector)
         .evaluate(any());
 
@@ -2976,11 +2967,10 @@ public class RemoteCastPlayerTest {
     reset(spyTrackSelector);
     TrackSelectionParameters newParameters =
         new TrackSelectionParameters.Builder().setMaxVideoBitrate(123).build();
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return request.buildResultUpon().setTrackSelectionParameters(newParameters).build();
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return request.buildResultUpon().setTrackSelectionParameters(newParameters).build();
+        })
         .when(spyTrackSelector)
         .evaluate(any());
 
@@ -3007,14 +2997,13 @@ public class RemoteCastPlayerTest {
     reset(mockListener);
     TrackSelectionParameters newParameters =
         new TrackSelectionParameters.Builder().setMaxVideoBitrate(456).build();
-    doAnswer(
-            invocation -> {
-              CastTrackSelectorRequest request = invocation.getArgument(0);
-              return request
-                  .buildResultUpon()
-                  .setSelections(ImmutableSet.copyOf(request.trackGroupList))
-                  .build();
-            })
+    doAnswer(invocation -> {
+          CastTrackSelectorRequest request = invocation.getArgument(0);
+          return request
+              .buildResultUpon()
+              .setSelections(ImmutableSet.copyOf(request.trackGroupList))
+              .build();
+        })
         .when(spyTrackSelector)
         .evaluate(any());
     when(mockRemoteMediaClient.setActiveMediaTracks(any())).thenReturn(mockPendingResult);

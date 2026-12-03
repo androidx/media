@@ -1601,12 +1601,11 @@ public final class AdsMediaSourceTest {
     fakeMediaSource.setCanUpdateMediaItems(true);
     fakeMediaSource.updateMediaItem(mediaItem);
     AdsLoader adsLoader = mock(AdsLoader.class);
-    doAnswer(
-            method -> {
-              ((EventListener) method.getArgument(4))
-                  .onAdPlaybackState(new AdPlaybackState(TEST_ADS_ID));
-              return null;
-            })
+    doAnswer(method -> {
+          ((EventListener) method.getArgument(4))
+              .onAdPlaybackState(new AdPlaybackState(TEST_ADS_ID));
+          return null;
+        })
         .when(adsLoader)
         .start(any(), any(), any(), any(), any());
     return new AdsMediaSource(

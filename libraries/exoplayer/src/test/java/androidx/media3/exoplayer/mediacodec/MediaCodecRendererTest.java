@@ -1592,11 +1592,10 @@ public class MediaCodecRendererTest {
   @Test
   public void resetPosition_withBuffersReceived_flushesCodec() throws Exception {
     MediaCodecAdapter mockCodecAdapter = mock(MediaCodecAdapter.class);
-    doAnswer(
-            invocation -> {
-              ((ThrowingRunnable<?>) invocation.getArgument(0)).run();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ((ThrowingRunnable<?>) invocation.getArgument(0)).run();
+          return null;
+        })
         .when(mockCodecAdapter)
         .useBuffer(any());
     when(mockCodecAdapter.dequeueInputBufferIndex())

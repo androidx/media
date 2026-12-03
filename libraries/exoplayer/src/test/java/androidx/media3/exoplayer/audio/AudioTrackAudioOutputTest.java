@@ -404,24 +404,23 @@ public final class AudioTrackAudioOutputTest {
     AtomicInteger writeCallCount = new AtomicInteger();
     int firstAcceptedBytes = 400 * 4;
     int remainingAcceptedBytes = 600 * 4;
-    doAnswer(
-            invocation -> {
-              ByteBuffer writtenBuffer = invocation.getArgument(0);
-              int sizeInBytes = invocation.getArgument(1);
-              int callIndex = writeCallCount.getAndIncrement();
-              int acceptedBytes;
-              if (callIndex == 0) {
-                acceptedBytes = Math.min(sizeInBytes, firstAcceptedBytes);
-              } else if (callIndex == 1) {
-                acceptedBytes = 0;
-              } else {
-                acceptedBytes = Math.min(sizeInBytes, remainingAcceptedBytes);
-              }
-              byte[] chunk = new byte[acceptedBytes];
-              writtenBuffer.get(chunk);
-              writtenBytes.write(chunk, 0, acceptedBytes);
-              return acceptedBytes;
-            })
+    doAnswer(invocation -> {
+          ByteBuffer writtenBuffer = invocation.getArgument(0);
+          int sizeInBytes = invocation.getArgument(1);
+          int callIndex = writeCallCount.getAndIncrement();
+          int acceptedBytes;
+          if (callIndex == 0) {
+            acceptedBytes = Math.min(sizeInBytes, firstAcceptedBytes);
+          } else if (callIndex == 1) {
+            acceptedBytes = 0;
+          } else {
+            acceptedBytes = Math.min(sizeInBytes, remainingAcceptedBytes);
+          }
+          byte[] chunk = new byte[acceptedBytes];
+          writtenBuffer.get(chunk);
+          writtenBytes.write(chunk, 0, acceptedBytes);
+          return acceptedBytes;
+        })
         .when(spiedAudioTrack)
         .write(any(ByteBuffer.class), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
     audioTrackAudioOutput =

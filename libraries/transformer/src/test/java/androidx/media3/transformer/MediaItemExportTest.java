@@ -290,6 +290,8 @@ public final class MediaItemExportTest {
       @TestParameter boolean enableClippingInMediaPeriod) throws Exception {
     if (enableClippingInMediaPeriod) {
       Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    } else {
+      Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     }
     CapturingMuxer.Factory muxerFactory = new CapturingMuxer.Factory(/* handleAudioAsPcm= */ false);
     Clock clock = new FakeClock(/* isAutoAdvancing= */ true);

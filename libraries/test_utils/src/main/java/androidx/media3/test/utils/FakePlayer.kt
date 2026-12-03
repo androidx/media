@@ -67,7 +67,11 @@ class FakePlayer(
 ) : SimpleBasePlayer(Looper.myLooper()!!) {
   private val handler = Util.createHandlerForCurrentLooper()
 
-  private var state =
+  /**
+   * The state returned by [getState]. Assigning a state that stops playback updates its content
+   * position to where playback stopped, as with a real player.
+   */
+  private var state: State =
     State.Builder()
       .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
       .setPlaybackState(playbackState)
@@ -77,6 +81,14 @@ class FakePlayer(
       .setTrackSelectionParameters(trackSelectionParameters)
       .setDeviceInfo(DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_LOCAL).build())
       .build()
+    set(value) {
+      field =
+        if (field.isAdvancing && !value.isAdvancing) {
+          value.buildUpon().setContentPositionMs(value.contentPositionMsSupplier.get()).build()
+        } else {
+          value
+        }
+    }
 
   /** Whether the player is released */
   @JvmField var released: Boolean = false
@@ -246,7 +258,8 @@ class FakePlayer(
    *
    * Note, that this approach only works
    * * for a single media item (does not consider current item's duration and playlist length)
-   * * assuming the Player is playing (does not react to pauses and discontinuities)
+   * * assuming the Player is playing when it is set (the position stops advancing when playback
+   *   stops and doesn't restart on resume; discontinuities are ignored)
    * * assuming the playback speed does not change after the supplier is set
    */
   fun setPositionSupplierDrivenBy(testScheduler: TestCoroutineScheduler) {
@@ -535,3 +548,11 @@ private val ALL_SEEK_COMMANDS =
     Player.COMMAND_SEEK_BACK,
     Player.COMMAND_SEEK_FORWARD,
   )
+
+/** Whether [SimpleBasePlayer] extrapolates the content position in this state. */
+private val SimpleBasePlayer.State.isAdvancing: Boolean
+  get() =
+    playWhenReady &&
+      playbackState == Player.STATE_READY &&
+      playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+      currentAdGroupIndex == C.INDEX_UNSET

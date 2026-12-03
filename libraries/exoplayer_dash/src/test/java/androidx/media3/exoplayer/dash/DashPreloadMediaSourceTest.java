@@ -225,11 +225,10 @@ public final class DashPreloadMediaSourceTest {
   @Test
   public void preload_loadToTheEndOfSource() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return null;
+        })
         .when(mockPreloadControl)
         .onLoadedToTheEndOfSource(any());
     TrackSelector trackSelector =
@@ -265,11 +264,10 @@ public final class DashPreloadMediaSourceTest {
   @Test
   public void preload_withSmallTargetBufferBytesThreshold_onLoadingUnableToContinueCalled() {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return null;
+        })
         .when(mockPreloadControl)
         .onLoadedToTheEndOfSource(any());
     TrackSelector trackSelector =
