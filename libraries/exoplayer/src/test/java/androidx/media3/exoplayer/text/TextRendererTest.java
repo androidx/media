@@ -23,7 +23,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.os.Looper;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
@@ -33,6 +35,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -41,6 +44,7 @@ import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.NoSampleRenderer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererConfiguration;
+import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -1669,6 +1673,63 @@ public class TextRendererTest {
     // Expects ~2 initial renders plus 2 one-second idle wakeups (versus ~220 with 10ms polling).
     assertThat(renderCountAtSampleInjection.get()).isIn(Range.open(0, 15));
     assertThat(renderedCueTexts).containsExactly("late-cue", "").inOrder();
+  }
+
+  @Test
+  public void render_afterInitWithFakeClock_outputsCuesInClockOrder() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    HandlerWrapper clockHandler =
+        fakeClock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    List<String> events = new ArrayList<>();
+    TextRenderer renderer =
+        new TextRenderer(cueGroup -> events.add("cues"), Looper.getMainLooper());
+    renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+    enableRenderer(
+        renderer,
+        TEXT_FORMAT,
+        ImmutableList.of(
+            sample(
+                /* timeUs= */ 0,
+                C.BUFFER_FLAG_KEY_FRAME,
+                encodeSingleCue("test", /* durationUs= */ 1_000_000)),
+            END_OF_STREAM_ITEM));
+    renderer.start();
+    shadowOf(Looper.getMainLooper()).idle();
+    events.clear();
+
+    clockHandler.post(() -> events.add("before"));
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    clockHandler.post(() -> events.add("after"));
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(events).containsExactly("before", "cues", "after").inOrder();
+  }
+
+  @Test
+  public void render_withoutInit_dispatchesCuesOnOutputLooper() throws Exception {
+    List<CueGroup> outputCueGroups = new ArrayList<>();
+    TextRenderer renderer = new TextRenderer(outputCueGroups::add, Looper.getMainLooper());
+    enableRenderer(
+        renderer,
+        TEXT_FORMAT,
+        ImmutableList.of(
+            sample(
+                /* timeUs= */ 0,
+                C.BUFFER_FLAG_KEY_FRAME,
+                encodeSingleCue("test", /* durationUs= */ 1_000_000)),
+            END_OF_STREAM_ITEM));
+    renderer.start();
+    shadowOf(Looper.getMainLooper()).idle();
+    outputCueGroups.clear();
+
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    ImmutableList<CueGroup> outputCueGroupsBeforeIdle = ImmutableList.copyOf(outputCueGroups);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(outputCueGroupsBeforeIdle).isEmpty();
+    assertThat(outputCueGroups).hasSize(1);
+    assertThat(outputCueGroups.get(0).cues).hasSize(1);
+    assertThat(outputCueGroups.get(0).cues.get(0).text.toString()).isEqualTo("test");
   }
 
   private static Renderer createRenderCountingRenderer(AtomicInteger renderCount) {

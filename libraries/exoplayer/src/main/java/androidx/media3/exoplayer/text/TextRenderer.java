@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
-import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
@@ -32,7 +31,9 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -131,9 +132,11 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   private int nextSubtitleEventIndex;
 
   // Fields used with both CuesWithTiming and Subtitle objects
-  private final @Nullable Handler outputHandler;
+  private final @Nullable Looper outputLooper;
   private final TextOutput output;
   private final FormatHolder formatHolder;
+
+  private @Nullable HandlerWrapper outputHandler;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
   private @Nullable Format streamFormat;
@@ -168,8 +171,11 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       SubtitleDecoderFactory subtitleDecoderFactory) {
     super(C.TRACK_TYPE_TEXT);
     this.output = checkNotNull(output);
+    this.outputLooper = outputLooper;
     this.outputHandler =
-        outputLooper == null ? null : Util.createHandler(outputLooper, /* callback= */ this);
+        outputLooper == null
+            ? null
+            : Clock.DEFAULT.createHandler(outputLooper, /* callback= */ this);
     this.subtitleDecoderFactory = subtitleDecoderFactory;
     this.cueDecoder = new CueDecoder();
     this.cueDecoderInputBuffer =
@@ -186,6 +192,15 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   @Override
   public String getName() {
     return TAG;
+  }
+
+  @Override
+  protected void onInit() {
+    if (outputLooper != null) {
+      // Replace the default handler created in the constructor so that output messages respect the
+      // player's Clock.
+      outputHandler = getClock().createHandler(outputLooper, /* callback= */ this);
+    }
   }
 
   @Override
