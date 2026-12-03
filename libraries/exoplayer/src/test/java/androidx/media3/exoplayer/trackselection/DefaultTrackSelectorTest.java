@@ -185,12 +185,11 @@ public final class DefaultTrackSelectorTest {
     Context context = ApplicationProvider.getApplicationContext();
     defaultParameters = Parameters.DEFAULT;
     trackSelector = new DefaultTrackSelector(context);
-    doAnswer(
-            invocation -> {
-              TrackSelectionParameters parameters = invocation.getArgument(0);
-              trackSelector.onParametersActivated(parameters);
-              return null;
-            })
+    doAnswer(invocation -> {
+          TrackSelectionParameters parameters = invocation.getArgument(0);
+          trackSelector.onParametersActivated(parameters);
+          return null;
+        })
         .when(invalidationListener)
         .onTrackSelectionsInvalidated(any());
     trackSelector.init(invalidationListener, bandwidthMeter);

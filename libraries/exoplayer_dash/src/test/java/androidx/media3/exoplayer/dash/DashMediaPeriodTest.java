@@ -601,42 +601,41 @@ public final class DashMediaPeriodTest {
     @SuppressWarnings("unchecked") // Safe because primary DASH streams are ChunkSampleStreams.
     ChunkSampleStream<DashChunkSource> chunkSampleStream =
         (ChunkSampleStream<DashChunkSource>) sampleStreams[0];
-    doAnswer(
-            invocation -> {
-              ChunkHolder holder = invocation.getArgument(3);
-              holder.chunk =
-                  new BaseMediaChunk(
-                      new FakeDataSource(),
-                      new DataSpec(Uri.EMPTY),
-                      videoSelection.getSelectedFormat(),
-                      C.SELECTION_REASON_UNKNOWN,
-                      /* trackSelectionData= */ null,
-                      /* startTimeUs= */ 0,
-                      /* endTimeUs= */ 2_000_000L,
-                      /* clippedStartTimeUs= */ C.TIME_UNSET,
-                      /* clippedEndTimeUs= */ C.TIME_UNSET,
-                      /* chunkIndex= */ 0) {
-                    @Override
-                    public void init(BaseMediaChunkOutput output) {
-                      super.init(output);
-                      output
-                          .track(/* id= */ 0, C.TRACK_TYPE_VIDEO)
-                          .format(videoSelection.getSelectedFormat());
-                    }
+    doAnswer(invocation -> {
+          ChunkHolder holder = invocation.getArgument(3);
+          holder.chunk =
+              new BaseMediaChunk(
+                  new FakeDataSource(),
+                  new DataSpec(Uri.EMPTY),
+                  videoSelection.getSelectedFormat(),
+                  C.SELECTION_REASON_UNKNOWN,
+                  /* trackSelectionData= */ null,
+                  /* startTimeUs= */ 0,
+                  /* endTimeUs= */ 2_000_000L,
+                  /* clippedStartTimeUs= */ C.TIME_UNSET,
+                  /* clippedEndTimeUs= */ C.TIME_UNSET,
+                  /* chunkIndex= */ 0) {
+                @Override
+                public void init(BaseMediaChunkOutput output) {
+                  super.init(output);
+                  output
+                      .track(/* id= */ 0, C.TRACK_TYPE_VIDEO)
+                      .format(videoSelection.getSelectedFormat());
+                }
 
-                    @Override
-                    public void cancelLoad() {}
+                @Override
+                public void cancelLoad() {}
 
-                    @Override
-                    public void load() {}
+                @Override
+                public void load() {}
 
-                    @Override
-                    public boolean isLoadCompleted() {
-                      return false;
-                    }
-                  };
-              return null;
-            })
+                @Override
+                public boolean isLoadCompleted() {
+                  return false;
+                }
+              };
+          return null;
+        })
         .when(chunkSampleStream.getChunkSource())
         .getNextChunk(any(), anyLong(), any(), any());
     boolean unusedContinueLoading =

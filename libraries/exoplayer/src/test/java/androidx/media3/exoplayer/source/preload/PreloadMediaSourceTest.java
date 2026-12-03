@@ -306,11 +306,10 @@ public final class PreloadMediaSourceTest {
   @Test
   public void preload_loadToTheEndOfSource() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return null;
+        })
         .when(mockPreloadControl)
         .onLoadedToTheEndOfSource(any());
     ProgressiveMediaSource.Factory mediaSourceFactory =
@@ -354,11 +353,10 @@ public final class PreloadMediaSourceTest {
   public void preload_withSmallTargetBufferBytesThreshold_onLoadingUnableToContinueCalled()
       throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preloadTerminated.set(true);
-              return false;
-            })
+    doAnswer(invocation -> {
+          preloadTerminated.set(true);
+          return false;
+        })
         .when(mockPreloadControl)
         .onLoadingUnableToContinue(any());
     ProgressiveMediaSource.Factory mediaSourceFactory =
@@ -409,12 +407,11 @@ public final class PreloadMediaSourceTest {
   public void preload_sourceInfoRefreshErrorThrows_onPreloadErrorCalled() throws TimeoutException {
     AtomicReference<PreloadException> preloadExceptionReference = new AtomicReference<>();
     IOException causeException = new IOException("Failed to refresh source info");
-    doAnswer(
-            invocation -> {
-              PreloadException preloadException = invocation.getArgument(0);
-              preloadExceptionReference.set(preloadException);
-              return null;
-            })
+    doAnswer(invocation -> {
+          PreloadException preloadException = invocation.getArgument(0);
+          preloadExceptionReference.set(preloadException);
+          return null;
+        })
         .when(mockPreloadControl)
         .onPreloadError(any(), any());
     MediaSource.Factory mediaSourceFactory =
@@ -505,12 +502,11 @@ public final class PreloadMediaSourceTest {
   public void preload_periodPrepareErrorThrows_onPreloadErrorCalled() throws TimeoutException {
     AtomicReference<PreloadException> preloadExceptionReference = new AtomicReference<>();
     IOException causeException = new IOException("Failed to prepare the period");
-    doAnswer(
-            invocation -> {
-              PreloadException preloadException = invocation.getArgument(0);
-              preloadExceptionReference.set(preloadException);
-              return null;
-            })
+    doAnswer(invocation -> {
+          PreloadException preloadException = invocation.getArgument(0);
+          preloadExceptionReference.set(preloadException);
+          return null;
+        })
         .when(mockPreloadControl)
         .onPreloadError(any(), any());
     MediaSource.Factory mediaSourceFactory =
@@ -590,12 +586,11 @@ public final class PreloadMediaSourceTest {
   public void preload_sampleStreamErrorThrows_onPreloadErrorCalled() throws TimeoutException {
     AtomicReference<PreloadException> preloadExceptionReference = new AtomicReference<>();
     IOException causeException = new IOException("Failed to read the data");
-    doAnswer(
-            invocation -> {
-              PreloadException preloadException = invocation.getArgument(0);
-              preloadExceptionReference.set(preloadException);
-              return null;
-            })
+    doAnswer(invocation -> {
+          PreloadException preloadException = invocation.getArgument(0);
+          preloadExceptionReference.set(preloadException);
+          return null;
+        })
         .when(mockPreloadControl)
         .onPreloadError(any(), any());
     MediaSource.Factory mediaSourceFactory =
@@ -955,27 +950,24 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
-          doAnswer(
-                  createPeriodInvocation -> {
-                    MediaPeriod mediaPeriod = mock(MediaPeriod.class);
-                    doAnswer(
-                            prepareInvocation -> {
-                              MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
-                              callback.onPrepared(mediaPeriod);
-                              return null;
-                            })
-                        .when(mediaPeriod)
-                        .prepare(any(), anyLong());
-                    return mediaPeriod;
-                  })
+          doAnswer(createPeriodInvocation -> {
+                MediaPeriod mediaPeriod = mock(MediaPeriod.class);
+                doAnswer(prepareInvocation -> {
+                      MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
+                      callback.onPrepared(mediaPeriod);
+                      return null;
+                    })
+                    .when(mediaPeriod)
+                    .prepare(any(), anyLong());
+                return mediaPeriod;
+              })
               .when(mockMediaSource)
               .createPeriod(any(), any(), anyLong());
           return mockMediaSource;
@@ -1030,27 +1022,24 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline());
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
-          doAnswer(
-                  createPeriodInvocation -> {
-                    MediaPeriod mediaPeriod = mock(MediaPeriod.class);
-                    doAnswer(
-                            prepareInvocation -> {
-                              MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
-                              callback.onPrepared(mediaPeriod);
-                              return null;
-                            })
-                        .when(mediaPeriod)
-                        .prepare(any(), anyLong());
-                    return mediaPeriod;
-                  })
+          doAnswer(createPeriodInvocation -> {
+                MediaPeriod mediaPeriod = mock(MediaPeriod.class);
+                doAnswer(prepareInvocation -> {
+                      MediaPeriod.Callback callback = prepareInvocation.getArgument(0);
+                      callback.onPrepared(mediaPeriod);
+                      return null;
+                    })
+                    .when(mediaPeriod)
+                    .prepare(any(), anyLong());
+                return mediaPeriod;
+              })
               .when(mockMediaSource)
               .createPeriod(any(), any(), anyLong());
           return mockMediaSource;
@@ -1265,12 +1254,11 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
           when(mockMediaSource.createPeriod(any(), any(), anyLong()))
@@ -1313,12 +1301,11 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
           when(mockMediaSource.createPeriod(any(), any(), anyLong()))
@@ -1361,12 +1348,11 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
           when(mockMediaSource.createPeriod(any(), any(), anyLong()))
@@ -1413,12 +1399,11 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
           when(mockMediaSource.createPeriod(any(), any(), anyLong()))
@@ -1458,12 +1443,11 @@ public final class PreloadMediaSourceTest {
         .thenAnswer(invocation -> {
           MediaSource mockMediaSource = mock(MediaSource.class);
           internalSourceReference.set(mockMediaSource);
-          doAnswer(
-                  prepareSourceInvocation -> {
-                    MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
-                    caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
-                    return null;
-                  })
+          doAnswer(prepareSourceInvocation -> {
+                MediaSource.MediaSourceCaller caller = prepareSourceInvocation.getArgument(0);
+                caller.onSourceInfoRefreshed(mockMediaSource, new FakeTimeline(1));
+                return null;
+              })
               .when(mockMediaSource)
               .prepareSource(any(), any(), any(BandwidthMeter.class));
           when(mockMediaSource.createPeriod(any(), any(), anyLong()))

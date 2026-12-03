@@ -245,12 +245,11 @@ public final class ChunkSampleStreamTest {
   @Test
   public void getFlags_loadingFinishedWithoutMediaChunks_returnsZero() {
     chunkSampleStream = createChunkSampleStreamHandlingInitialDiscontinuity();
-    doAnswer(
-            invocation -> {
-              ChunkHolder chunkHolder = invocation.getArgument(3);
-              chunkHolder.endOfStream = true;
-              return null;
-            })
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), any(), any());
 
@@ -376,12 +375,11 @@ public final class ChunkSampleStreamTest {
           @Override
           public void load() {}
         };
-    doAnswer(
-            invocation -> {
-              ChunkHolder chunkHolder = invocation.getArgument(3);
-              chunkHolder.chunk = testChunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.chunk = testChunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), any(), any());
     boolean unusedContinue =
@@ -408,12 +406,11 @@ public final class ChunkSampleStreamTest {
     ChunkSampleStream<ChunkSource> stream = createChunkSampleStreamWithMetadataTrack(emsgFormat);
     ChunkSampleStream<ChunkSource>.EmbeddedSampleStream embeddedStream =
         stream.selectEmbeddedTrack(/* positionUs= */ 0, C.TRACK_TYPE_METADATA);
-    doAnswer(
-            invocation -> {
-              ChunkHolder chunkHolder = invocation.getArgument(3);
-              chunkHolder.endOfStream = true;
-              return null;
-            })
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), any(), any());
     boolean unusedContinue =

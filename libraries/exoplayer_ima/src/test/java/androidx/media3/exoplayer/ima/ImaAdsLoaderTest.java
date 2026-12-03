@@ -1618,11 +1618,10 @@ public final class ImaAdsLoaderTest {
         new ArrayList<>();
     // Deliberately don't handle removeAdsLoadedListener to allow testing behavior if the IMA SDK
     // invokes callbacks after release.
-    doAnswer(
-            invocation -> {
-              adsLoadedListeners.add(invocation.getArgument(0));
-              return null;
-            })
+    doAnswer(invocation -> {
+          adsLoadedListeners.add(invocation.getArgument(0));
+          return null;
+        })
         .when(mockAdsLoader)
         .addAdsLoadedListener(any());
     when(mockAdsManagerLoadedEvent.getAdsManager()).thenReturn(mockAdsManager);
@@ -1640,34 +1639,30 @@ public final class ImaAdsLoaderTest {
         .when(mockAdsLoader)
         .requestAds(mockAdsRequest);
 
-    doAnswer(
-            invocation -> {
-              adEventListener = invocation.getArgument(0);
-              return null;
-            })
+    doAnswer(invocation -> {
+          adEventListener = invocation.getArgument(0);
+          return null;
+        })
         .when(mockAdsManager)
         .addAdEventListener(any());
 
-    doAnswer(
-            invocation -> {
-              contentProgressProvider = invocation.getArgument(0);
-              return null;
-            })
+    doAnswer(invocation -> {
+          contentProgressProvider = invocation.getArgument(0);
+          return null;
+        })
         .when(mockAdsRequest)
         .setContentProgressProvider(any());
 
-    doAnswer(
-            invocation -> {
-              videoAdPlayer = invocation.getArgument(1);
-              return mockAdDisplayContainer;
-            })
+    doAnswer(invocation -> {
+          videoAdPlayer = invocation.getArgument(1);
+          return mockAdDisplayContainer;
+        })
         .when(mockImaFactory)
         .createAdDisplayContainer(any(), any());
-    doAnswer(
-            invocation -> {
-              videoAdPlayer = invocation.getArgument(1);
-              return mockAdDisplayContainer;
-            })
+    doAnswer(invocation -> {
+          videoAdPlayer = invocation.getArgument(1);
+          return mockAdDisplayContainer;
+        })
         .when(mockImaFactory)
         .createAudioAdDisplayContainer(any(), any());
     when(mockImaFactory.createAdsRenderingSettings()).thenReturn(mockAdsRenderingSettings);

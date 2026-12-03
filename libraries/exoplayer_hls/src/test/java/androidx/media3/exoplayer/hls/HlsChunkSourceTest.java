@@ -2048,16 +2048,15 @@ public class HlsChunkSourceTest {
         .thenReturn(ImmutableList.of());
 
     AtomicBoolean manifestLoaded = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              String currentPathwayId = invocation.getArgument(0);
-              String previousPathwayId = invocation.getArgument(1);
-              if (Objects.equals("CDN-A", currentPathwayId)
-                  && Objects.equals("CDN-B", previousPathwayId)) {
-                manifestLoaded.set(true);
-              }
-              return null;
-            })
+    doAnswer(invocation -> {
+          String currentPathwayId = invocation.getArgument(0);
+          String previousPathwayId = invocation.getArgument(1);
+          if (Objects.equals("CDN-A", currentPathwayId)
+              && Objects.equals("CDN-B", previousPathwayId)) {
+            manifestLoaded.set(true);
+          }
+          return null;
+        })
         .when(callback)
         .onCurrentPathwayUpdated(any(), any(), anyLong());
     HlsContentSteeringTracker tracker =

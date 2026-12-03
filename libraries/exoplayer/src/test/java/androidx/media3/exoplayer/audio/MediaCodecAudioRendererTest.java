@@ -200,11 +200,10 @@ public class MediaCodecAudioRendererTest {
         });
     when(audioSink.getFormatOffloadSupport(any()))
         .thenReturn(AudioOffloadSupport.DEFAULT_UNSUPPORTED);
-    doAnswer(
-            invocation -> {
-              audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
-              return null;
-            })
+    doAnswer(invocation -> {
+          audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
+          return null;
+        })
         .when(audioSink)
         .setListener(any(AudioSink.Listener.class));
     mediaCodecSelector =

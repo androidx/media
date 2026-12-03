@@ -74,11 +74,10 @@ public final class DashContentSteeringTrackerTest {
   @Before
   public void setUp() {
     serviceLocationPriorityUpdateCount = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              serviceLocationPriorityUpdateCount.incrementAndGet();
-              return null;
-            })
+    doAnswer(invocation -> {
+          serviceLocationPriorityUpdateCount.incrementAndGet();
+          return null;
+        })
         .when(mockCallback)
         .onServiceLocationPriorityUpdated(any());
     ImmutableList<Location> locations =

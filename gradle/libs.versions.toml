@@ -8,8 +8,6 @@ libTestTargetSdkVersion = "36"
 compileSdkVersion = "37"
 # Track-aware seeking in MediaParser requires compiling against API level 37.2 or later.
 compileSdkMinorVersion = "2"
-# See https://developer.android.com/training/cars/media/automotive-os#automotive-module
-automotiveMinSdkVersion = "28"
 
 # Gradle Plugins
 androidGradlePlugin = "9.5.2"
