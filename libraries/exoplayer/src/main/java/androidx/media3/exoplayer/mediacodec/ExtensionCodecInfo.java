@@ -98,6 +98,14 @@ public class ExtensionCodecInfo extends MediaCodecInfo {
   }
 
   /**
+   * Returns whether decoded PCM output uses Vorbis channel order and must be remapped to Android
+   * audio channel layout.
+   */
+  public boolean needsVorbisToAndroidChannelMappingWorkaround() {
+    return false;
+  }
+
+  /**
    * Evaluates whether the extension decoder can be reused for a new {@link Format}.
    *
    * <p>For audio formats, reuse is not supported and {@link DecoderReuseEvaluation#REUSE_RESULT_NO}

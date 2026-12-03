@@ -26,6 +26,7 @@ import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.o
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.sample;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -80,6 +81,7 @@ import androidx.media3.exoplayer.mediacodec.ExtensionCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeClock;
@@ -89,10 +91,12 @@ import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.ImmutableIntArray;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +118,8 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.ShadowMediaCodecList;
 
 /** Unit tests for {@link MediaCodecAudioRenderer} */
 @RunWith(AndroidJUnit4.class)
@@ -272,6 +278,8 @@ public class MediaCodecAudioRendererTest {
       }
     }
     renderersToRelease.clear();
+    ShadowMediaCodecList.reset();
+    MediaCodecUtil.clearDecoderInfoCache();
     if (firstError instanceof Exception) {
       throw (Exception) firstError;
     } else if (firstError instanceof Error) {
@@ -3111,6 +3119,8 @@ public class MediaCodecAudioRendererTest {
     assertThat(secondSinkConfig.format.channelCount).isEqualTo(6);
     assertThat(secondSinkConfig.format.encoderDelay).isEqualTo(300);
     assertThat(secondSinkConfig.format.encoderPadding).isEqualTo(400);
+    assertThat(secondSinkConfig.outputChannelMapping)
+        .isEqualTo(ImmutableIntArray.of(0, 2, 1, 5, 3, 4));
   }
 
   @Test
@@ -3782,6 +3792,57 @@ public class MediaCodecAudioRendererTest {
   }
 
   @Test
+  public void render_libopusSixChannel_configuresSinkWithVorbisChannelMapping() throws Exception {
+    Format sixChannelOpus =
+        AUDIO_OPUS
+            .buildUpon()
+            .setChannelCount(6)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+    FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
+    MediaCodecAudioRenderer renderer = createExtensionAudioRenderer(fakeDecoder);
+
+    renderSampleStreamToEnd(
+        renderer,
+        sixChannelOpus,
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    verify(audioSink).configure(configCaptor.capture());
+    assertThat(configCaptor.getValue().outputChannelMapping)
+        .isEqualTo(ImmutableIntArray.of(0, 2, 1, 5, 3, 4));
+  }
+
+  @Test
+  public void render_nonLibopusExtensionSixChannel_doesNotApplyVorbisMapping() throws Exception {
+    Format sixChannelOpus =
+        AUDIO_OPUS
+            .buildUpon()
+            .setChannelCount(6)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+    FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
+    MediaCodecAudioRenderer renderer =
+        createExtensionAudioRenderer(
+            configuration -> new ExtensionCodecAdapter(configuration.format, fakeDecoder) {},
+            ExtensionCodecInfo.newInstance(
+                /* name= */ "c2.media3.test.audio.decoder", MimeTypes.AUDIO_OPUS));
+
+    renderSampleStreamToEnd(
+        renderer,
+        sixChannelOpus,
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    verify(audioSink).configure(configCaptor.capture());
+    assertThat(configCaptor.getValue().outputChannelMapping).isNull();
+  }
+
+  @Test
   public void render_extensionCodecOffset_setsFirstSampleAtStartAndSeekToZero() throws Exception {
     FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
     MediaCodecAudioRenderer renderer = createExtensionAudioRenderer(fakeDecoder);
@@ -3845,6 +3906,409 @@ public class MediaCodecAudioRendererTest {
     assertThat(fakeDecoder.queuedSampleFirstSampleFlags)
         .containsExactly(true, false, false, false, true)
         .inOrder();
+  }
+
+  @Test
+  public void supportsFormat_mp4Opus_prefersHeaderChannels() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 6, /* sampleRate= */ 48_000, /* supportsFloat= */ false));
+    Format mp4SixChannelOpusFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+
+    @Capabilities
+    int capabilities = renderer.supportsFormat(createLibopusSelector(), mp4SixChannelOpusFormat);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+  }
+
+  @Test
+  public void supportsFormat_mp4OpusSixChannelWithStereoSink_returnsUnsupportedSubtype()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 48_000, /* supportsFloat= */ false));
+    Format mp4SixChannelOpusFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+
+    @Capabilities
+    int capabilities = renderer.supportsFormat(createLibopusSelector(), mp4SixChannelOpusFormat);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
+  }
+
+  @Test
+  public void getMediaFormat_aopusHdrSixChannel_prefersHeaderChannels() {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 6, /* sampleRate= */ 48_000, /* supportsFloat= */ false));
+    byte[] opusHead = createOpusHeader(/* channelCount= */ 6);
+    byte[] aopusHdr =
+        ByteBuffer.allocate(16 + opusHead.length)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .put("AOPUSHDR".getBytes(US_ASCII))
+            .putLong(opusHead.length)
+            .put(opusHead)
+            .array();
+    Format aopusHdrSixChannelFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(ImmutableList.of(aopusHdr))
+            .build();
+
+    MediaFormat mediaFormat =
+        renderer.getMediaFormat(
+            aopusHdrSixChannelFormat,
+            MimeTypes.AUDIO_OPUS,
+            /* codecMaxInputSize= */ Format.NO_VALUE,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).isEqualTo(6);
+  }
+
+  @Test
+  public void getMediaFormat_mp4Opus_prefersHeaderChannels() {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 6, /* sampleRate= */ 48_000, /* supportsFloat= */ false));
+    Format mp4SixChannelOpusFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+
+    MediaFormat mediaFormat =
+        renderer.getMediaFormat(
+            mp4SixChannelOpusFormat,
+            MimeTypes.AUDIO_OPUS,
+            /* codecMaxInputSize= */ Format.NO_VALUE,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).isEqualTo(6);
+  }
+
+  @Test
+  public void supportsFormat_opusNoFields_resolvesInitData() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 48_000, /* supportsFloat= */ true));
+    Format opusWithoutChannelCountOrSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    @Capabilities
+    int capabilities =
+        renderer.supportsFormat(createLibopusSelector(), opusWithoutChannelCountOrSampleRate);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+  }
+
+  @Test
+  public void getMediaFormat_opusNoFields_resolvesInitData() {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 48_000, /* supportsFloat= */ true));
+    Format opusWithoutChannelCountOrSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    MediaFormat mediaFormat =
+        renderer.getMediaFormat(
+            opusWithoutChannelCountOrSampleRate,
+            MimeTypes.AUDIO_OPUS,
+            /* codecMaxInputSize= */ Format.NO_VALUE,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).isEqualTo(2);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)).isEqualTo(48_000);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING))
+        .isEqualTo(AudioFormat.ENCODING_PCM_FLOAT);
+  }
+
+  @Test
+  public void supportsFormat_opus16kHz_queriesSinkAt48kHz() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 48_000, /* supportsFloat= */ true));
+    Format opusWith16kHzContainerInputSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(16_000)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    @Capabilities
+    int capabilities =
+        renderer.supportsFormat(createLibopusSelector(), opusWith16kHzContainerInputSampleRate);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+  }
+
+  @Test
+  public void supportsFormat_opus16kHzFlagOff_queriesSinkAtContainerRate() throws Exception {
+    Flags.disableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 16_000, /* supportsFloat= */ false));
+    Format opusWith16kHzContainerInputSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(16_000)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    @Capabilities
+    int capabilities =
+        renderer.supportsFormat(createLibopusSelector(), opusWith16kHzContainerInputSampleRate);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+  }
+
+  @Test
+  public void getMediaFormat_opus16kHz_keepsContainerRateAndRequestsFloat() {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 2, /* sampleRate= */ 48_000, /* supportsFloat= */ true));
+    Format opusWith16kHzContainerInputSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(16_000)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    MediaFormat mediaFormat =
+        renderer.getMediaFormat(
+            opusWith16kHzContainerInputSampleRate,
+            MimeTypes.AUDIO_OPUS,
+            /* codecMaxInputSize= */ Format.NO_VALUE,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).isEqualTo(2);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)).isEqualTo(16_000);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING))
+        .isEqualTo(AudioFormat.ENCODING_PCM_FLOAT);
+  }
+
+  @Test
+  public void supportsFormat_opusFlagOff_preservesNoValue() throws Exception {
+    Flags.disableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createPositiveRateAndChannelsPcmSink());
+    Format opusWithoutChannelCountOrSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    @Capabilities
+    int capabilities =
+        renderer.supportsFormat(createLibopusSelector(), opusWithoutChannelCountOrSampleRate);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
+  }
+
+  @Test
+  public void getMediaFormat_opusFlagOff_preservesNoValue() {
+    Flags.disableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createPositiveRateAndChannelsPcmSink());
+    Format opusWithoutChannelCountOrSampleRate =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
+            .build();
+
+    MediaFormat mediaFormat =
+        renderer.getMediaFormat(
+            opusWithoutChannelCountOrSampleRate,
+            MimeTypes.AUDIO_OPUS,
+            /* codecMaxInputSize= */ Format.NO_VALUE,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).isEqualTo(Format.NO_VALUE);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void supportsFormat_opusShortInitData_returnsUnsupportedSubtype() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createPositiveRateAndChannelsPcmSink());
+    MediaCodecSelector selector = createLibopusSelector();
+    Format opusWithEmptyCsd = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).build();
+    Format opusWithShortCsd =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(new byte[10]))
+            .build();
+
+    @Capabilities int emptyCsdCapabilities = renderer.supportsFormat(selector, opusWithEmptyCsd);
+    @Capabilities int shortCsdCapabilities = renderer.supportsFormat(selector, opusWithShortCsd);
+
+    assertThat(RendererCapabilities.getFormatSupport(emptyCsdCapabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
+    assertThat(RendererCapabilities.getFormatSupport(shortCsdCapabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_SUBTYPE);
+  }
+
+  @Test
+  public void supportsFormat_sinkSupportsResolvedClearOpus_returnsHandled() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    addDecryptOnlyRawCodec();
+    assertThat(MediaCodecUtil.getDecryptOnlyDecoderInfo()).isNotNull();
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createResolvedAndUnencryptedOpusSink());
+    Format unresolvedClearOpus =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 2)))
+            .build();
+
+    @Capabilities
+    int capabilities = renderer.supportsFormat(createLibopusSelector(), unresolvedClearOpus);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities)).isEqualTo(C.FORMAT_HANDLED);
+  }
+
+  @Test
+  public void supportsFormat_encryptedOpusWithDecryptOnlyAndDirectSink_returnsUnsupportedDrm()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    addDecryptOnlyRawCodec();
+    assertThat(MediaCodecUtil.getDecryptOnlyDecoderInfo()).isNotNull();
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createResolvedAndUnencryptedOpusSink());
+    Format encryptedOpus =
+        AUDIO_OPUS
+            .buildUpon()
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setCryptoType(C.CRYPTO_TYPE_CUSTOM_BASE)
+            .build();
+
+    @Capabilities
+    int capabilities = renderer.supportsFormat(createLibopusSelector(), encryptedOpus);
+
+    assertThat(RendererCapabilities.getFormatSupport(capabilities))
+        .isEqualTo(C.FORMAT_UNSUPPORTED_DRM);
+  }
+
+  @Test
+  public void getDecoderInfos_sinkSupportsResolvedClearOpus_doesNotReturnDecryptOnly()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    addDecryptOnlyRawCodec();
+    assertThat(MediaCodecUtil.getDecryptOnlyDecoderInfo()).isNotNull();
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(createResolvedAndUnencryptedOpusSink());
+    Format unresolvedClearOpus =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 2)))
+            .build();
+
+    List<MediaCodecInfo> clearDecoders =
+        renderer.getDecoderInfos(
+            createLibopusSelector(), unresolvedClearOpus, /* requiresSecureDecoder= */ false);
+
+    assertThat(clearDecoders).hasSize(1);
+    assertThat(clearDecoders.get(0).name).isEqualTo("c2.media3.opus.libopus.decoder");
+  }
+
+  @Test
+  public void getDecoderInfos_mp4OpusSixChannel_prefersSixChannelDecoderOverStereo()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            createPcmOnlySink(
+                /* channelCount= */ 6, /* sampleRate= */ 48_000, /* supportsFloat= */ false));
+    MediaFormat stereoOpusMediaFormat =
+        MediaFormat.createAudioFormat(MimeTypes.AUDIO_OPUS, /* sampleRate= */ 48_000, 2);
+    stereoOpusMediaFormat.setString("max-channel-count", "2");
+    MediaCodecInfo stereoPlatformOpus =
+        MediaCodecInfo.newInstance(
+            /* name= */ "c2.android.opus.decoder",
+            MimeTypes.AUDIO_OPUS,
+            MimeTypes.AUDIO_OPUS,
+            MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                .setMediaFormat(stereoOpusMediaFormat)
+                .build(),
+            /* hardwareAccelerated= */ false,
+            /* softwareOnly= */ true,
+            /* vendor= */ false);
+    MediaCodecInfo libopusExtension =
+        ExtensionCodecInfo.newInstance("c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS);
+    MediaCodecSelector selector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+            ImmutableList.of(stereoPlatformOpus, libopusExtension);
+    Format mp4SixChannelOpusFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .setInitializationData(ImmutableList.of(createOpusHeader(/* channelCount= */ 6)))
+            .build();
+
+    List<MediaCodecInfo> decoders =
+        renderer.getDecoderInfos(
+            selector, mp4SixChannelOpusFormat, /* requiresSecureDecoder= */ false);
+
+    assertThat(decoders).containsExactly(libopusExtension, stereoPlatformOpus).inOrder();
+  }
+
+  @Test
+  public void getDecoderInfos_nullSampleMimeType_returnsEmptyList() throws Exception {
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build());
+    Format formatWithoutMimeType = new Format.Builder().setSampleRate(48_000).build();
+
+    List<MediaCodecInfo> decoderInfos =
+        renderer.getDecoderInfos(
+            MediaCodecSelector.DEFAULT, formatWithoutMimeType, /* requiresSecureDecoder= */ false);
+
+    assertThat(decoderInfos).isEmpty();
   }
 
   @Test
@@ -4076,6 +4540,104 @@ public class MediaCodecAudioRendererTest {
         .inOrder();
   }
 
+  private static byte[] createOpusHeader(int channelCount) {
+    byte[] header = Arrays.copyOf(OGG_OPUS_ID_HEADER_PAYLOAD, 27);
+    header[9] = (byte) channelCount;
+    header[18] = 1;
+    return header;
+  }
+
+  private static MediaCodecSelector createLibopusSelector() {
+    return (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+        ImmutableList.of(
+            ExtensionCodecInfo.newInstance("c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS));
+  }
+
+  private static AudioSink createPcmOnlySink(
+      int channelCount, int sampleRate, boolean supportsFloat) {
+    return new ForwardingAudioSink(
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+      @Override
+      public boolean supportsFormat(Format pcmFormat) {
+        return Objects.equals(pcmFormat.sampleMimeType, MimeTypes.AUDIO_RAW)
+            && pcmFormat.pcmEncoding == C.ENCODING_PCM_16BIT
+            && pcmFormat.channelCount == channelCount
+            && pcmFormat.sampleRate == sampleRate;
+      }
+
+      @Override
+      public @AudioSink.SinkFormatSupport int getFormatSupport(Format pcmFormat) {
+        if (supportsFloat
+            && Objects.equals(pcmFormat.sampleMimeType, MimeTypes.AUDIO_RAW)
+            && pcmFormat.pcmEncoding == C.ENCODING_PCM_FLOAT
+            && pcmFormat.channelCount == channelCount
+            && pcmFormat.sampleRate == sampleRate) {
+          return AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY;
+        }
+        return AudioSink.SINK_FORMAT_UNSUPPORTED;
+      }
+    };
+  }
+
+  private static AudioSink createPositiveRateAndChannelsPcmSink() {
+    return new ForwardingAudioSink(
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+      @Override
+      public boolean supportsFormat(Format pcmFormat) {
+        return Objects.equals(pcmFormat.sampleMimeType, MimeTypes.AUDIO_RAW)
+            && pcmFormat.channelCount > 0
+            && pcmFormat.sampleRate > 0;
+      }
+    };
+  }
+
+  private static AudioSink createResolvedAndUnencryptedOpusSink() {
+    return new ForwardingAudioSink(
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+      @Override
+      public boolean supportsFormat(Format candidateFormat) {
+        if (Objects.equals(candidateFormat.sampleMimeType, MimeTypes.AUDIO_RAW)) {
+          return candidateFormat.channelCount > 0 && candidateFormat.sampleRate > 0;
+        }
+        return Objects.equals(candidateFormat.sampleMimeType, MimeTypes.AUDIO_OPUS)
+            && candidateFormat.cryptoType == C.CRYPTO_TYPE_NONE
+            && candidateFormat.drmInitData == null
+            && candidateFormat.channelCount == 2
+            && candidateFormat.sampleRate == 48_000;
+      }
+    };
+  }
+
+  private static void addDecryptOnlyRawCodec() {
+    ShadowMediaCodecList.addCodec(
+        MediaCodecInfoBuilder.newBuilder()
+            .setName("c2.android.raw.decoder")
+            .setIsEncoder(false)
+            .setCapabilities(
+                MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                    .setMediaFormat(
+                        MediaFormat.createAudioFormat(
+                            MimeTypes.AUDIO_RAW, /* sampleRate= */ 48_000, /* channelCount= */ 2))
+                    .build())
+            .build());
+    MediaCodecUtil.clearDecoderInfoCache();
+  }
+
+  private MediaCodecAudioRenderer createRendererWithAudioSink(AudioSink customAudioSink) {
+    MediaCodecAudioRenderer renderer =
+        new MediaCodecAudioRenderer(
+            ApplicationProvider.getApplicationContext(),
+            codecAdapterFactory,
+            mediaCodecSelector,
+            /* enableDecoderFallback= */ false,
+            new Handler(Looper.getMainLooper()),
+            audioRendererEventListener,
+            customAudioSink);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    renderersToRelease.add(renderer);
+    return renderer;
+  }
+
   private void setupRendererWithFakeClock(FakeClock fakeClock) {
     mediaCodecAudioRenderer =
         new MediaCodecAudioRenderer(
@@ -4170,8 +4732,12 @@ public class MediaCodecAudioRendererTest {
       MediaCodecAdapter.Factory adapterFactory) {
     return createExtensionAudioRenderer(
         adapterFactory,
-        ExtensionCodecInfo.newInstance(
-            /* name= */ "c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS));
+        new ExtensionCodecInfo(/* name= */ "c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS) {
+          @Override
+          public boolean needsVorbisToAndroidChannelMappingWorkaround() {
+            return true;
+          }
+        });
   }
 
   private MediaCodecAudioRenderer createExtensionAudioRenderer(
