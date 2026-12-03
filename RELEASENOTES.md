@@ -197,6 +197,10 @@
         and throw `ParserException` instead of `StringIndexOutOfBoundsException`
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
+    *   Fix an issue where live `Window.windowStartTimeMs` could become stale
+        and playback across discontinuities could fail after
+        `#EXT-X-PROGRAM-DATE-TIME` tags scroll out of sliding-window playlists
+        ([#3067](https://github.com/androidx/media/issues/3067)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
