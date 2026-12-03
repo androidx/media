@@ -22,6 +22,12 @@
         `DefaultPreloadManager`.
     *   Fix an issue where `DefaultPreloadManager.release()` could drop pending
         pre-cache cleanup or cancellation tasks.
+    *   Fix an issue where calling `Player.replaceMediaItem` (or
+        `replaceMediaItems`) could revert `Player.getCurrentMediaItem()` and
+        `Timeline.Window.mediaItem` back to the previous `MediaItem` when using
+        `AdsMediaSource`, `MergingMediaSource`,
+        `ServerSideAdInsertionMediaSource`, or `PreloadMediaSource`, or when
+        reusing a `MediaSource` across multiple playlist items.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
@@ -140,6 +146,10 @@
         control whether fragments must start at video key frames
         ([#3450](https://github.com/androidx/media/pull/3450)).
 *   IMA extension:
+    *   Fix an issue in `ImaServerSideAdInsertionMediaSource` where calling
+        `Player.replaceMediaItem` (or `replaceMediaItems`) could fail to
+        preserve `Timeline.Window.tag` on timeline refreshes or prevent content
+        progress from being reported to the IMA SDK before the stream loads.
 *   Session:
 *   UI:
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
