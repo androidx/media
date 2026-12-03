@@ -118,6 +118,7 @@ object Media3Modules {
           "media3-decoder-mpegh",
           "Media3 MPEG-H decoder module",
           publishedToGmaven = false,
+          checkNullness = false,
         ),
       "lib-decoder-opus" to
         Media3Module(
@@ -257,8 +258,9 @@ object Media3Modules {
         ),
       // go/keep-sorted end
       // go/keep-sorted start
-      "demo" to Media3Module("demos/main", includeInCompositeBuild = false),
-      "demo-cast" to Media3Module("demos/cast", includeInCompositeBuild = false),
+      "demo" to Media3Module("demos/main", includeInCompositeBuild = false, checkNullness = false),
+      "demo-cast" to
+        Media3Module("demos/cast", includeInCompositeBuild = false, checkNullness = false),
       "demo-compose" to Media3Module("demos/compose", includeInCompositeBuild = false),
       "demo-composition" to Media3Module("demos/composition", includeInCompositeBuild = false),
       "demo-effect" to Media3Module("demos/effect", includeInCompositeBuild = false),
@@ -268,20 +270,40 @@ object Media3Modules {
       "demo-session-automotive" to
         Media3Module("demos/session_automotive", includeInCompositeBuild = false),
       "demo-session-service" to
-        Media3Module("demos/session_service", includeInCompositeBuild = false),
-      "demo-shortform" to Media3Module("demos/shortform", includeInCompositeBuild = false),
+        Media3Module(
+          "demos/session_service",
+          includeInCompositeBuild = false,
+          checkNullness = false,
+        ),
+      "demo-shortform" to
+        Media3Module("demos/shortform", includeInCompositeBuild = false, checkNullness = false),
       "demo-surface" to Media3Module("demos/surface", includeInCompositeBuild = false),
-      "demo-transformer" to Media3Module("demos/transformer", includeInCompositeBuild = false),
-      "doc-samples" to Media3Module("docsamples", includeInCompositeBuild = false),
+      "demo-transformer" to
+        Media3Module("demos/transformer", includeInCompositeBuild = false, checkNullness = false),
+      "doc-samples" to
+        Media3Module("docsamples", includeInCompositeBuild = false, checkNullness = false),
       "test-exoplayer-playback" to
         Media3Module("libraries/test_exoplayer_playback", includeInCompositeBuild = false),
-      "test-proguard" to Media3Module("libraries/test_proguard", includeInCompositeBuild = false),
+      "test-proguard" to
+        Media3Module(
+          "libraries/test_proguard",
+          includeInCompositeBuild = false,
+          checkNullness = false,
+        ),
       "test-proguard-minimal" to
         Media3Module("libraries/test_proguard_minimal", includeInCompositeBuild = false),
       "test-session-common" to
-        Media3Module("libraries/test_session_common", includeInCompositeBuild = false),
+        Media3Module(
+          "libraries/test_session_common",
+          includeInCompositeBuild = false,
+          checkNullness = false,
+        ),
       "test-session-current" to
-        Media3Module("libraries/test_session_current", includeInCompositeBuild = false),
+        Media3Module(
+          "libraries/test_session_current",
+          includeInCompositeBuild = false,
+          checkNullness = false,
+        ),
       "testapp-controller" to Media3Module("testapps/controller", includeInCompositeBuild = false),
       // go/keep-sorted end
     )

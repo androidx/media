@@ -66,6 +66,15 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
       // TODO: https://github.com/square/okhttp/issues/9084 - Remove once OkHttp publishes Gradle
       // dependency alignment metadata.
       components.all<OkHttpVersionAlignmentRule>()
+
+      modules {
+        module("org.checkerframework:checker-qual") {
+          replacedBy(
+            "io.github.eisop:checker-qual",
+            "EISOP checker-qual provides the same org.checkerframework.* classes plus EISOP qualifiers.",
+          )
+        }
+      }
     }
 
     compileOptions.apply {
@@ -112,6 +121,10 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
         }
       }
     }
+  }
+
+  if (media3Module?.checkNullness == true) {
+    configureNullnessCheck(android, libs)
   }
 }
 
