@@ -28,6 +28,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
@@ -42,6 +43,7 @@ import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeSampleStream;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.robolectric.RobolectricUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -52,12 +54,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit tests for {@link ClippingMediaPeriod}. */
 @RunWith(AndroidJUnit4.class)
 public class ClippingMediaPeriodTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final Format VIDEO_FORMAT =
       new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
@@ -1015,6 +1020,7 @@ public class ClippingMediaPeriodTest {
   @Test
   public void requestSampleAvailableNotification_periodClippingEndPosition_delegatesToChild()
       throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     FakeMediaPeriod childPeriod =
         new FakeMediaPeriod(
@@ -1044,8 +1050,7 @@ public class ClippingMediaPeriodTest {
             childPeriod,
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1062,6 +1067,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void updateClipping_extendingEndPositionAfterEos_clearsSentEos() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     AppendableFakeMediaPeriod childPeriod =
         new AppendableFakeMediaPeriod(
@@ -1075,8 +1081,7 @@ public class ClippingMediaPeriodTest {
             childPeriod,
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1107,6 +1112,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void updateClipping_extendingToEndOfSourceAfterEos_clearsSentEos() throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     AppendableFakeMediaPeriod childPeriod =
         new AppendableFakeMediaPeriod(
@@ -1120,8 +1126,7 @@ public class ClippingMediaPeriodTest {
             childPeriod,
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ false);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1152,6 +1157,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void updateClipping_toEndOfSourceThenFiniteAfterEos_clearsSentEos() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     AppendableFakeMediaPeriod childPeriod =
         new AppendableFakeMediaPeriod(
@@ -1165,8 +1171,7 @@ public class ClippingMediaPeriodTest {
             childPeriod,
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1198,6 +1203,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void updateClipping_reducingEndPositionAfterEos_keepsSentEos() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     ClippingMediaPeriod clippingMediaPeriod =
         new ClippingMediaPeriod(
@@ -1210,8 +1216,7 @@ public class ClippingMediaPeriodTest {
                     END_OF_STREAM_ITEM)),
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1235,6 +1240,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void updateClipping_reducingThenRaisingBelowSentEos_keepsSentEos() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     ClippingMediaPeriod clippingMediaPeriod =
         new ClippingMediaPeriod(
@@ -1247,8 +1253,7 @@ public class ClippingMediaPeriodTest {
                     END_OF_STREAM_ITEM)),
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1273,6 +1278,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void readData_peekAtEndPosition_doesNotSetSentEos() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     AppendableFakeMediaPeriod childPeriod =
         new AppendableFakeMediaPeriod(
@@ -1285,8 +1291,7 @@ public class ClippingMediaPeriodTest {
             childPeriod,
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1321,6 +1326,7 @@ public class ClippingMediaPeriodTest {
 
   @Test
   public void readData_peekAtSamplePastEndThenExtend_readsPeekedSample() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
     ClippingMediaPeriod clippingMediaPeriod =
         new ClippingMediaPeriod(
@@ -1334,8 +1340,7 @@ public class ClippingMediaPeriodTest {
                     END_OF_STREAM_ITEM)),
             /* enableInitialDiscontinuity= */ false,
             /* startUs= */ 0,
-            /* endUs= */ 500,
-            /* enableClippingInMediaPeriod= */ true);
+            /* endUs= */ 500);
     SampleStream[] sampleStreams =
         prepareMediaPeriodAndSelectTracks(
             clippingMediaPeriod, /* preparePositionUs= */ 0, trackGroups);
@@ -1359,6 +1364,119 @@ public class ClippingMediaPeriodTest {
     assertThat(peekResult).isEqualTo(C.RESULT_BUFFER_READ);
     assertThat(peekIsEndOfStream).isTrue();
     assertThat(remainingTimestamps).containsExactly(600L, 800L).inOrder();
+  }
+
+  @Test
+  public void constructor_defaultParamAndFlagEnabled_callsSetEndPositionUs() {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ArrayList<Long> setEndPositionUsCalls = new ArrayList<>();
+    FakeMediaPeriod childPeriod =
+        createSetEndPositionRecordingFakeMediaPeriod(trackGroups, setEndPositionUsCalls);
+
+    ClippingMediaPeriod unused =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+
+    assertThat(setEndPositionUsCalls).containsExactly(500L);
+  }
+
+  @Test
+  public void constructor_defaultParamAndFlagDisabled_doesNotCallSetEndPositionUs() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ArrayList<Long> setEndPositionUsCalls = new ArrayList<>();
+    FakeMediaPeriod childPeriod =
+        createSetEndPositionRecordingFakeMediaPeriod(trackGroups, setEndPositionUsCalls);
+
+    ClippingMediaPeriod unused =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500);
+
+    assertThat(setEndPositionUsCalls).isEmpty();
+  }
+
+  @Test
+  public void constructor_paramFalseAndFlagEnabled_callsSetEndPositionUs() {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ArrayList<Long> setEndPositionUsCalls = new ArrayList<>();
+    FakeMediaPeriod childPeriod =
+        createSetEndPositionRecordingFakeMediaPeriod(trackGroups, setEndPositionUsCalls);
+
+    ClippingMediaPeriod unused =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ false);
+
+    assertThat(setEndPositionUsCalls).containsExactly(500L);
+  }
+
+  @Test
+  public void constructor_paramTrueAndFlagDisabled_callsSetEndPositionUs() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ArrayList<Long> setEndPositionUsCalls = new ArrayList<>();
+    FakeMediaPeriod childPeriod =
+        createSetEndPositionRecordingFakeMediaPeriod(trackGroups, setEndPositionUsCalls);
+
+    ClippingMediaPeriod unused =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ true);
+
+    assertThat(setEndPositionUsCalls).containsExactly(500L);
+  }
+
+  @Test
+  public void constructor_paramFalseAndFlagDisabled_doesNotCallSetEndPositionUs() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    TrackGroupArray trackGroups = new TrackGroupArray(VIDEO_TRACK_GROUP);
+    ArrayList<Long> setEndPositionUsCalls = new ArrayList<>();
+    FakeMediaPeriod childPeriod =
+        createSetEndPositionRecordingFakeMediaPeriod(trackGroups, setEndPositionUsCalls);
+
+    ClippingMediaPeriod unused =
+        new ClippingMediaPeriod(
+            childPeriod,
+            /* enableInitialDiscontinuity= */ false,
+            /* startUs= */ 0,
+            /* endUs= */ 500,
+            /* enableClippingInMediaPeriod= */ false);
+
+    assertThat(setEndPositionUsCalls).isEmpty();
+  }
+
+  private static FakeMediaPeriod createSetEndPositionRecordingFakeMediaPeriod(
+      TrackGroupArray trackGroups, List<Long> setEndPositionUsCalls) {
+    return new FakeMediaPeriod(
+        trackGroups,
+        new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+        /* trackDataFactory= */ (format, mediaPeriodId) -> ImmutableList.of(),
+        new MediaSourceEventListener.EventDispatcher()
+            .withParameters(
+                /* windowIndex= */ 0, new MediaSource.MediaPeriodId(/* periodUid= */ new Object())),
+        DrmSessionManager.DRM_UNSUPPORTED,
+        new DrmSessionEventListener.EventDispatcher(),
+        /* deferOnPrepared= */ false) {
+      @Override
+      public long setEndPositionUs(long endPositionUs) {
+        setEndPositionUsCalls.add(endPositionUs);
+        return endPositionUs;
+      }
+    };
   }
 
   private static final class AppendableFakeMediaPeriod extends FakeMediaPeriod {

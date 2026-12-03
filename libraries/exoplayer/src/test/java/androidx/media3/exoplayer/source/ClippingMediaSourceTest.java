@@ -610,6 +610,7 @@ public final class ClippingMediaSourceTest {
 
   @Test
   public void canUpdateMediaItem_withChangedClippingConfiguration_returnsFalse() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     MediaItem initialMediaItem =
         new MediaItem.Builder()
             .setMediaId("id")
@@ -654,6 +655,78 @@ public final class ClippingMediaSourceTest {
     boolean canUpdateMediaItem = mediaSource.canUpdateMediaItem(updatedMediaItem);
 
     assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void canUpdateMediaItem_setterFalseAndFlagEnabled_returnsTrue() {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaItem initialMediaItem =
+        new MediaItem.Builder()
+            .setMediaId("id")
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(1).build())
+            .build();
+    MediaItem updatedMediaItem =
+        initialMediaItem
+            .buildUpon()
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(2).build())
+            .build();
+    MediaSource mediaSource =
+        buildMediaSourceWithClippingInMediaPeriod(
+            initialMediaItem, /* enableClippingInMediaPeriod= */ false);
+
+    boolean canUpdateMediaItem = mediaSource.canUpdateMediaItem(updatedMediaItem);
+
+    assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void canUpdateMediaItem_setterTrueAndFlagDisabled_returnsTrue() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaItem initialMediaItem =
+        new MediaItem.Builder()
+            .setMediaId("id")
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(1).build())
+            .build();
+    MediaItem updatedMediaItem =
+        initialMediaItem
+            .buildUpon()
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(2).build())
+            .build();
+    MediaSource mediaSource =
+        buildMediaSourceWithClippingInMediaPeriod(
+            initialMediaItem, /* enableClippingInMediaPeriod= */ true);
+
+    boolean canUpdateMediaItem = mediaSource.canUpdateMediaItem(updatedMediaItem);
+
+    assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void canUpdateMediaItem_setterFalseAndFlagDisabled_returnsFalse() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaItem initialMediaItem =
+        new MediaItem.Builder()
+            .setMediaId("id")
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(1).build())
+            .build();
+    MediaItem updatedMediaItem =
+        initialMediaItem
+            .buildUpon()
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(2).build())
+            .build();
+    MediaSource mediaSource =
+        buildMediaSourceWithClippingInMediaPeriod(
+            initialMediaItem, /* enableClippingInMediaPeriod= */ false);
+
+    boolean canUpdateMediaItem = mediaSource.canUpdateMediaItem(updatedMediaItem);
+
+    assertThat(canUpdateMediaItem).isFalse();
   }
 
   @Test
@@ -1083,6 +1156,17 @@ public final class ClippingMediaSourceTest {
         .setAllowDynamicClippingUpdates(mediaItem.clippingConfiguration.relativeToLiveWindow)
         .setRelativeToDefaultPosition(mediaItem.clippingConfiguration.relativeToDefaultPosition)
         .setAllowUnseekableMedia(mediaItem.clippingConfiguration.allowUnseekableMedia)
+        .build();
+  }
+
+  private static MediaSource buildMediaSourceWithClippingInMediaPeriod(
+      MediaItem mediaItem, boolean enableClippingInMediaPeriod) {
+    FakeMediaSource fakeMediaSource = new FakeMediaSource();
+    fakeMediaSource.setCanUpdateMediaItems(true);
+    fakeMediaSource.updateMediaItem(mediaItem);
+    return new ClippingMediaSource.Builder(fakeMediaSource)
+        .setClippingConfiguration(mediaItem.clippingConfiguration)
+        .setEnableClippingInMediaPeriod(enableClippingInMediaPeriod)
         .build();
   }
 

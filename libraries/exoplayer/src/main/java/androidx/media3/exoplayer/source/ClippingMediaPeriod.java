@@ -83,7 +83,7 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
         enableInitialDiscontinuity,
         startUs,
         endUs,
-        Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD));
+        /* enableClippingInMediaPeriod= */ false);
   }
 
   /**
@@ -100,7 +100,8 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
    * @param endUs The clipping end time, in microseconds, or {@link C#TIME_END_OF_SOURCE} to
    *     indicate the end of the period.
    * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
-   *     MediaPeriod} instances.
+   *     MediaPeriod} instances. End-position clipping is delegated if either this parameter is
+   *     {@code true} or {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD} is enabled.
    */
   @ExperimentalApi // TODO: b/474538573 - Remove once clipping in media period is default.
   public ClippingMediaPeriod(
@@ -113,7 +114,8 @@ public final class ClippingMediaPeriod implements MediaPeriod, MediaPeriod.Callb
     sampleStreams = new ClippingSampleStream[0];
     pendingInitialDiscontinuityPositionUs = enableInitialDiscontinuity ? startUs : C.TIME_UNSET;
     lastReportedDiscontinuityUs = C.TIME_UNSET;
-    this.enableClippingInMediaPeriod = enableClippingInMediaPeriod;
+    this.enableClippingInMediaPeriod =
+        enableClippingInMediaPeriod || Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     updateClipping(startUs, endUs);
   }
 
