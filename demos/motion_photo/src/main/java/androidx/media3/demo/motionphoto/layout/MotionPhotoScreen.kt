@@ -73,7 +73,12 @@ internal fun MotionPhotoScreen(
 ) {
   val appContext = LocalContext.current.applicationContext
   var player by remember { mutableStateOf<ExoPlayer?>(null) }
-  val motionPhotoState = rememberMotionPhotoState(player = player, mediaItem = mediaItem)
+  val photoUri = mediaItem.localConfiguration?.uri
+  var isStillPhotoSettled by remember(photoUri) { mutableStateOf(false) }
+  // Defer binding the player until Coil settles so Coil acquires the shared SimpleCache lock ahead
+  // of ExoPlayer instead of blocking the still photo behind video loading.
+  val boundPlayer = if (isStillPhotoSettled) player else null
+  val motionPhotoState = rememberMotionPhotoState(player = boundPlayer, mediaItem = mediaItem)
 
   LifecycleStartEffect(appContext, motionPhotoState) {
     val startedPlayer = createMotionPhotoPlayer(appContext)
@@ -109,10 +114,12 @@ internal fun MotionPhotoScreen(
       contentScale = ContentScale.Fit,
     ) {
       AsyncImage(
-        model = mediaItem.localConfiguration?.uri,
+        model = photoUri,
         contentDescription = mediaItem.mediaMetadata.title?.toString(),
         placeholder = placeholderPainter,
         error = placeholderPainter,
+        onSuccess = { isStillPhotoSettled = true },
+        onError = { isStillPhotoSettled = true },
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize(),
       )
@@ -150,7 +157,7 @@ internal fun MotionPhotoScreen(
     }
 
     MotionPhotoConfigControls(
-      player = player,
+      player = boundPlayer,
       motionPhotoState = motionPhotoState,
       modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
     )
