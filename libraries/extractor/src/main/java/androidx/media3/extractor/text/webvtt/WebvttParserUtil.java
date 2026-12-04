@@ -15,6 +15,8 @@
  */
 package androidx.media3.extractor.text.webvtt;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
@@ -31,6 +33,31 @@ public final class WebvttParserUtil {
   private static final String WEBVTT_HEADER = "WEBVTT";
 
   private WebvttParserUtil() {}
+
+  static boolean isCommentStart(String line, ParsableByteArray input) {
+    return COMMENT.matcher(line).matches() && !isNextLineCueHeader(input);
+  }
+
+  // A comment or style block heading can also be a cue identifier if followed by cue timings.
+  static boolean isNextLineCueHeader(ParsableByteArray input) {
+    int position = input.getPosition();
+    @Nullable String line = input.readLine();
+    input.setPosition(position);
+    if (line == null) {
+      return false;
+    }
+    Matcher matcher = WebvttCueParser.CUE_HEADER_PATTERN.matcher(line);
+    if (!matcher.matches()) {
+      return false;
+    }
+    try {
+      parseTimestampUs(checkNotNull(matcher.group(1)));
+      parseTimestampUs(checkNotNull(matcher.group(2)));
+      return true;
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
+  }
 
   /**
    * Reads and validates the first line of a WebVTT file.
@@ -108,7 +135,7 @@ public final class WebvttParserUtil {
   public static @Nullable Matcher findNextCueHeader(ParsableByteArray input) {
     @Nullable String line;
     while ((line = input.readLine()) != null) {
-      if (COMMENT.matcher(line).matches()) {
+      if (isCommentStart(line, input)) {
         // Skip until the end of the comment block.
         while ((line = input.readLine()) != null && !line.isEmpty()) {}
       } else {
