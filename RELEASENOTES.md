@@ -267,6 +267,14 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `MediaItem.Builder.setLiveMaxPlaybackSpeed(float)`. Use
+        `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
+        `MediaItem.LiveConfiguration.Builder.setMaxPlaybackSpeed(float)`
+        instead.
+    *   Remove `MediaItem.Builder.setLiveMinPlaybackSpeed(float)`. Use
+        `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
+        `MediaItem.LiveConfiguration.Builder.setMinPlaybackSpeed(float)`
+        instead.
     *   Remove
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
         MediaLoadData)`. Use

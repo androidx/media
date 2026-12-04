@@ -535,30 +535,6 @@ public final class MediaItem {
     }
 
     /**
-     * @deprecated Use {@link #setLiveConfiguration(LiveConfiguration)} and {@link
-     *     LiveConfiguration.Builder#setMinPlaybackSpeed(float)}.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setLiveMinPlaybackSpeed(float minPlaybackSpeed) {
-      liveConfiguration.setMinPlaybackSpeed(minPlaybackSpeed);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setLiveConfiguration(LiveConfiguration)} and {@link
-     *     LiveConfiguration.Builder#setMaxPlaybackSpeed(float)}.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setLiveMaxPlaybackSpeed(float maxPlaybackSpeed) {
-      liveConfiguration.setMaxPlaybackSpeed(maxPlaybackSpeed);
-      return this;
-    }
-
-    /**
      * Sets the optional tag for custom attributes. The tag for the media source which will be
      * published in the {@code androidx.media3.common.Timeline} of the source as {@code
      * androidx.media3.common.Timeline.Window#tag}.

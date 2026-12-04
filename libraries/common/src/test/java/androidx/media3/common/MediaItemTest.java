@@ -868,24 +868,6 @@ public class MediaItemTest {
 
   @Test
   @SuppressWarnings("deprecation") // Tests deprecated setter
-  public void builderSetMinLivePlaybackSpeed_setsMinLivePlaybackSpeed() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setLiveMinPlaybackSpeed(.9f).build();
-
-    assertThat(mediaItem.liveConfiguration.minPlaybackSpeed).isEqualTo(.9f);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Tests deprecated setter
-  public void builderSetMaxLivePlaybackSpeed_setsMaxLivePlaybackSpeed() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setLiveMaxPlaybackSpeed(1.1f).build();
-
-    assertThat(mediaItem.liveConfiguration.maxPlaybackSpeed).isEqualTo(1.1f);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Tests deprecated setter
   public void builderSetMinLiveOffset_setsMinLiveOffset() {
     MediaItem mediaItem =
         new MediaItem.Builder().setUri(URI_STRING).setLiveMinOffsetMs(1234).build();
@@ -947,8 +929,6 @@ public class MediaItemTest {
             .setUri(URI_STRING)
             .setStreamKeys(Collections.singletonList(new StreamKey(1, 0, 0)))
             .setLiveTargetOffsetMs(20_000)
-            .setLiveMinPlaybackSpeed(.9f)
-            .setLiveMaxPlaybackSpeed(1.1f)
             .setLiveMinOffsetMs(2222)
             .setLiveMaxOffsetMs(4444)
             .setSubtitleConfigurations(
