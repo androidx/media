@@ -805,8 +805,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
      * is disabled conditionally on the {@link TrackGroupArray} mapped to it, where-as {@link
      * #setRendererDisabled(int, boolean)} disables the renderer unconditionally.
      *
-     * <p>To remove overrides use {@link #clearSelectionOverride(int, TrackGroupArray)}, {@link
-     * #clearSelectionOverrides(int)} or {@link #clearSelectionOverrides()}.
+     * <p>To remove overrides use {@link #clearSelectionOverrides(int)} or {@link
+     * #clearSelectionOverrides()}.
      *
      * @param rendererIndex The renderer index.
      * @param groups The {@link TrackGroupArray} for which the override should be applied.
@@ -820,22 +820,6 @@ public class DefaultTrackSelector extends MappingTrackSelector
     public ParametersBuilder setSelectionOverride(
         int rendererIndex, TrackGroupArray groups, @Nullable SelectionOverride override) {
       delegate.setSelectionOverride(rendererIndex, groups, override);
-      return this;
-    }
-
-    /**
-     * Clears a track selection override for the specified renderer and {@link TrackGroupArray}.
-     *
-     * @param rendererIndex The renderer index.
-     * @param groups The {@link TrackGroupArray} for which the override should be cleared.
-     * @return This builder.
-     * @deprecated Use {@link TrackSelectionParameters.Builder#clearOverride(TrackGroup)}.
-     */
-    @SuppressWarnings("deprecation") // Intentionally returning deprecated type
-    @CanIgnoreReturnValue
-    @Deprecated
-    public ParametersBuilder clearSelectionOverride(int rendererIndex, TrackGroupArray groups) {
-      delegate.clearSelectionOverride(rendererIndex, groups);
       return this;
     }
 
@@ -1691,8 +1675,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
        * renderer is disabled conditionally on the {@link TrackGroupArray} mapped to it, where-as
        * {@link #setRendererDisabled(int, boolean)} disables the renderer unconditionally.
        *
-       * <p>To remove overrides use {@link #clearSelectionOverride(int, TrackGroupArray)}, {@link
-       * #clearSelectionOverrides(int)} or {@link #clearSelectionOverrides()}.
+       * <p>To remove overrides use {@link #clearSelectionOverrides(int)} or {@link
+       * #clearSelectionOverrides()}.
        *
        * @param rendererIndex The renderer index.
        * @param groups The {@link TrackGroupArray} for which the override should be applied.
@@ -1716,30 +1700,6 @@ public class DefaultTrackSelector extends MappingTrackSelector
           return this;
         }
         overrides.put(groups, override);
-        return this;
-      }
-
-      /**
-       * Clears a track selection override for the specified renderer and {@link TrackGroupArray}.
-       *
-       * @param rendererIndex The renderer index.
-       * @param groups The {@link TrackGroupArray} for which the override should be cleared.
-       * @return This builder.
-       * @deprecated Use {@link TrackSelectionParameters.Builder#clearOverride(TrackGroup)}.
-       */
-      @CanIgnoreReturnValue
-      @Deprecated
-      public Builder clearSelectionOverride(int rendererIndex, TrackGroupArray groups) {
-        Map<TrackGroupArray, @Nullable SelectionOverride> overrides =
-            selectionOverrides.get(rendererIndex);
-        if (overrides == null || !overrides.containsKey(groups)) {
-          // Nothing to clear.
-          return this;
-        }
-        overrides.remove(groups);
-        if (overrides.isEmpty()) {
-          selectionOverrides.remove(rendererIndex);
-        }
         return this;
       }
 

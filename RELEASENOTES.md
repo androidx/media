@@ -249,6 +249,12 @@
         `setDrmHttpDataSourceFactory(DataSource.Factory)` instead.
     *   Remove `DefaultMuxer.Factory(long)`. Use
         `DefaultMuxer.Factory.setVideoDurationUs(long)` instead.
+    *   Remove
+        `DefaultTrackSelector.Parameters.Builder.clearSelectionOverride(int,
+        TrackGroupArray)` and
+        `DefaultTrackSelector.ParametersBuilder.clearSelectionOverride(int,
+        TrackGroupArray)`. Use
+        `TrackSelectionParameters.Builder.clearOverride(TrackGroup)` instead.
     *   Remove `DefaultTrackSelector.Parameters.hasSelectionOverride(int,
         TrackGroupArray)`. Use `TrackSelectionParameters.overrides` instead.
     *   Remove `DefaultVideoFrameProcessor.setInputDefaultBufferSize(int, int)`.

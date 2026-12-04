@@ -248,21 +248,6 @@ public final class DefaultTrackSelectorTest {
         .isEqualTo(new RendererConfiguration[] {null, DEFAULT});
   }
 
-  /** Tests that a null override can be cleared. */
-  @Test
-  public void selectTracksWithClearedNullOverride() throws ExoPlaybackException {
-    trackSelector.setParameters(
-        trackSelector
-            .buildUponParameters()
-            .setSelectionOverride(0, new TrackGroupArray(VIDEO_TRACK_GROUP), null)
-            .clearSelectionOverride(0, new TrackGroupArray(VIDEO_TRACK_GROUP)));
-    TrackSelectorResult result =
-        trackSelector.selectTracks(RENDERER_CAPABILITIES, TRACK_GROUPS, periodId, TIMELINE);
-    assertSelections(result, TRACK_SELECTIONS);
-    assertThat(result.rendererConfigurations)
-        .isEqualTo(new RendererConfiguration[] {DEFAULT, DEFAULT});
-  }
-
   @Test
   public void selectTrack_withMixedEmptyAndNonEmptyTrackOverrides_appliesNonEmptyOverride()
       throws Exception {
