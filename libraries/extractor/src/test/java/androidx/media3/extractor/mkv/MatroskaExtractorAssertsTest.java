@@ -30,9 +30,9 @@ import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 import org.robolectric.annotation.Config;
 
-/** Tests for {@link MatroskaExtractor}. */
+/** Tests for {@link MatroskaExtractor} using {@link ExtractorAsserts}. */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-public final class MatroskaExtractorTest {
+public final class MatroskaExtractorAssertsTest {
 
   @Parameters(name = "{0},subtitlesParsedDuringExtraction={1}")
   public static List<Object[]> params() {
