@@ -80,7 +80,8 @@
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
     *   Matroska: Always use 48 kHz as the sample rate of Opus tracks, instead
         of the track's `SamplingFrequency`, which can hold the original input
-        sample rate (e.g. 44.1 kHz) and cause decoders to reject the track.
+        sample rate (e.g. 44.1 kHz) and cause decoders to reject the track
+        ([#3613](https://github.com/androidx/media/issues/3613)).
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
