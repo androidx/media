@@ -140,6 +140,11 @@
         `FileDescriptorDataSource`, fixing data corruption when multiple
         `MediaExtractorCompat` instances read interleaved from a shared
         `FileDescriptor`.
+    *   Clamp the `length` parameter of `FileDescriptorDataSource` to the
+        remaining file size, and throw `DataSourceException` with
+        `PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE` from
+        `open()` when the start position exceeds the file size (even when an
+        explicit `length` is provided).
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`

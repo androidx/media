@@ -211,6 +211,23 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_fileDescriptorOversizedLength_reportsDuration() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(
+        TestUtil.getByteArray(
+            context, /* fileName= */ "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
+        file);
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      mediaExtractorProxy.setDataSource(
+          inputStream.getFD(), /* offset= */ 0, /* length= */ Long.MAX_VALUE);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackFormat(0).getLong(MediaFormat.KEY_DURATION))
+        .isEqualTo(2_784_000L);
+  }
+
+  @Test
   public void setDataSource_withMediaDataSource_returnsCorrectTrackCount() throws IOException {
     MediaDataSource mediaDataSource =
         new ByteArrayMediaDataSource(
