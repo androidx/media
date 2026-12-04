@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.video;
 
 import static androidx.media3.common.ColorInfo.SDR_BT709_LIMITED;
+import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_IMMEDIATELY;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED;
 import static com.google.common.truth.Truth.assertThat;
@@ -28,12 +29,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.VideoGraph;
+import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -41,6 +48,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -49,6 +57,9 @@ import org.mockito.Mockito;
 /** Unit test for {@link PlaybackVideoGraphWrapper}. */
 @RunWith(AndroidJUnit4.class)
 public final class PlaybackVideoGraphWrapperTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
+
   @Test
   public void builder_calledMultipleTimes_throws() {
     Context context = ApplicationProvider.getApplicationContext();
@@ -342,6 +353,116 @@ public final class PlaybackVideoGraphWrapperTest {
     sink.setPlaybackSpeed(2f);
 
     verify(forecaster).setPlaybackSpeed(2f);
+  }
+
+  @Test
+  public void flush_uninitializedResetTrue_resetsReleaseControl() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    Context context = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    VideoFrameReleaseControl videoFrameReleaseControl = createJoiningReleaseControl(surface);
+    PlaybackVideoGraphWrapper playbackVideoGraphWrapper =
+        new PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
+            .setVideoGraphFactory(new TestVideoGraphFactory())
+            .setEnablePlaylistMode(true)
+            .setClock(clock)
+            .build();
+    VideoSink sink = playbackVideoGraphWrapper.getSink(/* inputIndex= */ 0);
+    sink.join(/* renderNextFrameImmediately= */ false);
+    sink.startRendering();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline = sink.isReady(/* otherwiseReady= */ false);
+    sink.stopRendering();
+
+    sink.flush(/* resetPosition= */ true);
+    int firstFrameAfterFlushAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            /* frameDurationNs= */ C.TIME_UNSET,
+            /* frameIndex= */ 0L,
+            new VideoFrameReleaseControl.FrameReleaseInfo());
+    surface.release();
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(firstFrameAfterFlushAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void flush_uninitializedResetFalse_keepsJoiningCatchUp() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    Context context = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    VideoFrameReleaseControl videoFrameReleaseControl = createJoiningReleaseControl(surface);
+    PlaybackVideoGraphWrapper playbackVideoGraphWrapper =
+        new PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
+            .setVideoGraphFactory(new TestVideoGraphFactory())
+            .setEnablePlaylistMode(true)
+            .setClock(clock)
+            .build();
+    VideoSink sink = playbackVideoGraphWrapper.getSink(/* inputIndex= */ 0);
+    sink.join(/* renderNextFrameImmediately= */ false);
+    sink.startRendering();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline = sink.isReady(/* otherwiseReady= */ false);
+    sink.stopRendering();
+
+    sink.flush(/* resetPosition= */ false);
+    int lateFrameAfterFlushAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            /* frameDurationNs= */ C.TIME_UNSET,
+            /* frameIndex= */ 0L,
+            new VideoFrameReleaseControl.FrameReleaseInfo());
+    surface.release();
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(lateFrameAfterFlushAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+  }
+
+  private static VideoFrameReleaseControl createJoiningReleaseControl(Surface surface) {
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new VideoFrameReleaseControl.FrameTimingEvaluator() {
+              @Override
+              public boolean shouldForceReleaseFrame(long earlyUs, long elapsedSinceLastReleaseUs) {
+                return false;
+              }
+
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                return false;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    return videoFrameReleaseControl;
   }
 
   private static PlaybackVideoGraphWrapper createPlaybackVideoGraphWrapper(

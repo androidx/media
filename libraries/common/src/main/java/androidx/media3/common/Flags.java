@@ -140,6 +140,7 @@ public final class Flags {
    *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
    *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
    *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
+   *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
    * </ul>
    */
   @Documented
@@ -173,6 +174,7 @@ public final class Flags {
         FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
         FLAG_DETECT_HEADERLESS_VBR_MP3,
         FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
+        FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
       })
   public @interface Flag {}
 
@@ -460,7 +462,18 @@ public final class Flags {
   @ExperimentalApi // TODO(b/592165693): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER = 25;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 26;
+  /**
+   * Flag to keep video joining catch-up active in {@code VideoFrameReleaseControl} after {@code
+   * allowedJoiningTimeMs} expires.
+   *
+   * <p>When enabled, if no caught-up video frame is released before the joining deadline elapses,
+   * {@code VideoFrameReleaseControl} stays in buffering and discards late frames until an on-time
+   * frame arrives instead of immediately force-releasing a stale first frame.
+   */
+  @ExperimentalApi // TODO(b/588395813): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE = 26;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 27;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

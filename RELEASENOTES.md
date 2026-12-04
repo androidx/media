@@ -126,6 +126,9 @@
         allowing tracks that declare Main or Main 10 compatibility to be
         recognized as supported
         ([#3568](https://github.com/androidx/media/issues/3568)).
+    *   Fix video joining timeout handling to stay in buffering until playback
+        catches up instead of rendering a stale first frame when the joining
+        deadline expires.
 *   Text:
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,

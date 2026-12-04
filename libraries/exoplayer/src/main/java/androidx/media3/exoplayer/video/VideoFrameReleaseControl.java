@@ -31,6 +31,7 @@ import androidx.annotation.FloatRange;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.UnstableApi;
@@ -194,6 +195,8 @@ public final class VideoFrameReleaseControl {
   private long initialPositionUs;
   private long lastReleaseRealtimeUs;
   private long joiningDeadlineMs;
+  private boolean joiningCatchUpPending;
+  private boolean hasStartedSinceJoining;
   private boolean joiningRenderNextFrameImmediately;
   private float playbackSpeed;
   private Clock clock;
@@ -282,6 +285,14 @@ public final class VideoFrameReleaseControl {
   /** Called when rendering starts. */
   public void onStarted() {
     started = true;
+    if (joiningCatchUpPending && !hasStartedSinceJoining) {
+      if (joiningDeadlineMs != C.TIME_UNSET && clock.elapsedRealtime() < joiningDeadlineMs) {
+        hasStartedSinceJoining = true;
+      } else {
+        joiningDeadlineMs = C.TIME_UNSET;
+        joiningCatchUpPending = false;
+      }
+    }
     lastReleaseRealtimeUs = msToUs(clock.elapsedRealtime());
     frameReleaseHelper.onStarted();
   }
@@ -290,6 +301,9 @@ public final class VideoFrameReleaseControl {
   public void onStopped() {
     started = false;
     joiningDeadlineMs = C.TIME_UNSET;
+    if (!hasStartedSinceJoining) {
+      joiningCatchUpPending = false;
+    }
     frameReleaseHelper.onStopped();
     resetReleasedFrameState();
   }
@@ -325,6 +339,8 @@ public final class VideoFrameReleaseControl {
     boolean firstFrame = firstFrameState != C.FIRST_FRAME_RENDERED;
     firstFrameState = C.FIRST_FRAME_RENDERED;
     lastReleaseRealtimeUs = msToUs(clock.elapsedRealtime());
+    joiningCatchUpPending = false;
+    hasStartedSinceJoining = false;
     return firstFrame;
   }
 
@@ -351,18 +367,25 @@ public final class VideoFrameReleaseControl {
    */
   public boolean isReady(boolean otherwiseReady) {
     if (otherwiseReady && hasReadyFrame()) {
-      // Ready. If we were joining then we've now joined, so clear the joining deadline.
+      // Ready. If we were joining then we've now joined, so clear the joining state.
       joiningDeadlineMs = C.TIME_UNSET;
+      joiningCatchUpPending = false;
+      hasStartedSinceJoining = false;
       return true;
     } else if (joiningDeadlineMs == C.TIME_UNSET) {
-      // Not joining.
+      // Not joining or joining deadline has already been exceeded.
       return false;
     } else if (clock.elapsedRealtime() < joiningDeadlineMs) {
-      // Joining and still withing the deadline.
+      // Joining and still within the deadline.
       return true;
     } else {
-      // The joining deadline has been exceeded. Give up and clear the deadline.
+      // The joining deadline has been exceeded. Give up pretending to be ready and clear the
+      // deadline, while keeping joiningCatchUpPending if rendering has started so playback catches
+      // up before releasing the first frame.
       joiningDeadlineMs = C.TIME_UNSET;
+      if (!hasStartedSinceJoining) {
+        joiningCatchUpPending = false;
+      }
       return false;
     }
   }
@@ -370,16 +393,26 @@ public final class VideoFrameReleaseControl {
   /**
    * Joins the release control to a new stream.
    *
-   * <p>The release control will pretend to be {@linkplain #isReady ready} for a short time even if
-   * the first frame hasn't been rendered yet to avoid interrupting an ongoing playback.
+   * <p>If {@code allowedJoiningTimeMs > 0}, the release control pretends to be {@linkplain #isReady
+   * ready} for up to {@code allowedJoiningTimeMs} even if the first frame hasn't been rendered yet
+   * to avoid interrupting an ongoing playback. Has no effect if {@code allowedJoiningTimeMs <= 0}.
    *
-   * @param renderNextFrameImmediately Whether the next frame should be released as soon as possible
-   *     or only at its preferred scheduled release time.
+   * @param renderNextFrameImmediately Whether the next frame should be released as soon as
+   *     possible, or only after catching up with the playback position.
    */
   public void join(boolean renderNextFrameImmediately) {
     joiningRenderNextFrameImmediately = renderNextFrameImmediately;
-    joiningDeadlineMs =
-        allowedJoiningTimeMs > 0 ? (clock.elapsedRealtime() + allowedJoiningTimeMs) : C.TIME_UNSET;
+    if (allowedJoiningTimeMs > 0) {
+      joiningDeadlineMs = clock.elapsedRealtime() + allowedJoiningTimeMs;
+      hasStartedSinceJoining = started;
+      joiningCatchUpPending =
+          !renderNextFrameImmediately
+              && Flags.isEnabled(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    } else {
+      joiningDeadlineMs = C.TIME_UNSET;
+      hasStartedSinceJoining = false;
+      joiningCatchUpPending = false;
+    }
   }
 
   /** Returns whether the release control is currently joining. */
@@ -482,6 +515,8 @@ public final class VideoFrameReleaseControl {
     initialPositionUs = C.TIME_UNSET;
     lowerFirstFrameState(C.FIRST_FRAME_NOT_RENDERED);
     joiningDeadlineMs = C.TIME_UNSET;
+    hasStartedSinceJoining = false;
+    joiningCatchUpPending = false;
     frameReadyWithoutSurface = false;
     resetReleasedFrameState();
   }
@@ -591,9 +626,21 @@ public final class VideoFrameReleaseControl {
 
   /** Returns whether a frame should be force released. */
   private boolean shouldForceRelease(
-      long positionUs, long earlyUs, long outputStreamStartPositionUs) {
-    if (joiningDeadlineMs != C.TIME_UNSET && !joiningRenderNextFrameImmediately) {
-      // No force releasing of the initial or late frames during joining unless requested.
+      long positionUs,
+      long earlyUs,
+      long elapsedRealtimeUs,
+      long outputStreamStartPositionUs,
+      boolean isLastFrame,
+      boolean isWithinJoiningDeadline,
+      boolean isJoiningCatchUpPending) {
+    if (!joiningRenderNextFrameImmediately
+        && (isWithinJoiningDeadline
+            || (isJoiningCatchUpPending
+                && started
+                && frameTimingEvaluator.shouldDropFrame(
+                    earlyUs, elapsedRealtimeUs, isLastFrame)))) {
+      // No force releasing of the initial or late frames within the joining deadline unless
+      // requested, or of late frames after the deadline expired.
       return false;
     }
     switch (firstFrameState) {
@@ -637,6 +684,20 @@ public final class VideoFrameReleaseControl {
       throws ExoPlaybackException {
     frameReleaseInfo.reset();
 
+    boolean joiningDeadlineExceeded =
+        joiningCatchUpPending
+            && joiningDeadlineMs != C.TIME_UNSET
+            && clock.elapsedRealtime() >= joiningDeadlineMs;
+    if (!onlyProbe && joiningDeadlineExceeded) {
+      joiningDeadlineMs = C.TIME_UNSET;
+      if (!hasStartedSinceJoining) {
+        joiningCatchUpPending = false;
+      }
+    }
+    boolean isWithinJoiningDeadline = joiningDeadlineMs != C.TIME_UNSET && !joiningDeadlineExceeded;
+    boolean isJoiningCatchUpPending =
+        joiningCatchUpPending && (hasStartedSinceJoining || isWithinJoiningDeadline);
+
     if (!onlyProbe && started && initialPositionUs == C.TIME_UNSET) {
       initialPositionUs = positionUs;
     }
@@ -648,6 +709,22 @@ public final class VideoFrameReleaseControl {
       return FRAME_RELEASE_SKIP;
     }
     boolean hasOutput = hasOutputSurface || hasOutputBufferRenderer;
+    if (!started && isJoiningCatchUpPending && !isWithinJoiningDeadline) {
+      boolean treatDropAsSkip = !hasOutput && requiresOutputSurface;
+      if (!onlyProbe
+          && frameTimingEvaluator.shouldIgnoreFrame(
+              frameReleaseInfo.earlyUs,
+              positionUs,
+              elapsedRealtimeUs,
+              isLastFrame,
+              treatDropAsSkip)) {
+        return FRAME_RELEASE_IGNORE;
+      }
+      if (frameTimingEvaluator.shouldDropFrame(
+          frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame)) {
+        return treatDropAsSkip ? FRAME_RELEASE_SKIP : FRAME_RELEASE_DROP;
+      }
+    }
     if (!hasOutput && requiresOutputSurface) {
       // Skip frames in sync with playback, so we'll be at the right frame if an output is set.
       if (!onlyProbe
@@ -662,21 +739,40 @@ public final class VideoFrameReleaseControl {
       if (started && frameReleaseInfo.earlyUs < 30_000) {
         return FRAME_RELEASE_SKIP;
       }
-      if (!onlyProbe) {
-        frameReadyWithoutSurface = true;
+      if (!onlyProbe
+          && (!isJoiningCatchUpPending
+              || !frameTimingEvaluator.shouldDropFrame(
+                  frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame))) {
+        onFrameReadyWithoutSurface();
       }
       return FRAME_RELEASE_TRY_AGAIN_LATER;
     }
-    if (!onlyProbe && !requiresOutputSurface) {
-      frameReadyWithoutSurface = true;
+    if (!onlyProbe && !requiresOutputSurface && !isJoiningCatchUpPending) {
+      onFrameReadyWithoutSurface();
     }
-    if (shouldForceRelease(positionUs, frameReleaseInfo.earlyUs, outputStreamStartPositionUs)) {
+    if (shouldForceRelease(
+        positionUs,
+        frameReleaseInfo.earlyUs,
+        elapsedRealtimeUs,
+        outputStreamStartPositionUs,
+        isLastFrame,
+        isWithinJoiningDeadline,
+        isJoiningCatchUpPending)) {
       if (!onlyProbe) {
+        if (!requiresOutputSurface) {
+          onFrameReadyWithoutSurface();
+        }
         updateReleasedFrameState(clock.nanoTime(), presentationTimeUs);
       }
       return FRAME_RELEASE_IMMEDIATELY;
     }
     if (!started || initialPositionUs == C.TIME_UNSET || positionUs == initialPositionUs) {
+      if (!onlyProbe
+          && !requiresOutputSurface
+          && !frameTimingEvaluator.shouldDropFrame(
+              frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame)) {
+        onFrameReadyWithoutSurface();
+      }
       return FRAME_RELEASE_TRY_AGAIN_LATER;
     }
 
@@ -690,9 +786,9 @@ public final class VideoFrameReleaseControl {
                 unadjustedReleaseTimeNs, presentationTimeUs, frameDurationNs, frameIndex);
     frameReleaseInfo.earlyUs = (frameReleaseInfo.releaseTimeNs - systemTimeNs) / 1_000;
 
-    // While joining, late frames are skipped while we catch up with the playback position.
-    boolean treatDropAsSkip =
-        joiningDeadlineMs != C.TIME_UNSET && !joiningRenderNextFrameImmediately;
+    // While joining within the deadline, late frames are skipped while we catch up with the
+    // playback position.
+    boolean treatDropAsSkip = isWithinJoiningDeadline && !joiningRenderNextFrameImmediately;
     if (!onlyProbe
         && frameTimingEvaluator.shouldIgnoreFrame(
             frameReleaseInfo.earlyUs,
@@ -704,18 +800,30 @@ public final class VideoFrameReleaseControl {
     }
     if (frameTimingEvaluator.shouldDropFrame(
         frameReleaseInfo.earlyUs, elapsedRealtimeUs, isLastFrame)) {
-      // While joining, dropped buffers are considered skipped.
+      // While joining within the deadline, dropped buffers are considered skipped.
       return treatDropAsSkip ? FRAME_RELEASE_SKIP : FRAME_RELEASE_DROP;
     } else if (frameReleaseInfo.earlyUs > earlySchedulingThresholdUs) {
+      if (!onlyProbe && !requiresOutputSurface) {
+        onFrameReadyWithoutSurface();
+      }
       return FRAME_RELEASE_TRY_AGAIN_LATER;
     } else if (skipBuffersWithIdenticalReleaseTime
         && frameReleaseInfo.releaseTimeNs == lastFrameReleaseTimeNs) {
       return treatSameReleaseTimeAsDropped() ? FRAME_RELEASE_DROP : FRAME_RELEASE_SKIP;
     }
     if (!onlyProbe) {
+      if (!requiresOutputSurface) {
+        onFrameReadyWithoutSurface();
+      }
       updateReleasedFrameState(frameReleaseInfo.releaseTimeNs, presentationTimeUs);
     }
     return FRAME_RELEASE_SCHEDULED;
+  }
+
+  private void onFrameReadyWithoutSurface() {
+    frameReadyWithoutSurface = true;
+    joiningCatchUpPending = false;
+    hasStartedSinceJoining = false;
   }
 
   private void resetReleasedFrameState() {

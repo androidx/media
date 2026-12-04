@@ -39,11 +39,13 @@ import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.o
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.sample;
 import static androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -70,12 +72,18 @@ import android.view.Display;
 import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
+import androidx.media3.common.DebugViewProvider;
 import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.OnInputFrameProcessedListener;
+import androidx.media3.common.SurfaceInfo;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.VideoCompositorSettings;
+import androidx.media3.common.VideoFrameProcessingException;
+import androidx.media3.common.VideoGraph;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Size;
@@ -128,6 +136,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -8257,6 +8266,571 @@ public class MediaCodecVideoRendererTest {
     return firstError;
   }
 
+  @Test
+  public void render_pastJoiningDeadline_dropsCatchUpFrames() throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock,
+            eventListener,
+            /* maxDroppedFramesToNotify= */ 50,
+            /* videoGraphFactory= */ null);
+    List<Long> renderedPresentationTimesUs = new ArrayList<>();
+    renderer.handleMessage(
+        Renderer.MSG_SET_VIDEO_FRAME_METADATA_LISTENER,
+        (VideoFrameMetadataListener)
+            (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+                renderedPresentationTimesUs.add(presentationTimeUs));
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+
+    // Advance past allowedJoiningTimeMs without any video frames while audio advances by 5 s.
+    long bufferingPositionUs = 5_000_000L;
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    boolean isReadyAtJoiningDeadline = renderer.isReady();
+    renderer.stop();
+    // Delayed segment starting at 0 arrives while buffering at 5 s, including both an early GOP
+    // (dropped to keyframe at 4.9 s) and a late post-keyframe buffer (dropped individually) before
+    // the caught-up frame at 5 s.
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 100_000L),
+            oneByteSample(/* timeUs= */ 200_000L),
+            oneByteSample(/* timeUs= */ 4_900_000L, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 4_950_000L),
+            oneByteSample(bufferingPositionUs),
+            oneByteSample(bufferingPositionUs + 33_333L),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    boolean isReadyAfterCatchUp = renderer.isReady();
+    renderer.start();
+    renderAndAdvance(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isEnded,
+        /* maxIterations= */ 100);
+    renderer.stop();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
+        ArgumentCaptor.forClass(DecoderCounters.class);
+    verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
+    verify(eventListener).onDroppedFrames(eq(5), anyLong());
+    DecoderCounters decoderCounters = argumentDecoderCounters.getValue();
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(isReadyAfterCatchUp).isTrue();
+    // Only caught-up frames from bufferingPositionUs onward are rendered (no stale frame at 0).
+    assertThat(renderedPresentationTimesUs)
+        .containsExactly(bufferingPositionUs, bufferingPositionUs + 33_333L)
+        .inOrder();
+    // Catch-up frames after the joining deadline expired are counted as dropped rather than
+    // skipped.
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.droppedInputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.droppedBufferCount).isEqualTo(5);
+    assertThat(decoderCounters.droppedToKeyframeCount).isEqualTo(1);
+  }
+
+  @Test
+  public void render_pastJoiningDeadlineFlagDisabled_forcesStaleFrame() throws Exception {
+    Flags.disableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock,
+            eventListener,
+            /* maxDroppedFramesToNotify= */ 50,
+            /* videoGraphFactory= */ null);
+    List<Long> renderedPresentationTimesUs = new ArrayList<>();
+    renderer.handleMessage(
+        Renderer.MSG_SET_VIDEO_FRAME_METADATA_LISTENER,
+        (VideoFrameMetadataListener)
+            (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+                renderedPresentationTimesUs.add(presentationTimeUs));
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+
+    long bufferingPositionUs = 5_000_000L;
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    boolean isReadyAtJoiningDeadline = renderer.isReady();
+    renderer.stop();
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 100_000L),
+            oneByteSample(/* timeUs= */ 200_000L),
+            oneByteSample(/* timeUs= */ 4_900_000L, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 4_950_000L),
+            oneByteSample(bufferingPositionUs),
+            oneByteSample(bufferingPositionUs + 33_333L),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    boolean isReadyAfterFirstSample = renderer.isReady();
+    renderer.start();
+    renderAndAdvance(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isEnded,
+        /* maxIterations= */ 100);
+    renderer.stop();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(isReadyAfterFirstSample).isTrue();
+    // Exiting buffering prematurely on stale frame 0 resumes advancing positionUs while catching
+    // up, so bufferingPositionUs also falls >30 ms behind before decoding completes.
+    assertThat(renderedPresentationTimesUs)
+        .containsExactly(0L, bufferingPositionUs + 33_333L)
+        .inOrder();
+  }
+
+  @Test
+  public void disable_stoppedAfterCatchUpDrops_flushesDroppedFrames() throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    List<String> recordedEvents = new ArrayList<>();
+    VideoRendererEventListener recordingListener =
+        new VideoRendererEventListener() {
+          @Override
+          public void onDroppedFrames(int count, long elapsedMs) {
+            recordedEvents.add("droppedFrames:" + count);
+          }
+
+          @Override
+          public void onVideoDisabled(DecoderCounters counters) {
+            recordedEvents.add("videoDisabled");
+          }
+        };
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock,
+            recordingListener,
+            /* maxDroppedFramesToNotify= */ 3,
+            /* videoGraphFactory= */ null);
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+
+    long bufferingPositionUs = 5_000_000L;
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    renderer.stop();
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 100_000L),
+            oneByteSample(/* timeUs= */ 200_000L),
+            oneByteSample(/* timeUs= */ 4_900_000L, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 4_950_000L),
+            oneByteSample(bufferingPositionUs),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    ShadowLooper.idleMainLooper();
+    boolean notifiedWhileStopped = !recordedEvents.isEmpty();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(notifiedWhileStopped).isFalse();
+    assertThat(recordedEvents).containsExactly("droppedFrames:5", "videoDisabled").inOrder();
+  }
+
+  @Test
+  public void start_stoppedDropsAtThreshold_flushesDroppedFrames() throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    List<String> recordedEvents = new ArrayList<>();
+    VideoRendererEventListener recordingListener =
+        new VideoRendererEventListener() {
+          @Override
+          public void onDroppedFrames(int count, long elapsedMs) {
+            recordedEvents.add("droppedFrames:" + count);
+          }
+        };
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock,
+            recordingListener,
+            /* maxDroppedFramesToNotify= */ 3,
+            /* videoGraphFactory= */ null);
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+
+    long bufferingPositionUs = 5_000_000L;
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    renderer.stop();
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 100_000L),
+            oneByteSample(/* timeUs= */ 200_000L),
+            oneByteSample(/* timeUs= */ 4_900_000L, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 4_950_000L),
+            oneByteSample(bufferingPositionUs),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    ShadowLooper.idleMainLooper();
+    boolean notifiedWhileStopped = !recordedEvents.isEmpty();
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+    ImmutableList<String> eventsOnStart = ImmutableList.copyOf(recordedEvents);
+    renderAndAdvance(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isEnded,
+        /* maxIterations= */ 100);
+    renderer.stop();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(notifiedWhileStopped).isFalse();
+    assertThat(eventsOnStart).containsExactly("droppedFrames:5");
+    assertThat(recordedEvents).containsExactly("droppedFrames:5");
+  }
+
+  // Verifies re-enabling with joining=true when owning an initialized PlaybackVideoGraphWrapper
+  // flushes the sink so stale first-frame state does not stay ready past the joining deadline.
+  @Test
+  public void enable_reEnableJoiningWithOwnedVideoSink_resetsReady() throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    PassthroughVideoGraphFactory videoGraphFactory = new PassthroughVideoGraphFactory(surface);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock, eventListener, /* maxDroppedFramesToNotify= */ 50, videoGraphFactory);
+    List<Long> renderedPresentationTimesUs = new ArrayList<>();
+    renderer.handleMessage(
+        Renderer.MSG_SET_VIDEO_FRAME_METADATA_LISTENER,
+        (VideoFrameMetadataListener)
+            (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+                renderedPresentationTimesUs.add(presentationTimeUs));
+    renderer.setVideoEffects(ImmutableList.of());
+    videoGraphFactory.queueOutputTimestampsUs(0L);
+    FakeSampleStream firstStream =
+        createFakeSampleStream(
+            VIDEO_H264_30FPS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    enableAndStartRenderer(renderer, VIDEO_H264_30FPS, firstStream);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        /* positionUs= */ 0,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    boolean isReadyOnFirstStream = renderer.isReady();
+    renderer.stop();
+    renderer.disable();
+    renderer.reset();
+    renderedPresentationTimesUs.clear();
+
+    long bufferingPositionUs = 5_000_000L;
+    videoGraphFactory.emitOutputFrames = false;
+    FakeSampleStream secondStream =
+        createFakeSampleStream(
+            VIDEO_H264_30FPS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(bufferingPositionUs, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(bufferingPositionUs + 33_333L),
+                END_OF_STREAM_ITEM));
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        secondStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.setCurrentStreamFinal();
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+    for (int i = 0; i < 5; i++) {
+      renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+      codecAdapterFactory.idleQueueingAndCallbackThreads();
+      ShadowLooper.idleMainLooper();
+    }
+    boolean isReadyWithinDeadline = renderer.isReady();
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    boolean isReadyAfterDeadline = renderer.isReady();
+    renderer.stop();
+    videoGraphFactory.queueOutputTimestampsUs(0L, bufferingPositionUs);
+    videoGraphFactory.flushQueuedOutputFrames();
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    boolean isReadyAfterCatchUp = renderer.isReady();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(isReadyOnFirstStream).isTrue();
+    assertThat(isReadyWithinDeadline).isTrue();
+    assertThat(isReadyAfterDeadline).isFalse();
+    assertThat(isReadyAfterCatchUp).isTrue();
+    assertThat(renderedPresentationTimesUs).containsExactly(bufferingPositionUs);
+  }
+
+  @Test
+  public void enable_joiningExternalVideoSink_doesNotFlushSink() throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    FakeVideoSink fakeVideoSink = new FakeVideoSink(surface);
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(codecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(5000)
+                .setVideoSink(fakeVideoSink)) {
+          @Override
+          protected @Capabilities int supportsFormat(
+              MediaCodecSelector mediaCodecSelector, Format format) {
+            return RendererCapabilities.create(C.FORMAT_HANDLED);
+          }
+        };
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+    FakeSampleStream sampleStream = createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        sampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+
+    assertThat(fakeVideoSink.flushCount).isEqualTo(0);
+  }
+
+  @Test
+  public void render_pastDeadlineNoSurface_skipsCatchUpFrames(
+      @TestParameter boolean useImageReaderPlaceholderSurface) throws Exception {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    setImageReaderPlaceholderSurfaceEnabled(useImageReaderPlaceholderSurface);
+    FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
+    MediaCodecVideoRenderer renderer =
+        createJoiningRenderer(
+            fakeClock,
+            eventListener,
+            /* maxDroppedFramesToNotify= */ 3,
+            /* videoGraphFactory= */ null);
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, null);
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(VIDEO_H264_30FPS, ImmutableList.of());
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {VIDEO_H264_30FPS},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ true,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    ShadowLooper.idleMainLooper();
+
+    long bufferingPositionUs = 5_000_000L;
+    fakeClock.advanceTime(5_000);
+    renderer.render(bufferingPositionUs, msToUs(fakeClock.elapsedRealtime()));
+    boolean isReadyAtJoiningDeadline = renderer.isReady();
+    renderer.stop();
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 100_000L),
+            oneByteSample(/* timeUs= */ 200_000L),
+            oneByteSample(/* timeUs= */ 4_900_000L, C.BUFFER_FLAG_KEY_FRAME),
+            oneByteSample(/* timeUs= */ 4_950_000L),
+            oneByteSample(bufferingPositionUs),
+            oneByteSample(bufferingPositionUs + 33_333L),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderWithoutAdvancing(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isReady,
+        /* maxIterations= */ 20);
+    boolean isReadyAfterCatchUp = renderer.isReady();
+    ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
+        ArgumentCaptor.forClass(DecoderCounters.class);
+    verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
+    DecoderCounters decoderCounters = argumentDecoderCounters.getValue();
+    int skippedOutputBeforeStart = decoderCounters.skippedOutputBufferCount;
+    renderer.start();
+    renderAndAdvance(
+        renderer,
+        fakeClock,
+        bufferingPositionUs,
+        /* stopCondition= */ renderer::isEnded,
+        /* maxIterations= */ 100);
+    renderer.stop();
+    renderer.disable();
+    renderer.reset();
+    renderer.release();
+    ShadowLooper.idleMainLooper();
+
+    verify(eventListener, never()).onDroppedFrames(anyInt(), anyLong());
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(isReadyAfterCatchUp).isTrue();
+    assertThat(skippedOutputBeforeStart).isEqualTo(3);
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(5);
+    assertThat(decoderCounters.droppedInputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.droppedBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.droppedToKeyframeCount).isEqualTo(0);
+  }
+
+  private MediaCodecVideoRenderer createJoiningRenderer(
+      FakeClock fakeClock,
+      VideoRendererEventListener listener,
+      int maxDroppedFramesToNotify,
+      VideoGraph.@Nullable Factory videoGraphFactory)
+      throws ExoPlaybackException {
+    MediaCodecAdapter.Factory customCodecAdapterFactory =
+        configuration -> {
+          MediaCodecAdapter adapter = codecAdapterFactory.createAdapter(configuration);
+          return new CapacityLimitingMediaCodecAdapter(adapter, /* capacity= */ 1);
+        };
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(customCodecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(5000)
+                .setEnableDecoderFallback(false)
+                .setEventHandler(new Handler(testMainLooper))
+                .setEventListener(listener)
+                .setMaxDroppedFramesToNotify(maxDroppedFramesToNotify)
+                .setAssumedMinimumCodecOperatingRate(30)) {
+          @Override
+          protected @Capabilities int supportsFormat(
+              MediaCodecSelector mediaCodecSelector, Format format) {
+            return RendererCapabilities.create(C.FORMAT_HANDLED);
+          }
+
+          @Override
+          protected PlaybackVideoGraphWrapper createPlaybackVideoGraphWrapper(
+              Context context, VideoFrameReleaseControl videoFrameReleaseControl) {
+            if (videoGraphFactory == null) {
+              return super.createPlaybackVideoGraphWrapper(context, videoFrameReleaseControl);
+            }
+            return new PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
+                .setVideoGraphFactory(videoGraphFactory)
+                .setEnablePlaylistMode(true)
+                .setClock(getClock())
+                .build();
+          }
+        };
+    renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    return renderer;
+  }
+
   // setUp() attaches a non-null display Surface to mediaCodecVideoRenderer, so most tests in this
   // class never instantiate a PlaceholderSurfaceInterface. Only the tests that run without an
   // output surface are parameterized with useImageReaderPlaceholderSurface to avoid doubling the
@@ -8596,6 +9170,7 @@ public class MediaCodecVideoRendererTest {
     private final List<Format> inputStreamFormats = new ArrayList<>();
     private final List<Long> handledFrameTimestampsUs = new ArrayList<>();
     private boolean initialized;
+    private int flushCount;
 
     private FakeVideoSink(Surface inputSurface) {
       this.inputSurface = inputSurface;
@@ -8625,7 +9200,9 @@ public class MediaCodecVideoRendererTest {
     public void redraw() {}
 
     @Override
-    public void flush(boolean resetPosition) {}
+    public void flush(boolean resetPosition) {
+      flushCount++;
+    }
 
     @Override
     public boolean isReady(boolean otherwiseReady) {
@@ -8703,6 +9280,134 @@ public class MediaCodecVideoRendererTest {
 
     @Override
     public void join(boolean renderNextFrameImmediately) {}
+
+    @Override
+    public void release() {}
+  }
+
+  private static final class PassthroughVideoGraphFactory
+      implements VideoGraph.Factory, VideoGraph {
+
+    private final Surface inputSurface;
+    private final ArrayDeque<Long> outputTimestampsUs = new ArrayDeque<>();
+    private boolean emitOutputFrames = true;
+    private VideoGraph.@Nullable Listener listener;
+    private @Nullable Executor listenerExecutor;
+
+    private PassthroughVideoGraphFactory(Surface inputSurface) {
+      this.inputSurface = inputSurface;
+    }
+
+    private void queueOutputTimestampsUs(long... timestampsUs) {
+      for (long timestampUs : timestampsUs) {
+        outputTimestampsUs.addLast(timestampUs);
+      }
+    }
+
+    private void flushQueuedOutputFrames() {
+      while (!outputTimestampsUs.isEmpty()) {
+        long timestampUs = outputTimestampsUs.removeFirst();
+        checkNotNull(listenerExecutor)
+            .execute(() ->
+                checkNotNull(listener)
+                    .onOutputFrameAvailableForRendering(timestampUs, /* isRedrawnFrame= */ false));
+      }
+    }
+
+    @Override
+    public VideoGraph create(
+        Context context,
+        ColorInfo outputColorInfo,
+        DebugViewProvider debugViewProvider,
+        VideoGraph.Listener listener,
+        Executor listenerExecutor,
+        long initialTimestampOffsetUs,
+        boolean renderFramesAutomatically) {
+      this.listener = listener;
+      this.listenerExecutor = listenerExecutor;
+      return this;
+    }
+
+    @Override
+    public boolean supportsMultipleInputs() {
+      return false;
+    }
+
+    @Override
+    public void initialize() throws VideoFrameProcessingException {}
+
+    @Override
+    public void registerInput(int inputIndex) throws VideoFrameProcessingException {}
+
+    @Override
+    public void setOutputSurfaceInfo(@Nullable SurfaceInfo outputSurfaceInfo) {}
+
+    @Override
+    public void setOnInputSurfaceReadyListener(int inputIndex, Runnable listener) {}
+
+    @Override
+    public Surface getInputSurface(int inputIndex) {
+      return inputSurface;
+    }
+
+    @Override
+    public void setOnInputFrameProcessedListener(
+        int inputIndex, OnInputFrameProcessedListener listener) {}
+
+    @Override
+    public void setCompositionEffects(List<Effect> compositionEffects) {}
+
+    @Override
+    public void setCompositorSettings(VideoCompositorSettings videoCompositorSettings) {}
+
+    @Override
+    public void registerInputStream(
+        int inputIndex, int inputType, Format format, List<Effect> effects, long offsetToAddUs) {}
+
+    @Override
+    public int getPendingInputFrameCount(int inputIndex) {
+      return 0;
+    }
+
+    @Override
+    public boolean registerInputFrame(int inputIndex) {
+      if (emitOutputFrames && !outputTimestampsUs.isEmpty()) {
+        long timestampUs = outputTimestampsUs.removeFirst();
+        checkNotNull(listenerExecutor)
+            .execute(() ->
+                checkNotNull(listener)
+                    .onOutputFrameAvailableForRendering(timestampUs, /* isRedrawnFrame= */ false));
+      }
+      return true;
+    }
+
+    @Override
+    public boolean queueInputBitmap(
+        int inputIndex, Bitmap inputBitmap, TimestampIterator timestampIterator) {
+      return false;
+    }
+
+    @Override
+    public boolean queueInputTexture(int inputIndex, int textureId, long presentationTimeUs) {
+      return false;
+    }
+
+    @Override
+    public void renderOutputFrame(long renderTimeNs) {}
+
+    @Override
+    public void redraw() {}
+
+    @Override
+    public boolean hasProducedFrameWithTimestampZero() {
+      return false;
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void signalEndOfInput(int inputIndex) {}
 
     @Override
     public void release() {}
