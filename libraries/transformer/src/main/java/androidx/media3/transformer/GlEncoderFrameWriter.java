@@ -19,6 +19,7 @@ import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.collect.Iterables.getFirst;
 import static com.google.common.collect.Iterables.getOnlyElement;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
@@ -66,6 +67,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Queue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -350,6 +352,7 @@ import org.jspecify.annotations.Nullable;
     }
 
     frameBackend.releaseGlResources();
+    frameBackend.release();
 
     if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
       if (placeholderSurface != EGL14.EGL_NO_SURFACE) {
@@ -463,13 +466,22 @@ import org.jspecify.annotations.Nullable;
   @RequiresApi(26)
   private final class HardwareBufferFrameBackend implements FrameBackend {
 
+    private static final int TEXTURE_CAPACITY = 2;
+    private static final long EGL_NO_IMAGE_HANDLE = 0L;
+
     private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
     private final HardwareBufferPool hardwareBufferPool;
+    private final int[] inputTexIds;
+    private int inputTexTarget;
+    private int nextTexIndex;
     private @Frame.Usage long usage;
 
     private HardwareBufferFrameBackend(HardwareBufferJniWrapper hardwareBufferJniWrapper) {
       this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
       this.hardwareBufferPool = new HardwareBufferPool(CAPACITY);
+      this.inputTexIds = new int[TEXTURE_CAPACITY];
+      Arrays.fill(inputTexIds, C.INDEX_UNSET);
+      this.inputTexTarget = C.INDEX_UNSET;
     }
 
     @Override
@@ -521,6 +533,18 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
+    public void releaseGlResources() throws GlException {
+      for (int i = 0; i < TEXTURE_CAPACITY; i++) {
+        if (inputTexIds[i] != C.INDEX_UNSET) {
+          GlUtil.deleteTexture(inputTexIds[i]);
+          inputTexIds[i] = C.INDEX_UNSET;
+        }
+      }
+      nextTexIndex = 0;
+      inputTexTarget = C.INDEX_UNSET;
+    }
+
+    @Override
     public void release() {
       hardwareBufferPool.release();
     }
@@ -532,6 +556,9 @@ import org.jspecify.annotations.Nullable;
         long presentationTimeUs,
         @Nullable SyncFenceWrapper writeCompleteFence)
         throws GlUtil.GlException, VideoFrameProcessingException {
+      long eglImageHandle = EGL_NO_IMAGE_HANDLE;
+      @Nullable SyncFenceWrapper releaseFence = null;
+      boolean needsGlFinishBeforeRecycle = false;
       try {
         if (isClosed.get()) {
           return;
@@ -542,10 +569,27 @@ import org.jspecify.annotations.Nullable;
           Log.w(TAG, "Timed out waiting for fence.");
         }
 
-        // TODO: b/523223680 - Reuse textures for the same HardwareBuffer.
-        GlTextureWrapper glTextureWrapper = toGlTexture(hardwareBuffer);
-
         boolean isRgba8888Input = hardwareBuffer.getFormat() == HardwareBuffer.RGBA_8888;
+        int glTextureTarget =
+            isRgba8888Input ? GLES20.GL_TEXTURE_2D : GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+        eglImageHandle =
+            hardwareBufferJniWrapper.nativeCreateEglImageFromHardwareBuffer(
+                eglDisplay.getNativeHandle(), hardwareBuffer);
+        if (eglImageHandle == EGL_NO_IMAGE_HANDLE) {
+          throw new GlUtil.GlException(
+              "Unable to create EGLImageKHR via JNI, format:"
+                  + hardwareBuffer.getFormat()
+                  + ", usage:"
+                  + hardwareBuffer.getUsage()
+                  + ".");
+        }
+        int texId = getNextTextureId(glTextureTarget);
+        GLES20.glBindTexture(glTextureTarget, texId);
+        GlUtil.checkGlError();
+        if (!hardwareBufferJniWrapper.nativeBindEGLImage(glTextureTarget, eglImageHandle)) {
+          throw new GlUtil.GlException("Failed to bind EGLImage to texture.");
+        }
+
         ensureShaderConfigured(isRgba8888Input);
 
         DefaultShaderProgram shaderProgram = checkNotNull(defaultShaderProgram);
@@ -553,69 +597,47 @@ import org.jspecify.annotations.Nullable;
             constructTransformationMatrix(
                 hardwareBuffer.getWidth(), hardwareBuffer.getHeight(), inputFormat));
 
-        drawAndPresentFrame(glTextureWrapper.texId, presentationTimeUs);
+        needsGlFinishBeforeRecycle = true;
+        drawAndPresentFrame(texId, presentationTimeUs);
 
-        glTextureWrapper.release();
+        if (!hardwareBufferJniWrapper.nativeDestroyEGLImage(
+            eglDisplay.getNativeHandle(), eglImageHandle)) {
+          eglImageHandle = EGL_NO_IMAGE_HANDLE;
+          throw new VideoFrameProcessingException("Failed to destroy EGLImage.");
+        }
+        eglImageHandle = EGL_NO_IMAGE_HANDLE;
+        releaseFence =
+            getFirst(
+                GlUtil.createSyncFences(/* count= */ 1, hardwareBufferJniWrapper),
+                /* defaultValue= */ null);
+        needsGlFinishBeforeRecycle = false;
       } finally {
-        // TODO: b/523223680 - Use a fence rather than glFinish.
-        GLES20.glFinish();
+        if (needsGlFinishBeforeRecycle) {
+          GLES20.glFinish();
+        }
+        if (eglImageHandle != EGL_NO_IMAGE_HANDLE) {
+          boolean unused =
+              hardwareBufferJniWrapper.nativeDestroyEGLImage(
+                  eglDisplay.getNativeHandle(), eglImageHandle);
+        }
         if (writeCompleteFence != null) {
           writeCompleteFence.close();
         }
-        hardwareBufferPool.recycle(hardwareBuffer, /* fence= */ null);
+        hardwareBufferPool.recycle(hardwareBuffer, releaseFence);
       }
     }
 
-    /** Configures a {@link HardwareBuffer} to a GL texture. Must be called on the GL thread. */
-    private GlTextureWrapper toGlTexture(HardwareBuffer hardwareBuffer) throws GlUtil.GlException {
-      boolean isRgba8888 = hardwareBuffer.getFormat() == HardwareBuffer.RGBA_8888;
-      int target = isRgba8888 ? GLES20.GL_TEXTURE_2D : GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
-
-      long eglImageHandle =
-          hardwareBufferJniWrapper.nativeCreateEglImageFromHardwareBuffer(
-              eglDisplay.getNativeHandle(), hardwareBuffer);
-      if (eglImageHandle == 0L) {
-        throw new GlUtil.GlException(
-            "Unable to create EGLImageKHR via JNI, format:"
-                + hardwareBuffer.getFormat()
-                + ", usage:"
-                + hardwareBuffer.getUsage()
-                + ".");
+    private int getNextTextureId(int glTextureTarget) throws GlException {
+      if (inputTexTarget != glTextureTarget) {
+        releaseGlResources();
+        inputTexTarget = glTextureTarget;
       }
-      int texture = GlUtil.generateTexture();
-      GLES20.glBindTexture(target, texture);
-      GlUtil.checkGlError();
-      if (!hardwareBufferJniWrapper.nativeBindEGLImage(target, eglImageHandle)) {
-        boolean unused =
-            hardwareBufferJniWrapper.nativeDestroyEGLImage(
-                eglDisplay.getNativeHandle(), eglImageHandle);
-        GlUtil.deleteTexture(texture);
-        throw new GlUtil.GlException("Failed to bind EGLImage to texture.");
+      int index = nextTexIndex;
+      nextTexIndex = (nextTexIndex + 1) % TEXTURE_CAPACITY;
+      if (inputTexIds[index] == C.INDEX_UNSET) {
+        inputTexIds[index] = GlUtil.generateTexture();
       }
-      return new GlTextureWrapper(texture, eglImageHandle);
-    }
-
-    /** Holds the GL texture ID and EGLImage handle. */
-    private final class GlTextureWrapper {
-      private final int texId;
-      private final long eglImage;
-
-      private GlTextureWrapper(int texId, long eglImage) {
-        this.texId = texId;
-        this.eglImage = eglImage;
-      }
-
-      private void release() throws GlException, VideoFrameProcessingException {
-        if (texId != C.INDEX_UNSET) {
-          GlUtil.deleteTexture(texId);
-        }
-        if (eglImage != 0) {
-          if (!hardwareBufferJniWrapper.nativeDestroyEGLImage(
-              eglDisplay.getNativeHandle(), eglImage)) {
-            throw new VideoFrameProcessingException("Failed to destroy EGLImage.");
-          }
-        }
-      }
+      return inputTexIds[index];
     }
   }
 
