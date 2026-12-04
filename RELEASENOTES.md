@@ -36,6 +36,10 @@
     *   Avoid disabling unaffected renderers on track reselections during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
+    *   Fix an issue where skipping the current ad while
+        `setEnforceAdPlaybackOnTimelineRefresh(false)` is set skips all
+        remaining ads in the same ad group
+        ([#3603](https://github.com/androidx/media/issues/3603)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`

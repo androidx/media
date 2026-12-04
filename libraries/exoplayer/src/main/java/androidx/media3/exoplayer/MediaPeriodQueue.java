@@ -898,14 +898,19 @@ import org.jspecify.annotations.Nullable;
     Object periodUidToPlay = periodUid;
     if (!enforceAdPlayback && !transitionsFromPlaceholderPeriod) {
       MediaPeriodId oldPeriodId = playbackInfo.periodId;
-      // Ad playback not enforced. Check whether we are still playing on the same ad.
+      // Ad playback not enforced. Check whether we are still playing on the same ad group.
       MediaPeriodId resolvedPeriodId =
           resolveMediaPeriodIdForAds(
               timeline, periodUidToPlay, positionUs, windowSequenceNumber, window, period);
-      if (oldPeriodId.isAd() && oldPeriodId.equals(resolvedPeriodId)) {
-        // If we are still on the same ad and the ad is unavailable or available, we keep the old
-        // period ID to continue playing the ad.
-        return oldPeriodId;
+      if (oldPeriodId.isAd()
+          && resolvedPeriodId.isAd()
+          && oldPeriodId.periodUid.equals(resolvedPeriodId.periodUid)
+          && oldPeriodId.windowSequenceNumber == resolvedPeriodId.windowSequenceNumber
+          && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex
+          && resolvedPeriodId.adIndexInAdGroup >= oldPeriodId.adIndexInAdGroup) {
+        // Keep playing the current ad, or advance to the next unplayed ad in the same ad group
+        // (for example, when the current ad was skipped).
+        return resolvedPeriodId;
       }
       // If not enforced, we only make sure windowSequenceNumber and nextAdGroupIndex are correct.
       timeline.getPeriodByUid(periodUid, period);
