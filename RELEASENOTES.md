@@ -120,6 +120,11 @@
         a discontinuous buffer instead of when playout reached it, which could
         temporarily freeze playback position after backwards timestamp jumps
         ([#3067](https://github.com/androidx/media/issues/3067)).
+    *   Fix `ExtractorUtil.getFramesPerEncodedSample` to count all syncframes
+        of an E-AC-3 sample instead of only the first. This fixes repeated
+        `UnexpectedDiscontinuityException` errors and an incorrect playback
+        position in `DefaultAudioSink` during E-AC-3 passthrough of samples
+        that contain several syncframes.
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),

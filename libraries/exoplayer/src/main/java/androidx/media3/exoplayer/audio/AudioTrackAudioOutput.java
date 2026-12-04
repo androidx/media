@@ -276,7 +276,8 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       throws WriteException {
     if (!isOutputPcm && framesPerEncodedSample == 0) {
       // If this is the first encoded sample, calculate the sample size in frames.
-      framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
+      framesPerEncodedSample =
+          ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer, encodedAccessUnitCount);
     }
     maybeReportUnderrun();
     int initialPosition = buffer.position();

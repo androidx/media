@@ -196,6 +196,25 @@ public final class ExtractorUtil {
    *     encoding.
    */
   public static int getFramesPerEncodedSample(@C.Encoding int encoding, ByteBuffer buffer) {
+    return getFramesPerEncodedSample(encoding, buffer, /* encodedSampleCount= */ 1);
+  }
+
+  /**
+   * Returns the number of audio frames per sample for the given encoding.
+   *
+   * <p>PCM encodings are not supported.
+   *
+   * @param encoding A {@link C.Encoding}.
+   * @param buffer The {@link ByteBuffer} containing the encoded samples.
+   * @param encodedSampleCount The number of encoded samples in the buffer, which must each have
+   *     the same number of audio frames.
+   * @return The number of audio frames per sample for the given encoding.
+   * @throws IllegalArgumentException If the sample data is invalid.
+   * @throws IllegalStateException If the encoding is not an encoded audio format, such as a PCM
+   *     encoding.
+   */
+  public static int getFramesPerEncodedSample(
+      @C.Encoding int encoding, ByteBuffer buffer, int encodedSampleCount) {
     switch (encoding) {
       case C.ENCODING_MP3:
         int headerDataInBigEndian = Util.getBigEndianInt(buffer, buffer.position());
@@ -220,7 +239,7 @@ public final class ExtractorUtil {
       case C.ENCODING_AC3:
       case C.ENCODING_E_AC3:
       case C.ENCODING_E_AC3_JOC:
-        return Ac3Util.parseAc3SyncframeAudioSampleCount(buffer);
+        return Ac3Util.parseAc3AccessUnitAudioSampleCount(buffer, encodedSampleCount);
       case C.ENCODING_AC4:
         return Ac4Util.parseAc4SyncframeAudioSampleCount(buffer);
       case C.ENCODING_DOLBY_TRUEHD:

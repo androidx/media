@@ -1068,7 +1068,8 @@ public final class DefaultAudioSink implements AudioSink {
       if (!configuration.isPcm() && framesPerEncodedSample == 0) {
         // If this is the first encoded sample, calculate the sample size in frames.
         framesPerEncodedSample =
-            ExtractorUtil.getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
+            ExtractorUtil.getFramesPerEncodedSample(
+                configuration.outputConfig.encoding, buffer, encodedAccessUnitCount);
         if (framesPerEncodedSample == 0) {
           // We still don't know the number of frames per sample, so drop the buffer.
           // For TrueHD this can occur after some seek operations, as not every sample starts with
