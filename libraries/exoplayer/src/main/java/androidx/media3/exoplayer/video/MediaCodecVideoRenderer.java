@@ -920,6 +920,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @RequiresApi(26)
   private static final class Api26 {
+    @SuppressWarnings("deprecation") // The replacement ignores HDR types disabled by the user.
     public static boolean doesDisplaySupportDolbyVision(Context context) {
       DisplayManager displayManager =
           (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);

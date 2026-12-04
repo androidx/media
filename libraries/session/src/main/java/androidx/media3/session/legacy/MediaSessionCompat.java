@@ -1909,6 +1909,7 @@ public class MediaSessionCompat {
     }
 
     @Override
+    @SuppressWarnings("deprecation") // Replacement only supports broadcast receivers from API 31.
     public void setMediaButtonReceiver(@Nullable PendingIntent mbr) {
       sessionFwk.setMediaButtonReceiver(mbr);
     }

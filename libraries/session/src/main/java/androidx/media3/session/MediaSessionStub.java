@@ -2909,6 +2909,7 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
+    @Deprecated
     public void setType(int type) {}
 
     @Override

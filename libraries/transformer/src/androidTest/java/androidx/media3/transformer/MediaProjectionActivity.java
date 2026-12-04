@@ -103,6 +103,7 @@ public final class MediaProjectionActivity extends Activity {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
       Context context = this;
+      @SuppressWarnings("deprecation") // Using Notification.Builder(Context) before API 26.
       Notification notification =
           (SDK_INT >= 26
                   ? new Notification.Builder(context, CHANNEL_ID)

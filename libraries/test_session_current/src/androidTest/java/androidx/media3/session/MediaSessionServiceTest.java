@@ -1319,6 +1319,7 @@ public class MediaSessionServiceTest {
 
   /** Regression test for https://github.com/androidx/media/issues/3118. */
   @Test
+  @SuppressWarnings("deprecation") // Matching the display size used by the API 29 workaround.
   public void playbackWithArtworkOneSixthOfDisplaySize_doesNotCrashDevice() throws Exception {
     // Create compressed Bitmap of exactly 1/6 of the larger display size.
     Point displaySize = new Point();

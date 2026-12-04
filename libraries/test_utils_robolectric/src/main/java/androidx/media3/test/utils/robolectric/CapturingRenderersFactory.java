@@ -528,6 +528,7 @@ public class CapturingRenderersFactory implements RenderersFactory, Dumper.Dumpa
         ImmutableList<String> sortedKeys = ImmutableList.sortedCopyOf(bundle.keySet());
         for (int i = 0; i < sortedKeys.size(); i++) {
           String key = sortedKeys.get(i);
+          @SuppressWarnings("deprecation") // Reading a value of unknown type.
           Object value = bundle.get(key);
           if (value instanceof byte[]) {
             dumper.add(key, (byte[]) value);

@@ -243,6 +243,7 @@ public class EncoderCapabilityAnalysisTest {
     ImmutableList.Builder<String> supportedConfigurations = new ImmutableList.Builder<>();
     for (int profileIndex : DEFINED_CAMCORDER_PROFILES) {
       if (CamcorderProfile.hasProfile(profileIndex)) {
+        @SuppressWarnings("deprecation") // The replacement requires a camera ID.
         CamcorderProfile profile = CamcorderProfile.get(profileIndex);
         supportedConfigurations.add(
             Util.formatInvariant(

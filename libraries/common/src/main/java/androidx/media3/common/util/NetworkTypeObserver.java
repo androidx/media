@@ -144,6 +144,7 @@ public final class NetworkTypeObserver {
   }
 
   @SuppressLint("UnprotectedReceiver") // Protected system broadcasts must not specify protection.
+  @SuppressWarnings("deprecation") // Using CONNECTIVITY_ACTION for compatibility to older APIs
   private void init(Context context) {
     IntentFilter filter = new IntentFilter();
     filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION);
@@ -217,6 +218,7 @@ public final class NetworkTypeObserver {
     }
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo for compatibility to older APIs
   private static @C.NetworkType int getMobileNetworkType(NetworkInfo networkInfo) {
     switch (networkInfo.getSubtype()) {
       case TelephonyManager.NETWORK_TYPE_EDGE:
@@ -287,6 +289,7 @@ public final class NetworkTypeObserver {
       @Override
       public void onDisplayInfoChanged(TelephonyDisplayInfo telephonyDisplayInfo) {
         int overrideNetworkType = telephonyDisplayInfo.getOverrideNetworkType();
+        @SuppressWarnings("deprecation") // Devices may still report the deprecated NR_NSA_MMWAVE.
         boolean is5gNsa =
             overrideNetworkType == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA
                 || overrideNetworkType == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA_MMWAVE

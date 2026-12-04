@@ -2459,8 +2459,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(expectedFormat)).isFalse();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void setPreferredDevice_audioCapabilitiesUpdated() {
@@ -2493,8 +2494,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(surroundFormat)).isTrue();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void onRoutingChanged_onActiveAudioTrack_audioCapabilitiesUpdated() throws Exception {
@@ -4053,8 +4055,9 @@ public final class DefaultAudioSinkTest {
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void addHdmiDevice() {
     ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_DTS_HD);
     ShadowAudioTrack.addDirectPlaybackSupport(
@@ -4105,8 +4108,9 @@ public final class DefaultAudioSinkTest {
     shadowOf(Looper.getMainLooper()).idle();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void removeHdmiDevice() {
     if (hdmiDevice != null) {
       ShadowAudioTrack.clearAllowedNonPcmEncodings();
