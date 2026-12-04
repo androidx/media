@@ -1382,6 +1382,10 @@ public final class BoxParser {
           || childAtomType == Mp4Box.TYPE_lpcm
           || childAtomType == Mp4Box.TYPE_sowt
           || childAtomType == Mp4Box.TYPE_twos
+          || childAtomType == Mp4Box.TYPE_in24
+          || childAtomType == Mp4Box.TYPE_in32
+          || childAtomType == Mp4Box.TYPE_fl32
+          || childAtomType == Mp4Box.TYPE_fl64
           || childAtomType == Mp4Box.TYPE__mp2
           || childAtomType == Mp4Box.TYPE__mp3
           || childAtomType == Mp4Box.TYPE_mha1
@@ -2365,6 +2369,26 @@ public final class BoxParser {
       if (pcmEncoding == Format.NO_VALUE) {
         pcmEncoding = C.ENCODING_PCM_16BIT;
       }
+    } else if (atomType == Mp4Box.TYPE_in24) {
+      mimeType = MimeTypes.AUDIO_RAW;
+      if (pcmEncoding == Format.NO_VALUE) {
+        pcmEncoding = C.ENCODING_PCM_24BIT_BIG_ENDIAN;
+      }
+    } else if (atomType == Mp4Box.TYPE_in32) {
+      mimeType = MimeTypes.AUDIO_RAW;
+      if (pcmEncoding == Format.NO_VALUE) {
+        pcmEncoding = C.ENCODING_PCM_32BIT_BIG_ENDIAN;
+      }
+    } else if (atomType == Mp4Box.TYPE_fl32) {
+      mimeType = MimeTypes.AUDIO_RAW;
+      if (pcmEncoding == Format.NO_VALUE) {
+        pcmEncoding = C.ENCODING_PCM_FLOAT_BIG_ENDIAN;
+      }
+    } else if (atomType == Mp4Box.TYPE_fl64) {
+      mimeType = MimeTypes.AUDIO_RAW;
+      if (pcmEncoding == Format.NO_VALUE) {
+        pcmEncoding = C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
+      }
     } else if (atomType == Mp4Box.TYPE__mp2 || atomType == Mp4Box.TYPE__mp3) {
       mimeType = MimeTypes.AUDIO_MPEG;
     } else if (atomType == Mp4Box.TYPE_mha1) {
@@ -2460,7 +2484,16 @@ public final class BoxParser {
               initializationData = ImmutableList.of(initializationDataBytes);
             }
           }
+        } else if (childAtomType == Mp4Box.TYPE_wave) {
+          parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
+          int endaAtomPosition =
+              findBoxPosition(parent, Mp4Box.TYPE_enda, childPosition, childAtomSize);
+          if (endaAtomPosition != C.INDEX_UNSET) {
+            pcmEncoding = parseEndaPcmEncoding(parent, endaAtomPosition, atomType, pcmEncoding);
+          }
         }
+      } else if (isQuickTime && childAtomType == Mp4Box.TYPE_enda) {
+        pcmEncoding = parseEndaPcmEncoding(parent, childPosition, atomType, pcmEncoding);
       } else if (childAtomType == Mp4Box.TYPE_btrt) {
         btrtData = parseBtrtFromParent(parent, childPosition);
       } else if (childAtomType == Mp4Box.TYPE_dac3) {
@@ -2606,6 +2639,30 @@ public final class BoxParser {
 
       out.format = formatBuilder.build();
     }
+  }
+
+  private static @C.PcmEncoding int parseEndaPcmEncoding(
+      ParsableByteArray parent,
+      int endaAtomPosition,
+      int atomType,
+      @C.PcmEncoding int currentPcmEncoding) {
+    parent.setPosition(endaAtomPosition);
+    int endaAtomSize = parent.readInt();
+    if (endaAtomSize < Mp4Box.HEADER_SIZE + 2 || endaAtomPosition + endaAtomSize > parent.limit()) {
+      return currentPcmEncoding;
+    }
+    parent.skipBytes(4); // box type ('enda')
+    ByteOrder byteOrder = parent.readUnsignedShort() != 0 ? LITTLE_ENDIAN : BIG_ENDIAN;
+    if (atomType == Mp4Box.TYPE_in24) {
+      return Util.getPcmEncoding(/* bitDepth= */ 24, byteOrder);
+    } else if (atomType == Mp4Box.TYPE_in32) {
+      return Util.getPcmEncoding(/* bitDepth= */ 32, byteOrder);
+    } else if (atomType == Mp4Box.TYPE_fl32) {
+      return Util.getFloatPcmEncoding(/* bitDepth= */ 32, byteOrder);
+    } else if (atomType == Mp4Box.TYPE_fl64) {
+      return Util.getFloatPcmEncoding(/* bitDepth= */ 64, byteOrder);
+    }
+    return currentPcmEncoding;
   }
 
   /**
