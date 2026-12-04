@@ -990,7 +990,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
     @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
         VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
-    if (videoExtensionCodec != null) {
+    // Preserve subclass-configured surfaces from getMediaCodecConfiguration() when neither
+    // videoSink nor currentOutput is set.
+    if (videoExtensionCodec != null && (videoSink != null || currentOutput != null)) {
       videoExtensionCodec.setOutput(
           videoSink != null ? videoSink.getInputSurface() : currentOutput);
     }
@@ -1245,7 +1247,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     } finally {
       @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
           VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
-      if (videoExtensionCodec != null) {
+      // Preserve subclass-configured surfaces from getMediaCodecConfiguration() when neither
+      // videoSink nor currentOutput is set.
+      if (videoExtensionCodec != null && (videoSink != null || currentOutput != null)) {
         videoExtensionCodec.setOutput(null);
       }
       if (videoSink == null) {
@@ -1787,8 +1791,13 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
         VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
     if (videoExtensionCodec != null) {
-      videoExtensionCodec.setOutput(
-          videoSink != null ? videoSink.getInputSurface() : currentOutput);
+      @Nullable Object output =
+          videoSink != null
+              ? videoSink.getInputSurface()
+              : (currentOutput != null ? currentOutput : configuration.surface);
+      if (output != null) {
+        videoExtensionCodec.setOutput(output);
+      }
     }
     updateEarlySchedulingThreshold();
     updateCodecOutputBufferRendererState();
