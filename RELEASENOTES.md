@@ -37,6 +37,8 @@
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
 *   CompositionPlayer:
+    *   Fix silent audio after seeking to the current position while paused
+        ([#3482](https://github.com/androidx/media/issues/3482)).
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
         when clamping an unsupported width to a device encoder's supported range
