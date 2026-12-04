@@ -194,6 +194,12 @@
         `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
         the seek position above the thumb while seeking and the buffered
         position on the track, which no longer has a gap around the thumb.
+    *   Add `ProgressSliderColors`, created with
+        `ProgressSliderDefaults.colors()`, to set the colors of the thumb,
+        track, buffered position and seek position label of `ProgressSlider` in
+        one place. It replaces the `SliderColors` parameter of `ProgressSlider`
+        and is used by `ProgressSliderDefaults.Thumb` and
+        `ProgressSliderDefaults.Track`.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:

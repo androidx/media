@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderColors
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
@@ -48,7 +47,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
@@ -92,7 +94,7 @@ fun ProgressSlider(player: Player?, modifier: Modifier = Modifier) {
     modifier,
     onValueChangeFinished = null,
     scope = rememberCoroutineScope(),
-    colors = SliderDefaults.colors(),
+    colors = ProgressSliderDefaults.colors(),
     interactionSource = remember { MutableInteractionSource() },
   )
 }
@@ -110,8 +112,9 @@ fun ProgressSlider(player: Player?, modifier: Modifier = Modifier) {
  *   their interaction (by lifting their finger or tapping). The underlying `Player.seekTo`
  *   operation is performed internally just before this callback is invoked.
  * @param scope The [CoroutineScope] to use for listening to player progress updates.
- * @param colors [SliderColors] that will be used to resolve the colors used for this slider in
- *   different states. See [SliderDefaults.colors].
+ * @param colors [ProgressSliderColors] that will be used to resolve the colors used for this slider
+ *   in different states, including those of the default [thumb] and [track]. See
+ *   [ProgressSliderDefaults.colors].
  * @param scrubbingEnabled Whether the time bar should seek immediately as the user drags the
  *   scrubber around (`true`, the default), or only seek when the user releases the scrubber
  *   (`false`). When `true` and [player] is an `ExoPlayer`,
@@ -142,7 +145,7 @@ fun ProgressSlider(
   onValueChange: ((Float) -> Unit)? = null,
   onValueChangeFinished: (() -> Unit)? = null,
   scope: CoroutineScope = rememberCoroutineScope(),
-  colors: SliderColors = SliderDefaults.colors(),
+  colors: ProgressSliderColors = ProgressSliderDefaults.colors(),
   scrubbingEnabled: Boolean = true,
   interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
   thumb: @Composable ProgressStateWithTickCount.(SliderState) -> Unit = { sliderState ->
@@ -228,7 +231,7 @@ fun ProgressSlider(
         isDragging = false
         onValueChangeFinished?.invoke()
       },
-      colors = colors,
+      colors = colors.sliderColors,
       interactionSource = interactionSource,
       thumb = { thumb(it) },
       track = { track(it) },
@@ -237,7 +240,11 @@ fun ProgressSlider(
 }
 
 @Composable
-private fun SeekPositionLabel(progressState: ProgressStateWithTickCount, sliderState: SliderState) {
+private fun SeekPositionLabel(
+  progressState: ProgressStateWithTickCount,
+  sliderState: SliderState,
+  colors: ProgressSliderColors,
+) {
   val locale = LocalLocale.current.platformLocale
   val formatBuilder = remember { StringBuilder() }
   val formatter = remember(locale) { Formatter(formatBuilder, locale) }
@@ -249,9 +256,9 @@ private fun SeekPositionLabel(progressState: ProgressStateWithTickCount, sliderS
         progressState.progressToPosition(sliderState.coercedValueAsFraction),
       ),
     modifier =
-      Modifier.background(PlayerTokens.ValueIndicatorContainerColor, RoundedCornerShape(8.dp))
+      Modifier.background(colors.labelContainerColor, RoundedCornerShape(8.dp))
         .padding(horizontal = 8.dp, vertical = 4.dp),
-    color = PlayerTokens.ValueIndicatorLabelTextColor,
+    color = colors.labelContentColor,
     maxLines = 1,
     softWrap = false,
     style = PlayerTokens.ValueIndicatorLabelTextStyle.copy(fontFeatureSettings = "tnum"),
@@ -261,6 +268,77 @@ private fun SeekPositionLabel(progressState: ProgressStateWithTickCount, sliderS
 /** Contains the default values used by [ProgressSlider]. */
 @ExperimentalApi // TODO(b/490019662): Move to stable/unstable
 object ProgressSliderDefaults {
+
+  /**
+   * Creates [ProgressSliderColors] for a [ProgressSlider]. Colors that are [Color.Unspecified] get
+   * their default value:
+   * - The thumb and track colors are those of Material3's [SliderDefaults.colors].
+   * - The buffered track color is the active track color at 50% of its opacity.
+   * - The label colors are based on the primary colors of the `MaterialTheme`.
+   * - The disabled buffered track color is the buffered track color at 38% of its opacity if
+   *   [bufferedTrackColor] is specified, or the disabled active track color at 50% of its opacity
+   *   otherwise.
+   *
+   * @param thumbColor The color of the thumb.
+   * @param activeTrackColor The color of the track before the thumb.
+   * @param inactiveTrackColor The color of the track after the thumb.
+   * @param bufferedTrackColor The color of the buffered part of the track after the thumb.
+   * @param labelContainerColor The color of the container of the seek position label.
+   * @param labelContentColor The color of the text of the seek position label.
+   * @param disabledThumbColor The color of the thumb when the slider is disabled.
+   * @param disabledActiveTrackColor The color of the track before the thumb when the slider is
+   *   disabled.
+   * @param disabledInactiveTrackColor The color of the track after the thumb when the slider is
+   *   disabled.
+   * @param disabledBufferedTrackColor The color of the buffered part of the track after the thumb
+   *   when the slider is disabled.
+   */
+  @Composable
+  fun colors(
+    thumbColor: Color = Color.Unspecified,
+    activeTrackColor: Color = Color.Unspecified,
+    inactiveTrackColor: Color = Color.Unspecified,
+    bufferedTrackColor: Color = Color.Unspecified,
+    labelContainerColor: Color = Color.Unspecified,
+    labelContentColor: Color = Color.Unspecified,
+    disabledThumbColor: Color = Color.Unspecified,
+    disabledActiveTrackColor: Color = Color.Unspecified,
+    disabledInactiveTrackColor: Color = Color.Unspecified,
+    disabledBufferedTrackColor: Color = Color.Unspecified,
+  ): ProgressSliderColors {
+    val sliderColors = SliderDefaults.colors()
+    val resolvedActiveTrackColor = activeTrackColor.takeOrElse { sliderColors.activeTrackColor }
+    val resolvedBufferedTrackColor = bufferedTrackColor.takeOrElse {
+      resolvedActiveTrackColor.copy(alpha = resolvedActiveTrackColor.alpha * BufferedTrackAlpha)
+    }
+    val resolvedDisabledActiveTrackColor = disabledActiveTrackColor.takeOrElse {
+      sliderColors.disabledActiveTrackColor
+    }
+    return ProgressSliderColors(
+      thumbColor = thumbColor.takeOrElse { sliderColors.thumbColor },
+      activeTrackColor = resolvedActiveTrackColor,
+      inactiveTrackColor = inactiveTrackColor.takeOrElse { sliderColors.inactiveTrackColor },
+      bufferedTrackColor = resolvedBufferedTrackColor,
+      labelContainerColor =
+        labelContainerColor.takeOrElse { PlayerTokens.ValueIndicatorContainerColor },
+      labelContentColor =
+        labelContentColor.takeOrElse { PlayerTokens.ValueIndicatorLabelTextColor },
+      disabledThumbColor = disabledThumbColor.takeOrElse { sliderColors.disabledThumbColor },
+      disabledActiveTrackColor = resolvedDisabledActiveTrackColor,
+      disabledInactiveTrackColor =
+        disabledInactiveTrackColor.takeOrElse { sliderColors.disabledInactiveTrackColor },
+      disabledBufferedTrackColor =
+        disabledBufferedTrackColor.takeOrElse {
+          if (bufferedTrackColor.isSpecified) {
+            bufferedTrackColor.copy(alpha = bufferedTrackColor.alpha * DisabledAlpha)
+          } else {
+            resolvedDisabledActiveTrackColor.copy(
+              alpha = resolvedDisabledActiveTrackColor.alpha * BufferedTrackAlpha
+            )
+          }
+        },
+    )
+  }
 
   /**
    * The default thumb of [ProgressSlider]. It's a Material3 [SliderDefaults.Thumb] that also shows
@@ -274,8 +352,8 @@ object ProgressSliderDefaults {
    *   shown while it reports a press, drag or focus, unless
    *   [ProgressStateWithTickCount.changingProgressEnabled] is `false`.
    * @param modifier The [Modifier] to be applied to the thumb.
-   * @param colors [SliderColors] that will be used to resolve the colors used for this thumb in
-   *   different states. See [SliderDefaults.colors].
+   * @param colors [ProgressSliderColors] that will be used to resolve the colors used for this
+   *   thumb and its default [label] in different states. See [ProgressSliderDefaults.colors].
    * @param label The label shown centered 12dp above the thumb. The lambda receives the
    *   [progressState] as its receiver and the [sliderState]. By default, it shows the seek
    *   position.
@@ -286,9 +364,9 @@ object ProgressSliderDefaults {
     sliderState: SliderState,
     interactionSource: MutableInteractionSource,
     modifier: Modifier = Modifier,
-    colors: SliderColors = SliderDefaults.colors(),
+    colors: ProgressSliderColors = colors(),
     label: @Composable ProgressStateWithTickCount.(SliderState) -> Unit = {
-      SeekPositionLabel(this, it)
+      SeekPositionLabel(this, it, colors)
     },
   ) {
     val interactions = rememberInteractions(interactionSource)
@@ -320,7 +398,7 @@ object ProgressSliderDefaults {
           }
         }
         SliderDefaults.Thumb(
-          colors = colors,
+          colors = colors.sliderColors,
           interactionSource = interactionSource,
           enabled = progressState.changingProgressEnabled,
           thumbSize = ThumbSize,
@@ -341,8 +419,8 @@ object ProgressSliderDefaults {
    * @param interactionSource The [InteractionSource] of the [ProgressSlider]. The buffered position
    *   is frozen while the thumb is pressed or dragged.
    * @param modifier The [Modifier] to be applied to the track.
-   * @param colors [SliderColors] that will be used to resolve the colors used for this track in
-   *   different states. See [SliderDefaults.colors].
+   * @param colors [ProgressSliderColors] that will be used to resolve the colors used for this
+   *   track in different states. See [ProgressSliderDefaults.colors].
    */
   @Composable
   fun Track(
@@ -350,7 +428,7 @@ object ProgressSliderDefaults {
     sliderState: SliderState,
     interactionSource: InteractionSource,
     modifier: Modifier = Modifier,
-    colors: SliderColors = SliderDefaults.colors(),
+    colors: ProgressSliderColors = colors(),
   ) {
     val enabled = progressState.changingProgressEnabled
     val interactions = rememberInteractions(interactionSource)
@@ -382,15 +460,6 @@ object ProgressSliderDefaults {
               isRtl = isRtl,
             ) ?: return@drawWithContent
 
-          val bufferingColor =
-            if (enabled) {
-              colors.activeTrackColor.copy(alpha = colors.activeTrackColor.alpha * 0.5f)
-            } else {
-              colors.disabledActiveTrackColor.copy(
-                alpha = colors.disabledActiveTrackColor.alpha * 0.5f
-              )
-            }
-
           // The corners next to the thumb are square, as there's no gap around it.
           val leftCornerRadius = if (isRtl) endCornerRadius else CornerRadius.Zero
           val rightCornerRadius = if (isRtl) CornerRadius.Zero else endCornerRadius
@@ -408,10 +477,10 @@ object ProgressSliderDefaults {
               bottomRightCornerRadius = rightCornerRadius,
             )
           )
-          drawPath(path = path, color = bufferingColor)
+          drawPath(path = path, color = colors.bufferedTrackColor(enabled))
         },
       enabled = enabled,
-      colors = colors,
+      colors = colors.sliderColors,
       // TODO(b/590777429): Support a gap around the thumb once SliderState exposes the measured
       //  thumb width.
       thumbTrackGapSize = 0.dp,
@@ -471,4 +540,6 @@ private fun rememberInteractions(interactionSource: InteractionSource): List<Int
 }
 
 private val ThumbSize = DpSize(PlayerTokens.HandleWidth, PlayerTokens.HandleHeight)
+private const val BufferedTrackAlpha = 0.5f
+private const val DisabledAlpha = 0.38f
 private val SCRUBBING_TOLERANCE = 2.dp
