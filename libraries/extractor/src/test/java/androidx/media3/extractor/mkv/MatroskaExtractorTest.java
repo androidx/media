@@ -41,9 +41,9 @@ import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-/** Non-parameterized tests for {@link MatroskaExtractor}. */
+/** Unit tests for {@link MatroskaExtractor}. */
 @RunWith(AndroidJUnit4.class)
-public class MatroskaExtractorNonParameterizedTest {
+public class MatroskaExtractorTest {
 
   @Test
   public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
