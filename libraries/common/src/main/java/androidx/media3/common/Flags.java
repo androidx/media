@@ -419,8 +419,8 @@ public final class Flags {
    * <p>When enabled, {@code Mp3Extractor} parses {@code TLEN}/{@code TLE} frames even when {@code
    * FLAG_DISABLE_ID3_METADATA} is set, and uses valid positive values as the initial duration when
    * constant-bitrate assumptions are not used (including when falling back to index seeking or
-   * constant-bitrate seeking) or when falling back to index seeking for unknown-length streams.
-   * When disabled, {@code TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
+   * constant-bitrate seeking) or when the stream length is unknown. When disabled, {@code
+   * TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
    */
   @ExperimentalApi // TODO(b/590116371): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_USE_MP3_ID3_TLEN_DURATION = 22;

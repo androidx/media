@@ -1010,6 +1010,107 @@ public final class Mp3ExtractorTest {
     assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
   }
 
+  @Test
+  public void read_unknownLengthCbrWithTlen_usesTlenWithoutPeeking(
+      @TestParameter CbrSeekerFlagConfig flagConfig) throws Exception {
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            buildMpeg1Layer3Frames(/* frameCount= */ 25, /* bitrateKbps= */ 128), "2800");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(flagConfig.flags),
+            fileBytes,
+            /* simulateUnknownLength= */ true,
+            /* peekLimit= */ 1200);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.isSeekable())
+        .isEqualTo(flagConfig == CbrSeekerFlagConfig.CBR_SEEKING_ALWAYS);
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(2_800_000);
+  }
+
+  @Test
+  public void read_unknownLengthCbrWithTlenFlagDisabled_ignoresTlen() throws Exception {
+    Flags.disableFlag(Flags.FLAG_USE_MP3_ID3_TLEN_DURATION);
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            buildMpeg1Layer3Frames(/* frameCount= */ 25, /* bitrateKbps= */ 128), "2800");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(),
+            fileBytes,
+            /* simulateUnknownLength= */ true,
+            /* peekLimit= */ 1200);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
+  }
+
+  @Test
+  public void read_knownLengthCbrWithTlen_computesDurationFromLength() throws Exception {
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            buildMpeg1Layer3Frames(/* frameCount= */ 25, /* bitrateKbps= */ 128), "2800");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(new Mp3Extractor(), fileBytes, /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.isSeekable()).isTrue();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(600_000);
+  }
+
+  private enum UnknownLengthSeekFrameWithTlenCase {
+    XING_NO_TOC_OR_DATA_SIZE(
+        "media/mp3/bear-vbr-xing-header-no-toc.mp3",
+        "Xing",
+        Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS,
+        /* expectedDurationUs= */ 2_783_979),
+    INFO_NO_DATA_SIZE(
+        "media/mp3/test-cbr-info-header.mp3",
+        "Info",
+        /* flags= */ 0,
+        /* expectedDurationUs= */ 999_977);
+
+    private final String assetPath;
+    private final String seekFrameTag;
+    private final @Mp3Extractor.Flags int flags;
+    private final long expectedDurationUs;
+
+    UnknownLengthSeekFrameWithTlenCase(
+        String assetPath,
+        String seekFrameTag,
+        @Mp3Extractor.Flags int flags,
+        long expectedDurationUs) {
+      this.assetPath = assetPath;
+      this.seekFrameTag = seekFrameTag;
+      this.flags = flags;
+      this.expectedDurationUs = expectedDurationUs;
+    }
+  }
+
+  @Test
+  public void read_unknownLengthSeekFrameWithTlen_prefersSeekFrameDuration(
+      @TestParameter UnknownLengthSeekFrameWithTlenCase testCase) throws Exception {
+    byte[] fileBytes =
+        prependId3v23TlenFrame(
+            removeSeekFrameDataSize(
+                TestUtil.getByteArray(
+                    ApplicationProvider.getApplicationContext(), testCase.assetPath),
+                testCase.seekFrameTag),
+            "5000");
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(testCase.flags), fileBytes, /* simulateUnknownLength= */ true);
+
+    assertThat(output.seekMap).isInstanceOf(ConstantBitrateSeeker.class);
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(testCase.expectedDurationUs);
+  }
+
   // https://github.com/androidx/media/issues/1563
   @Test
   public void mp3CbrSampleWithNoSeekTableAndTrailingGarbage(

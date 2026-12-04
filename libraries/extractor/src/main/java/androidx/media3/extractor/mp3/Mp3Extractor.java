@@ -578,7 +578,11 @@ public final class Mp3Extractor implements Extractor {
     } else if (seekFrameSeeker != null) {
       resultSeeker = seekFrameSeeker;
     } else if (shouldAssumeConstantBitrate(input)) {
-      resultSeeker = getConstantBitrateSeeker(input, /* durationUs= */ C.TIME_UNSET);
+      long durationUs =
+          input.getLength() == C.LENGTH_UNSET && isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION)
+              ? getId3TlenUs(id3Metadata)
+              : C.TIME_UNSET;
+      resultSeeker = getConstantBitrateSeeker(input, durationUs);
     } else {
       long dataEndPosition =
           input.getLength() != C.LENGTH_UNSET ? input.getLength() : C.INDEX_UNSET;
@@ -591,12 +595,8 @@ public final class Mp3Extractor implements Extractor {
 
     // Note: Changes to this fallback chain may also affect shouldAssumeConstantBitrate().
     if ((flags & FLAG_ENABLE_INDEX_SEEKING) != 0 && !resultSeeker.isSeekable()) {
-      long durationUs = resultSeeker.getDurationUs();
-      if (durationUs == C.TIME_UNSET && isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION)) {
-        durationUs = getId3TlenUs(id3Metadata);
-      }
       return new IndexSeeker(
-          durationUs,
+          resultSeeker.getDurationUs(),
           /* dataStartPosition= */ input.getPosition(),
           resultSeeker.getDataEndPosition());
     }
@@ -666,16 +666,14 @@ public final class Mp3Extractor implements Extractor {
     boolean indexSeeking = (flags & FLAG_ENABLE_INDEX_SEEKING) != 0;
     boolean cbrSeeking = (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING) != 0;
     boolean cbrSeekingAlways = (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) != 0;
+    if (input.getLength() == C.LENGTH_UNSET) {
+      // With unknown length, ConstantBitrateSeeker exposes ID3 TLEN duration (or C.TIME_UNSET) and
+      // is already unseekable unless FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS is set. Only peek
+      // when choosing between IndexSeeker and ConstantBitrateSeeker.
+      return !(indexSeeking && cbrSeekingAlways) || !peekIsVariableBitrate(input);
+    }
     boolean hasTlenDuration =
         isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION) && getId3TlenUs(id3Metadata) != C.TIME_UNSET;
-    if (input.getLength() == C.LENGTH_UNSET) {
-      // With unknown length, ConstantBitrateSeeker is already unseekable with C.TIME_UNSET
-      // duration unless FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS is set. Only peek when
-      // choosing between IndexSeeker and ConstantBitrateSeeker, or exposing an ID3 TLEN duration.
-      boolean canChangeSeeker =
-          (indexSeeking && cbrSeekingAlways) || (!indexSeeking && hasTlenDuration);
-      return !canChangeSeeker || !peekIsVariableBitrate(input);
-    }
     if (!indexSeeking && cbrSeeking && !hasTlenDuration) {
       // With known length, FLAG_ENABLE_CONSTANT_BITRATE_SEEKING without FLAG_ENABLE_INDEX_SEEKING
       // or a valid ID3 TLEN duration always falls back to
