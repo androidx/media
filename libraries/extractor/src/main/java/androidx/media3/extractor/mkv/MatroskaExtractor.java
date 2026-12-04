@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 
 import android.util.LongSparseArray;
 import android.util.Pair;
@@ -66,6 +67,7 @@ import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.metadata.ThumbnailMetadata;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
+import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.lang.annotation.Documented;
@@ -325,9 +327,9 @@ public class MatroskaExtractor implements Extractor {
   private static final int LACING_FIXED_SIZE = 2;
   private static final int LACING_EBML = 3;
 
-  private static final int FOURCC_COMPRESSION_DIVX = 0x58564944;
-  private static final int FOURCC_COMPRESSION_H263 = 0x33363248;
-  private static final int FOURCC_COMPRESSION_VC1 = 0x31435657;
+  private static final String FOURCC_COMPRESSION_DIVX = "divx";
+  private static final String FOURCC_COMPRESSION_H263 = "h263";
+  private static final String FOURCC_COMPRESSION_VC1 = "wvc1";
 
   /** The maximum number of chunks to scan when searching for a thumbnail. */
   private static final int MAX_CHUNKS_TO_SCAN_FOR_THUMBNAIL = 20;
@@ -3058,14 +3060,19 @@ public class MatroskaExtractor implements Extractor {
      */
     private static Pair<String, @Nullable List<byte[]>> parseFourCcPrivate(ParsableByteArray buffer)
         throws ParserException {
-      try {
-        buffer.skipBytes(16); // size(4), width(4), height(4), planes(2), bitcount(2).
-        long compression = buffer.readLittleEndianUnsignedInt();
-        if (compression == FOURCC_COMPRESSION_DIVX) {
+      if (buffer.bytesLeft() < 20) {
+        throw ParserException.createForMalformedContainer(
+            "Error parsing FourCC private data", /* cause= */ null);
+      }
+      buffer.skipBytes(16); // size(4), width(4), height(4), planes(2), bitcount(2).
+      // Normalize ASCII case because legacy AVI/VfW encoders and muxers vary in FourCC casing.
+      String compression = Ascii.toLowerCase(buffer.readString(4, US_ASCII));
+      switch (compression) {
+        case FOURCC_COMPRESSION_DIVX:
           return new Pair<>(MimeTypes.VIDEO_DIVX, null);
-        } else if (compression == FOURCC_COMPRESSION_H263) {
+        case FOURCC_COMPRESSION_H263:
           return new Pair<>(MimeTypes.VIDEO_H263, null);
-        } else if (compression == FOURCC_COMPRESSION_VC1) {
+        case FOURCC_COMPRESSION_VC1:
           // Search for the initialization data from the end of the BITMAPINFOHEADER. The last 20
           // bytes of which are: sizeImage(4), xPel/m (4), yPel/m (4), clrUsed(4), clrImportant(4).
           int startOffset = buffer.getPosition() + 20;
@@ -3082,14 +3089,10 @@ public class MatroskaExtractor implements Extractor {
           }
           throw ParserException.createForMalformedContainer(
               "Failed to find FourCC VC1 initialization data", /* cause= */ null);
-        }
-      } catch (ArrayIndexOutOfBoundsException e) {
-        throw ParserException.createForMalformedContainer(
-            "Error parsing FourCC private data", /* cause= */ null);
+        default:
+          Log.w(TAG, "Unknown FourCC. Setting mimeType to " + MimeTypes.VIDEO_UNKNOWN);
+          return new Pair<>(MimeTypes.VIDEO_UNKNOWN, null);
       }
-
-      Log.w(TAG, "Unknown FourCC. Setting mimeType to " + MimeTypes.VIDEO_UNKNOWN);
-      return new Pair<>(MimeTypes.VIDEO_UNKNOWN, null);
     }
 
     /**
