@@ -20,15 +20,20 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.net.Uri;
+import androidx.media3.common.Format;
+import androidx.media3.common.Label;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Metadata;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper;
@@ -91,5 +96,33 @@ public class AnalyticsListenerPlaybackTest {
     // Every started load should be completed.
     assertThat(loadCompletedUris).containsExactlyElementsIn(loadStartedUris);
     assertThat(loadCompletedDataSpecUris).containsExactlyElementsIn(loadStartedUris);
+  }
+
+  @Test
+  public void onAudioInputFormatChanged_matroskaChaptersBetweenClusters_reportsChapterMetadata()
+      throws Exception {
+    ExoPlayer player =
+        new ExoPlayer.Builder(ApplicationProvider.getApplicationContext())
+            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
+            .build();
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(listener);
+    player.setMediaItem(MediaItem.fromUri("asset:///media/mkv/sample_with_late_chapters.mkv"));
+    player.prepare();
+    player.play();
+    TestPlayerRunHelper.runUntilPlaybackState(player, Player.STATE_ENDED);
+    player.release();
+
+    ArgumentCaptor<Format> formats = ArgumentCaptor.forClass(Format.class);
+    verify(listener, times(2)).onAudioInputFormatChanged(any(), formats.capture(), any());
+    assertThat(formats.getAllValues().get(0).metadata).isNull();
+    assertThat(formats.getAllValues().get(1).metadata)
+        .isEqualTo(
+            new Metadata(
+                new Chapter.Builder()
+                    .setStartTimeMs(20)
+                    .setEndTimeMs(40)
+                    .setTitle(new Label("eng", "Late chapter"))
+                    .build()));
   }
 }
