@@ -319,6 +319,7 @@ public final class ExoPlayerTest {
    * Tests playback of a source that exposes an empty timeline. Playback is expected to end without
    * error.
    */
+  @SuppressWarnings("deprecation") // Testing deprecated listener call.
   @Test
   public void playEmptyTimeline() throws Exception {
     Timeline timeline = Timeline.EMPTY;
@@ -357,6 +358,7 @@ public final class ExoPlayerTest {
   }
 
   /** Tests playback of a source that exposes a single period. */
+  @SuppressWarnings("deprecation") // Testing deprecated listener call.
   @Test
   public void playSinglePeriodTimeline() throws Exception {
     Timeline timeline = new FakeTimeline();
@@ -2268,6 +2270,7 @@ public final class ExoPlayerTest {
     assertThat(renderer.isEnded).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void shuffleModeEnabledChanges() throws Exception {
     Timeline fakeTimeline = new FakeTimeline();
@@ -3048,6 +3051,7 @@ public final class ExoPlayerTest {
         Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void resetMediaSourcesWithPositionResetAndShufflingUsesFirstPeriod() throws Exception {
     Timeline fakeTimeline =
@@ -3847,6 +3851,7 @@ public final class ExoPlayerTest {
     assertThat(positionWhenFullyReadyAfterReprepare).isEqualTo(50);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void restartAfterEmptyTimelineWithShuffleModeEnabledUsesCorrectFirstPeriod()
       throws Exception {
@@ -4551,6 +4556,7 @@ public final class ExoPlayerTest {
     assertThat(target.mediaItemIndex).isEqualTo(0);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void sendMessagesNonLinearPeriodOrder() throws Exception {
     Timeline fakeTimeline = new FakeTimeline();
@@ -4981,6 +4987,7 @@ public final class ExoPlayerTest {
                 timeline.getUidOfPeriod(/* periodIndex= */ 1), /* windowSequenceNumber= */ 1));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void invalidSeekFallsBackToSubsequentPeriodOfTheRemovedPeriod() throws Exception {
     Timeline timeline = new FakeTimeline();
@@ -5314,6 +5321,7 @@ public final class ExoPlayerTest {
         .isEqualTo(ExoPlayerTestRunner.AUDIO_FORMAT);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void removingLoopingLastPeriodFromPlaylistDoesNotThrow() throws Exception {
     Timeline timeline =
@@ -5341,6 +5349,7 @@ public final class ExoPlayerTest {
         .blockUntilEnded(TIMEOUT_MS);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void seekToUnpreparedWindowWithNonZeroOffsetInConcatenationStartsAtCorrectPosition()
       throws Exception {
@@ -5382,6 +5391,7 @@ public final class ExoPlayerTest {
     assertThat(positionWhenReady.get()).isEqualTo(10);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void seekToUnpreparedWindowWithMultiplePeriodsInConcatenationStartsAtCorrectPeriod()
       throws Exception {
@@ -5855,6 +5865,7 @@ public final class ExoPlayerTest {
     player.release();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void delegatingMediaSourceApproach() throws Exception {
     Timeline fakeTimeline = new FakeTimeline(new TimelineWindowDefinition.Builder().build());
@@ -7546,6 +7557,7 @@ public final class ExoPlayerTest {
     player.release();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void seekToIndexLargerThanNumberOfPlaylistItems() throws Exception {
     Timeline fakeTimeline = new FakeTimeline(new TimelineWindowDefinition.Builder().build());
@@ -7568,6 +7580,7 @@ public final class ExoPlayerTest {
     assertThat(currentPlaybackPositionMs).isEqualTo(5000L);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void seekToIndexWithEmptyMultiWindowMediaSource() throws Exception {
     Timeline fakeTimeline = new FakeTimeline(new TimelineWindowDefinition.Builder().build());
@@ -7621,6 +7634,7 @@ public final class ExoPlayerTest {
     assertArrayEquals(new long[] {5_000, 5_000}, currentPlaybackPositions);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void emptyMultiWindowMediaSource_doesNotEnterBufferState() throws Exception {
     ConcatenatingMediaSource concatenatingMediaSource =
@@ -7639,6 +7653,7 @@ public final class ExoPlayerTest {
     exoPlayerTestRunner.assertPlaybackStatesEqual(Player.STATE_ENDED);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void seekToIndexWithEmptyMultiWindowMediaSource_usesLazyPreparation() throws Exception {
     Timeline fakeTimeline = new FakeTimeline(new TimelineWindowDefinition.Builder().build());
@@ -7994,6 +8009,7 @@ public final class ExoPlayerTest {
     assertArrayEquals(new int[] {4, 0, 0}, currentMediaItemIndices);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void setMediaSources_whenEmpty_correctMaskingMediaItemIndex() throws Exception {
     int[] currentMediaItemIndices = {C.INDEX_UNSET, C.INDEX_UNSET, C.INDEX_UNSET, C.INDEX_UNSET};
@@ -10530,6 +10546,7 @@ public final class ExoPlayerTest {
     player.release();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void setShuffleModeEnabled_notifiesAvailableCommandsChanged() {
     Player.Commands commandsWithSeekToPreviousWindow =
@@ -12376,6 +12393,7 @@ public final class ExoPlayerTest {
     player.release();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
   @Test
   public void
       concatenatingMediaSourceRemoveMediaSource_removesPlayingPeriod_callsOnPositionDiscontinuity()

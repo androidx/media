@@ -271,6 +271,7 @@ public final class EditedMediaItemBuilderTest {
                 .build());
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void setSpeed_withTimestampAdjustment_throws() {
     TimestampAdjustment timestampAdjustment =
@@ -324,6 +325,7 @@ public final class EditedMediaItemBuilderTest {
     assertThat(editedMediaItem.getDurationAfterEffectsApplied(1_000_000)).isEqualTo(1_000_000);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void getDurationAfterEffectsApplied_withSpeedChangingEffects_returnsAdjustedDuration() {
     Pair<AudioProcessor, Effect> effects = createExperimentalSpeedChangingEffect(SPEED_PROVIDER_2X);
@@ -335,6 +337,7 @@ public final class EditedMediaItemBuilderTest {
     assertThat(editedMediaItem.getDurationAfterEffectsApplied(1_000_000)).isEqualTo(500_000);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void getDurationAfterEffectsApplied_withMismatchingDurations_returnsMaximumDuration() {
     Pair<AudioProcessor, Effect> effects = createExperimentalSpeedChangingEffect(SPEED_PROVIDER_2X);

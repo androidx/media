@@ -520,6 +520,7 @@ public class MockPlayerTest {
     assertThat(player.unmuteVolume).isEqualTo(startingVolume);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated method
   @Test
   public void setDeviceVolume() {
     int testVolume = 12;
@@ -541,6 +542,7 @@ public class MockPlayerTest {
     assertThat(player.deviceVolume).isEqualTo(testVolume);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated method
   @Test
   public void increaseDeviceVolume() {
     player.increaseDeviceVolume();
@@ -557,6 +559,7 @@ public class MockPlayerTest {
         .isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated method
   @Test
   public void decreaseDeviceVolume() {
     player.decreaseDeviceVolume();
@@ -573,6 +576,7 @@ public class MockPlayerTest {
         .isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated method
   @Test
   public void setDeviceMuted() {
     player.deviceMuted = false;

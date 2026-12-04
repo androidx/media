@@ -1730,6 +1730,7 @@ public final class DefaultAnalyticsCollectorTest {
     assertThat(listener.getEvents(EVENT_PLAYER_ERROR)).containsExactly(period1);
   }
 
+  @SuppressWarnings("deprecation") // Verifying deprecated listener calls.
   @Test
   @Ignore("Flaky: b/502480903")
   public void onEvents_isReportedWithCorrectEventTimes() throws Exception {
@@ -2342,6 +2343,7 @@ public final class DefaultAnalyticsCollectorTest {
       reportedEvents.add(new ReportedEvent(EVENT_POSITION_DISCONTINUITY, eventTime));
     }
 
+    @SuppressWarnings("deprecation") // Testing deprecated behaviour.
     @Override
     public void onSeekStarted(EventTime eventTime) {
       reportedEvents.add(new ReportedEvent(EVENT_SEEK_STARTED, eventTime));
@@ -2378,6 +2380,7 @@ public final class DefaultAnalyticsCollectorTest {
       reportedEvents.add(new ReportedEvent(EVENT_TRACKS_CHANGED, eventTime));
     }
 
+    @SuppressWarnings("deprecation") // Testing deprecated behaviour.
     @Override
     public void onLoadStarted(
         EventTime eventTime, LoadEventInfo loadEventInfo, MediaLoadData mediaLoadData) {
@@ -2537,6 +2540,7 @@ public final class DefaultAnalyticsCollectorTest {
       reportedEvents.add(new ReportedEvent(EVENT_DRM_SESSION_ACQUIRED, eventTime));
     }
 
+    @SuppressWarnings("deprecation") // Testing deprecated behaviour.
     @Override
     public void onDrmKeysLoaded(EventTime eventTime) {
       reportedEvents.add(new ReportedEvent(EVENT_DRM_KEYS_LOADED, eventTime));

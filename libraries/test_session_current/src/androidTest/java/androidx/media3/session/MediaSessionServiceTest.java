@@ -322,6 +322,7 @@ public class MediaSessionServiceTest {
     service.blockUntilAllControllersUnbind(TIMEOUT_MS);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void onCreate_withCustomLayout_correctSessionStateFromOnConnect() throws Exception {
     SessionCommand command1 = new SessionCommand("command1", Bundle.EMPTY);

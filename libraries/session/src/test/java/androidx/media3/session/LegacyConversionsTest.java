@@ -1392,6 +1392,7 @@ public final class LegacyConversionsTest {
     assertThat(getCommandsAsList(playerCommands)).contains(Player.COMMAND_STOP);
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void convertToPlayerCommands_withRelativeVolumeControl_adjustVolumeCommandAvailable() {
     PlaybackStateCompat playbackStateCompat =
@@ -1408,6 +1409,7 @@ public final class LegacyConversionsTest {
     assertThat(getCommandsAsList(playerCommands)).doesNotContain(Player.COMMAND_SET_DEVICE_VOLUME);
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void convertToPlayerCommands_withAbsoluteVolumeControl_adjustVolumeCommandAvailable() {
     PlaybackStateCompat playbackStateCompat =

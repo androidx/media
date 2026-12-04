@@ -2200,6 +2200,7 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated builder methods.
   public void audioSinkWithAacAudioCapabilitiesWithoutOffload_doesNotSupportAac() {
     DefaultAudioSink defaultAudioSink =
         new DefaultAudioSink.Builder()

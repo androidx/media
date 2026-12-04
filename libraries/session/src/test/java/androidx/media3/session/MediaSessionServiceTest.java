@@ -387,6 +387,7 @@ public class MediaSessionServiceTest {
     serviceController.destroy();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void mediaNotificationController_setCustomLayout_correctNotificationActions()
       throws TimeoutException {

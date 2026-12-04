@@ -608,6 +608,7 @@ public class CompositionPlayerSetCompositionTest {
     return firstFrameTimestampUs.get();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   private static EditedMediaItem createEditedMediaItemWithSpeed(AssetInfo assetInfo, float speed) {
     Pair<AudioProcessor, Effect> speedChangingEffect =
         Effects.createExperimentalSpeedChangingEffect(new SimpleSpeedProvider(speed));

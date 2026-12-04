@@ -235,6 +235,7 @@ public final class DefaultTrackSelectorTest {
   }
 
   /** Tests that a null override clears a track selection. */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithNullOverride() throws ExoPlaybackException {
     trackSelector.setParameters(
@@ -402,6 +403,7 @@ public final class DefaultTrackSelectorTest {
   }
 
   /** Tests that an override is not applied for a different set of available track groups. */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithNullOverrideForDifferentTracks() throws ExoPlaybackException {
     TrackGroup videoGroup0 = VIDEO_TRACK_GROUP.copyWithId("0");
@@ -2442,6 +2444,7 @@ public final class DefaultTrackSelectorTest {
         result.selections[0], trackGroups.get(0), /* expectedTracks...= */ 0, 1);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithMultipleAudioTracksOverrideReturnsAdaptiveTrackSelection()
       throws Exception {
@@ -2708,6 +2711,7 @@ public final class DefaultTrackSelectorTest {
     assertAdaptiveSelection(result.selections[0], trackGroups.get(0), 3, 2, 0);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithMultipleVideoTracksOverrideReturnsAdaptiveTrackSelection()
       throws Exception {
@@ -4314,6 +4318,7 @@ public final class DefaultTrackSelectorTest {
    * increase the probability of such tests failing if they accidentally compare mismatched
    * variables.
    */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   private static Parameters buildParametersForEqualsTest() {
     return Parameters.DEFAULT
         .buildUpon()

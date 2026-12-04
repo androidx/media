@@ -809,7 +809,7 @@ public class MediaSessionProviderService extends Service {
     }
 
     @Override
-    @SuppressWarnings("FutureReturnValueIgnored")
+    @SuppressWarnings({"deprecation", "FutureReturnValueIgnored"}) // Forwarding deprecated call
     public void setCustomLayout(String sessionId, List<Bundle> layout) throws RemoteException {
       if (layout == null) {
         return;

@@ -1224,6 +1224,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void setComposition_withCompositionLevelTimestampAdjustment_throws() {
     player = createTestCompositionPlayer();
@@ -1286,6 +1287,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void setComposition_withNonFirstTimestampAdjustment_throws() {
     player = createTestCompositionPlayer();
@@ -1307,6 +1309,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void setComposition_withSpeedChangeEffectInFirstPosition_throws() {
     player = createTestCompositionPlayer();
