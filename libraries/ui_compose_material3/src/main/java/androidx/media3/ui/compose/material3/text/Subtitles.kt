@@ -151,8 +151,10 @@ private fun MeasureScope.placeCues(
  * Moves the bounds of text cues vertically so they don't overlap.
  *
  * Bitmap cues are ignored, and text cues with a [Cue.LINE_TYPE_FRACTION] line aren't moved. Other
- * text cues are moved in list order past text cues placed before them and past all unmoved text
- * cues: upward if their line is unset or negative, downward otherwise.
+ * text cues are moved past text cues placed before them and past all unmoved text cues: upward if
+ * their line is unset or negative, downward otherwise. Cues moving downward are placed in list
+ * order and cues moving upward in reverse list order, so that in both cases earlier cues end up
+ * above later cues and simultaneous cues read top-to-bottom in document order.
  *
  * @param cues The cues, in list order.
  * @param rects The bounds of each of [cues], in pixels, which are updated in place.
@@ -165,11 +167,7 @@ private fun avoidOverlappingTextCues(cues: List<Cue>, rects: List<Rect>, viewpor
       placedRects.add(rects[i])
     }
   }
-  for (i in cues.indices) {
-    val cue = cues[i]
-    if (cue.bitmap != null || !cue.isMovable()) {
-      continue
-    }
+  fun placeMovableTextCue(i: Int) {
     val rect = rects[i]
     val resolvedTop =
       CueUtil.resolveVerticalOverlap(
@@ -177,13 +175,27 @@ private fun avoidOverlappingTextCues(cues: List<Cue>, rects: List<Rect>, viewpor
         placedRects,
         /* viewportTop= */ 0,
         viewportHeight,
-        /* preferUpward= */ cue.line == Cue.DIMEN_UNSET || cue.line < 0,
+        /* preferUpward= */ cues[i].prefersUpward(),
       )
     rect.offsetTo(rect.left, resolvedTop)
     placedRects.add(rect)
   }
+  for (i in cues.indices) {
+    if (cues[i].isMovableText() && !cues[i].prefersUpward()) {
+      placeMovableTextCue(i)
+    }
+  }
+  for (i in cues.indices.reversed()) {
+    if (cues[i].isMovableText() && cues[i].prefersUpward()) {
+      placeMovableTextCue(i)
+    }
+  }
 }
 
 private fun Cue.isMovable(): Boolean = line == Cue.DIMEN_UNSET || lineType == Cue.LINE_TYPE_NUMBER
+
+private fun Cue.isMovableText(): Boolean = bitmap == null && isMovable()
+
+private fun Cue.prefersUpward(): Boolean = line == Cue.DIMEN_UNSET || line < 0
 
 private fun Cue.hasContent(): Boolean = bitmap != null || !text.isNullOrEmpty()

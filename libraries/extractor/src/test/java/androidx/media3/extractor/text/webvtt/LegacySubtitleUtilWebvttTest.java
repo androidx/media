@@ -128,7 +128,8 @@ public class LegacySubtitleUtilWebvttTest {
     assertThat(cuesWithTimingsList.get(1).durationUs).isEqualTo(1_000_000);
     assertThat(cuesWithTimingsList.get(1).endTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(1).cues.stream().map(c -> c.text))
-        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+        .containsExactly(SECOND_SUBTITLE_STRING, FIRST_SUBTITLE_STRING)
         .inOrder();
     assertThat(cuesWithTimingsList.get(2).startTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(2).durationUs).isEqualTo(1_000_000);
@@ -271,7 +272,8 @@ public class LegacySubtitleUtilWebvttTest {
     assertThat(cuesWithTimingsList.get(0).durationUs).isEqualTo(500_000);
     assertThat(cuesWithTimingsList.get(0).endTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(0).cues.stream().map(c -> c.text))
-        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+        .containsExactly(SECOND_SUBTITLE_STRING, FIRST_SUBTITLE_STRING)
         .inOrder();
     assertThat(cuesWithTimingsList.get(1).startTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(1).durationUs).isEqualTo(1_000_000);
@@ -462,7 +464,8 @@ public class LegacySubtitleUtilWebvttTest {
     assertThat(cuesWithTimingsList.get(0).durationUs).isEqualTo(500_000);
     assertThat(cuesWithTimingsList.get(0).endTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(0).cues.stream().map(c -> c.text))
-        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+        .containsExactly(SECOND_SUBTITLE_STRING, FIRST_SUBTITLE_STRING)
         .inOrder();
     assertThat(cuesWithTimingsList.get(1).startTimeUs).isEqualTo(3_000_000);
     assertThat(cuesWithTimingsList.get(1).durationUs).isEqualTo(1_000_000);
@@ -479,7 +482,8 @@ public class LegacySubtitleUtilWebvttTest {
     assertThat(cuesWithTimingsList.get(3).durationUs).isEqualTo(500_000);
     assertThat(cuesWithTimingsList.get(3).endTimeUs).isEqualTo(2_500_000);
     assertThat(cuesWithTimingsList.get(3).cues.stream().map(c -> c.text))
-        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+        .containsExactly(SECOND_SUBTITLE_STRING, FIRST_SUBTITLE_STRING)
         .inOrder();
   }
 
