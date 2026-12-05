@@ -52,7 +52,7 @@ public final class MediaMetadataCompatTest {
 
   @Test
   public void convertToMediaMetadata_withSpanStyledString() {
-    Spanned artist = Html.fromHtml("<em>a</em>rtist");
+    Spanned artist = Html.fromHtml("<em>a</em>rtist", Html.FROM_HTML_MODE_LEGACY);
     MediaMetadataCompat mediaMetadataCompat =
         new MediaMetadataCompat.Builder()
             .putText(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)

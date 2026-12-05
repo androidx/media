@@ -543,9 +543,9 @@ public class CommandButtonTest {
             MediaLibraryInfo.INTERFACE_VERSION);
 
     assertThat(restoredButtonWithSessionCommand).isEqualTo(buttonWithSessionCommand);
-    assertThat(restoredButtonWithSessionCommand.extras.get("key")).isEqualTo("value");
+    assertThat(restoredButtonWithSessionCommand.extras.getString("key")).isEqualTo("value");
     assertThat(restoredButtonWithPlayerCommand).isEqualTo(buttonWithPlayerCommand);
-    assertThat(restoredButtonWithPlayerCommand.extras.get("key")).isEqualTo("value");
+    assertThat(restoredButtonWithPlayerCommand.extras.getString("key")).isEqualTo("value");
     assertThat(restoredButtonWithDefaultValues).isEqualTo(buttonWithDefaultValues);
   }
 

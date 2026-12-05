@@ -974,7 +974,7 @@ public final class LegacyConversionsTest {
                 BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS, /* defaultValue= */ 0))
         .isEqualTo(FLAG_BROWSABLE);
     assertThat(rootHints.getString("key")).isEqualTo("value");
-    assertThat(rootHints.get(EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY)).isNull();
+    assertThat(rootHints.containsKey(EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY)).isFalse();
     assertThat(rootHints.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE)).isTrue();
     assertThat(rootHints.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT)).isTrue();
     assertThat(rootHints.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED)).isTrue();
@@ -993,7 +993,7 @@ public final class LegacyConversionsTest {
             rootHints.getInt(
                 BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS, /* defaultValue= */ -1))
         .isEqualTo(FLAG_BROWSABLE | FLAG_PLAYABLE);
-    assertThat(rootHints.get(EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY)).isNull();
+    assertThat(rootHints.containsKey(EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY)).isFalse();
   }
 
   @Test
@@ -1003,7 +1003,8 @@ public final class LegacyConversionsTest {
 
     Bundle rootHints = LegacyConversions.convertToRootHints(param);
 
-    assertThat(rootHints.get(BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS)).isNull();
+    assertThat(rootHints.containsKey(BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS))
+        .isFalse();
   }
 
   @Test

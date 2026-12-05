@@ -263,7 +263,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
   @Override
   protected void prepareSourceInternal(@Nullable TransferListener mediaTransferListener) {
     super.prepareSourceInternal(mediaTransferListener);
-    playbackThreadHandler = new Handler(/* callback= */ this::handleMessage);
+    playbackThreadHandler = Util.createHandlerForCurrentLooper(/* callback= */ this::handleMessage);
     for (int i = 0; i < mediaSourceHolders.size(); i++) {
       MediaSourceHolder holder = mediaSourceHolders.get(i);
       prepareChildSource(/* id= */ i, holder.mediaSource);

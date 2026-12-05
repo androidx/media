@@ -1093,7 +1093,7 @@ public class MediaItemTest {
 
     assertThat(restoredItem).isEqualTo(mediaItem);
     assertThat(restoredItem.requestMetadata.extras).isNotNull();
-    assertThat(restoredItem.requestMetadata.extras.get("key")).isEqualTo("value");
+    assertThat(restoredItem.requestMetadata.extras.getString("key")).isEqualTo("value");
   }
 
   @Test
