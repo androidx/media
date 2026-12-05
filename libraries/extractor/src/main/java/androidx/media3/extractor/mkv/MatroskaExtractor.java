@@ -55,6 +55,7 @@ import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.FlacStreamMetadata;
 import androidx.media3.extractor.HevcConfig;
 import androidx.media3.extractor.MpegAudioUtil;
 import androidx.media3.extractor.PositionHolder;
@@ -63,6 +64,7 @@ import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.TrackOutput;
 import androidx.media3.extractor.TrueHdSampleRechunker;
+import androidx.media3.extractor.flac.FlacConstants;
 import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.metadata.ThumbnailMetadata;
 import androidx.media3.extractor.text.SubtitleParser;
@@ -192,6 +194,7 @@ public class MatroskaExtractor implements Extractor {
 
   private static final int VORBIS_MAX_INPUT_SIZE = 8192;
   private static final int OPUS_MAX_INPUT_SIZE = 5760;
+  private static final int FLAC_STREAM_MARKER = 0x664C6143; // ASCII for "fLaC"
   private static final int ENCRYPTION_IV_SIZE = 8;
 
   private static final int ID_EBML = 0x1A45DFA3;
@@ -2630,7 +2633,9 @@ public class MatroskaExtractor implements Extractor {
           break;
         case CODEC_ID_FLAC:
           mimeType = MimeTypes.AUDIO_FLAC;
-          initializationData = Collections.singletonList(getCodecPrivate(codecId));
+          byte[] flacCodecPrivate = getCodecPrivate(codecId);
+          maxInputSize = getFlacMaxInputSize(flacCodecPrivate);
+          initializationData = Collections.singletonList(flacCodecPrivate);
           pcmEncoding = Util.getPcmEncoding(audioBitDepth);
           if (pcmEncoding == C.ENCODING_INVALID) {
             pcmEncoding = Format.NO_VALUE;
@@ -3189,6 +3194,30 @@ public class MatroskaExtractor implements Extractor {
     @EnsuresNonNull("output")
     private void assertOutputInitialized() {
       checkNotNull(output);
+    }
+
+    /**
+     * Returns the maximum frame size declared by the FLAC stream info block in {@code
+     * codecPrivate}, or {@link Format#NO_VALUE} if it is unknown or {@code codecPrivate} does not
+     * start with the stream marker and a stream info block of the size the FLAC format defines.
+     */
+    private static int getFlacMaxInputSize(byte[] codecPrivate) {
+      if (codecPrivate.length
+          < FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE) {
+        return Format.NO_VALUE;
+      }
+      ParsableByteArray data = new ParsableByteArray(codecPrivate);
+      int streamMarker = data.readInt();
+      int blockType = data.readUnsignedByte() & 0x7F;
+      int blockContentSize = data.readUnsignedInt24();
+      if (streamMarker != FLAC_STREAM_MARKER
+          || blockType != FlacConstants.METADATA_TYPE_STREAM_INFO
+          || blockContentSize
+              != FlacConstants.STREAM_INFO_BLOCK_SIZE - FlacConstants.METADATA_BLOCK_HEADER_SIZE) {
+        return Format.NO_VALUE;
+      }
+      int maxFrameSize = new FlacStreamMetadata(codecPrivate, data.getPosition()).maxFrameSize;
+      return maxFrameSize > 0 ? maxFrameSize : Format.NO_VALUE;
     }
 
     @EnsuresNonNull("codecPrivate")
