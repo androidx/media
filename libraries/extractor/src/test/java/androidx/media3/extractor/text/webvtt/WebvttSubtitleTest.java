@@ -247,6 +247,10 @@ public class WebvttSubtitleTest {
 
     assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-1f);
     assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-2f);
+    // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+    assertThat(getCueTexts(cues))
+        .containsExactly(SECOND_SUBTITLE_STRING, FIRST_SUBTITLE_STRING)
+        .inOrder();
   }
 
   @Test
@@ -255,6 +259,9 @@ public class WebvttSubtitleTest {
 
     assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-2f);
     assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-1f);
+    assertThat(getCueTexts(cues))
+        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        .inOrder();
   }
 
   @Test
@@ -265,6 +272,9 @@ public class WebvttSubtitleTest {
 
     assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-1f);
     assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-2f);
+    assertThat(getCueTexts(cues))
+        .containsExactly(FIRST_SUBTITLE_STRING, SECOND_SUBTITLE_STRING)
+        .inOrder();
   }
 
   @Test

@@ -517,13 +517,14 @@ public class WebvttParserTest {
     assertThat(allCues.get(1).endTimeUs).isEqualTo(2_000_000);
     ImmutableList<Cue> firstAndSecondCue = allCues.get(1).cues;
     assertThat(firstAndSecondCue).hasSize(2);
+    // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
     assertThat(firstAndSecondCue.get(0).text.toString())
-        .isEqualTo("Displayed at the bottom for 3 seconds.");
-    assertThat(firstAndSecondCue.get(0).line).isEqualTo(-1f);
+        .isEqualTo("Appears directly above for 1 second.");
+    assertThat(firstAndSecondCue.get(0).line).isEqualTo(-2f);
     assertThat(firstAndSecondCue.get(0).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
     assertThat(firstAndSecondCue.get(1).text.toString())
-        .isEqualTo("Appears directly above for 1 second.");
-    assertThat(firstAndSecondCue.get(1).line).isEqualTo(-2f);
+        .isEqualTo("Displayed at the bottom for 3 seconds.");
+    assertThat(firstAndSecondCue.get(1).line).isEqualTo(-1f);
     assertThat(firstAndSecondCue.get(1).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
 
     assertThat(allCues.get(2).startTimeUs).isEqualTo(2_000_000);
@@ -548,12 +549,12 @@ public class WebvttParserTest {
     ImmutableList<Cue> fourthAndFifth = allCues.get(4).cues;
     assertThat(fourthAndFifth).hasSize(2);
     assertThat(fourthAndFifth.get(0).text.toString())
-        .isEqualTo("Displayed at the bottom for 2 seconds.");
-    assertThat(fourthAndFifth.get(0).line).isEqualTo(-1f);
+        .isEqualTo("Appears directly above the previous cue, then replaces it after 1 second.");
+    assertThat(fourthAndFifth.get(0).line).isEqualTo(-2f);
     assertThat(fourthAndFifth.get(0).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
     assertThat(fourthAndFifth.get(1).text.toString())
-        .isEqualTo("Appears directly above the previous cue, then replaces it after 1 second.");
-    assertThat(fourthAndFifth.get(1).line).isEqualTo(-2f);
+        .isEqualTo("Displayed at the bottom for 2 seconds.");
+    assertThat(fourthAndFifth.get(1).line).isEqualTo(-1f);
     assertThat(fourthAndFifth.get(1).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
 
     assertThat(allCues.get(5).startTimeUs).isEqualTo(6_000_000);
@@ -900,9 +901,12 @@ public class WebvttParserTest {
     assertThat(allCues).hasSize(2);
     ImmutableList<Cue> overlapping = allCues.get(1).cues;
     assertThat(overlapping).hasSize(2);
-    assertThat(overlapping.get(0).line).isEqualTo(-1f);
+    // Top-most cue first, so renderers anchor the bottom cue when resolving overlaps.
+    assertThat(overlapping.get(0).text.toString()).isEqualTo("Second line 1\nSecond line 2");
+    assertThat(overlapping.get(0).line).isEqualTo(-2f);
     assertThat(overlapping.get(0).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
-    assertThat(overlapping.get(1).line).isEqualTo(-2f);
+    assertThat(overlapping.get(1).text.toString()).isEqualTo("First line 1\nFirst line 2");
+    assertThat(overlapping.get(1).line).isEqualTo(-1f);
     assertThat(overlapping.get(1).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
   }
 
