@@ -18,6 +18,7 @@ package androidx.media3.extractor.text.webvtt;
 import static com.google.common.base.Preconditions.checkArgument;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.util.Util;
 import androidx.media3.extractor.text.Subtitle;
@@ -82,6 +83,12 @@ import java.util.List;
     }
     // Steps 4 - 10 of https://www.w3.org/TR/webvtt1/#cue-computed-line
     // (steps 1 - 3 are handled by WebvttCueParser.WebvttCueInfoBuilder#computeLine)
+    if (Flags.isEnabled(Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES)) {
+      // Deviate from the spec for cues with the same start time: stack them in document order (first
+      // cue on top) rather than in reverse, so simultaneous cues read top-to-bottom. The sort below
+      // is stable, so reversing first leaves cues with equal start times in reverse document order.
+      Collections.reverse(cuesWithUnsetLine);
+    }
     cuesWithUnsetLine.sort(Comparator.comparingLong(c -> c.startTimeUs));
     for (int i = 0; i < cuesWithUnsetLine.size(); i++) {
       Cue cue = cuesWithUnsetLine.get(i).cue;
