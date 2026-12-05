@@ -83,16 +83,22 @@ import java.util.List;
     }
     // Steps 4 - 10 of https://www.w3.org/TR/webvtt1/#cue-computed-line
     // (steps 1 - 3 are handled by WebvttCueParser.WebvttCueInfoBuilder#computeLine)
-    if (Flags.isEnabled(Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES)) {
+    boolean stackInDocumentOrder = Flags.isEnabled(Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES);
+    if (stackInDocumentOrder) {
       // Deviate from the spec for cues with the same start time: stack them in document order (first
       // cue on top) rather than in reverse, so simultaneous cues read top-to-bottom. The sort below
       // is stable, so reversing first leaves cues with equal start times in reverse document order.
       Collections.reverse(cuesWithUnsetLine);
     }
     cuesWithUnsetLine.sort(Comparator.comparingLong(c -> c.startTimeUs));
-    for (int i = 0; i < cuesWithUnsetLine.size(); i++) {
-      Cue cue = cuesWithUnsetLine.get(i).cue;
-      currentCues.add(cue.buildUpon().setLine((float) (-1 - i), Cue.LINE_TYPE_NUMBER).build());
+    int cueCount = cuesWithUnsetLine.size();
+    for (int i = 0; i < cueCount; i++) {
+      // When stacking in document order, output the top-most cue first. Renderers that avoid
+      // overlapping cues place upward-shifting cues in reverse list order, so this keeps the bottom
+      // cue (line -1) in place and pushes the cues above it further up if they collide with it.
+      int index = stackInDocumentOrder ? cueCount - 1 - i : i;
+      Cue cue = cuesWithUnsetLine.get(index).cue;
+      currentCues.add(cue.buildUpon().setLine((float) (-1 - index), Cue.LINE_TYPE_NUMBER).build());
     }
     return currentCues;
   }
