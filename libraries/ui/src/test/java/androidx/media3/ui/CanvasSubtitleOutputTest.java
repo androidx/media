@@ -287,9 +287,10 @@ public final class CanvasSubtitleOutputTest {
   }
 
   @Test
-  public void dispatchDraw_multiLineNegativeLines_stacksWithoutOverlap() {
+  public void dispatchDraw_multiLineNegativeLines_shiftsEarlierCueAbove() {
     CanvasSubtitleOutput output = createLaidOutOutput();
-    Bitmap target = createTargetBitmap();
+    Bitmap soloSecondTarget = createTargetBitmap();
+    Bitmap combinedTarget = createTargetBitmap();
     Cue firstCue =
         new Cue.Builder()
             .setText("Line 1\nLine 2")
@@ -304,16 +305,19 @@ public final class CanvasSubtitleOutputTest {
             .setSize(1f)
             .setWindowColor(Color.BLUE)
             .build();
+    updateWindowOnlyCues(output, ImmutableList.of(secondCue));
+    output.dispatchDraw(new Canvas(soloSecondTarget));
     updateWindowOnlyCues(output, ImmutableList.of(firstCue, secondCue));
 
-    output.dispatchDraw(new Canvas(target));
+    output.dispatchDraw(new Canvas(combinedTarget));
 
-    Rect firstBounds = findColorBounds(target, Color.RED);
-    Rect secondBounds = findColorBounds(target, Color.BLUE);
+    Rect soloSecondBounds = findColorBounds(soloSecondTarget, Color.BLUE);
+    Rect firstBounds = findColorBounds(combinedTarget, Color.RED);
+    Rect secondBounds = findColorBounds(combinedTarget, Color.BLUE);
+    assertThat(soloSecondBounds.isEmpty()).isFalse();
+    assertThat(secondBounds).isEqualTo(soloSecondBounds);
     assertThat(firstBounds.isEmpty()).isFalse();
-    assertThat(secondBounds.isEmpty()).isFalse();
-    assertThat(firstBounds.bottom).isEqualTo(VIEW_HEIGHT);
-    assertThat(secondBounds.bottom).isEqualTo(firstBounds.top);
+    assertThat(firstBounds.bottom).isEqualTo(secondBounds.top);
   }
 
   @Test
@@ -355,7 +359,7 @@ public final class CanvasSubtitleOutputTest {
         new Cue.Builder().setText("Line 1\nLine 2\nLine 3").setWindowColor(Color.RED).build();
     Cue secondCue = new Cue.Builder().setText("Second cue").setWindowColor(Color.BLUE).build();
     output.update(
-        ImmutableList.of(firstCue),
+        ImmutableList.of(secondCue),
         WINDOW_ONLY_STYLE,
         SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
         Cue.TEXT_SIZE_TYPE_FRACTIONAL,
@@ -372,13 +376,39 @@ public final class CanvasSubtitleOutputTest {
 
     output.dispatchDraw(new Canvas(combinedTarget));
 
-    Rect soloFirstBounds = findColorBounds(soloTarget, Color.RED);
+    Rect soloSecondBounds = findColorBounds(soloTarget, Color.BLUE);
     Rect firstBounds = findColorBounds(combinedTarget, Color.RED);
     Rect secondBounds = findColorBounds(combinedTarget, Color.BLUE);
-    assertThat(soloFirstBounds.isEmpty()).isFalse();
-    assertThat(firstBounds).isEqualTo(soloFirstBounds);
+    assertThat(soloSecondBounds.isEmpty()).isFalse();
+    assertThat(secondBounds).isEqualTo(soloSecondBounds);
+    assertThat(firstBounds.isEmpty()).isFalse();
+    assertThat(firstBounds.bottom).isEqualTo(secondBounds.top);
+  }
+
+  @Test
+  public void dispatchDraw_simultaneousUnsetLineCues_stacksInDocumentOrder() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Bitmap soloThirdTarget = createTargetBitmap();
+    Bitmap combinedTarget = createTargetBitmap();
+    Cue firstCue = new Cue.Builder().setText("First").setWindowColor(Color.RED).build();
+    Cue secondCue = new Cue.Builder().setText("Second").setWindowColor(Color.GREEN).build();
+    Cue thirdCue = new Cue.Builder().setText("Third").setWindowColor(Color.BLUE).build();
+    updateWindowOnlyCues(output, ImmutableList.of(thirdCue));
+    output.dispatchDraw(new Canvas(soloThirdTarget));
+    updateWindowOnlyCues(output, ImmutableList.of(firstCue, secondCue, thirdCue));
+
+    output.dispatchDraw(new Canvas(combinedTarget));
+
+    Rect soloThirdBounds = findColorBounds(soloThirdTarget, Color.BLUE);
+    Rect firstBounds = findColorBounds(combinedTarget, Color.RED);
+    Rect secondBounds = findColorBounds(combinedTarget, Color.GREEN);
+    Rect thirdBounds = findColorBounds(combinedTarget, Color.BLUE);
+    assertThat(soloThirdBounds.isEmpty()).isFalse();
+    assertThat(thirdBounds).isEqualTo(soloThirdBounds);
     assertThat(secondBounds.isEmpty()).isFalse();
-    assertThat(secondBounds.bottom).isEqualTo(firstBounds.top);
+    assertThat(secondBounds.bottom).isEqualTo(thirdBounds.top);
+    assertThat(firstBounds.isEmpty()).isFalse();
+    assertThat(firstBounds.bottom).isEqualTo(secondBounds.top);
   }
 
   @Test
@@ -417,9 +447,9 @@ public final class CanvasSubtitleOutputTest {
   }
 
   @Test
-  public void dispatchDraw_reverseOrderedCollidingNegativeLines_shiftsLaterCueAbove() {
+  public void dispatchDraw_reverseOrderedCollidingNegativeLines_shiftsEarlierCueAbove() {
     CanvasSubtitleOutput output = createLaidOutOutput();
-    Bitmap soloFirstTarget = createTargetBitmap();
+    Bitmap soloSecondTarget = createTargetBitmap();
     Bitmap combinedTarget = createTargetBitmap();
     Cue firstCue =
         new Cue.Builder()
@@ -435,19 +465,19 @@ public final class CanvasSubtitleOutputTest {
             .setSize(1f)
             .setWindowColor(Color.BLUE)
             .build();
-    updateWindowOnlyCues(output, ImmutableList.of(firstCue));
-    output.dispatchDraw(new Canvas(soloFirstTarget));
+    updateWindowOnlyCues(output, ImmutableList.of(secondCue));
+    output.dispatchDraw(new Canvas(soloSecondTarget));
     updateWindowOnlyCues(output, ImmutableList.of(firstCue, secondCue));
 
     output.dispatchDraw(new Canvas(combinedTarget));
 
-    Rect soloFirstBounds = findColorBounds(soloFirstTarget, Color.RED);
+    Rect soloSecondBounds = findColorBounds(soloSecondTarget, Color.BLUE);
     Rect firstBounds = findColorBounds(combinedTarget, Color.RED);
     Rect secondBounds = findColorBounds(combinedTarget, Color.BLUE);
-    assertThat(soloFirstBounds.isEmpty()).isFalse();
-    assertThat(firstBounds).isEqualTo(soloFirstBounds);
-    assertThat(secondBounds.isEmpty()).isFalse();
-    assertThat(secondBounds.bottom).isEqualTo(firstBounds.top);
+    assertThat(soloSecondBounds.isEmpty()).isFalse();
+    assertThat(secondBounds).isEqualTo(soloSecondBounds);
+    assertThat(firstBounds.isEmpty()).isFalse();
+    assertThat(firstBounds.bottom).isEqualTo(secondBounds.top);
   }
 
   @Test
@@ -585,29 +615,29 @@ public final class CanvasSubtitleOutputTest {
   }
 
   @Test
-  public void dispatchDraw_shiftedCueFromEarlierCueChange_reusesCachedTextLayout() {
+  public void dispatchDraw_shiftedCueFromLaterCueChange_reusesCachedTextLayout() {
     CanvasSubtitleOutput output = createLaidOutOutput();
     Bitmap firstTarget = createTargetBitmap();
     Bitmap secondTarget = createTargetBitmap();
     AtomicInteger heuristicCallCount = new AtomicInteger();
     TextDirectionHeuristic countingHeuristic = createCountingHeuristic(heuristicCallCount);
-    Cue shortFirstCue =
+    Cue firstRtlCue =
+        new Cue.Builder()
+            .setText("שלום")
+            .setLine(-1f, Cue.LINE_TYPE_NUMBER)
+            .setSize(1f)
+            .setWindowColor(Color.BLUE)
+            .build();
+    Cue shortSecondCue =
         new Cue.Builder()
             .setText("One line")
             .setLine(-1f, Cue.LINE_TYPE_NUMBER)
             .setSize(1f)
             .setWindowColor(Color.RED)
             .build();
-    Cue tallFirstCue = shortFirstCue.buildUpon().setText("Line 1\nLine 2\nLine 3").build();
-    Cue secondRtlCue =
-        new Cue.Builder()
-            .setText("שלום")
-            .setLine(-2f, Cue.LINE_TYPE_NUMBER)
-            .setSize(1f)
-            .setWindowColor(Color.BLUE)
-            .build();
+    Cue tallSecondCue = shortSecondCue.buildUpon().setText("Line 1\nLine 2\nLine 3").build();
     output.update(
-        ImmutableList.of(shortFirstCue, secondRtlCue),
+        ImmutableList.of(firstRtlCue, shortSecondCue),
         WINDOW_ONLY_STYLE,
         SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
         Cue.TEXT_SIZE_TYPE_FRACTIONAL,
@@ -616,7 +646,7 @@ public final class CanvasSubtitleOutputTest {
     output.dispatchDraw(new Canvas(firstTarget));
     int callCountAfterFirstDraw = heuristicCallCount.get();
     output.update(
-        ImmutableList.of(tallFirstCue, secondRtlCue),
+        ImmutableList.of(firstRtlCue, tallSecondCue),
         WINDOW_ONLY_STYLE,
         SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
         Cue.TEXT_SIZE_TYPE_FRACTIONAL,
@@ -625,13 +655,13 @@ public final class CanvasSubtitleOutputTest {
 
     output.dispatchDraw(new Canvas(secondTarget));
 
-    Rect firstDrawSecondBounds = findColorBounds(firstTarget, Color.BLUE);
-    Rect secondDrawSecondBounds = findColorBounds(secondTarget, Color.BLUE);
-    Rect secondDrawFirstBounds = findColorBounds(secondTarget, Color.RED);
+    Rect firstDrawFirstBounds = findColorBounds(firstTarget, Color.BLUE);
+    Rect secondDrawFirstBounds = findColorBounds(secondTarget, Color.BLUE);
+    Rect secondDrawSecondBounds = findColorBounds(secondTarget, Color.RED);
     assertThat(callCountAfterFirstDraw).isGreaterThan(0);
     assertThat(heuristicCallCount.get()).isEqualTo(callCountAfterFirstDraw);
-    assertThat(secondDrawSecondBounds.top).isLessThan(firstDrawSecondBounds.top);
-    assertThat(secondDrawSecondBounds.bottom).isEqualTo(secondDrawFirstBounds.top);
+    assertThat(secondDrawFirstBounds.top).isLessThan(firstDrawFirstBounds.top);
+    assertThat(secondDrawFirstBounds.bottom).isEqualTo(secondDrawSecondBounds.top);
   }
 
   @Test

@@ -19,18 +19,23 @@ import static androidx.media3.common.C.INDEX_UNSET;
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Long.MAX_VALUE;
 
+import androidx.media3.common.Flags;
 import androidx.media3.common.text.Cue;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit test for {@link WebvttSubtitle}. */
 @RunWith(AndroidJUnit4.class)
 public class WebvttSubtitleTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final String FIRST_SUBTITLE_STRING = "This is the first subtitle.";
   private static final String SECOND_SUBTITLE_STRING = "This is the second subtitle.";
@@ -60,6 +65,18 @@ public class WebvttSubtitleTest {
                   WebvttCueParser.newCueForText(SECOND_SUBTITLE_STRING),
                   /* startTimeUs= */ 2_000_000,
                   /* endTimeUs= */ 4_000_000)));
+
+  private static final WebvttSubtitle simultaneousSubtitle =
+      new WebvttSubtitle(
+          Arrays.asList(
+              new WebvttCueInfo(
+                  WebvttCueParser.newCueForText(FIRST_SUBTITLE_STRING),
+                  /* startTimeUs= */ 1_000_000,
+                  /* endTimeUs= */ 2_000_000),
+              new WebvttCueInfo(
+                  WebvttCueParser.newCueForText(SECOND_SUBTITLE_STRING),
+                  /* startTimeUs= */ 1_000_000,
+                  /* endTimeUs= */ 2_000_000)));
 
   private static final WebvttSubtitle nestedSubtitle =
       new WebvttSubtitle(
@@ -225,6 +242,32 @@ public class WebvttSubtitleTest {
   }
 
   @Test
+  public void overlappingSubtitleLines_laterCueAboveEarlierCue() {
+    List<Cue> cues = overlappingSubtitle.getCues(2_500_000);
+
+    assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-1f);
+    assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-2f);
+  }
+
+  @Test
+  public void simultaneousSubtitleLines_stackedInDocumentOrder() {
+    List<Cue> cues = simultaneousSubtitle.getCues(1_500_000);
+
+    assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-2f);
+    assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-1f);
+  }
+
+  @Test
+  public void simultaneousSubtitleLines_flagDisabled_stackedInReverseDocumentOrder() {
+    Flags.disableFlag(Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES);
+
+    List<Cue> cues = simultaneousSubtitle.getCues(1_500_000);
+
+    assertThat(getCueLine(cues, FIRST_SUBTITLE_STRING)).isEqualTo(-1f);
+    assertThat(getCueLine(cues, SECOND_SUBTITLE_STRING)).isEqualTo(-2f);
+  }
+
+  @Test
   public void nestedSubtitleEventTimes() {
     assertThat(nestedSubtitle.getEventTime(0)).isEqualTo(1_000_000);
     assertThat(nestedSubtitle.getEventTime(1)).isEqualTo(2_000_000);
@@ -295,6 +338,16 @@ public class WebvttSubtitleTest {
     assertThat(nestedSubtitle.getCues(4_000_000)).isEmpty();
     assertThat(nestedSubtitle.getCues(4_500_000)).isEmpty();
     assertThat(nestedSubtitle.getCues(Long.MAX_VALUE)).isEmpty();
+  }
+
+  private static float getCueLine(List<Cue> cues, String text) {
+    for (Cue cue : cues) {
+      if (text.contentEquals(cue.text)) {
+        assertThat(cue.lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
+        return cue.line;
+      }
+    }
+    throw new AssertionError("No cue with text: " + text);
   }
 
   private static List<String> getCueTexts(List<Cue> cues) {
