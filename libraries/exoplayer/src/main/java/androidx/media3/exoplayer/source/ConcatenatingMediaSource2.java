@@ -256,6 +256,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
 
   @Override
   public synchronized void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     this.mediaItem = mediaItem;
   }
 

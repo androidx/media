@@ -2394,16 +2394,13 @@ public final class CompositionPlayer extends SimpleBasePlayer {
       if (format != null
           && format.sampleMimeType != null
           && format.sampleMimeType.equals(BLANK_FRAMES_MEDIA_SOURCE_TYPE)) {
-        return new ExternallyLoadedImageDecoder.Factory(
-                request -> {
-                  Bitmap bitmap =
-                      Bitmap.createBitmap(
-                          BLANK_IMAGE_BITMAP_WIDTH,
-                          BLANK_IMAGE_BITMAP_HEIGHT,
-                          Bitmap.Config.ARGB_8888);
-                  bitmap.eraseColor(Color.BLACK);
-                  return immediateFuture(bitmap);
-                })
+        return new ExternallyLoadedImageDecoder.Factory(request -> {
+              Bitmap bitmap =
+                  Bitmap.createBitmap(
+                      BLANK_IMAGE_BITMAP_WIDTH, BLANK_IMAGE_BITMAP_HEIGHT, Bitmap.Config.ARGB_8888);
+              bitmap.eraseColor(Color.BLACK);
+              return immediateFuture(bitmap);
+            })
             .createImageDecoder();
       }
       return imageDecoderFactory.createImageDecoder();

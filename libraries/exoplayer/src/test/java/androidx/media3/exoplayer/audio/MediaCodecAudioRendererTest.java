@@ -30,6 +30,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
@@ -199,11 +200,10 @@ public class MediaCodecAudioRendererTest {
         });
     when(audioSink.getFormatOffloadSupport(any()))
         .thenReturn(AudioOffloadSupport.DEFAULT_UNSUPPORTED);
-    doAnswer(
-            invocation -> {
-              audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
-              return null;
-            })
+    doAnswer(invocation -> {
+          audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
+          return null;
+        })
         .when(audioSink)
         .setListener(any(AudioSink.Listener.class));
     mediaCodecSelector =
@@ -3781,6 +3781,301 @@ public class MediaCodecAudioRendererTest {
     verify(audioSink, never()).handleDiscontinuity();
   }
 
+  @Test
+  public void render_extensionCodecOffset_setsFirstSampleAtStartAndSeekToZero() throws Exception {
+    FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
+    MediaCodecAudioRenderer renderer = createExtensionAudioRenderer(fakeDecoder);
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_OPUS,
+            ImmutableList.of(
+                // Positive first-sample timestamp (e.g. muxed A/V where audio starts at +5 ms).
+                oneByteSample(/* timeUs= */ 5_000, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 20_000, C.BUFFER_FLAG_KEY_FRAME)));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    long streamOffsetUs = 1_000_000_000_000L;
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {AUDIO_OPUS},
+        fakeSampleStream,
+        /* positionUs= */ streamOffsetUs,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ streamOffsetUs,
+        /* offsetUs= */ streamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+
+    renderer.render(/* positionUs= */ streamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    // Mid-stream codec reinitialization (without seek) must NOT re-emit C.BUFFER_FLAG_FIRST_SAMPLE.
+    fakeSampleStream.append(
+        ImmutableList.of(
+            format(AUDIO_OPUS.buildUpon().setAverageBitrate(128_000).build()),
+            oneByteSample(/* timeUs= */ 35_000, C.BUFFER_FLAG_KEY_FRAME)));
+    fakeSampleStream.writeData(/* startPositionUs= */ 35_000);
+    for (int i = 0; i < 5 && fakeDecoder.queuedSampleFirstSampleFlags.size() < 3; i++) {
+      renderer.render(
+          /* positionUs= */ streamOffsetUs + 35_000, SystemClock.elapsedRealtime() * 1000);
+    }
+    // Mid-stream seek must not mark the post-seek sample with C.BUFFER_FLAG_FIRST_SAMPLE.
+    renderer.resetPosition(
+        /* positionUs= */ streamOffsetUs + 50_000, /* sampleStreamIsResetToKeyFrame= */ true);
+    fakeSampleStream.append(
+        ImmutableList.of(oneByteSample(/* timeUs= */ 50_000, C.BUFFER_FLAG_KEY_FRAME)));
+    fakeSampleStream.writeData(/* startPositionUs= */ 50_000);
+    renderer.render(
+        /* positionUs= */ streamOffsetUs + 50_000, SystemClock.elapsedRealtime() * 1000);
+    // Seek back to start of stream must mark the first sample with C.BUFFER_FLAG_FIRST_SAMPLE
+    // even when that sample has a negative edit-list or small positive timestamp.
+    renderer.resetPosition(
+        /* positionUs= */ streamOffsetUs, /* sampleStreamIsResetToKeyFrame= */ true);
+    fakeSampleStream.append(
+        ImmutableList.of(
+            oneByteSample(/* timeUs= */ -6_500, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ -6_500);
+    renderer.setCurrentStreamFinal();
+    for (int i = 0; i < 10 && !renderer.isEnded(); i++) {
+      renderer.render(/* positionUs= */ streamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    }
+
+    assertThat(fakeDecoder.queuedSampleFirstSampleFlags)
+        .containsExactly(true, false, false, false, true)
+        .inOrder();
+  }
+
+  @Test
+  public void render_extensionCodecAdvancingTimestamp_processesStreamOneFirst() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    long firstStreamOffsetUs = 1_000_000_000_000L;
+    long secondStreamOffsetUs = 2_000_000_000_000L;
+    FakeAudioExtensionDecoder firstDecoder = new FakeAudioExtensionDecoder();
+    firstDecoder.outputTimeUsOffset = 6_500L;
+    firstDecoder.holdOutputBuffers = true;
+    FakeAudioExtensionDecoder secondDecoder = new FakeAudioExtensionDecoder();
+    AtomicInteger decoderIndex = new AtomicInteger();
+    MediaCodecAudioRenderer renderer =
+        createExtensionAudioRenderer(configuration -> {
+          FakeAudioExtensionDecoder decoder =
+              decoderIndex.getAndIncrement() == 0 ? firstDecoder : secondDecoder;
+          return new ExtensionCodecAdapter(configuration.format, decoder) {};
+        });
+    FakeSampleStream firstStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ -6_500L, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    firstStream.writeData(/* startPositionUs= */ -6_500L);
+    FakeSampleStream secondStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0L, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    secondStream.writeData(/* startPositionUs= */ 0L);
+
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {AUDIO_OPUS},
+        firstStream,
+        /* positionUs= */ firstStreamOffsetUs,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ firstStreamOffsetUs,
+        /* offsetUs= */ firstStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    // Queue stream 1's single sample and reach stream 1 EOS while its output is still pending.
+    renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    renderer.replaceStream(
+        new Format[] {AUDIO_OPUS},
+        secondStream,
+        /* startPositionUs= */ secondStreamOffsetUs,
+        /* offsetUs= */ secondStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.setCurrentStreamFinal();
+    // Queue stream 2's sample while stream 1's output buffer is still held in the decoder.
+    renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    firstDecoder.holdOutputBuffers = false;
+    for (int i = 0; i < 20 && !renderer.isEnded(); i++) {
+      renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    }
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(renderer.isEnded()).isTrue();
+    InOrder inOrder = inOrder(audioSink);
+    inOrder.verify(audioSink).setOutputStreamOffsetUs(firstStreamOffsetUs);
+    inOrder.verify(audioSink).handleBuffer(any(), eq(firstStreamOffsetUs), eq(1));
+    inOrder.verify(audioSink).setOutputStreamOffsetUs(secondStreamOffsetUs);
+    inOrder.verify(audioSink).handleDiscontinuity();
+    inOrder.verify(audioSink).handleBuffer(any(), eq(secondStreamOffsetUs), eq(1));
+  }
+
+  @Test
+  public void render_reusedExtensionCodecAdvancingPts_processesStreamOneFirst() throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    long firstStreamOffsetUs = 1_000_000_000_000L;
+    long secondStreamOffsetUs = 2_000_000_000_000L;
+    FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
+    fakeDecoder.outputTimeUsOffset = 6_500L;
+    fakeDecoder.holdOutputBuffers = true;
+    ExtensionCodecInfo reusableOpusCodecInfo =
+        new ExtensionCodecInfo(/* name= */ "c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS) {
+          @Override
+          public DecoderReuseEvaluation canReuseCodec(Format oldFormat, Format newFormat) {
+            return new DecoderReuseEvaluation(
+                name,
+                oldFormat,
+                newFormat,
+                REUSE_RESULT_YES_WITHOUT_RECONFIGURATION,
+                /* discardReasons= */ 0);
+          }
+        };
+    MediaCodecAudioRenderer renderer =
+        createExtensionAudioRenderer(
+            configuration -> new ExtensionCodecAdapter(configuration.format, fakeDecoder) {},
+            reusableOpusCodecInfo);
+    FakeSampleStream firstStream =
+        createFakeSampleStream(
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    FakeSampleStream secondStream =
+        createFakeSampleStream(
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {AUDIO_OPUS},
+        firstStream,
+        /* positionUs= */ firstStreamOffsetUs,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ firstStreamOffsetUs,
+        /* offsetUs= */ firstStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    // Queue stream 1's sample while its output buffer is held in the decoder.
+    renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    renderer.replaceStream(
+        new Format[] {AUDIO_OPUS},
+        secondStream,
+        /* startPositionUs= */ secondStreamOffsetUs,
+        /* offsetUs= */ secondStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.setCurrentStreamFinal();
+    // Queue stream 2's sample into the reused decoder before stream 1's output is released.
+    renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    fakeDecoder.holdOutputBuffers = false;
+    for (int i = 0; i < 20 && !renderer.isEnded(); i++) {
+      renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    }
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(renderer.isEnded()).isTrue();
+    InOrder inOrder = inOrder(audioSink);
+    inOrder.verify(audioSink).setOutputStreamOffsetUs(firstStreamOffsetUs);
+    inOrder.verify(audioSink).handleBuffer(any(), eq(firstStreamOffsetUs + 6_500L), eq(1));
+    inOrder.verify(audioSink).setOutputStreamOffsetUs(secondStreamOffsetUs);
+    inOrder.verify(audioSink).handleDiscontinuity();
+    inOrder.verify(audioSink).handleBuffer(any(), eq(secondStreamOffsetUs + 6_500L), eq(1));
+  }
+
+  @Test
+  public void render_extensionCodec_notifiesOutputStreamOffsetChanges() throws Exception {
+    FakeAudioExtensionDecoder fakeDecoder = new FakeAudioExtensionDecoder();
+    List<Long> observedOffsets = new ArrayList<>();
+    MediaCodecAudioRenderer renderer =
+        createExtensionAudioRenderer(configuration ->
+            new ExtensionCodecAdapter(configuration.format, fakeDecoder) {
+              @Override
+              protected void onOutputStreamOffsetUsChanged(long outputStreamOffsetUs) {
+                super.onOutputStreamOffsetUsChanged(outputStreamOffsetUs);
+                observedOffsets.add(outputStreamOffsetUs);
+              }
+            });
+    long firstStreamOffsetUs = 1_000_000_000_000L;
+    long secondStreamOffsetUs = 2_000_000_000_000L;
+    FakeSampleStream firstStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    firstStream.writeData(/* startPositionUs= */ 0);
+    FakeSampleStream secondStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_OPUS,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    secondStream.writeData(/* startPositionUs= */ 0);
+
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {AUDIO_OPUS},
+        firstStream,
+        /* positionUs= */ firstStreamOffsetUs,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ firstStreamOffsetUs,
+        /* offsetUs= */ firstStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.start();
+    // Codec init notifies the initial offset.
+    renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    assertThat(observedOffsets).containsExactly(firstStreamOffsetUs);
+    // Flush/seek notifies the current offset.
+    renderer.resetPosition(
+        /* positionUs= */ firstStreamOffsetUs + 50_000, /* sampleStreamIsResetToKeyFrame= */ true);
+    assertThat(observedOffsets).containsExactly(firstStreamOffsetUs, firstStreamOffsetUs);
+    // Position-only reset without codec flush also notifies the current offset.
+    renderer.resetPosition(
+        /* positionUs= */ firstStreamOffsetUs + 60_000, /* sampleStreamIsResetToKeyFrame= */ false);
+    assertThat(observedOffsets)
+        .containsExactly(firstStreamOffsetUs, firstStreamOffsetUs, firstStreamOffsetUs);
+    // Stream replacement notifies the new stream offset once the transition completes.
+    renderer.replaceStream(
+        new Format[] {AUDIO_OPUS},
+        secondStream,
+        /* startPositionUs= */ secondStreamOffsetUs,
+        /* offsetUs= */ secondStreamOffsetUs,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.setCurrentStreamFinal();
+    for (int i = 0; i < 20 && !renderer.isEnded(); i++) {
+      renderer.render(firstStreamOffsetUs, SystemClock.elapsedRealtime() * 1000);
+    }
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(renderer.isEnded()).isTrue();
+    assertThat(observedOffsets)
+        .containsExactly(
+            firstStreamOffsetUs,
+            firstStreamOffsetUs,
+            firstStreamOffsetUs,
+            secondStreamOffsetUs,
+            secondStreamOffsetUs)
+        .inOrder();
+  }
+
   private void setupRendererWithFakeClock(FakeClock fakeClock) {
     mediaCodecAudioRenderer =
         new MediaCodecAudioRenderer(
@@ -3951,9 +4246,12 @@ public class MediaCodecAudioRendererTest {
     private final Queue<SimpleDecoderOutputBuffer> availableOutputBuffers;
     private final Queue<SimpleDecoderOutputBuffer> queuedOutputBuffers;
     private final List<Format> queuedInputBufferFormats;
+    private final List<Boolean> queuedSampleFirstSampleFlags;
     private int nextSkippedOutputBufferCount;
     private boolean shouldSkipNextOutputBuffer;
     private long sampleTimeUsToSkip;
+    private long outputTimeUsOffset;
+    private boolean holdOutputBuffers;
     private byte @Nullable [] firstSupplementalDataBytes;
     private boolean secondSampleHadSupplementalData;
     private boolean lastNonEosSampleHadSupplementalData;
@@ -3967,6 +4265,7 @@ public class MediaCodecAudioRendererTest {
       availableOutputBuffers = new ArrayDeque<>();
       queuedOutputBuffers = new ArrayDeque<>();
       queuedInputBufferFormats = new ArrayList<>();
+      queuedSampleFirstSampleFlags = new ArrayList<>();
       sampleTimeUsToSkip = C.TIME_UNSET;
       for (int i = 0; i < 4; i++) {
         DecoderInputBuffer inputBuffer =
@@ -3995,6 +4294,7 @@ public class MediaCodecAudioRendererTest {
       if (inputBuffer.isEndOfStream()) {
         receivedEos = true;
       } else {
+        queuedSampleFirstSampleFlags.add(inputBuffer.isFirstSample());
         if (inputBuffer.format != null) {
           queuedInputBufferFormats.add(inputBuffer.format);
         }
@@ -4021,7 +4321,7 @@ public class MediaCodecAudioRendererTest {
           }
           queuedOutputBuffers.add(outputBuffer);
         } else {
-          outputBuffer.init(inputBuffer.timeUs, /* size= */ 4);
+          outputBuffer.init(inputBuffer.timeUs + outputTimeUsOffset, /* size= */ 4);
           outputBuffer.data.putInt(0);
           outputBuffer.data.flip();
           if (shouldSkipNextOutputBuffer || inputBuffer.timeUs == sampleTimeUsToSkip) {
@@ -4044,7 +4344,7 @@ public class MediaCodecAudioRendererTest {
 
     @Override
     public @Nullable SimpleDecoderOutputBuffer dequeueOutputBuffer() {
-      return queuedOutputBuffers.poll();
+      return holdOutputBuffers ? null : queuedOutputBuffers.poll();
     }
 
     @Override

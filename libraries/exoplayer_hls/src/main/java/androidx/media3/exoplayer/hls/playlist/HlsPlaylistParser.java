@@ -916,6 +916,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     int playlistDiscontinuitySequence = 0;
     int relativeDiscontinuitySequence = 0;
     long playlistStartTimeUs = 0;
+    boolean hasProgramDateTime = false;
     long segmentStartTimeUs = 0;
     boolean preciseStart = false;
     long segmentByteRangeOffset = 0;
@@ -1147,10 +1148,11 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       } else if (line.equals(TAG_DISCONTINUITY)) {
         relativeDiscontinuitySequence++;
       } else if (line.startsWith(TAG_PROGRAM_DATE_TIME)) {
-        if (playlistStartTimeUs == 0) {
+        if (!hasProgramDateTime) {
           long programDatetimeUs =
               msToUs(Util.parseXsDateTime(line.substring(line.indexOf(':') + 1)));
           playlistStartTimeUs = programDatetimeUs - segmentStartTimeUs;
+          hasProgramDateTime = true;
         }
       } else if (line.equals(TAG_GAP)) {
         hasGapTag = true;
@@ -1564,13 +1566,17 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
       }
     }
 
-    if (playlistStartTimeUs == 0
+    if (!hasProgramDateTime
         && previousMediaPlaylist != null
         && previousMediaPlaylist.hasProgramDateTime) {
       // An EXT-X-PROGRAM-DATE-TIME can be removed from the new playlist if the segment it belonged
-      // to was removed. Make sure we propagate the start time from the previous playlist in such a
-      // case.
-      playlistStartTimeUs = previousMediaPlaylist.startTimeUs;
+      // to was removed. Propagate and shift the start time from the previous playlist across the
+      // removed segments.
+      long derivedStartTimeUs = previousMediaPlaylist.getAdjustedStartTimeUs(mediaSequence);
+      if (derivedStartTimeUs != C.TIME_UNSET) {
+        playlistStartTimeUs = derivedStartTimeUs;
+        hasProgramDateTime = true;
+      }
     }
     return new HlsMediaPlaylist(
         playlistType,
@@ -1587,7 +1593,7 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
         partTargetDurationUs,
         hasIndependentSegmentsTag,
         hasEndTag,
-        /* hasProgramDateTime= */ playlistStartTimeUs != 0,
+        hasProgramDateTime,
         playlistProtectionSchemes,
         segments,
         trailingParts,

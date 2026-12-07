@@ -58,6 +58,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
@@ -324,6 +325,104 @@ public class ImaServerSideAdInsertionMediaSourceTest {
     verify(mockStreamPlayerCallback).onPause();
   }
 
+  @SuppressWarnings("deprecation") // Verifying deprecated Window.tag backward compatibility.
+  @Test
+  public void replaceMediaItem_childRefreshes_preservesMediaItemAndTag() throws Exception {
+    FakeMediaSourceFactory contentMediaSourceFactory = new FakeMediaSourceFactory();
+    ImaServerSideAdInsertionMediaSource.Factory imaFactory =
+        new ImaServerSideAdInsertionMediaSource.Factory(adsLoader, contentMediaSourceFactory);
+    imaFactory.setImaSdkFactory(mockImaFactory);
+    MediaItem initialItem =
+        new MediaItem.Builder()
+            .setUri("ssai://dai.google.com/?assetKey=ABC&format=0&adsId=2")
+            .setTag("initialTag")
+            .build();
+    MediaItem updatedItem =
+        initialItem.buildUpon().setMediaId("updated").setTag("updatedTag").build();
+    player.setMediaSource(imaFactory.createMediaSource(initialItem));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+
+    player.replaceMediaItem(/* index= */ 0, updatedItem);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    contentMediaSourceFactory
+        .getLastCreatedSource()
+        .setNewSourceInfo(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(20_000_000L).build()));
+    Timeline refreshedTimeline = advance(player).untilTimelineChanges();
+
+    Timeline.Window window =
+        refreshedTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.durationUs).isEqualTo(20_000_000L);
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+    assertThat(window.tag).isEqualTo("updatedTag");
+  }
+
+  @Test
+  public void replaceMediaItem_beforeStreamLoaded_streamPlayerReportsProgress() throws Exception {
+    FakeMediaSource contentMediaSource = new FakeMediaSource();
+    contentMediaSource.setAllowPreparation(false);
+    AtomicBoolean contentSourceCreated = new AtomicBoolean();
+    MediaSource.Factory contentMediaSourceFactory =
+        new MediaSource.Factory() {
+          @Override
+          public MediaSource.Factory setDrmSessionManagerProvider(
+              DrmSessionManagerProvider drmSessionManagerProvider) {
+            return this;
+          }
+
+          @Override
+          public MediaSource.Factory setLoadErrorHandlingPolicy(
+              LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+            return this;
+          }
+
+          @Override
+          public @C.ContentType int[] getSupportedTypes() {
+            return new int[] {C.CONTENT_TYPE_DASH};
+          }
+
+          @Override
+          public MediaSource createMediaSource(MediaItem mediaItem) {
+            contentSourceCreated.set(true);
+            return contentMediaSource;
+          }
+        };
+    ImaServerSideAdInsertionMediaSource.Factory imaFactory =
+        new ImaServerSideAdInsertionMediaSource.Factory(adsLoader, contentMediaSourceFactory);
+    imaFactory.setImaSdkFactory(mockImaFactory);
+    AtomicReference<VideoStreamPlayer> streamPlayerRef = new AtomicReference<>();
+    when(mockImaFactory.createAdsLoader(any(), any(), any(StreamDisplayContainer.class)))
+        .thenAnswer(invocation -> {
+          StreamDisplayContainer container = invocation.getArgument(2);
+          streamPlayerRef.set(container.getVideoStreamPlayer());
+          return mockAdsLoader;
+        });
+    when(mockAdsLoader.requestStream(any()))
+        .thenAnswer(unused -> {
+          streamPlayerRef.get().loadUrl(SAMPLE_URI, ImmutableList.of());
+          return null;
+        });
+    MediaItem initialItem =
+        new MediaItem.Builder()
+            .setUri("ssai://dai.google.com/?assetKey=ABC&format=0&adsId=2")
+            .setTag("initialTag")
+            .build();
+    MediaItem updatedItem =
+        initialItem.buildUpon().setMediaId("updated").setTag("updatedTag").build();
+    player.setMediaSource(imaFactory.createMediaSource(initialItem));
+    player.prepare();
+    runMainLooperUntil(contentSourceCreated::get);
+
+    player.replaceMediaItem(/* index= */ 0, updatedItem);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    VideoProgressUpdate progress = streamPlayerRef.get().getContentProgress();
+
+    assertThat(progress)
+        .isEqualTo(new VideoProgressUpdate(/* currentTimeMs= */ 0, /* durationMs= */ C.TIME_UNSET));
+  }
+
   private static final String SAMPLE_URI = "http://google.com/video.mpd";
 
   private void setupMocks() {
@@ -336,11 +435,10 @@ public class ImaServerSideAdInsertionMediaSourceTest {
           return mockAdsLoader;
         });
     List<AdsLoadedListener> adsLoadedListeners = new ArrayList<>();
-    doAnswer(
-            invocation -> {
-              adsLoadedListeners.add(invocation.getArgument(0));
-              return null;
-            })
+    doAnswer(invocation -> {
+          adsLoadedListeners.add(invocation.getArgument(0));
+          return null;
+        })
         .when(mockAdsLoader)
         .addAdsLoadedListener(any());
     when(mockAdsLoader.requestStream(any()))

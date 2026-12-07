@@ -356,6 +356,99 @@ public final class AdsMediaSourceTest {
   }
 
   @Test
+  public void updateMediaItem_lazyContentBeforePrepare_preservesItemOnAdState() {
+    FakeMediaSource contentSource = new FakeMediaSource(/* timeline= */ null);
+    contentSource.setCanUpdateMediaItems(true);
+    AtomicReference<EventListener> eventListenerRef = new AtomicReference<>();
+    AdsMediaSource source =
+        new AdsMediaSource(
+            contentSource,
+            TEST_ADS_DATA_SPEC,
+            TEST_ADS_ID,
+            new DefaultMediaSourceFactory((Context) ApplicationProvider.getApplicationContext()),
+            new NoOpAdsLoader() {
+              @Override
+              public void start(
+                  AdsMediaSource adsMediaSource,
+                  DataSpec adTagDataSpec,
+                  Object adsId,
+                  AdViewProvider adViewProvider,
+                  EventListener eventListener) {
+                eventListenerRef.set(eventListener);
+              }
+            },
+            /* adViewProvider= */ () -> null,
+            /* useLazyContentSourcePreparation= */ true,
+            /* useAdMediaSourceClipping= */ false);
+    AtomicReference<Timeline> timelineRef = new AtomicReference<>();
+    MediaSourceCaller caller = (mediaSource, timeline) -> timelineRef.set(timeline);
+    source.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    shadowOf(Looper.getMainLooper()).idle();
+    MediaItem updatedItem =
+        new MediaItem.Builder().setUri("https://test.test").setTag("updatedTag").build();
+
+    source.updateMediaItem(updatedItem);
+    eventListenerRef.get().onAdPlaybackState(PREROLL_AD_PLAYBACK_STATE);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    Timeline.Window window =
+        checkNotNull(timelineRef.get()).getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(source.getMediaItem()).isEqualTo(updatedItem);
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+    source.releaseSource(caller);
+    shadowOf(Looper.getMainLooper()).idle();
+  }
+
+  @Test
+  public void updateMediaItem_afterContentLoaded_preservesLatestItemOnAdState() {
+    FakeMediaSource contentSource = new FakeMediaSource(CONTENT_TIMELINE);
+    contentSource.setCanUpdateMediaItems(true);
+    AtomicReference<EventListener> eventListenerRef = new AtomicReference<>();
+    AdsMediaSource source =
+        new AdsMediaSource(
+            contentSource,
+            TEST_ADS_DATA_SPEC,
+            TEST_ADS_ID,
+            new DefaultMediaSourceFactory((Context) ApplicationProvider.getApplicationContext()),
+            new NoOpAdsLoader() {
+              @Override
+              public void start(
+                  AdsMediaSource adsMediaSource,
+                  DataSpec adTagDataSpec,
+                  Object adsId,
+                  AdViewProvider adViewProvider,
+                  EventListener eventListener) {
+                eventListenerRef.set(eventListener);
+              }
+            },
+            /* adViewProvider= */ () -> null,
+            /* useLazyContentSourcePreparation= */ false,
+            /* useAdMediaSourceClipping= */ false);
+    AtomicReference<Timeline> timelineRef = new AtomicReference<>();
+    MediaSourceCaller caller = (mediaSource, timeline) -> timelineRef.set(timeline);
+    source.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    shadowOf(Looper.getMainLooper()).idle();
+    eventListenerRef.get().onAdPlaybackState(new AdPlaybackState(TEST_ADS_ID));
+    shadowOf(Looper.getMainLooper()).idle();
+    timelineRef.set(null);
+    MediaItem updatedItem1 =
+        new MediaItem.Builder().setUri("https://test1.test").setTag("updatedTag1").build();
+    MediaItem updatedItem2 =
+        new MediaItem.Builder().setUri("https://test2.test").setTag("updatedTag2").build();
+
+    source.updateMediaItem(updatedItem1);
+    source.updateMediaItem(updatedItem2);
+    eventListenerRef.get().onAdPlaybackState(PREROLL_AD_PLAYBACK_STATE);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    Timeline.Window window =
+        checkNotNull(timelineRef.get()).getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem2);
+    source.releaseSource(caller);
+    shadowOf(Looper.getMainLooper()).idle();
+  }
+
+  @Test
   public void
       prepare_withPrerollUsingLazyContentSourcePreparationFalse_allExternalTimelinesWithAds()
           throws InterruptedException {
@@ -1508,12 +1601,11 @@ public final class AdsMediaSourceTest {
     fakeMediaSource.setCanUpdateMediaItems(true);
     fakeMediaSource.updateMediaItem(mediaItem);
     AdsLoader adsLoader = mock(AdsLoader.class);
-    doAnswer(
-            method -> {
-              ((EventListener) method.getArgument(4))
-                  .onAdPlaybackState(new AdPlaybackState(TEST_ADS_ID));
-              return null;
-            })
+    doAnswer(method -> {
+          ((EventListener) method.getArgument(4))
+              .onAdPlaybackState(new AdPlaybackState(TEST_ADS_ID));
+          return null;
+        })
         .when(adsLoader)
         .start(any(), any(), any(), any(), any());
     return new AdsMediaSource(

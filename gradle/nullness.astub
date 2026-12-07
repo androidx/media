@@ -1,0 +1,602 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Minimal Checker Framework nullness stubs for external APIs used by Media3.
+
+import android.content.Context;
+import android.content.DialogInterface.OnClickListener;
+import android.graphics.PathEffect;
+import android.graphics.Typeface;
+import android.media.AudioDeviceInfo;
+import android.media.MediaScannerConnection.OnScanCompletedListener;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Parcelable;
+import android.util.AttributeSet;
+import android.view.Surface;
+import java.io.InputStream;
+import java.nio.Buffer;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
+import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import org.checkerframework.checker.nullness.qual.PolyNull;
+import org.checkerframework.dataflow.qual.AssertMethod;
+import org.checkerframework.dataflow.qual.Deterministic;
+import org.checkerframework.dataflow.qual.Pure;
+import org.checkerframework.framework.qual.Covariant;
+
+package android.app;
+
+class AlertDialog {
+  public static class Builder {
+    Builder setNegativeButton(int textId, @Nullable OnClickListener listener);
+  }
+}
+
+package android.content;
+
+// Android SDK allows @Nullable values; kept @NonNull for existing Media3 overrides.
+class ContentProvider {
+  @Nullable
+  Uri insert(@NonNull Uri uri, @NonNull ContentValues values);
+}
+
+class ContentValues {
+  void put(String key, @Nullable String value);
+}
+
+package android.content.res;
+
+class Resources {
+  int getIdentifier(String name, @Nullable String defType, @Nullable String defPackage);
+}
+
+package android.graphics;
+
+class Paint {
+  @Nullable
+  PathEffect setPathEffect(@Nullable PathEffect effect);
+
+  @PolyNull
+  Typeface setTypeface(@PolyNull Typeface typeface);
+}
+
+package android.hardware.display;
+
+class VirtualDisplay {
+  void setSurface(@Nullable Surface surface);
+}
+
+package android.media;
+
+class AudioTrack {
+  boolean setPreferredDevice(@Nullable AudioDeviceInfo deviceInfo);
+}
+
+class MediaCodec {
+  public static final class CryptoInfo {
+    public int @Nullable [] numBytesOfClearData;
+    public int @Nullable [] numBytesOfEncryptedData;
+  }
+}
+
+class MediaScannerConnection {
+  static void scanFile(
+      Context context,
+      String[] paths,
+      String @Nullable [] mimeTypes,
+      @Nullable OnScanCompletedListener callback);
+}
+
+package android.opengl;
+
+class GLES20 {
+  static void glBufferData(int target, int size, @Nullable Buffer data, int usage);
+
+  static void glTexImage2D(
+      int target,
+      int level,
+      int internalformat,
+      int width,
+      int height,
+      int border,
+      int format,
+      int type,
+      @Nullable Buffer pixels);
+}
+
+class GLSurfaceView {
+  GLSurfaceView(Context context, @Nullable AttributeSet attrs);
+}
+
+package android.os;
+
+// Android SDK may return null; kept @NonNull to match existing Media3 callers.
+class Parcel {
+  @NonNull
+  Bundle readBundle(@Nullable ClassLoader loader);
+
+  <T extends Parcelable> T readParcelable(@Nullable ClassLoader loader);
+}
+
+class ResultReceiver {
+  ResultReceiver(@Nullable Handler handler);
+
+  void send(int resultCode, @Nullable Bundle resultData);
+}
+
+package android.support.v4.os;
+
+class ResultReceiver {
+  ResultReceiver(@Nullable Handler handler);
+
+  void send(int resultCode, @Nullable Bundle resultData);
+
+  protected void onReceiveResult(int resultCode, @Nullable Bundle resultData);
+}
+
+package android.text;
+
+class TextUtils {
+  @Pure
+  @EnsuresNonNullIf(expression = "#1", result = false)
+  static boolean isEmpty(@Nullable CharSequence str);
+}
+
+package android.view;
+
+class View {
+  void setContentDescription(@Nullable CharSequence contentDescription);
+}
+
+package com.google.common.base;
+
+final class Preconditions {
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean expression);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean expression, @Nullable Object errorMessage);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean expression,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object @Nullable ... errorMessageArgs);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, char p1);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, int p1);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, long p1);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, @Nullable Object p1);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, char p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, char p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, char p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, char p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, int p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, int p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, int p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, int p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, long p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, long p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(boolean b, @Nullable String errorMessageTemplate, long p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, long p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, @Nullable Object p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, @Nullable Object p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, @Nullable Object p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b, @Nullable String errorMessageTemplate, @Nullable Object p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3);
+
+  @Pure
+  @AssertMethod(IllegalArgumentException.class)
+  static void checkArgument(
+      boolean b,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3,
+      @Nullable Object p4);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean expression);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean expression, @Nullable Object errorMessage);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(
+      boolean expression,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object @Nullable ... errorMessageArgs);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, char p1);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, int p1);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, long p1);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, @Nullable Object p1);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, char p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, char p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, char p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, char p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, int p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, int p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, int p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, int p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, long p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, long p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, long p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, long p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, @Nullable Object p1, char p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, @Nullable Object p1, int p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(boolean b, String errorMessageTemplate, @Nullable Object p1, long p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(
+      boolean b, String errorMessageTemplate, @Nullable Object p1, @Nullable Object p2);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(
+      boolean b,
+      String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3);
+
+  @Pure
+  @AssertMethod(IllegalStateException.class)
+  static void checkState(
+      boolean b,
+      String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3,
+      @Nullable Object p4);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(@Nullable T reference);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T reference, @Nullable Object errorMessage);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T reference,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object @Nullable ... errorMessageArgs);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, char p1);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, int p1);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, long p1);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, @Nullable Object p1);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, char p1, char p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, char p1, int p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, char p1, long p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, char p1, @Nullable Object p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, int p1, char p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, int p1, int p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, int p1, long p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, int p1, @Nullable Object p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, long p1, char p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, long p1, int p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, long p1, long p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, long p1, @Nullable Object p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, @Nullable Object p1, char p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, @Nullable Object p1, int p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj, @Nullable String errorMessageTemplate, @Nullable Object p1, long p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T checkNotNull(
+      @Nullable T obj,
+      @Nullable String errorMessageTemplate,
+      @Nullable Object p1,
+      @Nullable Object p2,
+      @Nullable Object p3,
+      @Nullable Object p4);
+}
+
+@Covariant(0)
+interface Supplier<T extends @Nullable Object> {}
+
+package com.google.common.collect;
+
+class ImmutableMap<K, V> {
+  @PolyNull
+  V getOrDefault(@Nullable Object key, @PolyNull V defaultValue);
+}
+
+package java.lang.reflect;
+
+// JDK passes null args for 0-arg methods; kept non-null args and @Nullable return for existing
+// Media3 proxy implementations.
+interface InvocationHandler {
+  @Nullable
+  Object invoke(Object proxy, Method method, Object[] args) throws Throwable;
+}
+
+package java.util;
+
+class Objects {
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T requireNonNull(@Nullable T obj);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T requireNonNull(@Nullable T obj, String message);
+
+  @EnsuresNonNull("#1")
+  @Pure
+  static <T extends @Nullable Object> @NonNull T requireNonNull(
+      @Nullable T obj, Supplier<String> messageSupplier);
+}
+
+package java.util.concurrent;
+
+interface Future<V extends @Nullable Object> {
+  @Deterministic
+  V get();
+
+  @Deterministic
+  V get(long timeout, TimeUnit unit);
+}
+
+package java.util.concurrent.atomic;
+
+class AtomicReference<V extends @Nullable Object> {}
+
+package org.xmlpull.v1;
+
+interface XmlPullParser {
+  void setInput(InputStream inputStream, @Nullable String inputEncoding);
+}

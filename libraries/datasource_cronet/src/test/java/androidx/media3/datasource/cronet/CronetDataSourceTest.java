@@ -236,19 +236,17 @@ public final class CronetDataSourceTest {
     // Prepare a mock UrlRequest to be used in the second open() call.
     final UrlRequest mockUrlRequest2 = mock(UrlRequest.class);
     when(mockUrlRequestBuilder.build()).thenReturn(mockUrlRequest2);
-    doAnswer(
-            invocation -> {
-              // Invoke the callback for the previous request.
-              previousRequestCallback.onFailed(
-                  mockUrlRequest,
-                  testUrlResponseInfo,
-                  createNetworkException(
-                      /* errorCode= */ Integer.MAX_VALUE,
-                      /* cause= */ new IllegalArgumentException()));
-              dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
-                  mockUrlRequest2, testUrlResponseInfo);
-              return null;
-            })
+    doAnswer(invocation -> {
+          // Invoke the callback for the previous request.
+          previousRequestCallback.onFailed(
+              mockUrlRequest,
+              testUrlResponseInfo,
+              createNetworkException(
+                  /* errorCode= */ Integer.MAX_VALUE, /* cause= */ new IllegalArgumentException()));
+          dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+              mockUrlRequest2, testUrlResponseInfo);
+          return null;
+        })
         .when(mockUrlRequest2)
         .start();
     dataSourceUnderTest.open(testDataSpec);
@@ -278,13 +276,12 @@ public final class CronetDataSourceTest {
   @Test
   public void requestHeadersSet() throws HttpDataSourceException {
     Map<String, String> headersSet = new HashMap<>();
-    doAnswer(
-            invocation -> {
-              String key = invocation.getArgument(0);
-              String value = invocation.getArgument(1);
-              headersSet.put(key, value);
-              return null;
-            })
+    doAnswer(invocation -> {
+          String key = invocation.getArgument(0);
+          String value = invocation.getArgument(1);
+          headersSet.put(key, value);
+          return null;
+        })
         .when(mockUrlRequestBuilder)
         .addHeader(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
 
@@ -1582,128 +1579,118 @@ public final class CronetDataSourceTest {
   }
 
   private void mockStatusResponse() {
-    doAnswer(
-            invocation -> {
-              UrlRequest.StatusListener statusListener =
-                  (UrlRequest.StatusListener) invocation.getArguments()[0];
-              statusListener.onStatus(TEST_CONNECTION_STATUS);
-              return null;
-            })
+    doAnswer(invocation -> {
+          UrlRequest.StatusListener statusListener =
+              (UrlRequest.StatusListener) invocation.getArguments()[0];
+          statusListener.onStatus(TEST_CONNECTION_STATUS);
+          return null;
+        })
         .when(mockUrlRequest)
         .getStatus(any(UrlRequest.StatusListener.class));
   }
 
   private void mockResponseStartSuccess() {
-    doAnswer(
-            invocation -> {
-              dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
-                  mockUrlRequest, testUrlResponseInfo);
-              return null;
-            })
+    doAnswer(invocation -> {
+          dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+              mockUrlRequest, testUrlResponseInfo);
+          return null;
+        })
         .when(mockUrlRequest)
         .start();
   }
 
   private void mockResponseStartRedirect() {
-    doAnswer(
-            invocation -> {
-              dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
-                  mockUrlRequest,
-                  createUrlResponseInfo(307), // statusCode
-                  "http://redirect.location.com");
-              return null;
-            })
+    doAnswer(invocation -> {
+          dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+              mockUrlRequest,
+              createUrlResponseInfo(307), // statusCode
+              "http://redirect.location.com");
+          return null;
+        })
         .when(mockUrlRequest)
         .start();
   }
 
   private void mockSingleRedirectSuccess(int responseCode) {
-    doAnswer(
-            invocation -> {
-              if (!redirectCalled) {
-                redirectCalled = true;
-                dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
-                    mockUrlRequest,
-                    createUrlResponseInfoWithUrl("http://example.com/video", responseCode),
-                    "http://example.com/video/redirect");
-              } else {
-                dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
-                    mockUrlRequest, testUrlResponseInfo);
-              }
-              return null;
-            })
+    doAnswer(invocation -> {
+          if (!redirectCalled) {
+            redirectCalled = true;
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest,
+                createUrlResponseInfoWithUrl("http://example.com/video", responseCode),
+                "http://example.com/video/redirect");
+          } else {
+            dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                mockUrlRequest, testUrlResponseInfo);
+          }
+          return null;
+        })
         .when(mockUrlRequest)
         .start();
   }
 
   private void mockFollowRedirectSuccess() {
-    doAnswer(
-            invocation -> {
-              dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
-                  mockUrlRequest, testUrlResponseInfo);
-              return null;
-            })
+    doAnswer(invocation -> {
+          dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+              mockUrlRequest, testUrlResponseInfo);
+          return null;
+        })
         .when(mockUrlRequest)
         .followRedirect();
   }
 
   private void mockResponseStartFailure(int errorCode, Throwable cause) {
-    doAnswer(
-            invocation -> {
-              dataSourceUnderTest.currentUrlRequestCallback.onFailed(
-                  mockUrlRequest,
-                  createUrlResponseInfo(500), // statusCode
-                  createNetworkException(errorCode, cause));
-              return null;
-            })
+    doAnswer(invocation -> {
+          dataSourceUnderTest.currentUrlRequestCallback.onFailed(
+              mockUrlRequest,
+              createUrlResponseInfo(500), // statusCode
+              createNetworkException(errorCode, cause));
+          return null;
+        })
         .when(mockUrlRequest)
         .start();
   }
 
   private void mockReadSuccess(int position, int length) {
     final int[] positionAndRemaining = new int[] {position, length};
-    doAnswer(
-            invocation -> {
-              if (positionAndRemaining[1] == 0) {
-                dataSourceUnderTest.currentUrlRequestCallback.onSucceeded(
-                    mockUrlRequest, testUrlResponseInfo);
-              } else {
-                ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
-                int readLength = min(positionAndRemaining[1], inputBuffer.remaining());
-                inputBuffer.put(buildTestDataBuffer(positionAndRemaining[0], readLength));
-                positionAndRemaining[0] += readLength;
-                positionAndRemaining[1] -= readLength;
-                dataSourceUnderTest.currentUrlRequestCallback.onReadCompleted(
-                    mockUrlRequest, testUrlResponseInfo, inputBuffer);
-              }
-              return null;
-            })
+    doAnswer(invocation -> {
+          if (positionAndRemaining[1] == 0) {
+            dataSourceUnderTest.currentUrlRequestCallback.onSucceeded(
+                mockUrlRequest, testUrlResponseInfo);
+          } else {
+            ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
+            int readLength = min(positionAndRemaining[1], inputBuffer.remaining());
+            inputBuffer.put(buildTestDataBuffer(positionAndRemaining[0], readLength));
+            positionAndRemaining[0] += readLength;
+            positionAndRemaining[1] -= readLength;
+            dataSourceUnderTest.currentUrlRequestCallback.onReadCompleted(
+                mockUrlRequest, testUrlResponseInfo, inputBuffer);
+          }
+          return null;
+        })
         .when(mockUrlRequest)
         .read(any(ByteBuffer.class));
   }
 
   private void mockReadFailure() {
-    doAnswer(
-            invocation -> {
-              dataSourceUnderTest.currentUrlRequestCallback.onFailed(
-                  mockUrlRequest,
-                  createUrlResponseInfo(500), // statusCode
-                  createNetworkException(
-                      /* errorCode= */ Integer.MAX_VALUE,
-                      /* cause= */ new IllegalArgumentException()));
-              return null;
-            })
+    doAnswer(invocation -> {
+          dataSourceUnderTest.currentUrlRequestCallback.onFailed(
+              mockUrlRequest,
+              createUrlResponseInfo(500), // statusCode
+              createNetworkException(
+                  /* errorCode= */ Integer.MAX_VALUE, /* cause= */ new IllegalArgumentException()));
+          return null;
+        })
         .when(mockUrlRequest)
         .read(any(ByteBuffer.class));
   }
 
   private ConditionVariable buildReadStartedCondition() {
     final ConditionVariable startedCondition = new ConditionVariable();
-    doAnswer(
-            invocation -> {
-              startedCondition.open();
-              return null;
-            })
+    doAnswer(invocation -> {
+          startedCondition.open();
+          return null;
+        })
         .when(mockUrlRequest)
         .read(any(ByteBuffer.class));
     return startedCondition;
@@ -1711,11 +1698,10 @@ public final class CronetDataSourceTest {
 
   private ConditionVariable buildUrlRequestStartedCondition() {
     final ConditionVariable startedCondition = new ConditionVariable();
-    doAnswer(
-            invocation -> {
-              startedCondition.open();
-              return null;
-            })
+    doAnswer(invocation -> {
+          startedCondition.open();
+          return null;
+        })
         .when(mockUrlRequest)
         .start();
     return startedCondition;

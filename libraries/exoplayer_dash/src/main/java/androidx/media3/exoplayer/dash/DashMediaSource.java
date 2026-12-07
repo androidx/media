@@ -582,6 +582,7 @@ public final class DashMediaSource extends BaseMediaSource {
 
   @Override
   public synchronized void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     this.mediaItem = mediaItem;
     liveConfiguration = mediaItem.liveConfiguration;
   }

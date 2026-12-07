@@ -271,7 +271,11 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
 
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     contentMediaSource.updateMediaItem(mediaItem);
+    if (contentTimeline != null) {
+      contentTimeline = contentMediaSource.getTimeline();
+    }
   }
 
   @Override

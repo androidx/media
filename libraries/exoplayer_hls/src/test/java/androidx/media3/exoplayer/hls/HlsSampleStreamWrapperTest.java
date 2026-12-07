@@ -194,12 +194,11 @@ public final class HlsSampleStreamWrapperTest {
             /* isIndependent= */ true,
             PlayerId.UNSET,
             /* cmcdDataFactory= */ null);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
     // Call continueLoading to add the chunk to mediaChunks queue
@@ -246,12 +245,11 @@ public final class HlsSampleStreamWrapperTest {
         createSampleStreamWrapper(/* positionUs= */ 1_000_000L);
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -269,23 +267,21 @@ public final class HlsSampleStreamWrapperTest {
             /* positionUs= */ 1_500_000L,
             new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
     Format sampleFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(sampleFormat);
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(sampleFormat);
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -304,23 +300,21 @@ public final class HlsSampleStreamWrapperTest {
             /* positionUs= */ 1_500_000L,
             new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
     AtomicReference<TrackOutput> trackOutput = new AtomicReference<>();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              trackOutput.set(extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO));
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          trackOutput.set(extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO));
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -352,12 +346,11 @@ public final class HlsSampleStreamWrapperTest {
                 .build());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -386,23 +379,21 @@ public final class HlsSampleStreamWrapperTest {
             /* positionUs= */ 1_500_000L,
             new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_APV).build());
     Format sampleFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_APV).build();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(sampleFormat);
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(sampleFormat);
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -423,23 +414,21 @@ public final class HlsSampleStreamWrapperTest {
             /* positionUs= */ 1_500_000L,
             new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_VORBIS).build());
     Format sampleFormat = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_VORBIS).build();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO).format(sampleFormat);
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO).format(sampleFormat);
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -456,12 +445,11 @@ public final class HlsSampleStreamWrapperTest {
   public void getStreamFlags_loadingFinishedWithoutMediaChunks_returnsZero() {
     HlsSampleStreamWrapper sampleStreamWrapper =
         createSampleStreamWrapper(/* positionUs= */ 1_500_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.endOfStream = true;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -498,23 +486,21 @@ public final class HlsSampleStreamWrapperTest {
         new TrackGroup[] {new TrackGroup(videoFormat), new TrackGroup(optionalFormat)},
         /* primaryTrackGroupIndex= */ 0,
         /* optionalTrackGroupsIndices...= */ 1);
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -540,23 +526,21 @@ public final class HlsSampleStreamWrapperTest {
     Format sampleFormat =
         new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2").build();
     AtomicReference<TrackOutput> trackOutput = new AtomicReference<>();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              trackOutput.set(extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO));
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          trackOutput.set(extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO));
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(/* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -583,31 +567,29 @@ public final class HlsSampleStreamWrapperTest {
     HlsSampleStreamWrapper sampleStreamWrapper =
         createSampleStreamWrapper(/* positionUs= */ 0L, videoFormat);
     when(mockChunkSource.hasIndependentSegments()).thenReturn(true);
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
-              trackOutput.format(videoFormat);
-              extractorOutput.endTracks();
-              trackOutput.sampleMetadata(
-                  /* timeUs= */ 500_000L,
-                  C.BUFFER_FLAG_KEY_FRAME,
-                  /* size= */ 0,
-                  /* offset= */ 0,
-                  /* cryptoData= */ null);
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+          trackOutput.format(videoFormat);
+          extractorOutput.endTracks();
+          trackOutput.sampleMetadata(
+              /* timeUs= */ 500_000L,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 0,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk =
         createMediaChunk(
             /* startTimeUs= */ 500_000L, /* durationUs= */ 500_000L, /* shouldSpliceIn= */ true);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
     sampleStreamWrapper.continueLoading(
@@ -635,26 +617,25 @@ public final class HlsSampleStreamWrapperTest {
     HlsMediaChunk chunk2 =
         createMediaChunk(
             /* startTimeUs= */ 250_000L, /* durationUs= */ 750_000L, /* shouldSpliceIn= */ true);
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
-              trackOutput.format(videoFormat);
-              extractorOutput.endTracks();
-              trackOutput.sampleMetadata(
-                  /* timeUs= */ 0L,
-                  C.BUFFER_FLAG_KEY_FRAME,
-                  /* size= */ 0,
-                  /* offset= */ 0,
-                  /* cryptoData= */ null);
-              trackOutput.sampleMetadata(
-                  /* timeUs= */ 250_000L,
-                  C.BUFFER_FLAG_KEY_FRAME,
-                  /* size= */ 0,
-                  /* offset= */ 0,
-                  /* cryptoData= */ null);
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+          trackOutput.format(videoFormat);
+          extractorOutput.endTracks();
+          trackOutput.sampleMetadata(
+              /* timeUs= */ 0L,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 0,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          trackOutput.sampleMetadata(
+              /* timeUs= */ 250_000L,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 0,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          return null;
+        })
         .doAnswer(invocation -> {
           ExtractorOutput extractorOutput = invocation.getArgument(0);
           TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
@@ -693,12 +674,11 @@ public final class HlsSampleStreamWrapperTest {
         })
         .when(mockExtractor)
         .init(any());
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk0;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk0;
+          return null;
+        })
         .doAnswer(invocation -> {
           HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
           chunkHolder.chunk = chunk1;
@@ -1067,12 +1047,11 @@ public final class HlsSampleStreamWrapperTest {
     HlsMediaChunk chunk =
         createMediaChunk(
             /* startTimeUs= */ 1_000_000L, /* durationUs= */ 1_000_000L, new FakeDataSource());
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
     when(mockChunkSource.onChunkError(any(), any())).thenReturn(true);
@@ -1094,12 +1073,11 @@ public final class HlsSampleStreamWrapperTest {
     when(mockExtractor.read(any()))
         .thenThrow(new IOException("Exception after partial read"))
         .thenReturn(false);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = failedChunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = failedChunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
     when(mockChunkSource.onChunkError(any(), any())).thenReturn(true);
@@ -1195,13 +1173,12 @@ public final class HlsSampleStreamWrapperTest {
             PlayerId.UNSET,
             /* cmcdDataFactory= */ null);
     AtomicReference<List<HlsMediaChunk>> mediaChunks = new AtomicReference<>();
-    doAnswer(
-            invocation -> {
-              mediaChunks.set(invocation.getArgument(3));
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = replacementChunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          mediaChunks.set(invocation.getArgument(3));
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = replacementChunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -1844,12 +1821,11 @@ public final class HlsSampleStreamWrapperTest {
     SampleStream id3SampleStream = selectAllTracks(sampleStreamWrapper)[1];
     loadFirstChunkAndReadId3Format(sampleStreamWrapper, id3SampleStream, new AtomicReference<>());
     boolean registeredBeforeEos = id3SampleStream.requestSampleAvailableNotification(() -> {});
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.endOfStream = true;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
 
@@ -1914,25 +1890,23 @@ public final class HlsSampleStreamWrapperTest {
       AtomicReference<TrackOutput> id3TrackOutputRef) {
     Format videoFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
     Format id3Format = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ID3).build();
-    doAnswer(
-            invocation -> {
-              ExtractorOutput extractorOutput = invocation.getArgument(0);
-              extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
-              TrackOutput id3Output = extractorOutput.track(/* id= */ 1, C.TRACK_TYPE_METADATA);
-              id3Output.format(id3Format);
-              id3TrackOutputRef.set(id3Output);
-              extractorOutput.endTracks();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
+          TrackOutput id3Output = extractorOutput.track(/* id= */ 1, C.TRACK_TYPE_METADATA);
+          id3Output.format(id3Format);
+          id3TrackOutputRef.set(id3Output);
+          extractorOutput.endTracks();
+          return null;
+        })
         .when(mockExtractor)
         .init(any());
     HlsMediaChunk chunk = createMediaChunk(/* startTimeUs= */ 0L, /* durationUs= */ 1_000_000L);
-    doAnswer(
-            invocation -> {
-              HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
-              chunkHolder.chunk = chunk;
-              return null;
-            })
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
     sampleStreamWrapper.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());

@@ -112,11 +112,10 @@ public class PreCacheHelperTest {
   public void preCache_succeeds() throws Exception {
     MediaItem mediaItem = MediaItem.fromUri("asset:///media/mp4/long_1080p_lowbitrate.mp4");
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPreCacheCompleted(any());
     PreCacheHelper preCacheHelper =
@@ -168,11 +167,10 @@ public class PreCacheHelperTest {
           return fakeMediaSource;
         });
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPrepareError(any(), any());
     PreCacheHelper preCacheHelper =
@@ -220,11 +218,10 @@ public class PreCacheHelperTest {
         new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
     FakeDownloaderFactory fakeDownloaderFactory = new FakeDownloaderFactory();
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onDownloadError(any(), any());
     PreCacheHelper preCacheHelper =
@@ -377,11 +374,10 @@ public class PreCacheHelperTest {
     DownloadHelper.Factory downloadHelperFactory =
         new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPrepareError(any(), any());
     PreCacheHelper preCacheHelper =
@@ -419,11 +415,10 @@ public class PreCacheHelperTest {
           return fakeMediaSource;
         });
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPreCacheCompleted(any());
     CacheDataSource.Factory cacheDataSourceFactory =
@@ -482,11 +477,10 @@ public class PreCacheHelperTest {
         new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
     FakeDownloaderFactory fakeDownloaderFactory = new FakeDownloaderFactory();
     AtomicBoolean preCacheTerminated = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheTerminated.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheTerminated.set(true);
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onDownloadError(any(), any());
     PreCacheHelper preCacheHelper =
@@ -652,12 +646,11 @@ public class PreCacheHelperTest {
         });
     ArrayList<MediaItem> updatedMediaItemsAfterPreparation = new ArrayList<>();
     CountDownLatch onPreparedCalledLatch = new CountDownLatch(2);
-    doAnswer(
-            invocation -> {
-              updatedMediaItemsAfterPreparation.add(invocation.getArgument(1));
-              onPreparedCalledLatch.countDown();
-              return null;
-            })
+    doAnswer(invocation -> {
+          updatedMediaItemsAfterPreparation.add(invocation.getArgument(1));
+          onPreparedCalledLatch.countDown();
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPrepared(any(), any());
     PreCacheHelper preCacheHelper =
@@ -718,11 +711,10 @@ public class PreCacheHelperTest {
         new DownloadHelper.Factory().setDataSourceFactory(cacheDataSourceFactory);
     FakeDownloaderFactory fakeDownloaderFactory = new FakeDownloaderFactory();
     CountDownLatch onPreparedCalledLatch = new CountDownLatch(2);
-    doAnswer(
-            invocation -> {
-              onPreparedCalledLatch.countDown();
-              return null;
-            })
+    doAnswer(invocation -> {
+          onPreparedCalledLatch.countDown();
+          return null;
+        })
         .when(mockPreCacheHelperListener)
         .onPrepared(any(), any());
     PreCacheHelper preCacheHelper =

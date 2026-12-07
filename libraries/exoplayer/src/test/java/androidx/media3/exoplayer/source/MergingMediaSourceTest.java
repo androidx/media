@@ -17,11 +17,15 @@ package androidx.media3.exoplayer.source;
 
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.DEFAULT_TIMEOUT_MS;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.os.Looper;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.analytics.PlayerId;
@@ -281,6 +285,104 @@ public class MergingMediaSourceTest {
     long nonNullChildPeriodReferences =
         createdChildPeriods.stream().filter(reference -> reference.get() != null).count();
     assertThat(nonNullChildPeriodReferences).isEqualTo(2);
+  }
+
+  @Test
+  public void updateMediaItem_secondaryRefreshes_preservesItem() throws Exception {
+    MediaItem updatedItem =
+        new MediaItem.Builder()
+            .setUri("https://test2.test")
+            .setMediaId("updated2")
+            .setTag("updatedTag2")
+            .build();
+
+    Timeline refreshedTimeline =
+        prepareAndUpdateThenRefreshSecondary(/* clipDurations= */ false, updatedItem);
+
+    Timeline.Window window =
+        refreshedTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+  }
+
+  @Test
+  public void updateMediaItem_secondaryRefreshesWithClipping_preservesItem() throws Exception {
+    MediaItem updatedItem =
+        new MediaItem.Builder()
+            .setUri("https://test2.test")
+            .setMediaId("updated2")
+            .setTag("updatedTag2")
+            .build();
+
+    Timeline refreshedTimeline =
+        prepareAndUpdateThenRefreshSecondary(/* clipDurations= */ true, updatedItem);
+
+    Timeline.Window window =
+        refreshedTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.durationUs).isEqualTo(10);
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+  }
+
+  @Test
+  public void updateMediaItem_beforeSecondaryFinishesPrepare_preservesItem() throws Exception {
+    FakeMediaSource primarySource = new FakeMediaSource(new FakeTimeline(/* windowCount= */ 1));
+    primarySource.setCanUpdateMediaItems(true);
+    FakeMediaSource secondarySource = new FakeMediaSource(new FakeTimeline(/* windowCount= */ 1));
+    secondarySource.setAllowPreparation(false);
+    MergingMediaSource mergingMediaSource = new MergingMediaSource(primarySource, secondarySource);
+    AtomicReference<Timeline> timelineReference = new AtomicReference<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> timelineReference.set(timeline);
+    mergingMediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    shadowOf(Looper.getMainLooper()).idle();
+    MediaItem updatedItem =
+        new MediaItem.Builder()
+            .setUri("https://test.test")
+            .setMediaId("updated")
+            .setTag("updatedTag")
+            .build();
+
+    mergingMediaSource.updateMediaItem(updatedItem);
+    secondarySource.setAllowPreparation(true);
+    runMainLooperUntil(() -> timelineReference.get() != null);
+
+    Timeline.Window window =
+        checkNotNull(timelineReference.get())
+            .getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem);
+    mergingMediaSource.releaseSource(caller);
+  }
+
+  private static Timeline prepareAndUpdateThenRefreshSecondary(
+      boolean clipDurations, MediaItem finalUpdatedItem) throws Exception {
+    FakeMediaSource primarySource =
+        new FakeMediaSource(
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(30).build()));
+    primarySource.setCanUpdateMediaItems(true);
+    FakeMediaSource secondarySource =
+        new FakeMediaSource(
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(20).build()));
+    MergingMediaSource mergingMediaSource =
+        new MergingMediaSource(
+            /* adjustPeriodTimeOffsets= */ false, clipDurations, primarySource, secondarySource);
+    MediaSourceTestRunner testRunner = new MediaSourceTestRunner(mergingMediaSource);
+    try {
+      testRunner.prepareSource();
+      MediaItem firstUpdatedItem =
+          new MediaItem.Builder()
+              .setUri("https://test1.test")
+              .setMediaId("updated1")
+              .setTag("updatedTag1")
+              .build();
+      testRunner.runOnPlaybackThread(() -> {
+        mergingMediaSource.updateMediaItem(firstUpdatedItem);
+        mergingMediaSource.updateMediaItem(finalUpdatedItem);
+      });
+      secondarySource.setNewSourceInfo(
+          new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(10).build()));
+      return testRunner.assertTimelineChangeBlocking();
+    } finally {
+      testRunner.releaseSource();
+      testRunner.release();
+    }
   }
 
   /**

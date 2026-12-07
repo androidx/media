@@ -326,8 +326,8 @@ public final class DashMediaSourceTest {
       throws Exception {
     DashMediaSource mediaSource =
         new DashMediaSource.Factory(() ->
-            createSampleMpdDataSource(
-                SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
+                createSampleMpdDataSource(
+                    SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
             .setFallbackTargetLiveOffsetMs(1234L)
             .createMediaSource(
                 new MediaItem.Builder()
@@ -364,8 +364,8 @@ public final class DashMediaSourceTest {
             .build();
     DashMediaSource mediaSource =
         new DashMediaSource.Factory(() ->
-            createSampleMpdDataSource(
-                SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
+                createSampleMpdDataSource(
+                    SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
             .setFallbackTargetLiveOffsetMs(1234L)
             .createMediaSource(mediaItem);
 
@@ -443,8 +443,8 @@ public final class DashMediaSourceTest {
             .build();
     DashMediaSource mediaSource =
         new DashMediaSource.Factory(() ->
-            createSampleMpdDataSource(
-                SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
+                createSampleMpdDataSource(
+                    SAMPLE_MPD_LIVE_WITH_SUGGESTED_PRESENTATION_DELAY_2S_MIN_BUFFER_TIME_500MS))
             .createMediaSource(mediaItem);
 
     MediaItem.LiveConfiguration liveConfiguration =
@@ -509,16 +509,14 @@ public final class DashMediaSourceTest {
         new LiveConfiguration.Builder().setTargetOffsetMs(25_000L).build();
     AtomicBoolean hasCreatedFirstDataSource = new AtomicBoolean();
     DashMediaSource mediaSource =
-        new DashMediaSource.Factory(
-                () -> {
-                  if (!hasCreatedFirstDataSource.getAndSet(true)) {
-                    // Delivers a manifest with a window duration shorter than the declared offset.
-                    return createSampleMpdDataSource(
-                        SAMPLE_MPD_LIVE_WITH_TIME_SHIFT_BUFFER_16_SECS);
-                  }
-                  // Delivers a manifest with a window duration larger than the declared offset.
-                  return createSampleMpdDataSource(SAMPLE_MPD_LIVE_WITH_TIME_SHIFT_BUFFER_60_SECS);
-                })
+        new DashMediaSource.Factory(() -> {
+              if (!hasCreatedFirstDataSource.getAndSet(true)) {
+                // Delivers a manifest with a window duration shorter than the declared offset.
+                return createSampleMpdDataSource(SAMPLE_MPD_LIVE_WITH_TIME_SHIFT_BUFFER_16_SECS);
+              }
+              // Delivers a manifest with a window duration larger than the declared offset.
+              return createSampleMpdDataSource(SAMPLE_MPD_LIVE_WITH_TIME_SHIFT_BUFFER_60_SECS);
+            })
             .createMediaSource(
                 new MediaItem.Builder()
                     .setUri(Uri.EMPTY)

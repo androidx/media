@@ -258,6 +258,26 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_filePathWithSpecialChars_returnsTrackCount() throws Exception {
+    File file = tempFolder.newFile("sample#1?query=a%20b:c.mp4");
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+
+    mediaExtractorProxy.setDataSource(file.getAbsolutePath());
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_fileUriWithSpecialChars_returnsTrackCount() throws Exception {
+    File file = tempFolder.newFile("sample#1?query=a%20b:c.mp4");
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+
+    mediaExtractorProxy.setDataSource(context, Uri.fromFile(file), /* headers= */ null);
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
   public void setDataSource_withHttpUrlAsString_returnsCorrectTrackCount() throws IOException {
     try (MockWebServer mockWebServer = new MockWebServer()) {
       byte[] fileData = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");

@@ -8,13 +8,10 @@ libTestTargetSdkVersion = "36"
 compileSdkVersion = "37"
 # Track-aware seeking in MediaParser requires compiling against API level 37.2 or later.
 compileSdkMinorVersion = "2"
-# See https://developer.android.com/training/cars/media/automotive-os#automotive-module
-automotiveMinSdkVersion = "28"
 
 # Gradle Plugins
 androidGradlePlugin = "9.5.2"
-kotlinComposeCompiler = "2.2.0"
-kotlinGradlePlugin = "2.2.0"
+kotlin = "2.3.21"
 protobufGradlePlugin = "0.10.0"
 strictVersionMatcherPlugin = "1.2.4"
 
@@ -50,7 +47,7 @@ androidxTestUiAutomatorVersion = "2.3.0"
 androidxWebgpuVersion = "1.0.0-alpha06"
 androidxWindowVersion = "1.5.0"
 # Keep this in sync with Google's internal Checker Framework version.
-checkerframeworkVersion = "3.13.0"
+checkerframeworkVersion = "3.42.0-eisop5"
 coilComposeVersion = "2.7.0"
 cronetVersion = "500.0.2"
 dackkaBuildId = "16708830"
@@ -139,7 +136,8 @@ androidx-webgpu = { group = "androidx.webgpu", name = "webgpu", version.ref = "a
 androidx-window = { group = "androidx.window", name = "window", version.ref = "androidxWindowVersion" }
 androidx-window-core = { group = "androidx.window", name = "window-core", version.ref = "androidxWindowVersion" }
 androidx-work-runtime = { group = "androidx.work", name = "work-runtime", version.ref = "workRuntimeVersion" }
-checkerframework-qual = { group = "org.checkerframework", name = "checker-qual", version.ref = "checkerframeworkVersion" }
+checkerframework-checker = { group = "io.github.eisop", name = "checker", version.ref = "checkerframeworkVersion" }
+checkerframework-qual = { group = "io.github.eisop", name = "checker-qual", version.ref = "checkerframeworkVersion" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coilComposeVersion" }
 cronet-api = { group = "org.chromium.net", name = "cronet-api", version.ref = "cronetVersion" }
 cronet-embedded = { group = "org.chromium.net", name = "cronet-embedded", version.ref = "cronetVersion" }
@@ -155,7 +153,7 @@ guava-testlib = { group = "com.google.guava", name = "guava-testlib", version.re
 j2objc-annotations = { group = "com.google.j2objc", name = "j2objc-annotations", version.ref = "j2objcAnnotationsVersion" }
 jspecify = { group = "org.jspecify", name = "jspecify", version.ref = "jspecifyVersion" }
 junit = { group = "junit", name = "junit", version.ref = "junitVersion" }
-kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlinGradlePlugin" }
+kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlin-test = { group = "org.jetbrains.kotlin", name = "kotlin-test"}
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutinesVersion" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutinesVersion" }
@@ -189,6 +187,6 @@ truth = { group = "com.google.truth", name = "truth", version.ref = "truthVersio
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
 android-library = { id = "com.android.library", version.ref = "androidGradlePlugin" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlinGradlePlugin" }
-kotlin-compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlinComposeCompiler" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 protobuf = { id = "com.google.protobuf", version.ref = "protobufGradlePlugin" }

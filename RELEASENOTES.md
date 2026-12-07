@@ -3,6 +3,10 @@
 ### Unreleased changes
 
 *   Common Library:
+    *   Validate RFC 3986 URI scheme syntax in `UriUtil.isAbsolute()` and
+        `UriUtil.resolve()`, so relative references with colons that do not
+        start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
+        longer misclassified as absolute URIs.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -18,6 +22,20 @@
         `DefaultPreloadManager`.
     *   Fix an issue where `DefaultPreloadManager.release()` could drop pending
         pre-cache cleanup or cancellation tasks.
+    *   Fix an issue where calling `Player.replaceMediaItem` (or
+        `replaceMediaItems`) could revert `Player.getCurrentMediaItem()` and
+        `Timeline.Window.mediaItem` back to the previous `MediaItem` when using
+        `AdsMediaSource`, `MergingMediaSource`,
+        `ServerSideAdInsertionMediaSource`, or `PreloadMediaSource`, or when
+        reusing a `MediaSource` across multiple playlist items.
+    *   Fix renderer error handling during per-stream read-ahead when
+        `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is enabled, avoiding uncaught
+        exceptions when disabling or resetting a failing renderer and avoiding a
+        spurious automatic transition when a renderer fails on the currently
+        playing period.
+    *   Avoid disabling unaffected renderers on track reselections during
+        per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
@@ -29,7 +47,17 @@
         the application thread. Exceptions thrown by `AssetLoader.Factory` are
         now reported to `Transformer.Listener.onError` instead of being thrown
         from `Transformer.start`.
+    *   Fix visual artifacts and unexpected downscaling when exporting
+        backward-compatible Dolby Vision (such as Profile 8.4 HLG) videos on
+        devices whose vendor Dolby Vision decoder applies display-targeted
+        post-processing. This is guarded by
+        `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
+        which is enabled in canary mode.
 *   Track Selection:
+    *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
+        (such as LL-HLS preload hints) caused bandwidth allocation to select the
+        lowest quality when a time-to-first-byte estimate is available
+        ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
         auxiliary tracks (`Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS`).
@@ -59,6 +87,9 @@
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.
 *   Inspector Frame:
+    *   Fix an issue where `FrameExtractor` stopped responding and blocked
+        subsequent requests when no supported video track was selected or when a
+        video track reached end of stream without producing a frame.
 *   Audio:
     *   Fix an issue where video playback slows down after a shorter audio track
         ends before the video track on devices with non-zero audio output
@@ -131,6 +162,10 @@
         control whether fragments must start at video key frames
         ([#3450](https://github.com/androidx/media/pull/3450)).
 *   IMA extension:
+    *   Fix an issue in `ImaServerSideAdInsertionMediaSource` where calling
+        `Player.replaceMediaItem` (or `replaceMediaItems`) could fail to
+        preserve `Timeline.Window.tag` on timeline refreshes or prevent content
+        progress from being reported to the IMA SDK before the stream loads.
 *   Session:
 *   UI:
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
@@ -166,6 +201,10 @@
         and throw `ParserException` instead of `StringIndexOutOfBoundsException`
         or `NumberFormatException` for malformed empty or decimal client-defined
         attribute values.
+    *   Fix an issue where live `Window.windowStartTimeMs` could become stale
+        and playback across discontinuities could fail after
+        `#EXT-X-PROGRAM-DATE-TIME` tags scroll out of sliding-window playlists
+        ([#3067](https://github.com/androidx/media/issues/3067)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
@@ -247,6 +286,7 @@
         line with other AndroidX libraries. The libraries now contain Java 11
         bytecode (class file version 55)
         ([#1891](https://github.com/androidx/media/issues/1891)).
+    *   Upgrade Kotlin from 2.2.0 to 2.3.21.
 
 ## 1.12
 

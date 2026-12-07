@@ -1563,6 +1563,232 @@ public class ExoPlayerWithPrewarmingRenderersTest {
   }
 
   @Test
+  public void play_prewarmingErrorWithEarlyReadingAudio_disablesAudioAndCompletes()
+      throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    AtomicBoolean secondaryVideoThrew = new AtomicBoolean(false);
+    AtomicBoolean audioDisabledAfterAdvancing = new AtomicBoolean(false);
+    RenderersFactory renderersFactory =
+        new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock) {
+          @Override
+          public Renderer[] createRenderers(
+              Handler eventHandler,
+              VideoRendererEventListener videoRendererEventListener,
+              AudioRendererEventListener audioRendererEventListener,
+              TextOutput textRendererOutput,
+              MetadataOutput metadataRendererOutput) {
+            HandlerWrapper clockAwareHandler =
+                clock.createHandler(eventHandler.getLooper(), /* callback= */ null);
+            return new Renderer[] {
+              new FakeVideoRenderer(clockAwareHandler, videoRendererEventListener),
+              new FakeAudioRenderer(clockAwareHandler, audioRendererEventListener) {
+                @Override
+                protected void onStreamChanged(
+                    Format[] formats,
+                    long startPositionUs,
+                    long offsetUs,
+                    MediaSource.MediaPeriodId mediaPeriodId)
+                    throws ExoPlaybackException {
+                  super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+                  if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+                    audioAdvancedToPeriod2.set(true);
+                  }
+                }
+
+                @Override
+                protected void onDisabled() {
+                  super.onDisabled();
+                  if (audioAdvancedToPeriod2.get()) {
+                    audioDisabledAfterAdvancing.set(true);
+                  }
+                }
+              }
+            };
+          }
+
+          @Override
+          public Renderer createSecondaryRenderer(
+              Renderer renderer,
+              Handler eventHandler,
+              VideoRendererEventListener videoRendererEventListener,
+              AudioRendererEventListener audioRendererEventListener,
+              TextOutput textRendererOutput,
+              MetadataOutput metadataRendererOutput) {
+            if (renderer instanceof FakeVideoRenderer) {
+              return new FakeVideoRenderer(
+                  clock.createHandler(eventHandler.getLooper(), /* callback= */ null),
+                  videoRendererEventListener) {
+                @Override
+                public void render(long positionUs, long elapsedRealtimeUs)
+                    throws ExoPlaybackException {
+                  if (audioAdvancedToPeriod2.get()
+                      && secondaryVideoThrew.compareAndSet(false, true)) {
+                    throw createRendererException(
+                        new MediaCodecRenderer.DecoderInitializationException(
+                            new Format.Builder().build(), new IllegalArgumentException(), false, 0),
+                        this.getFormatHolder().format,
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED);
+                  }
+                  super.render(positionUs, elapsedRealtimeUs);
+                }
+              };
+            }
+            return null;
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(renderersFactory)
+            .build();
+    Renderer videoRenderer = player.getRenderer(/* index= */ 0);
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    Renderer audioRenderer = player.getRenderer(/* index= */ 1);
+    player.setMediaSources(
+        ImmutableList.of(
+            new FakeMediaSource(
+                new FakeTimeline(),
+                ExoPlayerTestRunner.VIDEO_FORMAT,
+                ExoPlayerTestRunner.AUDIO_FORMAT),
+            new FakeMediaSource(
+                new FakeTimeline(),
+                ExoPlayerTestRunner.VIDEO_FORMAT,
+                ExoPlayerTestRunner.AUDIO_FORMAT)));
+    player.prepare();
+
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilBackgroundThreadCondition(secondaryVideoThrew::get);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    @Renderer.State int videoStateAfterError = videoRenderer.getState();
+    @Renderer.State int secondaryVideoStateAfterError = secondaryVideoRenderer.getState();
+    @Renderer.State int audioStateAfterError = audioRenderer.getState();
+
+    assertThat(audioAdvancedToPeriod2.get()).isTrue();
+    assertThat(secondaryVideoThrew.get()).isTrue();
+    assertThat(audioDisabledAfterAdvancing.get()).isTrue();
+    assertThat(videoStateAfterError).isEqualTo(Renderer.STATE_STARTED);
+    assertThat(secondaryVideoStateAfterError).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(audioStateAfterError).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(player.getPlayerError()).isNull();
+
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getPlayerError()).isNull();
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    player.release();
+  }
+
+  @Test
+  public void stop_secondaryRendererThrowsOnStopAndDisable_transfersResourcesAndResetsState()
+      throws Exception {
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicBoolean throwOnStopAndDisable = new AtomicBoolean(false);
+    AtomicBoolean secondaryStoppedThrew = new AtomicBoolean(false);
+    AtomicBoolean secondaryDisabledThrew = new AtomicBoolean(false);
+    AtomicBoolean secondaryResetCalled = new AtomicBoolean(false);
+    AtomicBoolean transferResourcesToPrimaryReceived = new AtomicBoolean(false);
+    RenderersFactory renderersFactory =
+        new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock) {
+          @Override
+          public Renderer createSecondaryRenderer(
+              Renderer renderer,
+              Handler eventHandler,
+              VideoRendererEventListener videoRendererEventListener,
+              AudioRendererEventListener audioRendererEventListener,
+              TextOutput textRendererOutput,
+              MetadataOutput metadataRendererOutput) {
+            if (renderer instanceof FakeVideoRenderer) {
+              return new FakeVideoRenderer(
+                  clock.createHandler(eventHandler.getLooper(), /* callback= */ null),
+                  videoRendererEventListener) {
+                @Override
+                public void handleMessage(@MessageType int messageType, @Nullable Object message)
+                    throws ExoPlaybackException {
+                  super.handleMessage(messageType, message);
+                  if (messageType == Renderer.MSG_TRANSFER_RESOURCES
+                      && Objects.equals(message, renderer)
+                      && throwOnStopAndDisable.get()) {
+                    transferResourcesToPrimaryReceived.set(true);
+                  }
+                }
+
+                @Override
+                protected void onStopped() {
+                  super.onStopped();
+                  if (throwOnStopAndDisable.get()) {
+                    secondaryStoppedThrew.set(true);
+                    throw new IllegalStateException("Simulated secondary stop failure");
+                  }
+                }
+
+                @Override
+                protected void onDisabled() {
+                  super.onDisabled();
+                  if (throwOnStopAndDisable.get()) {
+                    secondaryDisabledThrew.set(true);
+                    throw new IllegalStateException("Simulated secondary disable failure");
+                  }
+                }
+
+                @Override
+                protected void onReset() {
+                  super.onReset();
+                  if (throwOnStopAndDisable.get()) {
+                    secondaryResetCalled.set(true);
+                  }
+                }
+              };
+            }
+            return null;
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(renderersFactory)
+            .build();
+    Renderer videoRenderer = player.getRenderer(/* index= */ 0);
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    player.setMediaSources(
+        ImmutableList.of(
+            new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT),
+            new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT)));
+    player.prepare();
+    player.play();
+    advance(player).untilStartOfMediaItem(/* mediaItemIndex= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    assertThat(secondaryVideoRenderer.getState()).isEqualTo(Renderer.STATE_STARTED);
+
+    throwOnStopAndDisable.set(true);
+    player.stop();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(secondaryStoppedThrew.get()).isTrue();
+    assertThat(secondaryDisabledThrew.get()).isTrue();
+    assertThat(secondaryResetCalled.get()).isTrue();
+    assertThat(transferResourcesToPrimaryReceived.get()).isTrue();
+    assertThat(videoRenderer.getState()).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(secondaryVideoRenderer.getState()).isEqualTo(Renderer.STATE_DISABLED);
+
+    throwOnStopAndDisable.set(false);
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    @Renderer.State int primaryStateAfterRestart = videoRenderer.getState();
+    @Renderer.State int secondaryStateAfterRestart = secondaryVideoRenderer.getState();
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(primaryStateAfterRestart).isEqualTo(Renderer.STATE_STARTED);
+    assertThat(secondaryStateAfterRestart).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  @Test
   public void
       play_withSecondaryRendererNonRecoverableErrorForMultipleMediaItems_primaryRendererIsUsed()
           throws Exception {

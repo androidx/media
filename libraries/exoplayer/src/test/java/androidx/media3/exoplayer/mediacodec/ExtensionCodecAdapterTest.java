@@ -1632,6 +1632,144 @@ public final class ExtensionCodecAdapterTest {
     assertThat(VideoExtensionCodecAdapter.maybeUnwrap(wrappedAudioAdapter)).isNull();
   }
 
+  @Test
+  public void setOutputStreamOffsetUs_notifiesSubclass() {
+    adapter.setOutputStreamOffsetUs(1_000_000_000_000L);
+    long firstOffsetUs = adapter.lastOutputStreamOffsetUs;
+    adapter.setOutputStreamOffsetUs(C.TIME_UNSET);
+    long resetOffsetUs = adapter.lastOutputStreamOffsetUs;
+
+    assertThat(firstOffsetUs).isEqualTo(1_000_000_000_000L);
+    assertThat(resetOffsetUs).isEqualTo(C.TIME_UNSET);
+  }
+
+  @Test
+  public void getQueuedNonEosInputCount_excludesEosAndResetsOnFlushAndRelease() {
+    int firstIndex = adapter.dequeueInputBufferIndex();
+    adapter.queueInputBuffer(
+        firstIndex,
+        /* offset= */ 0,
+        /* size= */ 10,
+        /* presentationTimeUs= */ 1000L,
+        /* flags= */ 0);
+    int eosIndex = adapter.dequeueInputBufferIndex();
+    adapter.queueInputBuffer(
+        eosIndex,
+        /* offset= */ 0,
+        /* size= */ 0,
+        /* presentationTimeUs= */ 0L,
+        MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+    int afterEosCount = adapter.getQueuedNonEosInputCount();
+
+    adapter.flush();
+    int afterFlushCount = adapter.getQueuedNonEosInputCount();
+
+    int secondIndex = adapter.dequeueInputBufferIndex();
+    adapter.queueInputBuffer(
+        secondIndex,
+        /* offset= */ 0,
+        /* size= */ 10,
+        /* presentationTimeUs= */ 2000L,
+        /* flags= */ 0);
+    int beforeReleaseCount = adapter.getQueuedNonEosInputCount();
+    adapter.release();
+    int afterReleaseCount = adapter.getQueuedNonEosInputCount();
+
+    assertThat(afterEosCount).isEqualTo(1);
+    assertThat(afterFlushCount).isEqualTo(0);
+    assertThat(beforeReleaseCount).isEqualTo(1);
+    assertThat(afterReleaseCount).isEqualTo(0);
+  }
+
+  @Test
+  public void getDequeuedOrSkippedNonEosOutputCount_tracksAllSourcesAndResets() {
+    Queue<SimpleDecoderOutputBuffer> outputQueue = new ArrayDeque<>();
+    AtomicInteger decoderSkippedCount = new AtomicInteger();
+    Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, DecoderException> customDecoder =
+        new Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, DecoderException>() {
+          @Override
+          public String getName() {
+            return "FakeAudioDecoder";
+          }
+
+          @Override
+          public @Nullable DecoderInputBuffer dequeueInputBuffer() {
+            return null;
+          }
+
+          @Override
+          public void queueInputBuffer(DecoderInputBuffer inputBuffer) {}
+
+          @Override
+          public @Nullable SimpleDecoderOutputBuffer dequeueOutputBuffer() {
+            return outputQueue.poll();
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void release() {}
+
+          @Override
+          public void setOutputStartTimeUs(long outputStartTimeUs) {}
+
+          @Override
+          public int getAndResetSkippedOutputBufferCount() {
+            return decoderSkippedCount.getAndSet(0);
+          }
+        };
+    TestExtensionCodecAdapter customAdapter =
+        new TestExtensionCodecAdapter(AUDIO_FORMAT, customDecoder);
+
+    // 1. Buffer skipped by ExtensionCodecAdapter (shouldBeSkipped) + 1 non-EOS buffer with
+    //    skippedOutputBufferCount=2 attached.
+    SimpleDecoderOutputBuffer skippedByAdapter = new SimpleDecoderOutputBuffer(owner -> {});
+    skippedByAdapter.init(/* timeUs= */ 100L, /* size= */ 4);
+    skippedByAdapter.shouldBeSkipped = true;
+    SimpleDecoderOutputBuffer normalWithSkipped = new SimpleDecoderOutputBuffer(owner -> {});
+    normalWithSkipped.init(/* timeUs= */ 200L, /* size= */ 4);
+    normalWithSkipped.skippedOutputBufferCount = 2;
+    SimpleDecoderOutputBuffer eosBuffer = new SimpleDecoderOutputBuffer(owner -> {});
+    eosBuffer.init(/* timeUs= */ 300L, /* size= */ 0);
+    eosBuffer.addFlag(C.BUFFER_FLAG_END_OF_STREAM);
+    outputQueue.add(skippedByAdapter);
+    outputQueue.add(normalWithSkipped);
+    outputQueue.add(eosBuffer);
+
+    int unusedFormatChanged = customAdapter.dequeueOutputBufferIndex(bufferInfo);
+    int firstOutputIndex = customAdapter.dequeueOutputBufferIndex(bufferInfo);
+    customAdapter.releaseOutputBuffer(firstOutputIndex, /* render= */ false);
+    int eosIndex = customAdapter.dequeueOutputBufferIndex(bufferInfo);
+    customAdapter.releaseOutputBuffer(eosIndex, /* render= */ false);
+    int afterEosCount = customAdapter.getDequeuedOrSkippedNonEosOutputCount();
+
+    // 2. Harvested skipped count from decoder.getAndResetSkippedOutputBufferCount().
+    decoderSkippedCount.set(3);
+    int harvested = customAdapter.getAndResetSkippedOutputBufferCount();
+    int afterHarvestCount = customAdapter.getDequeuedOrSkippedNonEosOutputCount();
+
+    // 3. Flush and release reset the counter.
+    customAdapter.flush();
+    int afterFlushCount = customAdapter.getDequeuedOrSkippedNonEosOutputCount();
+    SimpleDecoderOutputBuffer postFlushBuffer = new SimpleDecoderOutputBuffer(owner -> {});
+    postFlushBuffer.init(/* timeUs= */ 400L, /* size= */ 4);
+    outputQueue.add(postFlushBuffer);
+    int unusedPostFlushIndex = customAdapter.dequeueOutputBufferIndex(bufferInfo);
+    int beforeReleaseCount = customAdapter.getDequeuedOrSkippedNonEosOutputCount();
+    customAdapter.release();
+    int afterReleaseCount = customAdapter.getDequeuedOrSkippedNonEosOutputCount();
+
+    assertThat(afterEosCount)
+        .isEqualTo(4); // 1 shouldBeSkipped + 2 skippedOutputBufferCount + 1 normal
+    assertThat(harvested)
+        .isEqualTo(6); // 1 shouldBeSkipped + 2 skippedOutputBufferCount + 3 decoderSkippedCount
+    assertThat(afterHarvestCount).isEqualTo(7);
+    assertThat(afterFlushCount).isEqualTo(0);
+    assertThat(beforeReleaseCount).isEqualTo(1);
+    assertThat(afterReleaseCount).isEqualTo(0);
+  }
+
   private static Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, DecoderException>
       createQueueBasedSimpleDecoder(Queue<SimpleDecoderOutputBuffer> outputQueue) {
     return new Decoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, DecoderException>() {
@@ -1666,12 +1804,18 @@ public final class ExtensionCodecAdapterTest {
 
   private static final class TestExtensionCodecAdapter extends ExtensionCodecAdapter {
     private boolean rendered;
+    private long lastOutputStreamOffsetUs = C.TIME_UNSET;
 
     private TestExtensionCodecAdapter(
         Format format,
         Decoder<DecoderInputBuffer, ? extends DecoderOutputBuffer, ? extends DecoderException>
             decoder) {
       super(format, decoder);
+    }
+
+    @Override
+    protected void onOutputStreamOffsetUsChanged(long outputStreamOffsetUs) {
+      lastOutputStreamOffsetUs = outputStreamOffsetUs;
     }
 
     @Override
