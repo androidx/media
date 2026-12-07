@@ -61,9 +61,10 @@ import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.mockito.Mock
-import org.mockito.Mockito.`when` as whenever
+import org.mockito.Mockito.lenient
 import org.mockito.junit.MockitoJUnit
 import org.mockito.junit.MockitoRule
+import org.mockito.quality.Strictness
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
@@ -73,7 +74,7 @@ import org.robolectric.shadows.ShadowLooper
 @RunWith(AndroidJUnit4::class)
 class MediaRouteButtonTest {
 
-  @get:Rule val mocks: MockitoRule = MockitoJUnit.rule()
+  @get:Rule val mocks: MockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS)
   val composeTestRule = createComposeRule()
   private val mediaRouterResetRule =
     object : TestWatcher() {
@@ -99,9 +100,13 @@ class MediaRouteButtonTest {
     context = ApplicationProvider.getApplicationContext()
     selector = MediaRouteSelector.Builder().addControlCategory("category").build()
     castContextTaskCompletionSource = TaskCompletionSource<CastContext>()
-    whenever(mockCastContextInitializer.init()).thenReturn(castContextTaskCompletionSource.task)
-    whenever(mockCastContext.sessionManager).thenReturn(mockSessionManager)
-    whenever(mockCastContext.mergedSelector).thenReturn(selector)
+    // Shared defaults are stubbed leniently so STRICT_STUBS won't fail tests that don't use them,
+    // while still catching unused stubbings in individual tests.
+    lenient()
+      .`when`(mockCastContextInitializer.init())
+      .thenReturn(castContextTaskCompletionSource.task)
+    lenient().`when`(mockCastContext.sessionManager).thenReturn(mockSessionManager)
+    lenient().`when`(mockCastContext.mergedSelector).thenReturn(selector)
     cast = Cast.getSingletonInstance(context)
   }
 
