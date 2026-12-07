@@ -16,7 +16,7 @@ plugins { id("media3.android-library") }
 android.namespace = "androidx.media3.test.exoplayer.playback"
 
 dependencies {
-  androidTestImplementation(libs.androidx.test.rules)
+  androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.annotation)
   androidTestImplementation(project(":lib-exoplayer"))
