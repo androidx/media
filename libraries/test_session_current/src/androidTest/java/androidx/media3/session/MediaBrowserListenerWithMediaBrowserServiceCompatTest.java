@@ -441,6 +441,71 @@ public class MediaBrowserListenerWithMediaBrowserServiceCompatTest {
   }
 
   @Test
+  public void unsubscribe_alreadyUnsubscribed_returnsBadValueError() throws Exception {
+    String testParentId = "testParentId";
+    remoteService.setProxyForTest(TEST_ON_CHILDREN_CHANGED_SUBSCRIBE_AND_UNSUBSCRIBE);
+    MediaBrowser browser = createBrowser(/* listener= */ null);
+    LibraryResult<Void> subscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.subscribe(testParentId, /* params= */ null))
+            .get(TIMEOUT_MS, MILLISECONDS);
+    assertThat(subscribeResult.resultCode).isEqualTo(RESULT_SUCCESS);
+    LibraryResult<Void> firstUnsubscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.unsubscribe(testParentId))
+            .get(TIMEOUT_MS, MILLISECONDS);
+    assertThat(firstUnsubscribeResult.resultCode).isEqualTo(RESULT_SUCCESS);
+
+    LibraryResult<Void> secondUnsubscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.unsubscribe(testParentId))
+            .get(TIMEOUT_MS, MILLISECONDS);
+
+    assertThat(secondUnsubscribeResult.resultCode).isEqualTo(SessionError.ERROR_BAD_VALUE);
+  }
+
+  @Test
+  public void unsubscribe_followedByResubscribe_evictsCachedChildren() throws Exception {
+    String testParentId = TEST_GET_CHILDREN_INCREASE_NUMBER_OF_CHILDREN_WITH_EACH_CALL;
+    remoteService.setProxyForTest(TEST_GET_CHILDREN_INCREASE_NUMBER_OF_CHILDREN_WITH_EACH_CALL);
+    MediaBrowser browser = createBrowser(/* listener= */ null);
+    // Subscribe caches 1 item from the first onLoadChildren() call, then unsubscribe without
+    // calling getChildren().
+    LibraryResult<Void> firstSubscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.subscribe(testParentId, /* params= */ null))
+            .get(TIMEOUT_MS, MILLISECONDS);
+    assertThat(firstSubscribeResult.resultCode).isEqualTo(RESULT_SUCCESS);
+    LibraryResult<Void> unsubscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.unsubscribe(testParentId))
+            .get(TIMEOUT_MS, MILLISECONDS);
+    assertThat(unsubscribeResult.resultCode).isEqualTo(RESULT_SUCCESS);
+
+    LibraryResult<Void> secondSubscribeResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() -> browser.subscribe(testParentId, /* params= */ null))
+            .get(TIMEOUT_MS, MILLISECONDS);
+    LibraryResult<ImmutableList<MediaItem>> getChildrenResult =
+        threadTestRule
+            .getHandler()
+            .postAndSync(() ->
+                browser.getChildren(
+                    testParentId, /* page= */ 0, /* pageSize= */ 12, /* params= */ null))
+            .get(TIMEOUT_MS, MILLISECONDS);
+
+    assertThat(secondSubscribeResult.resultCode).isEqualTo(RESULT_SUCCESS);
+    assertThat(getChildrenResult.resultCode).isEqualTo(RESULT_SUCCESS);
+    assertThat(getChildrenResult.value).hasSize(2);
+  }
+
+  @Test
   public void getLibraryRoot_correctExtraKeyAndValue() throws Exception {
     remoteService.setProxyForTest(TEST_GET_LIBRARY_ROOT);
     MediaBrowser browser = createBrowser(/* listener= */ null);
