@@ -185,12 +185,12 @@ import org.jspecify.annotations.Nullable;
 
   /** Returns whether {@code mediaPeriod} is the current loading media period. */
   public boolean isLoading(MediaPeriod mediaPeriod) {
-    return loading != null && loading.mediaPeriod == mediaPeriod;
+    return loading != null && loading.mediaPeriod.equals(mediaPeriod);
   }
 
   /** Returns whether {@code mediaPeriod} is the current preloading media period. */
   public boolean isPreloading(MediaPeriod mediaPeriod) {
-    return preloading != null && preloading.mediaPeriod == mediaPeriod;
+    return preloading != null && preloading.mediaPeriod.equals(mediaPeriod);
   }
 
   /**
@@ -588,7 +588,7 @@ import org.jspecify.annotations.Nullable;
   public @Nullable MediaPeriodHolder getPreloadHolderByMediaPeriod(MediaPeriod mediaPeriod) {
     for (int i = 0; i < preloadPriorityList.size(); i++) {
       MediaPeriodHolder mediaPeriodHolder = preloadPriorityList.get(i);
-      if (mediaPeriodHolder.mediaPeriod == mediaPeriod) {
+      if (mediaPeriodHolder.mediaPeriod.equals(mediaPeriod)) {
         return mediaPeriodHolder;
       }
     }
@@ -898,19 +898,19 @@ import org.jspecify.annotations.Nullable;
     Object periodUidToPlay = periodUid;
     if (!enforceAdPlayback && !transitionsFromPlaceholderPeriod) {
       MediaPeriodId oldPeriodId = playbackInfo.periodId;
-      // Ad playback not enforced. Check whether we are still playing on the same ad group.
-      MediaPeriodId resolvedPeriodId =
-          resolveMediaPeriodIdForAds(
-              timeline, periodUidToPlay, positionUs, windowSequenceNumber, window, period);
-      if (oldPeriodId.isAd()
-          && resolvedPeriodId.isAd()
-          && oldPeriodId.periodUid.equals(resolvedPeriodId.periodUid)
-          && oldPeriodId.windowSequenceNumber == resolvedPeriodId.windowSequenceNumber
-          && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex
-          && resolvedPeriodId.adIndexInAdGroup >= oldPeriodId.adIndexInAdGroup) {
-        // Keep playing the current ad, or advance to the next unplayed ad in the same ad group
-        // (for example, when the current ad was skipped).
-        return resolvedPeriodId;
+      if (oldPeriodId.isAd()) {
+        // Ad playback not enforced. Check whether we are still playing in the same ad group.
+        MediaPeriodId resolvedPeriodId =
+            resolveMediaPeriodIdForAds(
+                timeline, periodUidToPlay, positionUs, windowSequenceNumber, window, period);
+        if (resolvedPeriodId.isAd()
+            && oldPeriodId.periodUid.equals(resolvedPeriodId.periodUid)
+            && oldPeriodId.windowSequenceNumber == resolvedPeriodId.windowSequenceNumber
+            && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex
+            && resolvedPeriodId.adIndexInAdGroup >= oldPeriodId.adIndexInAdGroup) {
+          // Keep playing the current ad or advance to the next unplayed ad in the same ad group.
+          return resolvedPeriodId;
+        }
       }
       // If not enforced, we only make sure windowSequenceNumber and nextAdGroupIndex are correct.
       timeline.getPeriodByUid(periodUid, period);
