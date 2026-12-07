@@ -15,12 +15,15 @@
  */
 package androidx.media3.exoplayer.source;
 
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilPlaybackState;
 import static com.google.common.collect.Iterables.getLast;
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.max;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -29,12 +32,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Pair;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -43,20 +48,29 @@ import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.analytics.PlayerId;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.exoplayer.trackselection.FixedTrackSelection;
+import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.util.EventLogger;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeTimeline;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.media3.test.utils.TestUtil;
 import androidx.media3.test.utils.robolectric.RobolectricUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.concurrent.TimeoutException;
@@ -65,16 +79,24 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.ParameterizedRobolectricTestRunner;
+import org.robolectric.RobolectricTestParameterInjector;
+import org.robolectric.shadows.ShadowLooper;
 
 /** Unit tests for {@link ConcatenatingMediaSource2}. */
-@RunWith(ParameterizedRobolectricTestRunner.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class ConcatenatingMediaSource2Test {
 
-  @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
-  public static ImmutableList<TestConfig> params() {
+  private static final class TestConfigProvider extends TestParameterValuesProvider {
+    @Override
+    protected ImmutableList<TestConfig> provideValues(TestParameterValuesProvider.Context context) {
+      return buildTestConfigs();
+    }
+  }
+
+  private static ImmutableList<TestConfig> buildTestConfigs() {
     ImmutableList.Builder<TestConfig> builder = ImmutableList.builder();
 
     // Full example with an offset in the initial window, MediaSource with multiple windows and
@@ -498,12 +520,85 @@ public final class ConcatenatingMediaSource2Test {
                 /* periodIsPlaceholder= */ new boolean[] {false, false, false, false},
                 /* windowDurationMs= */ 17000,
                 /* manifest= */ null)));
+
+    // Concatenation with initial placeholder durations and delayed non-first sources that have
+    // non-zero window offsets in their first periods (e.g., delayed clipped sources).
+    builder.add(
+        new TestConfig(
+            "initial_placeholder_and_delayed_preparation_with_non_first_window_offsets",
+            buildConcatenatingMediaSource(
+                /* placeholderDurationMs= */ 5000,
+                buildMediaSource(
+                    buildWindow(
+                        /* periodCount= */ 1,
+                        /* isSeekable= */ true,
+                        /* isDynamic= */ false,
+                        /* durationMs= */ 4000,
+                        /* defaultPositionMs= */ 123,
+                        /* windowOffsetInFirstPeriodMs= */ 50)),
+                buildMediaSource(
+                    /* preparationDelayCount= */ 3,
+                    buildWindow(
+                        /* periodCount= */ 2,
+                        /* isSeekable= */ true,
+                        /* isDynamic= */ false,
+                        /* durationMs= */ 7000,
+                        /* defaultPositionMs= */ 0,
+                        /* windowOffsetInFirstPeriodMs= */ 200)),
+                buildMediaSource(
+                    /* preparationDelayCount= */ 2,
+                    buildWindow(
+                        /* periodCount= */ 1,
+                        /* isSeekable= */ true,
+                        /* isDynamic= */ false,
+                        /* durationMs= */ 6000,
+                        /* defaultPositionMs= */ 0,
+                        /* windowOffsetInFirstPeriodMs= */ 300))),
+            /* expectedAdDiscontinuities= */ 0,
+            new ExpectedTimelineData(
+                /* isSeekable= */ true,
+                /* isDynamic= */ true,
+                /* defaultPositionMs= */ 0,
+                /* periodDurationsMs= */ new long[] {C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET},
+                /* periodOffsetsInWindowMs= */ new long[] {0, 5000, 10000},
+                /* periodIsPlaceholder= */ new boolean[] {true, true, true},
+                /* windowDurationMs= */ 15000,
+                /* manifest= */ null),
+            new ExpectedTimelineData(
+                /* isSeekable= */ true,
+                /* isDynamic= */ true,
+                /* defaultPositionMs= */ 123,
+                /* periodDurationsMs= */ new long[] {4050, C.TIME_UNSET, C.TIME_UNSET},
+                /* periodOffsetsInWindowMs= */ new long[] {-50, 4000, 9000},
+                /* periodIsPlaceholder= */ new boolean[] {false, true, true},
+                /* windowDurationMs= */ 14000,
+                /* manifest= */ null),
+            new ExpectedTimelineData(
+                /* isSeekable= */ true,
+                /* isDynamic= */ true,
+                /* defaultPositionMs= */ 123,
+                /* periodDurationsMs= */ new long[] {4050, C.TIME_UNSET, 6000},
+                /* periodOffsetsInWindowMs= */ new long[] {-50, 4000, 9000},
+                /* periodIsPlaceholder= */ new boolean[] {false, true, false},
+                /* windowDurationMs= */ 15000,
+                /* manifest= */ null),
+            new ExpectedTimelineData(
+                /* isSeekable= */ true,
+                /* isDynamic= */ false,
+                /* defaultPositionMs= */ 123,
+                /* periodDurationsMs= */ new long[] {4050, 3500, 3500, 6000},
+                /* periodOffsetsInWindowMs= */ new long[] {-50, 4000, 7500, 11000},
+                /* periodIsPlaceholder= */ new boolean[] {false, false, false, false},
+                /* windowDurationMs= */ 17000,
+                /* manifest= */ null)));
     return builder.build();
   }
 
-  @ParameterizedRobolectricTestRunner.Parameter public TestConfig config;
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final String TEST_MEDIA_ITEM_ID = "test_media_item_id";
+  private static final Format VIDEO_FORMAT =
+      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
 
   private Clock testClock;
 
@@ -513,7 +608,9 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void prepareSource_reportsExpectedTimelines() throws Exception {
+  public void prepareSource_reportsExpectedTimelines(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
+      throws Exception {
     MediaSource mediaSource = config.mediaSourceSupplier.apply(testClock);
     ArrayList<Timeline> timelines = new ArrayList<>();
     mediaSource.prepareSource(
@@ -563,7 +660,9 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void prepareSource_afterRelease_reportsSameFinalTimeline() throws Exception {
+  public void prepareSource_afterRelease_reportsSameFinalTimeline(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
+      throws Exception {
     // Fully prepare source once.
     MediaSource mediaSource = config.mediaSourceSupplier.apply(testClock);
     ArrayList<Timeline> timelines = new ArrayList<>();
@@ -582,7 +681,9 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void preparePeriod_reportsExpectedPeriodLoadEvents() throws Exception {
+  public void preparePeriod_reportsExpectedPeriodLoadEvents(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
+      throws Exception {
     // Prepare source and register listener.
     MediaSource mediaSource = config.mediaSourceSupplier.apply(testClock);
     MediaSourceEventListener eventListener = mock(MediaSourceEventListener.class);
@@ -665,7 +766,8 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void playback_fromDefaultPosition_startsFromCorrectPositionAndPlaysToEnd()
+  public void playback_fromDefaultPosition_startsFromCorrectPositionAndPlaysToEnd(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
       throws Exception {
     ExoPlayer player =
         new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
@@ -699,7 +801,8 @@ public final class ConcatenatingMediaSource2Test {
 
   @Test
   public void
-      playback_fromSpecificPeriodPositionInFirstPeriod_startsFromCorrectPositionAndPlaysToEnd()
+      playback_fromSpecificPeriodPositionInFirstPeriod_startsFromCorrectPositionAndPlaysToEnd(
+          @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
           throws Exception {
     ExoPlayer player =
         new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
@@ -736,7 +839,8 @@ public final class ConcatenatingMediaSource2Test {
 
   @Test
   public void
-      playback_fromSpecificPeriodPositionInSubsequentPeriod_startsFromCorrectPositionAndPlaysToEnd()
+      playback_fromSpecificPeriodPositionInSubsequentPeriod_startsFromCorrectPositionAndPlaysToEnd(
+          @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
           throws Exception {
     Timeline.Period period = new Timeline.Period();
     Timeline.Window window = new Timeline.Window();
@@ -792,7 +896,9 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void playback_fromPositionBeyondDuration_startsFromEndAndPlaysToEnd() throws Exception {
+  public void playback_fromPositionBeyondDuration_startsFromEndAndPlaysToEnd(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
+      throws Exception {
     Timeline.Period period = new Timeline.Period();
     Timeline.Window window = new Timeline.Window();
     ExoPlayer player =
@@ -855,7 +961,8 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void canUpdateMediaItem_withFieldsChanged_returnsTrue() {
+  public void canUpdateMediaItem_withFieldsChanged_returnsTrue(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config) {
     MediaItem updatedMediaItem =
         TestUtil.buildFullyCustomizedMediaItem().buildUpon().setUri("http://test.test").build();
     MediaSource mediaSource = config.mediaSourceSupplier.apply(testClock);
@@ -866,7 +973,9 @@ public final class ConcatenatingMediaSource2Test {
   }
 
   @Test
-  public void updateMediaItem_createsTimelineWithUpdatedItem() throws Exception {
+  public void updateMediaItem_createsTimelineWithUpdatedItem(
+      @TestParameter(valuesProvider = TestConfigProvider.class) TestConfig config)
+      throws Exception {
     MediaItem updatedMediaItem = new MediaItem.Builder().setUri("http://test.test").build();
     MediaSource mediaSource = config.mediaSourceSupplier.apply(testClock);
     AtomicReference<Timeline> timelineReference = new AtomicReference<>();
@@ -884,6 +993,274 @@ public final class ConcatenatingMediaSource2Test {
                 .getWindow(/* windowIndex= */ 0, new Timeline.Window())
                 .mediaItem)
         .isEqualTo(updatedMediaItem);
+  }
+
+  @Test
+  public void preparePeriod_delayedClippedSecondSource_flagDisabled_throws() throws Exception {
+    Flags.disableFlag(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET);
+    FakeMediaSource firstSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                buildWindow(
+                    new Object(), /* durationMs= */ 1_000, /* windowOffsetInFirstPeriodMs= */ 0)),
+            VIDEO_FORMAT);
+    FakeMediaSource delayedSecondSource = new FakeMediaSource(/* timeline= */ null, VIDEO_FORMAT);
+    ClippingMediaSource clippedSecondSource =
+        new ClippingMediaSource.Builder(delayedSecondSource)
+            .setStartPositionUs(200_000)
+            .setEndPositionUs(800_000)
+            .build();
+    ConcatenatingMediaSource2 concatenatingSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(firstSource, /* initialPlaceholderDurationMs= */ 1_000)
+            .add(clippedSecondSource, /* initialPlaceholderDurationMs= */ 600)
+            .build();
+    AtomicReference<Timeline> latestTimeline = new AtomicReference<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> latestTimeline.set(timeline);
+    concatenatingSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> latestTimeline.get() != null);
+    Object secondPeriodUid = latestTimeline.get().getUidOfPeriod(/* periodIndex= */ 1);
+    MediaPeriod secondPeriod =
+        concatenatingSource.createPeriod(
+            new MediaSource.MediaPeriodId(secondPeriodUid),
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            /* startPositionUs= */ 0);
+    secondPeriod.prepare(
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod mediaPeriod) {}
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {}
+        },
+        /* positionUs= */ 0);
+
+    // Deliver the real timeline for the delayed clipped source while its placeholder period is
+    // already active.
+    delayedSecondSource.setNewSourceInfo(
+        new FakeTimeline(
+            buildWindow(
+                new Object(), /* durationMs= */ 2_000, /* windowOffsetInFirstPeriodMs= */ 0)));
+    ShadowLooper mainLooper = shadowOf(Looper.getMainLooper());
+    IllegalArgumentException exception =
+        assertThrows(IllegalArgumentException.class, mainLooper::idle);
+    concatenatingSource.releasePeriod(secondPeriod);
+    concatenatingSource.releaseSource(caller);
+
+    assertThat(exception)
+        .hasMessageThat()
+        .contains("Can't handle windows with changing offset in first period.");
+  }
+
+  @Test
+  public void preparePeriod_delayedClippedSecondSource_flagEnabled_appliesInitialOffset()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET);
+    FakeMediaSource firstSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                buildWindow(
+                    new Object(), /* durationMs= */ 1_000, /* windowOffsetInFirstPeriodMs= */ 0)),
+            VIDEO_FORMAT);
+    FakeMediaSource delayedSecondSource =
+        new FakeMediaSource.Builder()
+            .setFormats(VIDEO_FORMAT)
+            .setTrackDataFactory((format, mediaPeriodId) ->
+                ImmutableList.of(
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 200_000, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 400_000, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM))
+            .build();
+    ClippingMediaSource clippedSecondSource =
+        new ClippingMediaSource.Builder(delayedSecondSource)
+            .setStartPositionUs(200_000)
+            .setEndPositionUs(800_000)
+            .build();
+    ConcatenatingMediaSource2 concatenatingSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(firstSource, /* initialPlaceholderDurationMs= */ 1_000)
+            .add(clippedSecondSource, /* initialPlaceholderDurationMs= */ 600)
+            .build();
+    AtomicReference<Timeline> latestTimeline = new AtomicReference<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> latestTimeline.set(timeline);
+    concatenatingSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> latestTimeline.get() != null);
+    Object secondPeriodUid = latestTimeline.get().getUidOfPeriod(/* periodIndex= */ 1);
+    MediaPeriod secondPeriod =
+        concatenatingSource.createPeriod(
+            new MediaSource.MediaPeriodId(secondPeriodUid),
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            /* startPositionUs= */ 0);
+    AtomicBoolean periodPrepared = new AtomicBoolean();
+    secondPeriod.prepare(
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod mediaPeriod) {
+            periodPrepared.set(true);
+          }
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {}
+        },
+        /* positionUs= */ 0);
+
+    // Deliver the real timeline for the delayed clipped source while its placeholder period is
+    // already active.
+    delayedSecondSource.setNewSourceInfo(
+        new FakeTimeline(
+            buildWindow(
+                new Object(), /* durationMs= */ 2_000, /* windowOffsetInFirstPeriodMs= */ 0)));
+    runMainLooperUntil(periodPrepared::get);
+    shadowOf(Looper.getMainLooper()).idle();
+    TrackGroupArray trackGroups = secondPeriod.getTrackGroups();
+    ExoTrackSelection[] selections =
+        new ExoTrackSelection[] {new FixedTrackSelection(trackGroups.get(0), /* track= */ 0)};
+    SampleStream[] streams = new SampleStream[1];
+    long selectedPositionUs =
+        secondPeriod.selectTracks(
+            selections,
+            /* mayRetainStreamFlags= */ new boolean[] {false},
+            streams,
+            /* streamResetFlags= */ new boolean[] {false},
+            /* positionUs= */ 0);
+    long discontinuityPositionUs = secondPeriod.readDiscontinuity();
+    secondPeriod.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer firstSample =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    DecoderInputBuffer secondSample =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    int formatReadResult =
+        streams[0].readData(formatHolder, firstSample, SampleStream.FLAG_REQUIRE_FORMAT);
+    int firstSampleReadResult = streams[0].readData(formatHolder, firstSample, /* readFlags= */ 0);
+    int secondSampleReadResult =
+        streams[0].readData(formatHolder, secondSample, /* readFlags= */ 0);
+    concatenatingSource.releasePeriod(secondPeriod);
+    concatenatingSource.releaseSource(caller);
+
+    assertThat(selectedPositionUs).isEqualTo(0);
+    assertThat(discontinuityPositionUs).isEqualTo(0);
+    assertThat(formatReadResult).isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(firstSampleReadResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(firstSample.timeUs).isEqualTo(0);
+    assertThat(secondSampleReadResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(secondSample.timeUs).isEqualTo(200_000);
+  }
+
+  @Test
+  public void onChildSourceInfoRefreshed_changingOffsetAfterPreparation_throws(
+      @TestParameter boolean updateInitialPeriodOffsetEnabled) throws Exception {
+    if (updateInitialPeriodOffsetEnabled) {
+      Flags.enableFlag(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET);
+    } else {
+      Flags.disableFlag(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET);
+    }
+    FakeMediaSource firstSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                buildWindow(
+                    new Object(), /* durationMs= */ 1_000, /* windowOffsetInFirstPeriodMs= */ 0)),
+            VIDEO_FORMAT);
+    Object secondWindowId = new Object();
+    FakeMediaSource secondSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                buildWindow(
+                    secondWindowId,
+                    /* durationMs= */ 1_000,
+                    /* windowOffsetInFirstPeriodMs= */ 100)),
+            VIDEO_FORMAT);
+    ConcatenatingMediaSource2 concatenatingSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(firstSource, /* initialPlaceholderDurationMs= */ 1_000)
+            .add(secondSource, /* initialPlaceholderDurationMs= */ 1_000)
+            .build();
+    AtomicReference<Timeline> latestTimeline = new AtomicReference<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> latestTimeline.set(timeline);
+    concatenatingSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> latestTimeline.get() != null);
+    Object secondPeriodUid = latestTimeline.get().getUidOfPeriod(/* periodIndex= */ 1);
+    MediaPeriod secondPeriod =
+        concatenatingSource.createPeriod(
+            new MediaSource.MediaPeriodId(secondPeriodUid),
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            /* startPositionUs= */ 0);
+
+    secondSource.setNewSourceInfo(
+        new FakeTimeline(
+            buildWindow(
+                secondWindowId, /* durationMs= */ 1_000, /* windowOffsetInFirstPeriodMs= */ 200)));
+    ShadowLooper mainLooper = shadowOf(Looper.getMainLooper());
+    IllegalArgumentException exception =
+        assertThrows(IllegalArgumentException.class, mainLooper::idle);
+    concatenatingSource.releasePeriod(secondPeriod);
+    concatenatingSource.releaseSource(caller);
+
+    assertThat(exception)
+        .hasMessageThat()
+        .contains("Can't handle windows with changing offset in first period.");
+  }
+
+  @Test
+  public void playback_delayedClippedSecondSource_playsToEnd(
+      @TestParameter({"0", "1000"}) long startPositionMs) throws Exception {
+    Flags.enableFlag(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET);
+    FakeMediaSource firstSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                buildWindow(
+                    new Object(), /* durationMs= */ 1_000, /* windowOffsetInFirstPeriodMs= */ 0)),
+            VIDEO_FORMAT);
+    FakeMediaSource delayedSecondSource = new FakeMediaSource(/* timeline= */ null, VIDEO_FORMAT);
+    ClippingMediaSource clippedSecondSource =
+        new ClippingMediaSource.Builder(delayedSecondSource)
+            .setStartPositionUs(500_000)
+            .setEndPositionUs(1_500_000)
+            .build();
+    ConcatenatingMediaSource2 concatenatingSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(firstSource, /* initialPlaceholderDurationMs= */ 1_000)
+            .add(clippedSecondSource, /* initialPlaceholderDurationMs= */ 600)
+            .build();
+    AtomicBoolean secondPeriodCreated = new AtomicBoolean();
+    MediaSource observingSource =
+        new WrappingMediaSource(concatenatingSource) {
+          @Override
+          public MediaPeriod createPeriod(
+              MediaPeriodId id, Allocator allocator, long startPositionUs) {
+            if (getInitialTimeline() != null
+                && id.periodUid.equals(getInitialTimeline().getUidOfPeriod(/* periodIndex= */ 1))) {
+              secondPeriodCreated.set(true);
+            }
+            return super.createPeriod(id, allocator, startPositionUs);
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setClock(testClock)
+            .build();
+
+    player.setMediaSource(observingSource, startPositionMs);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(secondPeriodCreated::get);
+    boolean isDynamicBeforeSecondSourcePrepared = player.isCurrentMediaItemDynamic();
+    long durationBeforeSecondSourcePreparedMs = player.getDuration();
+    // Deliver the second source's timeline after ExoPlayer has created its placeholder period.
+    delayedSecondSource.setNewSourceInfo(
+        new FakeTimeline(
+            buildWindow(
+                new Object(), /* durationMs= */ 3_000, /* windowOffsetInFirstPeriodMs= */ 0)));
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    long durationMs = player.getDuration();
+    long finalPositionMs = player.getCurrentPosition();
+    player.release();
+
+    assertThat(isDynamicBeforeSecondSourcePrepared).isTrue();
+    assertThat(durationBeforeSecondSourcePreparedMs).isEqualTo(1_600);
+    assertThat(durationMs).isEqualTo(2_000);
+    assertThat(finalPositionMs).isEqualTo(2_000);
   }
 
   private static void blockingPrepareMediaPeriod(MediaPeriod mediaPeriod) throws TimeoutException {
@@ -966,6 +1343,16 @@ public final class ConcatenatingMediaSource2Test {
         }
       };
     };
+  }
+
+  private static FakeTimeline.TimelineWindowDefinition buildWindow(
+      Object windowId, long durationMs, long windowOffsetInFirstPeriodMs) {
+    return new FakeTimeline.TimelineWindowDefinition.Builder()
+        .setUid(windowId)
+        .setDurationUs(Util.msToUs(durationMs))
+        .setWindowPositionInFirstPeriodUs(Util.msToUs(windowOffsetInFirstPeriodMs))
+        .setMediaItem(MediaItem.EMPTY)
+        .build();
   }
 
   private static FakeTimeline.TimelineWindowDefinition buildWindow(

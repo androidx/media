@@ -36,6 +36,12 @@
     *   Avoid disabling unaffected renderers on track reselections during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
+    *   Fix an `IllegalArgumentException` in `ConcatenatingMediaSource2` when a
+        non-first source with a non-zero first-period offset (for example, a
+        clipped `MediaSource` in `CompositionPlayer`) finishes preparing while
+        its placeholder period is already active. This is guarded by
+        `Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET`, which is enabled
+        in canary mode.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`

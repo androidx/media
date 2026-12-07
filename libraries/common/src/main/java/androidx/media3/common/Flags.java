@@ -141,6 +141,7 @@ public final class Flags {
    *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
    *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
    *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
+   *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
    * </ul>
    */
   @Documented
@@ -175,6 +176,7 @@ public final class Flags {
         FLAG_DETECT_HEADERLESS_VBR_MP3,
         FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
         FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
+        FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
       })
   public @interface Flag {}
 
@@ -473,7 +475,20 @@ public final class Flags {
   @ExperimentalApi // TODO(b/588395813): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE = 26;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 27;
+  /**
+   * Flag to update the initial first-period offset in {@code ConcatenatingMediaSource2} when an
+   * unprepared non-first child source delivers its first timeline.
+   *
+   * <p>When enabled, {@code ConcatenatingMediaSource2} synchronously updates the recorded offset
+   * and any active deferred {@code TimeOffsetMediaPeriod} instances on the first child timeline
+   * refresh, avoiding an {@link IllegalArgumentException} when a delayed non-first source has a
+   * non-zero first-period offset (for example, a clipped {@code MediaSource}).
+   */
+  @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
+  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
+  public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 28;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
