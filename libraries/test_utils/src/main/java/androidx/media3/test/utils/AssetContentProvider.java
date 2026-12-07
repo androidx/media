@@ -102,7 +102,7 @@ public final class AssetContentProvider extends ContentProvider
   }
 
   @Override
-  public Uri insert(Uri uri, ContentValues values) {
+  public Uri insert(Uri uri, @Nullable ContentValues values) {
     throw new UnsupportedOperationException();
   }
 

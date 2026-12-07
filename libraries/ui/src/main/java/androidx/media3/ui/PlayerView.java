@@ -531,16 +531,7 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
       exoPlayerClazz = Class.forName("androidx.media3.exoplayer.ExoPlayer");
       Class<?> imageOutputClazz = Class.forName("androidx.media3.exoplayer.image.ImageOutput");
       setImageOutputMethod = exoPlayerClazz.getMethod("setImageOutput", imageOutputClazz);
-      imageOutput =
-          Proxy.newProxyInstance(
-              imageOutputClazz.getClassLoader(),
-              new Class<?>[] {imageOutputClazz},
-              (proxy, method, args) -> {
-                if (method.getName().equals("onImageAvailable")) {
-                  onImageAvailable((Bitmap) args[1]);
-                }
-                return null;
-              });
+      imageOutput = createImageOutputProxy(imageOutputClazz);
     } catch (ClassNotFoundException | NoSuchMethodException e) {
       // Expected if ExoPlayer module not available.
       exoPlayerClazz = null;
@@ -1780,6 +1771,20 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
         closeShutter();
       }
     });
+  }
+
+  @SuppressWarnings("nullness:return") // ImageOutput methods return void.
+  private Object createImageOutputProxy(Class<?> imageOutputClazz) {
+    return Proxy.newProxyInstance(
+        imageOutputClazz.getClassLoader(),
+        new Class<?>[] {imageOutputClazz},
+        (proxy, method, args) -> {
+          if (method.getName().equals("onImageAvailable")) {
+            checkNotNull(args);
+            onImageAvailable((Bitmap) checkNotNull(args[1]));
+          }
+          return null;
+        });
   }
 
   private void closeShutter() {

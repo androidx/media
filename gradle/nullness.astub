@@ -22,10 +22,8 @@ import android.graphics.PathEffect;
 import android.graphics.Typeface;
 import android.media.AudioDeviceInfo;
 import android.media.MediaScannerConnection.OnScanCompletedListener;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.Parcelable;
 import android.util.AttributeSet;
 import android.view.Surface;
 import java.io.InputStream;
@@ -51,12 +49,6 @@ class AlertDialog {
 }
 
 package android.content;
-
-// Android SDK allows @Nullable values; kept @NonNull for existing Media3 overrides.
-class ContentProvider {
-  @Nullable
-  Uri insert(@NonNull Uri uri, @NonNull ContentValues values);
-}
 
 class ContentValues {
   void put(String key, @Nullable String value);
@@ -127,14 +119,6 @@ class GLSurfaceView {
 }
 
 package android.os;
-
-// Android SDK may return null; kept @NonNull to match existing Media3 callers.
-class Parcel {
-  @NonNull
-  Bundle readBundle(@Nullable ClassLoader loader);
-
-  <T extends Parcelable> T readParcelable(@Nullable ClassLoader loader);
-}
 
 class ResultReceiver {
   ResultReceiver(@Nullable Handler handler);
@@ -553,15 +537,6 @@ package com.google.common.collect;
 class ImmutableMap<K, V> {
   @PolyNull
   V getOrDefault(@Nullable Object key, @PolyNull V defaultValue);
-}
-
-package java.lang.reflect;
-
-// JDK passes null args for 0-arg methods; kept non-null args and @Nullable return for existing
-// Media3 proxy implementations.
-interface InvocationHandler {
-  @Nullable
-  Object invoke(Object proxy, Method method, Object[] args) throws Throwable;
 }
 
 package java.util;

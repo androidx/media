@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.offline;
 
 import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.net.Uri;
 import android.os.Parcel;
@@ -228,7 +229,7 @@ public final class DownloadRequest implements Parcelable {
     int streamKeyCount = in.readInt();
     ArrayList<StreamKey> mutableStreamKeys = new ArrayList<>(streamKeyCount);
     for (int i = 0; i < streamKeyCount; i++) {
-      mutableStreamKeys.add(in.readParcelable(StreamKey.class.getClassLoader()));
+      mutableStreamKeys.add(checkNotNull(in.readParcelable(StreamKey.class.getClassLoader())));
     }
     streamKeys = Collections.unmodifiableList(mutableStreamKeys);
     keySetId = in.createByteArray();
