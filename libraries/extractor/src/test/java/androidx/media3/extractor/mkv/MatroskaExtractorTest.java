@@ -15,9 +15,12 @@
  */
 package androidx.media3.extractor.mkv;
 
+import static androidx.media3.extractor.Extractor.RESULT_CONTINUE;
+import static androidx.media3.extractor.Extractor.RESULT_END_OF_INPUT;
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -35,16 +38,20 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.ForwardingSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.DumpFileAsserts;
+import androidx.media3.test.utils.Dumper;
 import androidx.media3.test.utils.FakeExtractorInput;
+import androidx.media3.test.utils.FakeExtractorInput.SimulatedIOException;
 import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestParameterInjector;
@@ -52,6 +59,14 @@ import org.robolectric.RobolectricTestParameterInjector;
 /** Unit tests for {@link MatroskaExtractor}. */
 @RunWith(RobolectricTestParameterInjector.class)
 public class MatroskaExtractorTest {
+
+  private static final String SAMPLE_FILE = "media/mkv/sample.mkv";
+
+  // In the sample file, the content of the Segment starts at byte 52 and the SeekHead entry for the
+  // Cues holds their position, relative to the Segment content, in the 3 bytes from byte 100.
+  private static final int SEGMENT_CONTENT_POSITION = 52;
+  private static final int SAMPLE_CUES_SEEK_POSITION_OFFSET = 100;
+
 
   @Test
   public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
@@ -234,5 +249,125 @@ public class MatroskaExtractorTest {
             ? new byte[] {(byte) (0x80 | payload.length)}
             : new byte[] {(byte) (0x40 | (payload.length >> 8)), (byte) payload.length};
     return Bytes.concat(id, sizeBytes, payload);
+  }
+
+  @Test
+  public void read_withSeekHeadNamingCuesAtElementThatIsNotCues_outputsUnseekableSeekMap()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    byte[] sampleFileBytes = TestUtil.getByteArray(context, SAMPLE_FILE);
+    String expectedDump = dump(extractAllSamplesFromSampleWithoutSeekingForCues(context));
+    ImmutableMap<String, Integer> positions =
+        ImmutableMap.<String, Integer>builder()
+            .put("Void", 119)
+            .put("Tracks", 4275)
+            .put("Cluster", 5562)
+            .put("inside the Cluster", 5600)
+            .put("Tags", 107467)
+            .put("last byte of the file", sampleFileBytes.length - 1)
+            .put("end of the file", sampleFileBytes.length)
+            .buildOrThrow();
+
+    for (boolean simulateUnknownLength : new boolean[] {false, true}) {
+      for (boolean simulateIOErrors : new boolean[] {false, true}) {
+        for (Map.Entry<String, Integer> position : positions.entrySet()) {
+          byte[] fileBytes = sampleFileBytes.clone();
+          writeSampleCuesPosition(fileBytes, position.getValue());
+
+          FakeExtractorOutput output =
+              extractAllSamples(fileBytes, simulateUnknownLength, simulateIOErrors);
+
+          String description =
+              position.getKey()
+                  + (simulateUnknownLength ? ", unknown input length" : "")
+                  + (simulateIOErrors ? ", read errors" : "");
+          assertWithMessage(description).that(output.seekMap.isSeekable()).isFalse();
+          assertWithMessage(description).that(output.tracksEnded).isTrue();
+          assertWithMessage(description)
+              .that(output.trackOutputs.get(1).getSampleCount())
+              .isEqualTo(30);
+          assertWithMessage(description)
+              .that(output.trackOutputs.get(2).getSampleCount())
+              .isEqualTo(29);
+          assertWithMessage(description).that(dump(output)).isEqualTo(expectedDump);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void read_withSeekHeadNamingCuesBeyondEndOfInput_outputsUnseekableSeekMap()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    byte[] sampleFileBytes = TestUtil.getByteArray(context, SAMPLE_FILE);
+    String expectedDump = dump(extractAllSamplesFromSampleWithoutSeekingForCues(context));
+    byte[] fileBytes = sampleFileBytes.clone();
+    writeSampleCuesPosition(fileBytes, sampleFileBytes.length + 1000);
+
+    FakeExtractorOutput output =
+        extractAllSamples(
+            fileBytes, /* simulateUnknownLength= */ false, /* simulateIOErrors= */ false);
+
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.tracksEnded).isTrue();
+    assertThat(dump(output)).isEqualTo(expectedDump);
+  }
+
+  /** Makes the SeekHead of the sample file name {@code position} as the start of the Cues. */
+  private static void writeSampleCuesPosition(byte[] sampleFileBytes, int position) {
+    int relativePosition = position - SEGMENT_CONTENT_POSITION;
+    for (int i = 0; i < 3; i++) {
+      sampleFileBytes[SAMPLE_CUES_SEEK_POSITION_OFFSET + i] =
+          (byte) (relativePosition >>> (8 * (2 - i)));
+    }
+  }
+
+  /**
+   * Extracts all samples, failing instead of looping forever if the extractor keeps asking for
+   * seeks. A read that fails with a simulated error is repeated from the same position.
+   */
+  private static FakeExtractorOutput extractAllSamples(
+      byte[] fileBytes, boolean simulateUnknownLength, boolean simulateIOErrors) throws Exception {
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    extractor.init(output);
+    FakeExtractorInput input =
+        new FakeExtractorInput.Builder()
+            .setData(fileBytes)
+            .setSimulateUnknownLength(simulateUnknownLength)
+            .setSimulateIOErrors(simulateIOErrors)
+            .build();
+    PositionHolder positionHolder = new PositionHolder();
+    int seekCount = 0;
+    int readResult = RESULT_CONTINUE;
+    while (readResult != RESULT_END_OF_INPUT) {
+      try {
+        readResult = extractor.read(input, positionHolder);
+      } catch (SimulatedIOException e) {
+        continue;
+      }
+      if (readResult == RESULT_SEEK) {
+        assertThat(++seekCount).isAtMost(10);
+        input.setPosition((int) positionHolder.position);
+      }
+    }
+    return output;
+  }
+
+  /**
+   * Returns the output for the sample file when the extractor does not seek for its Cues, which is
+   * the output expected for the same media when the Cues cannot be found.
+   */
+  private static FakeExtractorOutput extractAllSamplesFromSampleWithoutSeekingForCues(
+      Context context) throws Exception {
+    return TestUtil.extractAllSamplesFromFile(
+        new MatroskaExtractor(
+            SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES),
+        context,
+        SAMPLE_FILE);
+  }
+
+  private static String dump(FakeExtractorOutput output) {
+    return new Dumper().add(output).toString();
   }
 }

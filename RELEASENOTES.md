@@ -84,6 +84,10 @@
         default (with unknown duration unless ID3 `TLEN` is present), and fall
         back to `FLAG_ENABLE_INDEX_SEEKING` or
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
+    *   Matroska: Fix `MatroskaExtractor` requesting the same seek forever, or
+        failing to prepare, when the `Cues` position named by a `SeekHead`
+        holds another element or lies at or beyond the known end of the input.
+        Such files now play, and are reported as unseekable.
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
