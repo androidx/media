@@ -19,6 +19,7 @@ import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.C.CENC_TYPE_cenc;
 import static androidx.media3.common.C.WIDEVINE_UUID;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.lang.Math.min;
 import static org.junit.Assert.assertThrows;
 
@@ -208,6 +209,23 @@ public class MediaExtractorContractTest {
     mediaExtractorProxy.selectTrack(0);
     mediaExtractorProxy.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
     assertThat(mediaExtractorProxy.advance()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_fileDescriptorOversizedLength_reportsDuration() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(
+        TestUtil.getByteArray(
+            context, /* fileName= */ "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3"),
+        file);
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      mediaExtractorProxy.setDataSource(
+          inputStream.getFD(), /* offset= */ 0, /* length= */ Long.MAX_VALUE);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackFormat(0).getLong(MediaFormat.KEY_DURATION))
+        .isEqualTo(2_784_000L);
   }
 
   @Test
@@ -667,6 +685,93 @@ public class MediaExtractorContractTest {
     assertThat(actualTrack1Data).containsExactlyElementsIn(expectedTrack1Data).inOrder();
   }
 
+  @Test
+  public void getCachedDuration_assetFileDescriptor_returnsMinusOne() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+
+    mediaExtractorProxy.selectTrack(0);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+
+    assertThat(mediaExtractorProxy.advance()).isTrue();
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void getCachedDuration_filePath_returnsMinusOne() throws IOException {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+
+    mediaExtractorProxy.setDataSource(file.getAbsolutePath());
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+
+    mediaExtractorProxy.selectTrack(0);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void getCachedDuration_mediaDataSource_returnsMinusOne() throws IOException {
+    MediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"));
+
+    mediaExtractorProxy.setDataSource(mediaDataSource);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+
+    mediaExtractorProxy.selectTrack(0);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void getCachedDuration_contentUri_returnsMinusOne() throws IOException {
+    Uri contentUri =
+        AssetContentProvider.buildUri(AUTHORITY, "media/mp4/sample.mp4", /* pipeMode= */ false);
+
+    mediaExtractorProxy.setDataSource(context, contentUri, /* headers= */ null);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+
+    mediaExtractorProxy.selectTrack(0);
+
+    assertThat(mediaExtractorProxy.getCachedDuration()).isEqualTo(-1);
+    assertThat(mediaExtractorProxy.hasCacheReachedEndOfStream()).isTrue();
+  }
+
+  @Test
+  public void getCachedDuration_httpUrl_returnsNonNegative() throws IOException {
+    try (MockWebServer mockWebServer = new MockWebServer()) {
+      byte[] fileData = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+      mockWebServer.enqueue(new MockResponse().setBody(new Buffer().write(fileData)));
+
+      mediaExtractorProxy.setDataSource(mockWebServer.url("/test-path").toString());
+      mediaExtractorProxy.selectTrack(0);
+
+      assertThat(mediaExtractorProxy.getCachedDuration()).isAtLeast(0);
+      while (mediaExtractorProxy.advance()) {
+        assertWithMessage("sampleTimeUs=%s", mediaExtractorProxy.getSampleTime())
+            .that(mediaExtractorProxy.getCachedDuration())
+            .isAtLeast(0);
+      }
+    }
+  }
+
   private static ImmutableByteArray readSampleBytes(
       MediaExtractorProxy extractor, ByteBuffer sampleBuffer) {
     int sampleSize = extractor.readSampleData(sampleBuffer, /* offset= */ 0);
@@ -1019,7 +1124,6 @@ public class MediaExtractorContractTest {
     }
   }
 
-  @SuppressWarnings("unused") // TODO(b/392566318): Remove after adding tests for all methods.
   private interface MediaExtractorProxy {
 
     boolean advance();

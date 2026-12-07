@@ -65,9 +65,7 @@ public final class GtsTestUtil {
 
   private static boolean isGmsInstalled(Context context) {
     try {
-      context
-          .getPackageManager()
-          .getPackageInfo("com.google.android.gms", PackageManager.GET_SIGNATURES);
+      context.getPackageManager().getPackageInfo("com.google.android.gms", /* flags= */ 0);
     } catch (PackageManager.NameNotFoundException e) {
       return false;
     }

@@ -213,7 +213,7 @@ public class MediaMetadataTest {
 
     assertThat(restoredMetadata).isEqualTo(mediaMetadata);
     assertThat(restoredMetadata.extras).isNotNull();
-    assertThat(restoredMetadata.extras.get("key")).isEqualTo("value");
+    assertThat(restoredMetadata.extras.getString("key")).isEqualTo("value");
   }
 
   @Test

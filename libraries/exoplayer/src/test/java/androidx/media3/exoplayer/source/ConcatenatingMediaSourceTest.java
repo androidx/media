@@ -47,6 +47,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit tests for {@link ConcatenatingMediaSource}. */
+@SuppressWarnings("deprecation") // Testing deprecated ConcatenatingMediaSource
 @RunWith(AndroidJUnit4.class)
 public final class ConcatenatingMediaSourceTest {
 

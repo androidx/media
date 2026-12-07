@@ -17,7 +17,9 @@
 package androidx.media3.ui.compose.material3.indicator
 
 import android.content.Context
+import android.os.Build
 import android.os.Looper
+import android.view.View
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -31,22 +33,29 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertRangeInfoEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Player.STATE_READY
@@ -64,6 +73,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.collect.ImmutableList
 import com.google.common.truth.Truth.assertThat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -79,6 +90,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 private const val SLIDER_TAG = "slider"
 private const val THUMB_TAG = "thumb"
@@ -721,6 +733,44 @@ class ProgressSliderTest {
     }
 
   @Test
+  fun slider_customColors_appliesLabelContentColorToSeekTimeLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      composeTestRule.setContent {
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors = ProgressSliderDefaults.colors(labelContentColor = Color.Red),
+          )
+        }
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).requestFocus()
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      val textLayoutResults = mutableListOf<TextLayoutResult>()
+      composeTestRule
+        .onNodeWithText("00:00", useUnmergedTree = true)
+        .fetchSemanticsNode()
+        .config[GetTextLayoutResult]
+        .action
+        ?.invoke(textLayoutResults)
+      assertThat(textLayoutResults.first().layoutInput.style.color).isEqualTo(Color.Red)
+    }
+
+  @Test
   fun thumb_customLabel_replacesSeekPositionLabel() =
     runTest(testDispatcher) {
       val player =
@@ -1042,6 +1092,168 @@ class ProgressSliderTest {
 
     assertThat(bounds).isNull()
   }
+
+  @Test
+  fun adGroupMarkerCenter_midroll_isCenteredOnPosition() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0.5f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(50f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_preroll_staysWithinTrack() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(2f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_postroll_staysWithinTrack() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 1f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(98f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_rtl_isMirrored() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0.25f, markerWidth = 4f, isRtl = true)
+
+    assertThat(center).isWithin(1e-4f).of(75f)
+  }
+
+  @Test
+  @Config(minSdk = 26)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun slider_adGroups_drawsUnplayedAndPlayedMarkers() =
+    runTest(testDispatcher) {
+      val adPlaybackState =
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 2_500_000L, 7_500_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+      val player =
+        FakePlayer(
+          playbackState = STATE_READY,
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("ItemWithAds")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000L)
+                .setPeriods(
+                  listOf(
+                    SimpleBasePlayer.PeriodData.Builder("Period")
+                      .setDurationUs(10_000_000L)
+                      .setAdPlaybackState(adPlaybackState)
+                      .build()
+                  )
+                )
+                .build()
+            ),
+        )
+
+      lateinit var hostView: View
+      composeTestRule.setContent {
+        hostView = LocalView.current
+        // Leave room above the slider so API 35+ edge-to-edge status bar chrome doesn't overlap it.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.width(200.dp).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors =
+              ProgressSliderDefaults.colors(
+                activeTrackColor = Color.Red,
+                inactiveTrackColor = Color.Red,
+                bufferedTrackColor = Color.Red,
+                adMarkerColor = Color.Yellow,
+                playedAdMarkerColor = Color.Blue,
+              ),
+            thumb = {},
+          )
+        }
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      waitForFrameCommit(hostView)
+
+      val pixels = composeTestRule.onNodeWithTag(SLIDER_TAG).captureToImage().toPixelMap()
+      val centerY = pixels.height / 2
+      val trackColors = setOf(Color.Red, Color.Blue, Color.Yellow)
+      val trackColumns = (0 until pixels.width).filter { pixels[it, centerY] in trackColors }
+      assertThat(trackColumns).isNotEmpty()
+      val trackLeft = trackColumns.first()
+      val trackWidth = trackColumns.last() - trackLeft + 1
+      assertThat(pixels[trackLeft + trackWidth / 4, centerY]).isEqualTo(Color.Blue)
+      assertThat(pixels[trackLeft + trackWidth / 2, centerY]).isEqualTo(Color.Red)
+      assertThat(pixels[trackLeft + trackWidth * 3 / 4, centerY]).isEqualTo(Color.Yellow)
+    }
+
+  @Test
+  @Config(minSdk = 26)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun slider_adGroupsWithDefaultPlayedColor_hidesPlayedMarker() =
+    runTest(testDispatcher) {
+      val adPlaybackState =
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 2_500_000L, 7_500_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+      val player =
+        FakePlayer(
+          playbackState = STATE_READY,
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("ItemWithAds")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000L)
+                .setPeriods(
+                  listOf(
+                    SimpleBasePlayer.PeriodData.Builder("Period")
+                      .setDurationUs(10_000_000L)
+                      .setAdPlaybackState(adPlaybackState)
+                      .build()
+                  )
+                )
+                .build()
+            ),
+        )
+
+      lateinit var hostView: View
+      composeTestRule.setContent {
+        hostView = LocalView.current
+        // Leave room above the slider so API 35+ edge-to-edge status bar chrome doesn't overlap it.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.width(200.dp).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors =
+              ProgressSliderDefaults.colors(
+                activeTrackColor = Color.Red,
+                inactiveTrackColor = Color.Red,
+                bufferedTrackColor = Color.Red,
+                adMarkerColor = Color.Yellow,
+              ),
+            thumb = {},
+          )
+        }
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      waitForFrameCommit(hostView)
+
+      val pixels = composeTestRule.onNodeWithTag(SLIDER_TAG).captureToImage().toPixelMap()
+      val centerY = pixels.height / 2
+      val trackColors = setOf(Color.Red, Color.Yellow)
+      val trackColumns = (0 until pixels.width).filter { pixels[it, centerY] in trackColors }
+      assertThat(trackColumns).isNotEmpty()
+      val trackLeft = trackColumns.first()
+      val trackWidth = trackColumns.last() - trackLeft + 1
+      assertThat(pixels[trackLeft + trackWidth / 4, centerY]).isEqualTo(Color.Red)
+      assertThat(pixels[trackLeft + trackWidth * 3 / 4, centerY]).isEqualTo(Color.Yellow)
+    }
 
   @Test
   fun slider_dragAndRelease_firesCallbacksCorrectly() =
@@ -1575,5 +1787,24 @@ class ProgressSliderTest {
     composeTestRule
       .onNodeWithTag(SLIDER_TAG)
       .assertRangeInfoEquals(ProgressBarRangeInfo(current = value, range = 0f..1f, steps = 0))
+  }
+
+  private fun waitForFrameCommit(hostView: View) {
+    // On API 37+, Robolectric enables real draw traversals backed by an asynchronous RenderThread,
+    // while Compose's captureToImage() skips waiting for FrameCommitCallback on Robolectric. Force
+    // a redraw and wait for the frame to commit before reading pixels via PixelCopy.
+    if (Build.VERSION.SDK_INT >= 37) {
+      val latch = CountDownLatch(1)
+      composeTestRule.runOnIdle {
+        hostView.rootView.viewTreeObserver.registerFrameCommitCallback { latch.countDown() }
+        hostView.rootView.invalidate()
+      }
+      composeTestRule.waitUntil(timeoutMillis = 2_000) {
+        composeTestRule.runOnUiThread { hostView.rootView.invalidate() }
+        shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+        latch.await(10, TimeUnit.MILLISECONDS)
+      }
+    }
   }
 }

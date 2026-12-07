@@ -394,7 +394,8 @@ public final class Tracks {
   /** Restores a {@code Tracks} from a {@link Bundle}. */
   @UnstableApi
   public static Tracks fromBundle(Bundle bundle) {
-    @Nullable List<Bundle> groupBundles = bundle.getParcelableArrayList(FIELD_TRACK_GROUPS);
+    @Nullable List<Bundle> groupBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_TRACK_GROUPS, Bundle.class);
     List<Group> groups =
         groupBundles == null
             ? ImmutableList.of()

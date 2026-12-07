@@ -920,6 +920,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @RequiresApi(26)
   private static final class Api26 {
+    @SuppressWarnings("deprecation") // The replacement ignores HDR types disabled by the user.
     public static boolean doesDisplaySupportDolbyVision(Context context) {
       DisplayManager displayManager =
           (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
@@ -957,6 +958,8 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       releaseCodec();
     }
     eventDispatcher.enabled(decoderCounters);
+    droppedFrames = 0;
+    droppedFrameAccumulationStartTimeMs = getClock().elapsedRealtime();
     // The video sink can only be enabled the first time the renderer is enabled, or after it has
     // been reset.
     if (!hasSetVideoSink) {
@@ -990,7 +993,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     }
     @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
         VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
-    if (videoExtensionCodec != null) {
+    // Preserve subclass-configured surfaces from getMediaCodecConfiguration() when neither
+    // videoSink nor currentOutput is set.
+    if (videoExtensionCodec != null && (videoSink != null || currentOutput != null)) {
       videoExtensionCodec.setOutput(
           videoSink != null ? videoSink.getInputSurface() : currentOutput);
     }
@@ -1108,10 +1113,14 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
       throws ExoPlaybackException {
     if (videoSink != null) {
-      if (!joining || ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null) {
+      if (!joining
+          || ExtensionCodecAdapter.maybeUnwrap(getCodec()) != null
+          || (ownsVideoSink
+              && Flags.isEnabled(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE))) {
         // Flush the video sink first to ensure it stops reading textures that will be owned by
         // MediaCodec once the codec is flushed, or invoking frame handlers referencing flushed
-        // extension output buffers.
+        // extension output buffers, and to reset release control state when this renderer owns the
+        // sink.
         videoSink.flush(/* resetPosition= */ true);
       }
     }
@@ -1203,9 +1212,15 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   @Override
   protected void onStarted() {
     super.onStarted();
-    droppedFrames = 0;
     long elapsedRealtimeMs = getClock().elapsedRealtime();
-    droppedFrameAccumulationStartTimeMs = elapsedRealtimeMs;
+    if (!Flags.isEnabled(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE)) {
+      droppedFrames = 0;
+      droppedFrameAccumulationStartTimeMs = elapsedRealtimeMs;
+    } else if (droppedFrames == 0) {
+      droppedFrameAccumulationStartTimeMs = elapsedRealtimeMs;
+    } else if (maxDroppedFramesToNotify > 0 && droppedFrames >= maxDroppedFramesToNotify) {
+      maybeNotifyDroppedFrames();
+    }
     totalVideoFrameProcessingOffsetUs = 0;
     videoFrameProcessingOffsetCount = 0;
     if (videoSink != null) {
@@ -1218,6 +1233,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   @Override
   protected void onStopped() {
     maybeNotifyDroppedFrames();
+    droppedFrameAccumulationStartTimeMs = getClock().elapsedRealtime();
     maybeNotifyVideoFrameProcessingOffset();
     if (videoSink != null) {
       videoSink.stopRendering();
@@ -1234,6 +1250,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   @Override
   protected void onDisabled() {
+    if (Flags.isEnabled(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE)) {
+      maybeNotifyDroppedFrames();
+    }
     reportedVideoSize = null;
     maybeSetupTunnelingForFirstFrame();
     haveReportedFirstFrameRenderedForCurrentSurface = false;
@@ -1245,7 +1264,9 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     } finally {
       @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
           VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
-      if (videoExtensionCodec != null) {
+      // Preserve subclass-configured surfaces from getMediaCodecConfiguration() when neither
+      // videoSink nor currentOutput is set.
+      if (videoExtensionCodec != null && (videoSink != null || currentOutput != null)) {
         videoExtensionCodec.setOutput(null);
       }
       if (videoSink == null) {
@@ -1787,8 +1808,13 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
         VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
     if (videoExtensionCodec != null) {
-      videoExtensionCodec.setOutput(
-          videoSink != null ? videoSink.getInputSurface() : currentOutput);
+      @Nullable Object output =
+          videoSink != null
+              ? videoSink.getInputSurface()
+              : (currentOutput != null ? currentOutput : configuration.surface);
+      if (output != null) {
+        videoExtensionCodec.setOutput(output);
+      }
     }
     updateEarlySchedulingThreshold();
     updateCodecOutputBufferRendererState();
@@ -2557,7 +2583,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     consecutiveDroppedFrameCount += totalDroppedBufferCount;
     decoderCounters.maxConsecutiveDroppedBufferCount =
         max(consecutiveDroppedFrameCount, decoderCounters.maxConsecutiveDroppedBufferCount);
-    if (maxDroppedFramesToNotify > 0 && droppedFrames >= maxDroppedFramesToNotify) {
+    if (maxDroppedFramesToNotify > 0
+        && droppedFrames >= maxDroppedFramesToNotify
+        && (getState() == STATE_STARTED
+            || !Flags.isEnabled(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE))) {
       maybeNotifyDroppedFrames();
     }
   }

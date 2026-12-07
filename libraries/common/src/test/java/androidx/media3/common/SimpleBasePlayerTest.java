@@ -4775,6 +4775,7 @@ public class SimpleBasePlayerTest {
     verifyNoMoreInteractions(listener);
   }
 
+  @SuppressWarnings("deprecation") // Verifying deprecated listener call.
   @Test
   public void
       addMediaItems_asyncHandlingFromEmptyWhileEnded_usesPlaceholderStateAndInformsListeners() {
@@ -4925,6 +4926,7 @@ public class SimpleBasePlayerTest {
     verifyNoMoreInteractions(listener);
   }
 
+  @SuppressWarnings("deprecation") // Verifying deprecated listener call.
   @Test
   public void
       addMediaItems_asyncHandlingFromEmptyWithPreviouslySetPositionWhileEnded_usesPlaceholderStateAndInformsListeners() {
@@ -5234,6 +5236,7 @@ public class SimpleBasePlayerTest {
     verifyNoMoreInteractions(listener);
   }
 
+  @SuppressWarnings("deprecation") // Verifying deprecated listener call.
   @Test
   public void
       addMediaItems_asyncHandlingFromEmptyWithPreviouslySetIndexAndDefaultPositionWhileEnded_usesPlaceholderStateAndInformsListeners() {

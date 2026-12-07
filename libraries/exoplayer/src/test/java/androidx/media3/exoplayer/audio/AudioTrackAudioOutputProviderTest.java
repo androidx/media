@@ -519,8 +519,9 @@ public class AudioTrackAudioOutputProviderTest {
         .isSameInstanceAs(AudioProcessor.EMPTY_BUFFER);
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void configureHdmiConnection(int maxChannelCount, int... encodings) {
     Intent intent = new Intent(AudioManager.ACTION_HDMI_AUDIO_PLUG);
     intent.putExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 1);

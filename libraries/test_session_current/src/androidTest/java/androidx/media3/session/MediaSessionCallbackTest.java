@@ -235,6 +235,7 @@ public class MediaSessionCallbackTest {
     assertThat(controllerInterfaceVersion.get()).isEqualTo(MediaLibraryInfo.INTERFACE_VERSION);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void
       onConnectAsync_setCustomLayoutWithMissingSessionCommand_buttonDisabledAndPermissionDenied()
@@ -569,6 +570,7 @@ public class MediaSessionCallbackTest {
     assertThat(latch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated onPlayerCommandRequest
   @Test
   public void onCommandRequest() throws Exception {
     CountDownLatch prepareLatch = new CountDownLatch(1);

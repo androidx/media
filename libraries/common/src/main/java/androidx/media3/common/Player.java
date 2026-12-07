@@ -3037,13 +3037,6 @@ public interface Player {
   int getCurrentMediaItemIndex();
 
   /**
-   * @deprecated Use {@link #getNextMediaItemIndex()} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  int getNextWindowIndex();
-
-  /**
    * Returns the index of the {@link MediaItem} that will be played if {@link
    * #seekToNextMediaItem()} is called, which may depend on the current repeat mode and whether
    * shuffle mode is enabled. Returns {@link C#INDEX_UNSET} if {@link #hasNextMediaItem()} is {@code

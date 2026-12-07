@@ -107,6 +107,7 @@ public final class SynchronousMediaCodecAdapter implements MediaCodecAdapter {
   }
 
   @Override
+  @SuppressWarnings("deprecation") // dequeueOutputBuffer can still return this value.
   public int dequeueOutputBufferIndex(MediaCodec.BufferInfo bufferInfo) {
     int index;
     do {

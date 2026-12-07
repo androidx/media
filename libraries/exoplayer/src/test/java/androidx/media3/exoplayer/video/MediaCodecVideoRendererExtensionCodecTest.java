@@ -34,6 +34,7 @@ import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodecInfo.CodecCapabilities;
 import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaCrypto;
 import android.media.MediaFormat;
 import android.os.Bundle;
 import android.os.Handler;
@@ -4526,6 +4527,135 @@ public final class MediaCodecVideoRendererExtensionCodecTest {
 
     assertThat(fakeVideoSink.flushCallCount).isEqualTo(flushCountBeforeReEnable + 1);
     assertThat(fakeVideoSink.lastFlushResetPosition).isTrue();
+  }
+
+  @Test
+  public void render_subclassConfiguredSurface_preservesSurfaceAcrossEnableAndDisable()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    FakePassthroughVideoDecoder decoder = new FakePassthroughVideoDecoder(VIDEO_AV1_720P);
+    Surface customSurface = createValidSurface(/* texName= */ 1);
+    AtomicReference<TestVideoExtensionCodecAdapter> createdAdapter = new AtomicReference<>();
+    MediaCodecVideoRenderer renderer =
+        createRendererWithSubclassConfiguredSurface(decoder, customSurface, createdAdapter);
+    FakeSampleStream firstStream =
+        createFakeSampleStream(
+            VIDEO_AV1_720P,
+            ImmutableList.of(
+                format(VIDEO_AV1_720P),
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                END_OF_STREAM_ITEM));
+    FakeSampleStream secondStream =
+        createFakeSampleStream(
+            VIDEO_AV1_720P,
+            ImmutableList.of(
+                format(VIDEO_AV1_720P),
+                oneByteSample(/* timeUs= */ 100_000, C.BUFFER_FLAG_KEY_FRAME),
+                END_OF_STREAM_ITEM));
+
+    enableAndStartRenderer(renderer, VIDEO_AV1_720P, firstStream);
+    renderFrames(renderer, /* count= */ 10, /* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    TestVideoExtensionCodecAdapter adapter = checkNotNull(createdAdapter.get());
+    @Nullable Object outputWhileEnabled = adapter.lastOutput;
+    renderer.stop();
+    renderer.disable();
+    @Nullable Object outputAfterDisable = adapter.lastOutput;
+    enableAndStartRenderer(renderer, VIDEO_AV1_720P, secondStream);
+    @Nullable Object outputAfterReenable = adapter.lastOutput;
+    renderFrames(renderer, /* count= */ 10, /* positionUs= */ 100_000, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(outputWhileEnabled).isSameInstanceAs(customSurface);
+    assertThat(outputAfterDisable).isSameInstanceAs(customSurface);
+    assertThat(outputAfterReenable).isSameInstanceAs(customSurface);
+    assertThat(adapter.renderedSurfaceBufferCount).isEqualTo(2);
+  }
+
+  @Test
+  public void handleMessage_setVideoOutputThenNullWithSubclassSurface_doesNotRestoreOnReenable()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    FakePassthroughVideoDecoder decoder = new FakePassthroughVideoDecoder(VIDEO_AV1_720P);
+    Surface customSurface = createValidSurface(/* texName= */ 1);
+    Surface externalSurface = createValidSurface(/* texName= */ 2);
+    AtomicReference<TestVideoExtensionCodecAdapter> createdAdapter = new AtomicReference<>();
+    MediaCodecVideoRenderer renderer =
+        createRendererWithSubclassConfiguredSurface(decoder, customSurface, createdAdapter);
+    FakeSampleStream sampleStream =
+        createFakeSampleStream(
+            VIDEO_AV1_720P,
+            ImmutableList.of(
+                format(VIDEO_AV1_720P),
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                END_OF_STREAM_ITEM));
+
+    enableAndStartRenderer(renderer, VIDEO_AV1_720P, sampleStream);
+    renderFrames(renderer, /* count= */ 10, /* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    TestVideoExtensionCodecAdapter adapter = checkNotNull(createdAdapter.get());
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, externalSurface);
+    @Nullable Object outputAfterExternalSet = adapter.lastOutput;
+    renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, /* message= */ null);
+    renderer.stop();
+    renderer.disable();
+    enableAndStartRenderer(renderer, VIDEO_AV1_720P, sampleStream);
+
+    assertThat(outputAfterExternalSet).isSameInstanceAs(externalSurface);
+    assertThat(adapter.lastOutput).isNull();
+  }
+
+  private MediaCodecVideoRenderer createRendererWithSubclassConfiguredSurface(
+      FakePassthroughVideoDecoder decoder,
+      Surface customSurface,
+      AtomicReference<TestVideoExtensionCodecAdapter> createdAdapter) {
+    MediaCodecAdapter.Factory factory =
+        configuration -> {
+          TestVideoExtensionCodecAdapter adapter =
+              new TestVideoExtensionCodecAdapter(
+                  configuration.format, decoder, configuration.surface);
+          createdAdapter.set(adapter);
+          return adapter;
+        };
+    MediaCodecVideoRenderer.Builder builder =
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(factory)
+            .setMediaCodecSelector(AV1_EXTENSION_CODEC_SELECTOR)
+            .setAllowedJoiningTimeMs(0)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener);
+    MediaCodecVideoRenderer renderer =
+        new MediaCodecVideoRenderer(builder) {
+          @Override
+          protected MediaCodecAdapter.Configuration getMediaCodecConfiguration(
+              MediaCodecInfo codecInfo,
+              Format format,
+              @Nullable MediaCrypto crypto,
+              float codecOperatingRate) {
+            MediaCodecAdapter.Configuration configuration =
+                super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate);
+            return MediaCodecAdapter.Configuration.createForVideoDecoding(
+                codecInfo, configuration.mediaFormat, format, customSurface, crypto);
+          }
+
+          @Override
+          protected boolean processOutputBuffer(
+              long positionUs,
+              long elapsedRealtimeUs,
+              @Nullable MediaCodecAdapter codec,
+              @Nullable ByteBuffer buffer,
+              int bufferIndex,
+              int bufferFlags,
+              int sampleCount,
+              long bufferPresentationTimeUs,
+              boolean isDecodeOnlyBuffer,
+              boolean isLastBuffer,
+              Format format) {
+            renderOutputBufferV21(
+                checkNotNull(codec), bufferIndex, bufferPresentationTimeUs, /* releaseTimeNs= */ 0);
+            return true;
+          }
+        };
+    createdRenderers.add(renderer);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, new FakeClock(/* initialTimeMs= */ 0));
+    return renderer;
   }
 
   private static MediaCodecInfo createTunnelingTestAv1CodecInfo(String name, boolean tunneling) {

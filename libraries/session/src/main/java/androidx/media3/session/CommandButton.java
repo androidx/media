@@ -39,6 +39,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.common.Rating;
 import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.collect.ImmutableList;
@@ -1761,7 +1762,7 @@ public final class CommandButton {
     // can only assume it was meant to be true.
     boolean enabled =
         interfaceVersion < 3 || bundle.getBoolean(FIELD_ENABLED, /* defaultValue= */ true);
-    @Nullable Uri iconUri = bundle.getParcelable(FIELD_ICON_URI);
+    @Nullable Uri iconUri = BundleCollectionUtil.getParcelable(bundle, FIELD_ICON_URI, Uri.class);
     @Icon int icon = bundle.getInt(FIELD_ICON, /* defaultValue= */ ICON_UNDEFINED);
     @Slot int @Nullable [] slots = bundle.getIntArray(FIELD_SLOTS);
     Builder builder = new Builder(icon, iconResId);

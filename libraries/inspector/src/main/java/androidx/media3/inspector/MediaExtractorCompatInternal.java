@@ -57,6 +57,7 @@ import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.FileDescriptorDataSource;
 import androidx.media3.datasource.MediaDataSourceAdapter;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.decoder.CryptoInfo;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.FormatHolder;
@@ -117,10 +118,12 @@ import org.jspecify.annotations.Nullable;
   private final FormatHolder formatHolder;
   private final DecoderInputBuffer sampleHolderWithBufferReplacementDisabled;
   private final Set<Integer> selectedTrackIndices;
+  private final TransferListener transferListener;
 
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
   private @Nullable DataSource currentDataSource;
+  private boolean isCurrentDataSourceNetwork;
   private @Nullable MediaDataSource currentMediaDataSource;
   private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
@@ -161,6 +164,24 @@ import org.jspecify.annotations.Nullable;
     formatHolder = new FormatHolder();
     sampleHolderWithBufferReplacementDisabled = DecoderInputBuffer.newNoDataInstance();
     selectedTrackIndices = new HashSet<>();
+    transferListener =
+        new TransferListener() {
+          @Override
+          public void onTransferInitializing(
+              DataSource source, DataSpec dataSpec, boolean isNetwork) {}
+
+          @Override
+          public void onTransferStart(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+            isCurrentDataSourceNetwork = isNetwork;
+          }
+
+          @Override
+          public void onBytesTransferred(
+              DataSource source, DataSpec dataSpec, boolean isNetwork, int bytesTransferred) {}
+
+          @Override
+          public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {}
+        };
   }
 
   /**
@@ -334,8 +355,8 @@ import org.jspecify.annotations.Nullable;
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
     checkState(!hasBeenPrepared);
     currentMediaDataSource = mediaDataSource;
-    // MediaDataSourceAdapter is created privately here, so TransferListeners cannot be registered.
-    // Therefore, the isNetwork parameter is hardcoded to false as it has no effect.
+    // Platform MediaExtractor treats MediaDataSource as uncached (getCachedDuration returns -1),
+    // so mark the adapter as non-network.
     MediaDataSourceAdapter mediaDataSourceAdapter =
         new MediaDataSourceAdapter(mediaDataSource, /* isNetwork= */ false);
     prepareDataSource(mediaDataSourceAdapter, buildDataSpec(Uri.EMPTY, /* position= */ 0));
@@ -357,6 +378,7 @@ import org.jspecify.annotations.Nullable;
     currentDataSource = dataSource;
 
     try {
+      currentDataSource.addTransferListener(transferListener);
       long length = currentDataSource.open(dataSpec);
       progressiveMediaExtractor.init(
           currentDataSource,
@@ -422,6 +444,7 @@ import org.jspecify.annotations.Nullable;
     httpRequestHeaders = null;
     DataSourceUtil.closeQuietly(currentDataSource);
     currentDataSource = null;
+    isCurrentDataSourceNetwork = false;
     Util.closeQuietly(currentMediaDataSource);
     currentMediaDataSource = null;
     if (duplicatedFileDescriptor != null) {
@@ -698,7 +721,16 @@ import org.jspecify.annotations.Nullable;
    * or -1 if this information is unavailable or not applicable (i.e., no cache exists).
    */
   /* package */ long getCachedDuration() {
-    if (!advanceToSampleOrEndOfInput()) {
+    if (!isCurrentDataSourceNetwork) {
+      return -1;
+    }
+    boolean hasSample = advanceToSampleOrEndOfInput();
+    // Advancing can start a new transfer (e.g., CacheDataSource switching from network to local
+    // cache), which updates isCurrentDataSourceNetwork via transferListener.
+    if (!isCurrentDataSourceNetwork) {
+      return -1;
+    }
+    if (!hasSample) {
       return 0;
     }
 
@@ -731,7 +763,8 @@ import org.jspecify.annotations.Nullable;
    * #getCachedDuration} indicates the presence of a cache (i.e., does not return -1).
    */
   /* package */ boolean hasCacheReachedEndOfStream() {
-    return getCachedDuration() == 0;
+    long cachedDurationUs = getCachedDuration();
+    return !isCurrentDataSourceNetwork || cachedDurationUs == 0;
   }
 
   /**

@@ -46,6 +46,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.util.Log;
+import androidx.media3.common.util.Util;
 import androidx.media3.session.legacy.MediaSessionCompat.QueueItem;
 import androidx.media3.session.legacy.PlaybackStateCompat.CustomAction;
 import androidx.versionedparcelable.ParcelUtils;
@@ -462,7 +463,7 @@ public final class MediaControllerCompat {
       return;
     }
     if (handler == null) {
-      handler = new Handler();
+      handler = Util.createHandlerForCurrentLooper();
     }
     callback.setHandler(handler);
     impl.registerCallback(callback, handler);

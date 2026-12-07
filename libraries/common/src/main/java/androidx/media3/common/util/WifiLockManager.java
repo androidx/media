@@ -130,6 +130,7 @@ public final class WifiLockManager {
       this.applicationContext = applicationContext;
     }
 
+    @SuppressWarnings("deprecation") // WIFI_MODE_FULL_HIGH_PERF is still functional before API 34.
     public void updateWifiLock(boolean enabled, boolean stayAwake) {
       if (enabled && wifiLock == null) {
         if (applicationContext.checkSelfPermission(Manifest.permission.WAKE_LOCK)

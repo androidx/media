@@ -26,13 +26,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.graphics.SurfaceTexture;
-import android.os.Handler;
 import android.os.SystemClock;
 import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.Util;
 import androidx.media3.decoder.CryptoConfig;
 import androidx.media3.decoder.Decoder;
 import androidx.media3.decoder.DecoderException;
@@ -90,7 +90,7 @@ public final class DecoderVideoRendererTest {
     renderer =
         new DecoderVideoRenderer(
             /* allowedJoiningTimeMs= */ 0,
-            new Handler(),
+            Util.createHandlerForCurrentLooper(),
             eventListener,
             /* maxDroppedFramesToNotify= */ -1) {
 
@@ -145,7 +145,8 @@ public final class DecoderVideoRendererTest {
             //     sent in step (3).
             ((TestDecoderInputBuffer) buffer).isQueuedInCodec = true;
             int currentPhase = inputBuffersInCodecPhaser.register();
-            new Handler().post(() -> inputBuffersInCodecPhaser.awaitAdvance(currentPhase));
+            Util.createHandlerForCurrentLooper()
+                .post(() -> inputBuffersInCodecPhaser.awaitAdvance(currentPhase));
             super.onQueueInputBuffer(buffer);
           }
 
@@ -200,7 +201,7 @@ public final class DecoderVideoRendererTest {
     DecoderVideoRenderer testRenderer =
         new DecoderVideoRenderer(
             /* allowedJoiningTimeMs= */ 0,
-            new Handler(),
+            Util.createHandlerForCurrentLooper(),
             eventListener,
             /* maxDroppedFramesToNotify= */ -1) {
           @Override

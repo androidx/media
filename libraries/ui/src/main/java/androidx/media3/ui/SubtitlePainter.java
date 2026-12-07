@@ -341,9 +341,7 @@ import org.jspecify.annotations.Nullable;
     }
 
     Alignment textAlignment = cueTextAlignment == null ? Alignment.ALIGN_CENTER : cueTextAlignment;
-    StaticLayout textLayout =
-        new StaticLayout(
-            cueText, textPaint, availableWidth, textAlignment, spacingMult, spacingAdd, true);
+    StaticLayout textLayout = createStaticLayout(cueText, availableWidth, textAlignment);
     int textHeight = textLayout.getHeight();
     int textWidth = 0;
     int lineCount = textLayout.getLineCount();
@@ -404,15 +402,20 @@ import org.jspecify.annotations.Nullable;
     }
 
     // Update the derived drawing variables.
-    this.textLayout =
-        new StaticLayout(
-            cueText, textPaint, textWidth, textAlignment, spacingMult, spacingAdd, true);
-    this.edgeLayout =
-        new StaticLayout(
-            cueTextEdge, textPaint, textWidth, textAlignment, spacingMult, spacingAdd, true);
+    this.textLayout = createStaticLayout(cueText, textWidth, textAlignment);
+    this.edgeLayout = createStaticLayout(cueTextEdge, textWidth, textAlignment);
     this.textLeft = textLeft;
     this.textTop = textTop;
     this.textPaddingX = textPaddingX;
+  }
+
+  private StaticLayout createStaticLayout(CharSequence text, int width, Alignment alignment) {
+    return StaticLayout.Builder.obtain(
+            text, /* start= */ 0, /* end= */ text.length(), textPaint, width)
+        .setAlignment(alignment)
+        .setLineSpacing(spacingAdd, spacingMult)
+        .setIncludePad(true)
+        .build();
   }
 
   @RequiresNonNull("cueBitmap")

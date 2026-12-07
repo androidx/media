@@ -61,7 +61,9 @@ public class FileDescriptorDataSourceUsingFileDescriptorContractTest
     inputStream = new FileInputStream(file);
     return ImmutableList.of(
         new FileDescriptorDataSource(inputStream.getFD(), /* offset= */ 0, DATA.length),
-        new FileDescriptorDataSource(inputStream.getFD(), /* offset= */ 0, C.LENGTH_UNSET));
+        new FileDescriptorDataSource(inputStream.getFD(), /* offset= */ 0, C.LENGTH_UNSET),
+        new FileDescriptorDataSource(
+            inputStream.getFD(), /* offset= */ 0, /* length= */ Long.MAX_VALUE));
   }
 
   @Override

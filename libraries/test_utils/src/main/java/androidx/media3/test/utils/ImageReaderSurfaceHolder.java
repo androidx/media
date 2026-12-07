@@ -65,6 +65,7 @@ public final class ImageReaderSurfaceHolder implements SurfaceHolder, AutoClosea
   }
 
   @Override
+  @SuppressWarnings("deprecation") // Implementing deprecated SurfaceHolder method.
   public void setType(int type) {}
 
   @Override

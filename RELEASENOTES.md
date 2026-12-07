@@ -36,6 +36,16 @@
     *   Avoid disabling unaffected renderers on track reselections during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
+    *   Fix an `IllegalArgumentException` in `ConcatenatingMediaSource2` when a
+        non-first source with a non-zero first-period offset (for example, a
+        clipped `MediaSource` in `CompositionPlayer`) finishes preparing while
+        its placeholder period is already active. This is guarded by
+        `Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET`, which is enabled
+        in canary mode.
+    *   Fix an issue where skipping or failing to load an ad in a multi-ad group
+        skipped all remaining ads in the group when
+        `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false`
+        ([#3603](https://github.com/androidx/media/issues/3603)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
@@ -67,10 +77,10 @@
         for variable-bitrate MP3s lacking a VBR header
         ([#3492](https://github.com/androidx/media/issues/3492)).
     *   MP3: Use valid ID3 `TLEN` frames as the initial duration when
-        `FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION` or
-        `FLAG_ENABLE_INDEX_SEEKING` is used without seek-frame duration
-        metadata, and ignore malformed non-integer or non-positive `TLEN` values
-        instead of throwing `NumberFormatException`
+        constant-bitrate assumptions are not used or the stream length is
+        unknown (and no seek-frame duration metadata is present), and ignore
+        malformed non-integer or non-positive `TLEN` values instead of throwing
+        `NumberFormatException`
         ([#3492](https://github.com/androidx/media/issues/3492)).
     *   MP3: Detect variable-bitrate streams without VBR headers when the
         initial audio frame headers have differing bitrates, avoiding inaccurate
@@ -78,6 +88,10 @@
         default (with unknown duration unless ID3 `TLEN` is present), and fall
         back to `FLAG_ENABLE_INDEX_SEEKING` or
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
+    *   Matroska: Always use 48 kHz as the sample rate of Opus tracks, instead
+        of the track's `SamplingFrequency`, which can hold the original input
+        sample rate (e.g. 44.1 kHz) and cause decoders to reject the track
+        ([#3613](https://github.com/androidx/media/issues/3613)).
     *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
         complete audio frame at end of input so trailing metadata (such as
         APEv2 tags) does not inflate reported duration or seek ranges
@@ -86,10 +100,16 @@
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getCachedDuration()` to return `-1` (and
+        `hasCacheReachedEndOfStream()` to return `true`) for non-network data
+        sources, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
         video track reached end of stream without producing a frame.
+    *   Support cancelling in-flight `FrameExtractor.getFrame()` and
+        `FrameExtractor.getThumbnail()` requests via `ListenableFuture.cancel()`
+        so subsequent requests are not blocked.
 *   Audio:
     *   Fix an issue where video playback slows down after a shorter audio track
         ends before the video track on devices with non-zero audio output
@@ -116,12 +136,20 @@
         `AudioTrackAudioOutput` so custom `AudioOutput` implementations receive
         unmodified PCM samples after startup and flushes
         ([#3394](https://github.com/androidx/media/issues/3394)).
+    *   Fix an issue in `DefaultAudioSink` where
+        `AudioSink.Listener.onPositionDiscontinuity()` was called when queueing
+        a discontinuous buffer instead of when playout reached it, which could
+        temporarily freeze playback position after backwards timestamp jumps
+        ([#3067](https://github.com/androidx/media/issues/3067)).
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),
         allowing tracks that declare Main or Main 10 compatibility to be
         recognized as supported
         ([#3568](https://github.com/androidx/media/issues/3568)).
+    *   Fix video joining timeout handling to stay in buffering until playback
+        catches up instead of rendering a stale first frame when the joining
+        deadline expires.
 *   Text:
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,
@@ -136,6 +164,11 @@
         `FileDescriptorDataSource`, fixing data corruption when multiple
         `MediaExtractorCompat` instances read interleaved from a shared
         `FileDescriptor`.
+    *   Clamp the `length` parameter of `FileDescriptorDataSource` to the
+        remaining file size, and throw `DataSourceException` with
+        `PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE` from
+        `open()` when the start position exceeds the file size (even when an
+        explicit `length` is provided).
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -190,6 +223,18 @@
         `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
         the seek position above the thumb while seeking and the buffered
         position on the track, which no longer has a gap around the thumb.
+    *   Add `ProgressSliderColors`, created with
+        `ProgressSliderDefaults.colors()`, to set the colors of the thumb,
+        track, buffered position and seek position label of `ProgressSlider` in
+        one place. It replaces the `SliderColors` parameter of `ProgressSlider`
+        and is used by `ProgressSliderDefaults.Thumb` and
+        `ProgressSliderDefaults.Track`.
+    *   Show markers for ad groups that still have ads to play on the default
+        track of `ProgressSlider`, using the new
+        `ProgressStateWithTickCount.unplayedAdGroupPositionsMs` and
+        `ProgressStateWithTickCount.playedAdGroupPositionsMs`. Their colors are
+        set with `ProgressSliderColors`, which hides played ad markers by
+        default.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
@@ -248,6 +293,12 @@
         `setDrmHttpDataSourceFactory(DataSource.Factory)` instead.
     *   Remove `DefaultMuxer.Factory(long)`. Use
         `DefaultMuxer.Factory.setVideoDurationUs(long)` instead.
+    *   Remove
+        `DefaultTrackSelector.Parameters.Builder.clearSelectionOverride(int,
+        TrackGroupArray)` and
+        `DefaultTrackSelector.ParametersBuilder.clearSelectionOverride(int,
+        TrackGroupArray)`. Use
+        `TrackSelectionParameters.Builder.clearOverride(TrackGroup)` instead.
     *   Remove `DefaultTrackSelector.Parameters.hasSelectionOverride(int,
         TrackGroupArray)`. Use `TrackSelectionParameters.overrides` instead.
     *   Remove `DefaultVideoFrameProcessor.setInputDefaultBufferSize(int, int)`.
@@ -260,6 +311,14 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `MediaItem.Builder.setLiveMaxPlaybackSpeed(float)`. Use
+        `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
+        `MediaItem.LiveConfiguration.Builder.setMaxPlaybackSpeed(float)`
+        instead.
+    *   Remove `MediaItem.Builder.setLiveMinPlaybackSpeed(float)`. Use
+        `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
+        `MediaItem.LiveConfiguration.Builder.setMinPlaybackSpeed(float)`
+        instead.
     *   Remove
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
         MediaLoadData)`. Use
@@ -267,6 +326,8 @@
         MediaLoadData, int)` instead.
     *   Remove `NalUnitUtil.NAL_UNIT_TYPE_NON_IDR`. Use
         `NalUnitUtil.H264_NAL_UNIT_TYPE_NON_IDR` instead.
+    *   Remove `Player.getNextWindowIndex()`. Use
+        `Player.getNextMediaItemIndex()` instead.
     *   Remove `RawResourceDataSource.RawResourceDataSourceException(String)`.
         Use `RawResourceDataSource.RawResourceDataSourceException(String,
         Throwable, int)` instead.

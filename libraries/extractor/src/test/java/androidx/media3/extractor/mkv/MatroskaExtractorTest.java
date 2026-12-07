@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016 The Android Open Source Project
+ * Copyright 2025 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,369 +15,258 @@
  */
 package androidx.media3.extractor.mkv;
 
-import static androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA;
+import static androidx.media3.extractor.Extractor.RESULT_SEEK;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
+import android.content.Context;
+import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
+import androidx.media3.container.OpusUtil;
+import androidx.media3.extractor.PositionHolder;
+import androidx.media3.extractor.SeekPoint;
+import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.extractor.text.ForwardingSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
-import androidx.media3.test.utils.ExtractorAsserts;
-import com.google.common.base.Joiner;
+import androidx.media3.test.utils.DumpFileAsserts;
+import androidx.media3.test.utils.FakeExtractorInput;
+import androidx.media3.test.utils.FakeExtractorOutput;
+import androidx.media3.test.utils.TestUtil;
+import androidx.test.core.app.ApplicationProvider;
+import com.google.common.collect.Iterables;
+import com.google.common.primitives.Bytes;
+import com.google.common.primitives.Longs;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.ParameterizedRobolectricTestRunner;
-import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
-import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
-import org.robolectric.annotation.Config;
+import org.robolectric.RobolectricTestParameterInjector;
 
-/** Tests for {@link MatroskaExtractor}. */
-@RunWith(ParameterizedRobolectricTestRunner.class)
-public final class MatroskaExtractorTest {
+/** Unit tests for {@link MatroskaExtractor}. */
+@RunWith(RobolectricTestParameterInjector.class)
+public class MatroskaExtractorTest {
 
-  @Parameters(name = "{0},subtitlesParsedDuringExtraction={1}")
-  public static List<Object[]> params() {
-    List<Object[]> parameterList = new ArrayList<>();
-    for (ExtractorAsserts.SimulationConfig config : ExtractorAsserts.configs()) {
-      parameterList.add(new Object[] {config, /* subtitlesParsedDuringExtraction */ true});
-      parameterList.add(new Object[] {config, /* subtitlesParsedDuringExtraction */ false});
+  @Test
+  public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
+    String fileName = "media/mkv/sample.mkv";
+    byte[] fileBytes = TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), fileName);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    extractor.init(output);
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(fileBytes).build();
+    PositionHolder positionHolder = new PositionHolder();
+
+    while (output.seekMap == null) {
+      int readResult = extractor.read(input, positionHolder);
+      if (readResult == RESULT_SEEK) {
+        input.setPosition((int) positionHolder.position);
+      }
     }
-    return parameterList;
+    TrackAwareSeekMap trackAwareSeekMap = (TrackAwareSeekMap) output.seekMap;
+    assertThat(trackAwareSeekMap.isSeekable()).isTrue();
+
+    int videoTrackId = 1;
+    long timeStampUs = trackAwareSeekMap.getDurationUs() / 2;
+    SeekPoint expectedGenericSeekPoint = trackAwareSeekMap.getSeekPoints(timeStampUs).first;
+    SeekPoint expectedTrackSpecificSeekPoint =
+        trackAwareSeekMap.getSeekPoints(timeStampUs, videoTrackId).first;
+
+    extractor.seek(expectedGenericSeekPoint.position, expectedGenericSeekPoint.timeUs);
+
+    assertThat(trackAwareSeekMap.isSeekable()).isTrue();
+    assertThat(trackAwareSeekMap.getSeekPoints(timeStampUs).first)
+        .isEqualTo(expectedGenericSeekPoint);
+    assertThat(trackAwareSeekMap.getSeekPoints(timeStampUs, videoTrackId).first)
+        .isEqualTo(expectedTrackSpecificSeekPoint);
   }
 
-  @Parameter(0)
-  public ExtractorAsserts.SimulationConfig simulationConfig;
-
-  @Parameter(1)
-  public boolean subtitlesParsedDuringExtraction;
-
+  // https://github.com/androidx/media/issues/3562
   @Test
-  public void mkvSample() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample.mkv",
-        simulationConfig);
-  }
+  public void read_withStray0x80InInfo_skipsElement() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
 
-  @Test
-  public void mkvSampleWithMultipleKeyFrames() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_multiple_key_frames.mkv",
-        simulationConfig);
-  }
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromFile(
+            extractor, context, "media/mkv/sample_with_stray_0x80_in_info.mkv");
 
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withSubripSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_srt.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_srt.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
+    DumpFileAsserts.assertOutput(
+        context, output, "extractordumps/mkv/sample_with_chapters.mkv.0.dump");
   }
 
   @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withNullTerminatedSubripSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_null_terminated_srt.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_null_terminated_srt.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
+  public void seek_resetsSubtitleParser() throws Exception {
+    List<SubtitleParser> createdParsers = new ArrayList<>();
+    SubtitleParser.Factory subtitleParserFactory =
+        new ForwardingSubtitleParserFactory(new DefaultSubtitleParserFactory()) {
+          @Override
+          public SubtitleParser create(Format format) {
+            SubtitleParser parser = mock(SubtitleParser.class, delegatesTo(super.create(format)));
+            createdParsers.add(parser);
+            return parser;
+          }
+        };
+    MatroskaExtractor extractor = new MatroskaExtractor(subtitleParserFactory);
+    TestUtil.extractAllSamplesFromFile(
+        extractor, ApplicationProvider.getApplicationContext(), "media/mkv/sample_with_srt.mkv");
+    SubtitleParser subtitleParser = Iterables.getOnlyElement(createdParsers);
+
+    extractor.seek(/* position= */ 0, /* timeUs= */ 0);
+
+    verify(subtitleParser).reset();
   }
 
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withOverlappingSubripSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_overlapping_srt.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_overlapping_srt.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
+  private enum FourCcTestCase {
+    DIVX_UPPER("DIVX", MimeTypes.VIDEO_DIVX),
+    DIVX_LOWER("divx", MimeTypes.VIDEO_DIVX),
+    DIVX_MIXED("DiVx", MimeTypes.VIDEO_DIVX),
+    H263_UPPER("H263", MimeTypes.VIDEO_H263),
+    H263_LOWER("h263", MimeTypes.VIDEO_H263),
+    UNKNOWN("UNKN", MimeTypes.VIDEO_UNKNOWN);
 
-  /**
-   * Test with CodecId = S_TEST/SSA (https://github.com/androidx/media/issues/2384)
-   *
-   * <p>The subtitle data is identical to {@code sample_with_ass_subtitles.mkv} so the same dump
-   * files are used.
-   */
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withSsaSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_ssa_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_ssa_subtitles.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
+    private final String fourCc;
+    private final String expectedMimeType;
 
-  /**
-   * Test with CodecId = S_TEST/ASS
-   *
-   * <p>The subtitle data is identical to {@code sample_with_ssa_subtitles.mkv} so the same dump
-   * files are used.
-   */
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withAssSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_ass_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_ssa_subtitles.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  // https://github.com/google/ExoPlayer/pull/8265
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withNullTerminatedSsaSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_null_terminated_ssa_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_null_terminated_ssa_subtitles.mkv",
-            subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withOverlappingSsaSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_overlapping_ssa_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_overlapping_ssa_subtitles.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withVttSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_vtt_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_vtt_subtitles.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvSample_withNullTerminatedVttSubtitles() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_null_terminated_vtt_subtitles.mkv",
-        getAssertionConfigWithPrefix(
-            "media/mkv/sample_with_null_terminated_vtt_subtitles.mkv",
-            subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withVorbisAudio() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_vorbis_audio.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withOpusAudio() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_opus_audio.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withHtcRotationInfoInTrackName() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_htc_rotation_track_name.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
-  // >= 32.
-  @Config(maxSdk = 31)
-  public void mkvFullBlocksSample() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/full_blocks.mkv",
-        getAssertionConfigWithPrefix("media/mkv/full_blocks.mkv", subtitlesParsedDuringExtraction),
-        simulationConfig);
-  }
-
-  @Test
-  public void webmSubsampleEncryption() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/subsample_encrypted_noaltref.webm",
-        simulationConfig);
-  }
-
-  @Test
-  public void webmSubsampleEncryptionWithAltrefFrames() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/subsample_encrypted_altref.webm",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withDts() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_dts.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withDtsExpress() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/sample_with_dts_express.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withDtsHdMa() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_dts_hd_ma.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withDtsX() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_dts_x.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withFpcm64le() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-pcm-f64le.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withFlac16bit() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-flac-16bit.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withFlac24bit() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-flac-24bit.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withFlac32bit() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-flac-32bit.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withAlac() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-alac.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withAv1() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_av1.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSample_withChapters() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_chapters.mkv",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkaSample_withNestedChapters() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mka/bear-flac-16bit-nested-chapters.mka",
-        simulationConfig);
-  }
-
-  @Test
-  public void mkvSampleLastCluster() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_last_cluster.mkv",
-        simulationConfig);
-  }
-
-  private static ExtractorAsserts.ExtractorFactory getExtractorFactory(
-      boolean subtitlesParsedDuringExtraction) {
-    SubtitleParser.Factory subtitleParserFactory;
-    @MatroskaExtractor.Flags int flags;
-    if (subtitlesParsedDuringExtraction) {
-      subtitleParserFactory = new DefaultSubtitleParserFactory();
-      flags = 0;
-    } else {
-      subtitleParserFactory = SubtitleParser.Factory.UNSUPPORTED;
-      flags = FLAG_EMIT_RAW_SUBTITLE_DATA;
+    FourCcTestCase(String fourCc, String expectedMimeType) {
+      this.fourCc = fourCc;
+      this.expectedMimeType = expectedMimeType;
     }
-
-    return () -> new MatroskaExtractor(subtitleParserFactory, flags);
   }
 
-  private ExtractorAsserts.AssertionConfig getAssertionConfigWithPrefix(
-      String filename, boolean subtitlesParsedDuringExtraction) {
-    String[] path = filename.split("/");
-    path[0] = "extractordumps";
-    String defaultExtractorDumps = Joiner.on('/').join(path);
-    path[1] = "mkv_subtitle_transcoding";
-    String subtitledExtractorDumps = Joiner.on('/').join(path);
-    String prefix =
-        subtitlesParsedDuringExtraction ? subtitledExtractorDumps : defaultExtractorDumps;
-    return new ExtractorAsserts.AssertionConfig.Builder().setDumpFilesPrefix(prefix).build();
+  @Test
+  public void read_fourCcTrack_setsExpectedMimeType(@TestParameter FourCcTestCase testCase)
+      throws Exception {
+    byte[] mkvBytes = buildMkvWithFourCcTrack(createFourCcCodecPrivate(testCase.fourCc));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(testCase.expectedMimeType);
+    assertThat(format.initializationData).isEmpty();
+  }
+
+  @Test
+  public void read_vc1FourCcTrack_matchesCaseInsensitively(
+      @TestParameter({"WVC1", "wvc1", "wVc1"}) String fourCc) throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, 0x0F, 1};
+    byte[] mkvBytes = buildMkvWithFourCcTrack(createFourCcCodecPrivate(fourCc, expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_VC1);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_vc1FourCcWithoutInitData_throwsParserException(
+      @TestParameter({"20", "40", "45"}) int codecPrivateLength) {
+    byte[] codecPrivate = Arrays.copyOf(createFourCcCodecPrivate("wvc1"), codecPrivateLength);
+    byte[] mkvBytes = buildMkvWithFourCcTrack(codecPrivate);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    assertThrows(
+        ParserException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes));
+  }
+
+  @Test
+  public void read_truncatedFourCcCodecPrivate_throwsParserException(
+      @TestParameter({"15", "19"}) int codecPrivateLength) {
+    byte[] mkvBytes = buildMkvWithFourCcTrack(new byte[codecPrivateLength]);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    assertThrows(
+        ParserException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes));
+  }
+
+  // Opus always decodes at 48 kHz. The Matroska spec requires the track's SamplingFrequency to be
+  // the OpusHead input sample rate (the original source rate), so it must not be used as-is.
+  @Test
+  public void read_opusTrackWithNon48kHzSamplingFrequency_uses48kHzSampleRate() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mkv/sample_with_opus_audio.mkv");
+    // Overwrite the 64-bit SamplingFrequency element (ID 0xB5, VINT size 0x88) from 48 kHz to
+    // 44.1 kHz.
+    byte[] samplingFrequency48kHz =
+        Bytes.concat(
+            new byte[] {(byte) 0xB5, (byte) 0x88},
+            Longs.toByteArray(Double.doubleToRawLongBits(48_000.0)));
+    int samplingFrequencyIndex = Bytes.indexOf(data, samplingFrequency48kHz);
+    checkState(samplingFrequencyIndex != -1);
+    System.arraycopy(
+        Longs.toByteArray(Double.doubleToRawLongBits(44_100.0)),
+        /* srcPos= */ 0,
+        data,
+        /* destPos= */ samplingFrequencyIndex + 2,
+        /* length= */ 8);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_OPUS);
+    assertThat(format.sampleRate).isEqualTo(OpusUtil.SAMPLE_RATE);
+  }
+
+  private static byte[] createFourCcCodecPrivate(String fourCc, byte... extraData) {
+    byte[] fourCcBytes = fourCc.getBytes(US_ASCII);
+    checkArgument(fourCcBytes.length == 4);
+    // 40-byte BITMAPINFOHEADER with the 4-byte biCompression FourCC at offset 16.
+    byte[] bitmapInfoHeader = new byte[40];
+    System.arraycopy(
+        fourCcBytes, /* srcPos= */ 0, bitmapInfoHeader, /* destPos= */ 16, fourCcBytes.length);
+    return Bytes.concat(bitmapInfoHeader, extraData);
+  }
+
+  private static byte[] buildMkvWithFourCcTrack(byte[] codecPrivate) {
+    byte[] ebmlHeader =
+        ebmlElement(
+            /* id= */ new byte[] {0x1A, 0x45, (byte) 0xDF, (byte) 0xA3}, // EBML
+            ebmlElement(
+                /* id= */ new byte[] {0x42, (byte) 0x82}, // DocType
+                "matroska".getBytes(US_ASCII)));
+    byte[] trackEntry =
+        ebmlElement(
+            /* id= */ new byte[] {(byte) 0xAE}, // TrackEntry
+            Bytes.concat(
+                ebmlElement(/* id= */ new byte[] {(byte) 0xD7}, new byte[] {1}), // TrackNumber = 1
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x83}, new byte[] {1}), // TrackType = video
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x86}, // CodecID
+                    "V_MS/VFW/FOURCC".getBytes(US_ASCII)),
+                ebmlElement(
+                    /* id= */ new byte[] {0x63, (byte) 0xA2}, codecPrivate))); // CodecPrivate
+    byte[] tracks =
+        ebmlElement(/* id= */ new byte[] {0x16, 0x54, (byte) 0xAE, 0x6B}, trackEntry); // Tracks
+    byte[] segment =
+        ebmlElement(/* id= */ new byte[] {0x18, 0x53, (byte) 0x80, 0x67}, tracks); // Segment
+    return Bytes.concat(ebmlHeader, segment);
+  }
+
+  private static byte[] ebmlElement(byte[] id, byte[] payload) {
+    checkArgument(payload.length < 0x3FFF);
+    byte[] sizeBytes =
+        payload.length < 0x7F
+            ? new byte[] {(byte) (0x80 | payload.length)}
+            : new byte[] {(byte) (0x40 | (payload.length >> 8)), (byte) payload.length};
+    return Bytes.concat(id, sizeBytes, payload);
   }
 }

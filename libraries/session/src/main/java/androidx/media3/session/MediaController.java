@@ -1717,16 +1717,6 @@ public class MediaController implements Player {
   }
 
   /**
-   * @deprecated Use {@link #getNextMediaItemIndex()} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  @Override
-  public final int getNextWindowIndex() {
-    return getNextMediaItemIndex();
-  }
-
-  /**
    * {@inheritDoc}
    *
    * <p>Interoperability: When connected to {@code

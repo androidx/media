@@ -15,6 +15,10 @@
  */
 package androidx.media3.decoder.opus;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
+
+import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.util.LibraryLoader;
@@ -59,6 +63,23 @@ public final class OpusLibrary {
   /** Returns whether the underlying library is available, loading it if necessary. */
   public static boolean isAvailable() {
     return LOADER.isAvailable();
+  }
+
+  /**
+   * Overrides whether the underlying library is available for testing, or {@code null} to reset to
+   * default behavior.
+   *
+   * <p>Passing {@code true} skips loading the native library, so it must only be used in Java-layer
+   * unit tests (such as Robolectric tests) where code paths relying on native methods are not
+   * invoked.
+   *
+   * @param isAvailable Whether the underlying library is available, or {@code null} to reset to
+   *     default behavior.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  @VisibleForTesting
+  public static void setAvailableForTesting(@Nullable Boolean isAvailable) {
+    LOADER.setAvailableForTesting(isAvailable);
   }
 
   /** Returns the version of the underlying library if available, or null otherwise. */

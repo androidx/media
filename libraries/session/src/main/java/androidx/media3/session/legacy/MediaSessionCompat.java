@@ -56,6 +56,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import androidx.versionedparcelable.ParcelUtils;
@@ -1000,16 +1001,20 @@ public class MediaSessionCompat {
             if (extras != null) {
               Callback.this.onAddQueueItem(
                   LegacyParcelableUtil.convert(
-                      extras.getParcelable(
-                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION),
+                      BundleCollectionUtil.getParcelable(
+                          extras,
+                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION,
+                          Parcelable.class),
                       MediaDescriptionCompat.CREATOR));
             }
           } else if (command.equals(MediaControllerCompat.COMMAND_ADD_QUEUE_ITEM_AT)) {
             if (extras != null) {
               Callback.this.onAddQueueItem(
                   LegacyParcelableUtil.convert(
-                      extras.getParcelable(
-                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION),
+                      BundleCollectionUtil.getParcelable(
+                          extras,
+                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION,
+                          Parcelable.class),
                       MediaDescriptionCompat.CREATOR),
                   extras.getInt(MediaControllerCompat.COMMAND_ARGUMENT_INDEX));
             }
@@ -1017,8 +1022,10 @@ public class MediaSessionCompat {
             if (extras != null) {
               Callback.this.onRemoveQueueItem(
                   LegacyParcelableUtil.convert(
-                      extras.getParcelable(
-                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION),
+                      BundleCollectionUtil.getParcelable(
+                          extras,
+                          MediaControllerCompat.COMMAND_ARGUMENT_MEDIA_DESCRIPTION,
+                          Parcelable.class),
                       MediaDescriptionCompat.CREATOR));
             }
           } else if (command.equals(MediaControllerCompat.COMMAND_REMOVE_QUEUE_ITEM_AT)) {
@@ -1228,7 +1235,9 @@ public class MediaSessionCompat {
             if (extras != null) {
               RatingCompat rating =
                   LegacyParcelableUtil.convert(
-                      extras.getParcelable(ACTION_ARGUMENT_RATING), RatingCompat.CREATOR);
+                      BundleCollectionUtil.getParcelable(
+                          extras, ACTION_ARGUMENT_RATING, Parcelable.class),
+                      RatingCompat.CREATOR);
               Bundle bundle = convertToNullIfInvalid(extras.getBundle(ACTION_ARGUMENT_EXTRAS));
               Callback.this.onSetRating(rating, bundle);
             }
@@ -1511,7 +1520,10 @@ public class MediaSessionCompat {
           IMediaSession.Stub.asInterface(tokenBundle.getBinder(KEY_EXTRA_BINDER));
       VersionedParcelable session2Token =
           ParcelUtils.getVersionedParcelable(tokenBundle, KEY_SESSION2_TOKEN);
-      Token token = LegacyParcelableUtil.convert(tokenBundle.getParcelable(KEY_TOKEN), CREATOR);
+      Token token =
+          LegacyParcelableUtil.convert(
+              BundleCollectionUtil.getParcelable(tokenBundle, KEY_TOKEN, Parcelable.class),
+              CREATOR);
       return token == null ? null : new Token(token.inner, extraSession, session2Token);
     }
 
@@ -1909,6 +1921,7 @@ public class MediaSessionCompat {
     }
 
     @Override
+    @SuppressWarnings("deprecation") // Replacement only supports broadcast receivers from API 31.
     public void setMediaButtonReceiver(@Nullable PendingIntent mbr) {
       sessionFwk.setMediaButtonReceiver(mbr);
     }

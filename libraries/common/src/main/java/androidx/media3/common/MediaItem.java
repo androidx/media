@@ -535,30 +535,6 @@ public final class MediaItem {
     }
 
     /**
-     * @deprecated Use {@link #setLiveConfiguration(LiveConfiguration)} and {@link
-     *     LiveConfiguration.Builder#setMinPlaybackSpeed(float)}.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setLiveMinPlaybackSpeed(float minPlaybackSpeed) {
-      liveConfiguration.setMinPlaybackSpeed(minPlaybackSpeed);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setLiveConfiguration(LiveConfiguration)} and {@link
-     *     LiveConfiguration.Builder#setMaxPlaybackSpeed(float)}.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setLiveMaxPlaybackSpeed(float maxPlaybackSpeed) {
-      liveConfiguration.setMaxPlaybackSpeed(maxPlaybackSpeed);
-      return this;
-    }
-
-    /**
      * Sets the optional tag for custom attributes. The tag for the media source which will be
      * published in the {@code androidx.media3.common.Timeline} of the source as {@code
      * androidx.media3.common.Timeline.Window#tag}.
@@ -982,7 +958,8 @@ public final class MediaItem {
     @UnstableApi
     public static DrmConfiguration fromBundle(Bundle bundle) {
       UUID scheme = UUID.fromString(checkNotNull(bundle.getString(FIELD_SCHEME)));
-      @Nullable Uri licenseUri = bundle.getParcelable(FIELD_LICENSE_URI);
+      @Nullable Uri licenseUri =
+          BundleCollectionUtil.getParcelable(bundle, FIELD_LICENSE_URI, Uri.class);
       Bundle licenseMapAsBundle =
           BundleCollectionUtil.getBundleWithDefault(
               bundle, FIELD_LICENSE_REQUEST_HEADERS, Bundle.EMPTY);
@@ -1139,7 +1116,8 @@ public final class MediaItem {
     /** Restores a {@code AdsConfiguration} from a {@link Bundle}. */
     @UnstableApi
     public static AdsConfiguration fromBundle(Bundle bundle) {
-      @Nullable Uri adTagUri = bundle.getParcelable(FIELD_AD_TAG_URI);
+      @Nullable Uri adTagUri =
+          BundleCollectionUtil.getParcelable(bundle, FIELD_AD_TAG_URI, Uri.class);
       checkNotNull(adTagUri);
       return new AdsConfiguration.Builder(adTagUri).build();
     }
@@ -1324,13 +1302,15 @@ public final class MediaItem {
       @Nullable Bundle adsBundle = bundle.getBundle(FIELD_ADS_CONFIGURATION);
       AdsConfiguration adsConfiguration =
           adsBundle == null ? null : AdsConfiguration.fromBundle(adsBundle);
-      @Nullable List<Bundle> streamKeysBundles = bundle.getParcelableArrayList(FIELD_STREAM_KEYS);
+      @Nullable List<Bundle> streamKeysBundles =
+          BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_STREAM_KEYS, Bundle.class);
       List<StreamKey> streamKeys =
           streamKeysBundles == null
               ? ImmutableList.of()
               : BundleCollectionUtil.fromBundleList(StreamKey::fromBundle, streamKeysBundles);
       @Nullable List<Bundle> subtitleBundles =
-          bundle.getParcelableArrayList(FIELD_SUBTITLE_CONFIGURATION);
+          BundleCollectionUtil.getParcelableArrayList(
+              bundle, FIELD_SUBTITLE_CONFIGURATION, Bundle.class);
       ImmutableList<SubtitleConfiguration> subtitleConfiguration =
           subtitleBundles == null
               ? ImmutableList.of()
@@ -1339,7 +1319,7 @@ public final class MediaItem {
       long imageDurationMs = bundle.getLong(FIELD_IMAGE_DURATION_MS, C.TIME_UNSET);
 
       return new LocalConfiguration(
-          checkNotNull(bundle.getParcelable(FIELD_URI)),
+          checkNotNull(BundleCollectionUtil.getParcelable(bundle, FIELD_URI, Uri.class)),
           bundle.getString(FIELD_MIME_TYPE),
           drmConfiguration,
           adsConfiguration,
@@ -1823,7 +1803,7 @@ public final class MediaItem {
     /** Restores a {@code SubtitleConfiguration} from a {@link Bundle}. */
     @UnstableApi
     public static SubtitleConfiguration fromBundle(Bundle bundle) {
-      Uri uri = checkNotNull(bundle.getParcelable(FIELD_URI));
+      Uri uri = checkNotNull(BundleCollectionUtil.getParcelable(bundle, FIELD_URI, Uri.class));
       @Nullable String mimeType = bundle.getString(FIELD_MIME_TYPE);
       @Nullable String language = bundle.getString(FIELD_LANGUAGE);
       @C.SelectionFlags int selectionFlags = bundle.getInt(FIELD_SELECTION_FLAGS, 0);
@@ -2366,7 +2346,7 @@ public final class MediaItem {
     @UnstableApi
     public static RequestMetadata fromBundle(Bundle bundle) {
       return new RequestMetadata.Builder()
-          .setMediaUri(bundle.getParcelable(FIELD_MEDIA_URI))
+          .setMediaUri(BundleCollectionUtil.getParcelable(bundle, FIELD_MEDIA_URI, Uri.class))
           .setSearchQuery(bundle.getString(FIELD_SEARCH_QUERY))
           .setExtras(convertToNullIfInvalid(bundle.getBundle(FIELD_EXTRAS)))
           .build();

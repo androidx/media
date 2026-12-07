@@ -178,6 +178,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_customLayoutBuiltWithSession_includedOnConnect() throws Exception {
     RemoteMediaSession session =
@@ -228,6 +229,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_sessionSetCustomLayout_customLayoutChanged() throws Exception {
     RemoteMediaSession session =
@@ -319,6 +321,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_setAvailableCommandsOnSession_reportsCustomLayoutChanged()
       throws Exception {
@@ -415,6 +418,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_setAvailableCommandsOnPlayer_reportsCustomLayoutChanged()
       throws Exception {
@@ -463,6 +467,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_sessionSetCustomLayoutNoChange_listenerNotCalledWithEqualLayout()
       throws Exception {
@@ -920,6 +925,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated slot reservation extras.
   @Test
   public void
       getMediaButtonPreferences_setSessionExtrasForPrevNextReservationsAfterSetCustomLayout_reportsMediaButtonPreferencesChanged()
@@ -997,6 +1003,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_mediaButtonPreferencesBuiltWithSession_includedOnConnect()
       throws Exception {
@@ -1037,6 +1044,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void getCustomLayout_sessionSetMediaButtonPreferences_customLayoutChanged()
       throws Exception {
@@ -1093,6 +1101,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void
       getCustomLayout_setAvailableCommandsOnSessionAfterSetMediaButtonPreferences_reportsCustomLayoutChanged()
@@ -1147,6 +1156,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void
       getCustomLayout_sessionSetMediaButtonPreferencesNoChange_listenerNotCalledWithEqualLayout()
@@ -1216,6 +1226,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void
       getCustomLayout_setAvailablePrevNextCommandAfterSetMediaButtonPreferences_reportsCustomLayoutChanged()
@@ -1283,6 +1294,7 @@ public class MediaControllerTest {
     session.cleanUp();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout and slot reservation extras
   @Test
   public void
       getCustomLayout_setSessionExtrasForPrevNextReservationsAfterSetMediaButtonPreferences_reportsCustomLayoutChanged()
@@ -3412,6 +3424,7 @@ public class MediaControllerTest {
                 }));
   }
 
+  @SuppressWarnings("deprecation") // Setting up deprecated customLayout
   private void setupCustomLayout(RemoteMediaSession session, List<CommandButton> customLayout)
       throws Exception {
     CountDownLatch latch = new CountDownLatch(1);

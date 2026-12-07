@@ -157,6 +157,7 @@ public final class DefaultAudioOffloadSupportProvider
   }
 
   @RequiresApi(31)
+  @SuppressWarnings("deprecation") // Only called before API 33, when there's no replacement.
   private static AudioOffloadSupport getOffloadedPlaybackSupportV31(
       AudioFormat audioFormat,
       android.media.AudioAttributes audioAttributes,

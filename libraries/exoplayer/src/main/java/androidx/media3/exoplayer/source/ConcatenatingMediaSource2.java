@@ -27,6 +27,7 @@ import android.os.Message;
 import android.util.Pair;
 import androidx.annotation.GuardedBy;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -36,8 +37,10 @@ import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.upstream.Allocator;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
@@ -263,7 +266,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
   @Override
   protected void prepareSourceInternal(@Nullable TransferListener mediaTransferListener) {
     super.prepareSourceInternal(mediaTransferListener);
-    playbackThreadHandler = new Handler(/* callback= */ this::handleMessage);
+    playbackThreadHandler = Util.createHandlerForCurrentLooper(/* callback= */ this::handleMessage);
     for (int i = 0; i < mediaSourceHolders.size(); i++) {
       MediaSourceHolder holder = mediaSourceHolders.get(i);
       prepareChildSource(/* id= */ i, holder.mediaSource);
@@ -287,16 +290,16 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
                 getChildWindowSequenceNumber(
                     id.windowSequenceNumber, mediaSourceHolders.size(), holder.index));
     enableChildSource(holder.index);
-    holder.activeMediaPeriods++;
     long timeOffsetUs =
         id.isAd()
             ? 0
             : checkNotNull(holder.periodTimeOffsetsByUid.get(childMediaPeriodId.periodUid));
-    MediaPeriod mediaPeriod =
+    TimeOffsetMediaPeriod mediaPeriod =
         new TimeOffsetMediaPeriod(
             holder.mediaSource.createPeriod(
                 childMediaPeriodId, allocator, startPositionUs - timeOffsetUs),
             timeOffsetUs);
+    holder.activeMediaPeriods.add(mediaPeriod);
     mediaSourceByMediaPeriod.put(mediaPeriod, holder);
     disableUnusedMediaSources();
     return mediaPeriod;
@@ -305,8 +308,9 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
   @Override
   public void releasePeriod(MediaPeriod mediaPeriod) {
     MediaSourceHolder holder = checkNotNull(mediaSourceByMediaPeriod.remove(mediaPeriod));
-    holder.mediaSource.releasePeriod(((TimeOffsetMediaPeriod) mediaPeriod).getWrappedMediaPeriod());
-    holder.activeMediaPeriods--;
+    TimeOffsetMediaPeriod timeOffsetMediaPeriod = (TimeOffsetMediaPeriod) mediaPeriod;
+    holder.mediaSource.releasePeriod(timeOffsetMediaPeriod.getWrappedMediaPeriod());
+    holder.activeMediaPeriods.remove(timeOffsetMediaPeriod);
     if (!mediaSourceByMediaPeriod.isEmpty()) {
       disableUnusedMediaSources();
     }
@@ -320,11 +324,38 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
       playbackThreadHandler = null;
     }
     timelineUpdateScheduled = false;
+    for (int i = 0; i < mediaSourceHolders.size(); i++) {
+      mediaSourceHolders.get(i).isPrepared = false;
+    }
   }
 
   @Override
   protected void onChildSourceInfoRefreshed(
       Integer childSourceId, MediaSource mediaSource, Timeline newTimeline) {
+    MediaSourceHolder holder = mediaSourceHolders.get(childSourceId);
+    if (Flags.isEnabled(Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET)
+        && !holder.isPrepared) {
+      holder.isPrepared = true;
+      if (holder.index != 0 && !newTimeline.isEmpty()) {
+        // Before the child prepares, MaskingMediaSource exposes a PlaceholderTimeline with zero
+        // window offset and defers creating the underlying MediaPeriod. Update the recorded offset
+        // and any active deferred TimeOffsetMediaPeriods synchronously before MaskingMediaSource
+        // creates and prepares the real period.
+        Timeline.Window window = newTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+        long timeOffsetUsForFirstPeriod = -window.positionInFirstPeriodUs;
+        Object firstPeriodUid = newTimeline.getUidOfPeriod(window.firstPeriodIndex);
+        holder.periodTimeOffsetsByUid.put(firstPeriodUid, timeOffsetUsForFirstPeriod);
+        for (int i = 0; i < holder.activeMediaPeriods.size(); i++) {
+          TimeOffsetMediaPeriod mediaPeriod = holder.activeMediaPeriods.get(i);
+          MaskingMediaPeriod maskingMediaPeriod =
+              (MaskingMediaPeriod) mediaPeriod.getWrappedMediaPeriod();
+          if (!maskingMediaPeriod.id.isAd()
+              && maskingMediaPeriod.id.periodUid.equals(firstPeriodUid)) {
+            mediaPeriod.updateTimeOffsetUs(timeOffsetUsForFirstPeriod);
+          }
+        }
+      }
+    }
     scheduleTimelineUpdate();
   }
 
@@ -392,7 +423,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
   private void disableUnusedMediaSources() {
     for (int i = 0; i < mediaSourceHolders.size(); i++) {
       MediaSourceHolder holder = mediaSourceHolders.get(i);
-      if (holder.activeMediaPeriods == 0) {
+      if (holder.activeMediaPeriods.isEmpty()) {
         disableChildSource(holder.index);
       }
     }
@@ -468,7 +499,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
           }
           Object periodUid = checkNotNull(period.uid);
           checkArgument(
-              holder.activeMediaPeriods == 0
+              holder.activeMediaPeriods.isEmpty()
                   || !holder.periodTimeOffsetsByUid.containsKey(periodUid)
                   || holder.periodTimeOffsetsByUid.get(periodUid).equals(timeOffsetUsForPeriod),
               "Can't handle windows with changing offset in first period.");
@@ -532,8 +563,9 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
     public final int index;
     public final long initialPlaceholderDurationUs;
     public final HashMap<Object, Long> periodTimeOffsetsByUid;
+    public final List<TimeOffsetMediaPeriod> activeMediaPeriods;
 
-    public int activeMediaPeriods;
+    public boolean isPrepared;
 
     public MediaSourceHolder(
         MediaSource mediaSource, int index, long initialPlaceholderDurationUs) {
@@ -541,6 +573,7 @@ public final class ConcatenatingMediaSource2 extends CompositeMediaSource<Intege
       this.index = index;
       this.initialPlaceholderDurationUs = initialPlaceholderDurationUs;
       this.periodTimeOffsetsByUid = new HashMap<>();
+      this.activeMediaPeriods = new ArrayList<>();
     }
   }
 

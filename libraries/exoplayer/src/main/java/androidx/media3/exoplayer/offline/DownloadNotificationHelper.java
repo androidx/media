@@ -42,6 +42,7 @@ public final class DownloadNotificationHelper {
    * @param context A context.
    * @param channelId The id of the notification channel to use.
    */
+  @SuppressWarnings("deprecation") // Using Notification.Builder(Context) before API 26.
   public DownloadNotificationHelper(Context context, String channelId) {
     Context applicationContext = context.getApplicationContext();
     this.notificationBuilder =

@@ -81,6 +81,7 @@ public class CompositionPlayerSpeedAdjustmentsTest {
     rule.getScenario().close();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void videoPreview_withSpeedAdjustment_timestampsAreCorrect() throws Exception {
     Pair<AudioProcessor, Effect> effects =

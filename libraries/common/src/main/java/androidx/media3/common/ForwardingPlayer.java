@@ -506,18 +506,6 @@ public class ForwardingPlayer implements Player {
     return player.getCurrentMediaItemIndex();
   }
 
-  /**
-   * Calls {@link Player#getNextWindowIndex()} on the delegate and returns the result.
-   *
-   * @deprecated Use {@link #getNextMediaItemIndex()} instead.
-   */
-  @SuppressWarnings("deprecation") // Forwarding to deprecated method
-  @Deprecated
-  @Override
-  public int getNextWindowIndex() {
-    return player.getNextWindowIndex();
-  }
-
   /** Calls {@link Player#getNextMediaItemIndex()} on the delegate and returns the result. */
   @Override
   public int getNextMediaItemIndex() {

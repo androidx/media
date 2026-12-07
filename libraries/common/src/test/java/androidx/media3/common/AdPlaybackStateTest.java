@@ -462,6 +462,7 @@ public class AdPlaybackStateTest {
     assertThat(adPlaybackState.getAdGroup(/* adGroupIndex= */ 0).ids[1]).isNull();
   }
 
+  @SuppressWarnings("deprecation") // testing deprecated API
   @Test
   public void withLastAdGroupRemoved() {
     AdPlaybackState state = new AdPlaybackState(TEST_ADS_ID, /* adGroupTimesUs...= */ 5_000_000);

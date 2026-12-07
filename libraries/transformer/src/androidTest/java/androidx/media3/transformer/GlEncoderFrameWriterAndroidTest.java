@@ -60,7 +60,9 @@ import androidx.test.filters.SdkSuppress;
 import com.google.common.util.concurrent.MoreExecutors;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -380,6 +382,72 @@ public final class GlEncoderFrameWriterAndroidTest {
     AsyncFrame freedFrame =
         glEncoderFrameWriter.dequeueInputFrame(/* wakeupExecutor= */ directExecutor(), () -> {});
     assertThat(freedFrame).isNotNull();
+    if (freedFrame.acquireFence != null) {
+      freedFrame.acquireFence.close();
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 32)
+  public void queueInputFrame_queueMultipleFrames_recyclesBuffersAndSignalsFence()
+      throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    boolean syncFencesSupported = extensions != null && extensions.contains("EGL_KHR_fence_sync");
+    glEncoderFrameWriter.configure(TEST_ENCODING_FORMAT, Frame.USAGE_VIDEO_ENCODE);
+    List<HardwareBufferFrame> initialFrames = new ArrayList<>();
+    Set<HardwareBuffer> initialBuffers = new HashSet<>();
+    for (int i = 0; i < CAPACITY; i++) {
+      AsyncFrame asyncFrame =
+          glEncoderFrameWriter.dequeueInputFrame(
+              /* wakeupExecutor= */ directExecutor(), /* wakeupListener= */ () -> {});
+      HardwareBufferFrame frame = (HardwareBufferFrame) asyncFrame.frame;
+      initialFrames.add(frame);
+      initialBuffers.add(frame.getHardwareBuffer());
+    }
+
+    for (int i = 0; i < CAPACITY; i++) {
+      glEncoderFrameWriter.queueInputFrame(
+          initialFrames.get(i).buildUpon().setContentTimeUs(i * 33_333L).build(),
+          /* writeCompleteFence= */ null);
+    }
+    List<AsyncFrame> recycledFrames = new ArrayList<>();
+    try {
+      for (int i = 0; i < CAPACITY; i++) {
+        ConditionVariable wakeupCondition = new ConditionVariable();
+        @Nullable AsyncFrame recycledFrame;
+        while ((recycledFrame =
+                glEncoderFrameWriter.dequeueInputFrame(
+                    /* wakeupExecutor= */ directExecutor(),
+                    /* wakeupListener= */ wakeupCondition::open))
+            == null) {
+          assertThat(wakeupCondition.block(TEST_TIMEOUT_MS)).isTrue();
+          wakeupCondition.close();
+        }
+        recycledFrames.add(recycledFrame);
+      }
+
+      assertThat(errorException.get()).isNull();
+      Set<HardwareBuffer> recycledBuffers = new HashSet<>();
+      for (AsyncFrame recycledFrame : recycledFrames) {
+        recycledBuffers.add(((HardwareBufferFrame) recycledFrame.frame).getHardwareBuffer());
+        if (syncFencesSupported) {
+          assertThat(recycledFrame.acquireFence).isNotNull();
+        }
+        if (recycledFrame.acquireFence != null) {
+          // EGL signals the fence once the GL thread finishes drawing the frame.
+          assertThat(recycledFrame.acquireFence.awaitMs(TEST_TIMEOUT_MS)).isTrue();
+        }
+      }
+      assertThat(recycledBuffers).containsExactlyElementsIn(initialBuffers);
+    } finally {
+      for (AsyncFrame recycledFrame : recycledFrames) {
+        if (recycledFrame.acquireFence != null) {
+          recycledFrame.acquireFence.close();
+        }
+        ((HardwareBufferFrame) recycledFrame.frame).getHardwareBuffer().close();
+      }
+    }
   }
 
   @Test

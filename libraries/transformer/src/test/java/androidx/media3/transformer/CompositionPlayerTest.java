@@ -591,9 +591,8 @@ public class CompositionPlayerTest {
   }
 
   @Test
-  public void
-      release_onNewlyCreatedInstanceWithFrameProcessor_releasesPlaybackThreadAndFrameProcessor()
-          throws Exception {
+  public void release_onNewlyCreatedInstanceWithFrameProcessor_doesNotCreateFrameProcessor()
+      throws Exception {
     FakeFrameProcessor.Factory fakeFrameProcessorFactory =
         new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true);
     player = createTestHardwareBufferCompositionPlayerBuilder(fakeFrameProcessorFactory).build();
@@ -603,7 +602,43 @@ public class CompositionPlayerTest {
     playbackThread.join(TEST_TIMEOUT_MS);
 
     assertThat(playbackThread.isAlive()).isFalse();
-    assertThat(fakeFrameProcessorFactory.createdProcessor.closed.get()).isTrue();
+    assertThat(fakeFrameProcessorFactory.createdProcessor).isNull();
+  }
+
+  @Test
+  public void setComposition_calledTwice_createsFrameProcessorOnce() {
+    AtomicInteger createCount = new AtomicInteger();
+    FakeFrameProcessor.Factory delegateFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true);
+    FrameProcessor.Factory countingFactory =
+        (output, listenerExecutor, listener) -> {
+          createCount.incrementAndGet();
+          return delegateFactory.create(output, listenerExecutor, listener);
+        };
+    player = createTestHardwareBufferCompositionPlayerBuilder(countingFactory).build();
+    Composition composition = buildComposition();
+
+    player.setComposition(composition);
+    FakeFrameProcessor createdProcessor = checkNotNull(delegateFactory.createdProcessor);
+    player.setComposition(composition);
+
+    assertThat(createCount.get()).isEqualTo(1);
+    assertThat(delegateFactory.createdProcessor).isSameInstanceAs(createdProcessor);
+    assertThat(createdProcessor.closed.get()).isFalse();
+  }
+
+  @Test
+  public void release_afterSetComposition_closesFrameProcessor() throws Exception {
+    FakeFrameProcessor.Factory fakeFrameProcessorFactory =
+        new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true);
+    player = createTestHardwareBufferCompositionPlayerBuilder(fakeFrameProcessorFactory).build();
+    player.setComposition(buildComposition());
+    Thread playbackThread = player.getPlaybackLooper().getThread();
+
+    player.release();
+    playbackThread.join(TEST_TIMEOUT_MS);
+
+    assertThat(checkNotNull(fakeFrameProcessorFactory.createdProcessor).closed.get()).isTrue();
   }
 
   @Test
@@ -1224,6 +1259,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void setComposition_withCompositionLevelTimestampAdjustment_throws() {
     player = createTestCompositionPlayer();
@@ -1286,6 +1322,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void setComposition_withNonFirstTimestampAdjustment_throws() {
     player = createTestCompositionPlayer();
@@ -1307,6 +1344,7 @@ public class CompositionPlayerTest {
     assertThrows(IllegalArgumentException.class, () -> player.setComposition(composition));
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void setComposition_withSpeedChangeEffectInFirstPosition_throws() {
     player = createTestCompositionPlayer();

@@ -223,24 +223,92 @@ public final class FileDescriptorDataSourceTest {
   }
 
   @Test
-  public void read_lengthExceedingFileSize_returnsEndOfInputAtEof() throws Exception {
+  public void open_lengthExceedingFileSize_clampsToFileSize() throws Exception {
     File file = tempFolder.newFile();
     Files.write(DATA, file);
+    long openResult;
     byte[] result;
 
     try (FileInputStream inputStream = new FileInputStream(file)) {
       DataSource dataSource =
           new FileDescriptorDataSource(
-              inputStream.getFD(), /* offset= */ 0, /* length= */ DATA.length + 100);
+              inputStream.getFD(), /* offset= */ 0, /* length= */ Long.MAX_VALUE);
       try {
-        dataSource.open(new DataSpec(Uri.EMPTY));
+        openResult = dataSource.open(new DataSpec(Uri.EMPTY));
         result = DataSourceUtil.readToEnd(dataSource);
       } finally {
         dataSource.close();
       }
     }
 
+    assertThat(openResult).isEqualTo(DATA.length);
     assertThat(result).isEqualTo(DATA);
+  }
+
+  @Test
+  public void open_offsetWithOversizedLength_clampsToRemainingSize() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(DATA, file);
+    long openResult;
+    byte[] result;
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      DataSource dataSource =
+          new FileDescriptorDataSource(
+              inputStream.getFD(), /* offset= */ 5, /* length= */ Long.MAX_VALUE);
+      try {
+        openResult = dataSource.open(new DataSpec(Uri.EMPTY, /* position= */ 3, C.LENGTH_UNSET));
+        result = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+    }
+
+    assertThat(openResult).isEqualTo(DATA.length - 8);
+    assertThat(result).isEqualTo(Arrays.copyOfRange(DATA, /* from= */ 8, DATA.length));
+  }
+
+  @Test
+  public void open_positionBeyondFileSizeWithOversizedLength_throwsOutOfRange() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(DATA, file);
+    DataSourceException exception;
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      DataSource dataSource =
+          new FileDescriptorDataSource(
+              inputStream.getFD(), /* offset= */ 5, /* length= */ Long.MAX_VALUE);
+      DataSpec dataSpec =
+          new DataSpec(Uri.EMPTY, /* position= */ DATA.length - 5 + 1, C.LENGTH_UNSET);
+      try {
+        exception = assertThrows(DataSourceException.class, () -> dataSource.open(dataSpec));
+      } finally {
+        dataSource.close();
+      }
+    }
+
+    assertThat(DataSourceException.isCausedByPositionOutOfRange(exception)).isTrue();
+  }
+
+  @Test
+  public void open_offsetBeyondFileSizeWithOversizedLength_throwsOutOfRange() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(DATA, file);
+    DataSourceException exception;
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      DataSource dataSource =
+          new FileDescriptorDataSource(
+              inputStream.getFD(), /* offset= */ DATA.length + 1, /* length= */ Long.MAX_VALUE);
+      try {
+        exception =
+            assertThrows(DataSourceException.class, () -> dataSource.open(new DataSpec(Uri.EMPTY)));
+      } finally {
+        dataSource.close();
+      }
+    }
+
+    assertThat(DataSourceException.isCausedByPositionOutOfRange(exception)).isTrue();
   }
 
   @Test

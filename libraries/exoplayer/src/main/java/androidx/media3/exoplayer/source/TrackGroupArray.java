@@ -132,7 +132,8 @@ public final class TrackGroupArray {
 
   /** Restores a {@code TrackGroupArray} from a {@link Bundle}. */
   public static TrackGroupArray fromBundle(Bundle bundle) {
-    @Nullable List<Bundle> trackGroupBundles = bundle.getParcelableArrayList(FIELD_TRACK_GROUPS);
+    @Nullable List<Bundle> trackGroupBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_TRACK_GROUPS, Bundle.class);
     if (trackGroupBundles == null) {
       return new TrackGroupArray();
     }

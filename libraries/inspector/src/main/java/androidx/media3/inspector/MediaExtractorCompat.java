@@ -61,6 +61,7 @@ import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -529,13 +530,28 @@ public final class MediaExtractorCompat {
 
     private static final DataSource.Factory FACTORY = MediaExtractorDataSource::new;
 
+    private final List<TransferListener> transferListeners;
+
     private @Nullable DataSource fileDataSource;
     private @Nullable DataSource httpDataSource;
     private @Nullable DataSource currentDataSource;
 
+    private MediaExtractorDataSource() {
+      transferListeners = new ArrayList<>();
+    }
+
     @Override
     public void addTransferListener(TransferListener transferListener) {
-      // Do nothing: MediaExtractorCompatInternal never registers a TransferListener.
+      checkNotNull(transferListener);
+      if (!transferListeners.contains(transferListener)) {
+        transferListeners.add(transferListener);
+        if (fileDataSource != null) {
+          fileDataSource.addTransferListener(transferListener);
+        }
+        if (httpDataSource != null) {
+          httpDataSource.addTransferListener(transferListener);
+        }
+      }
     }
 
     @Override
@@ -547,12 +563,14 @@ public final class MediaExtractorCompat {
       } else if (Util.isLocalFileUri(dataSpec.uri)) {
         if (fileDataSource == null) {
           fileDataSource = new FileDataSource();
+          addListenersToDataSource(fileDataSource);
         }
         currentDataSource = fileDataSource;
       } else if (scheme != null
           && (Ascii.equalsIgnoreCase(scheme, "http") || Ascii.equalsIgnoreCase(scheme, "https"))) {
         if (httpDataSource == null) {
           httpDataSource = new DefaultHttpDataSource.Factory().createDataSource();
+          addListenersToDataSource(httpDataSource);
         }
         currentDataSource = httpDataSource;
       } else {
@@ -584,6 +602,12 @@ public final class MediaExtractorCompat {
         } finally {
           currentDataSource = null;
         }
+      }
+    }
+
+    private void addListenersToDataSource(DataSource dataSource) {
+      for (int i = 0; i < transferListeners.size(); i++) {
+        dataSource.addTransferListener(transferListeners.get(i));
       }
     }
   }

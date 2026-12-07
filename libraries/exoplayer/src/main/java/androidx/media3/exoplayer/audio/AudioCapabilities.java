@@ -660,6 +660,7 @@ public final class AudioCapabilities {
 
     private Api29() {}
 
+    @SuppressWarnings("deprecation") // Only called before API 33, when there's no replacement.
     public static ImmutableList<Integer> getDirectPlaybackSupportedEncodings(
         AudioAttributes audioAttributes) {
       ImmutableList.Builder<Integer> supportedEncodingsListBuilder = ImmutableList.builder();
@@ -686,6 +687,7 @@ public final class AudioCapabilities {
      * Returns the maximum number of channels supported for passthrough playback of audio in the
      * given format, or {@code 0} if the format is unsupported.
      */
+    @SuppressWarnings("deprecation") // The API 33 replacement isn't equivalent for passthrough.
     public static int getMaxSupportedChannelCountForPassthrough(
         @C.Encoding int encoding, int sampleRate, AudioAttributes audioAttributes) {
       // TODO(internal b/234351617): Query supported channel masks directly once it's supported,

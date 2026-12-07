@@ -24,6 +24,7 @@ import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Decodes data encoded by {@link CueEncoder}. */
 @UnstableApi
@@ -49,9 +50,12 @@ public final class CueDecoder {
     Parcel parcel = Parcel.obtain();
     parcel.unmarshall(bytes, offset, length);
     parcel.setDataPosition(0);
-    Bundle bundle = parcel.readBundle(Bundle.class.getClassLoader());
+    @Nullable Bundle bundle = parcel.readBundle(Bundle.class.getClassLoader());
     parcel.recycle();
-    ArrayList<Bundle> bundledCues = checkNotNull(bundle.getParcelableArrayList(BUNDLE_FIELD_CUES));
+    checkNotNull(bundle);
+    ArrayList<Bundle> bundledCues =
+        checkNotNull(
+            BundleCollectionUtil.getParcelableArrayList(bundle, BUNDLE_FIELD_CUES, Bundle.class));
     return new CuesWithTiming(
         BundleCollectionUtil.fromBundleList(Cue::fromBundle, bundledCues),
         startTimeUs,

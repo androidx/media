@@ -15,13 +15,16 @@
  */
 package androidx.media3.common.util;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.util.SparseArray;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -162,6 +165,94 @@ public final class BundleCollectionUtil {
       Bundle bundle, String field, ArrayList<Integer> defaultValue) {
     @Nullable ArrayList<Integer> result = bundle.getIntegerArrayList(field);
     return result != null ? result : defaultValue;
+  }
+
+  /**
+   * Returns the {@link Parcelable} value associated with the given key, or null if there is no
+   * value for the key or the value isn't an instance of {@code clazz}.
+   *
+   * <p>Uses the type-safe {@link Bundle#getParcelable(String, Class)} on API 34 and above.
+   *
+   * @param bundle The {@link Bundle} to read from.
+   * @param key The key of the value.
+   * @param clazz The expected type of the value.
+   * @return The value, or null.
+   */
+  public static <T> @Nullable T getParcelable(Bundle bundle, @Nullable String key, Class<T> clazz) {
+    if (SDK_INT >= 34) {
+      return bundle.getParcelable(key, clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe getter only reliable from API 34.
+    @Nullable Parcelable value = bundle.getParcelable(key);
+    return clazz.isInstance(value) ? clazz.cast(value) : null;
+  }
+
+  /**
+   * Returns the {@link ArrayList} of {@link Parcelable} values associated with the given key, or
+   * null if there is no such list for the key.
+   *
+   * <p>Uses the type-safe {@link Bundle#getParcelableArrayList(String, Class)} on API 34 and above,
+   * which checks the type of the items when unparceling them. On lower API levels, the type of the
+   * items isn't checked.
+   *
+   * @param bundle The {@link Bundle} to read from.
+   * @param key The key of the list.
+   * @param clazz The expected type of the items in the list.
+   * @return The list, or null.
+   */
+  @SuppressWarnings("NonApiType") // Intentionally using ArrayList to match Bundle.
+  public static <T> @Nullable ArrayList<T> getParcelableArrayList(
+      Bundle bundle, @Nullable String key, Class<? extends T> clazz) {
+    if (SDK_INT >= 34) {
+      return bundle.getParcelableArrayList(key, clazz);
+    }
+    @SuppressWarnings({"deprecation", "unchecked"}) // Type-safe getter only reliable from API 34.
+    @Nullable ArrayList<T> value = (ArrayList<T>) bundle.getParcelableArrayList(key);
+    return value;
+  }
+
+  /**
+   * Returns the array of {@link Parcelable} values associated with the given key, or null if there
+   * is no such array for the key.
+   *
+   * <p>Uses the type-safe {@link Bundle#getParcelableArray(String, Class)} on API 34 and above,
+   * which checks the type of the items when unparceling them. On lower API levels, the type of the
+   * items isn't checked.
+   *
+   * @param bundle The {@link Bundle} to read from.
+   * @param key The key of the array.
+   * @param clazz The expected type of the items in the array.
+   * @return The array, or null.
+   */
+  public static Parcelable @Nullable [] getParcelableArray(
+      Bundle bundle, @Nullable String key, Class<? extends Parcelable> clazz) {
+    if (SDK_INT >= 34) {
+      return bundle.getParcelableArray(key, clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe getter only reliable from API 34.
+    Parcelable @Nullable [] value = bundle.getParcelableArray(key);
+    return value;
+  }
+
+  /**
+   * Returns the {@link Serializable} value associated with the given key, or null if there is no
+   * value for the key or the value isn't an instance of {@code clazz}.
+   *
+   * <p>Uses the type-safe {@link Bundle#getSerializable(String, Class)} on API 34 and above.
+   *
+   * @param bundle The {@link Bundle} to read from.
+   * @param key The key of the value.
+   * @param clazz The expected type of the value.
+   * @return The value, or null.
+   */
+  public static <T extends Serializable> @Nullable T getSerializable(
+      Bundle bundle, @Nullable String key, Class<T> clazz) {
+    if (SDK_INT >= 34) {
+      return bundle.getSerializable(key, clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe getter only reliable from API 34.
+    @Nullable Serializable value = bundle.getSerializable(key);
+    return clazz.isInstance(value) ? clazz.cast(value) : null;
   }
 
   /**

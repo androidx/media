@@ -42,13 +42,15 @@ import androidx.media3.test.utils.ActionSchedule;
 import androidx.media3.test.utils.ExoHostedTest;
 import androidx.media3.test.utils.HostActivity;
 import androidx.media3.test.utils.TestUtil;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import androidx.test.rule.ActivityTestRule;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
+import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
@@ -66,52 +68,61 @@ public final class ImaPlaybackTest {
   private static final String CONTENT_URI_LONG = "asset:///media/mp4/silent-black-25s.mp4";
   private static final AdId CONTENT = new AdId(C.INDEX_UNSET, C.INDEX_UNSET);
 
-  // TODO: b/464266190 - Migrate to ActivityScenarioRule
-  @SuppressWarnings("deprecation")
   @Rule
-  public ActivityTestRule<HostActivity> testRule = new ActivityTestRule<>(HostActivity.class);
+  public ActivityScenarioRule<HostActivity> testRule =
+      new ActivityScenarioRule<>(HostActivity.class);
+
+  private @MonotonicNonNull HostActivity hostActivity;
+
+  @Before
+  public void setUp() {
+    testRule.getScenario().onActivity(activity -> hostActivity = activity);
+  }
 
   @Test
   public void playbackWithPrerollAdTag_playsAdAndContent() throws Exception {
     String adsResponse =
-        TestUtil.getString(/* context= */ testRule.getActivity(), "media/ad-responses/preroll.xml");
+        TestUtil.getString(
+            ApplicationProvider.getApplicationContext(), "media/ad-responses/preroll.xml");
     AdId[] expectedAdIds = new AdId[] {ad(0), CONTENT};
     ImaHostedTest hostedTest =
         new ImaHostedTest(Uri.parse(CONTENT_URI_SHORT), adsResponse, expectedAdIds);
 
-    testRule.getActivity().runTest(hostedTest, TIMEOUT_MS);
+    checkNotNull(hostActivity).runTest(hostedTest, TIMEOUT_MS);
   }
 
   @Test
   public void playbackWithMidrolls_playsAdAndContent() throws Exception {
     String adsResponse =
         TestUtil.getString(
-            /* context= */ testRule.getActivity(),
+            ApplicationProvider.getApplicationContext(),
             "media/ad-responses/preroll_midroll6s_postroll.xml");
     AdId[] expectedAdIds = new AdId[] {ad(0), CONTENT, ad(1), CONTENT, ad(2), CONTENT};
     ImaHostedTest hostedTest =
         new ImaHostedTest(Uri.parse(CONTENT_URI_SHORT), adsResponse, expectedAdIds);
 
-    testRule.getActivity().runTest(hostedTest, TIMEOUT_MS);
+    checkNotNull(hostActivity).runTest(hostedTest, TIMEOUT_MS);
   }
 
   @Test
   public void playbackWithMidrolls1And7_playsAdsAndContent() throws Exception {
     String adsResponse =
         TestUtil.getString(
-            /* context= */ testRule.getActivity(), "media/ad-responses/midroll1s_midroll7s.xml");
+            ApplicationProvider.getApplicationContext(),
+            "media/ad-responses/midroll1s_midroll7s.xml");
     AdId[] expectedAdIds = new AdId[] {CONTENT, ad(0), CONTENT, ad(1), CONTENT};
     ImaHostedTest hostedTest =
         new ImaHostedTest(Uri.parse(CONTENT_URI_SHORT), adsResponse, expectedAdIds);
 
-    testRule.getActivity().runTest(hostedTest, TIMEOUT_MS);
+    checkNotNull(hostActivity).runTest(hostedTest, TIMEOUT_MS);
   }
 
   @Test
   public void playbackWithMidrolls10And20WithSeekTo12_playsAdsAndContent() throws Exception {
     String adsResponse =
         TestUtil.getString(
-            /* context= */ testRule.getActivity(), "media/ad-responses/midroll10s_midroll20s.xml");
+            ApplicationProvider.getApplicationContext(),
+            "media/ad-responses/midroll10s_midroll20s.xml");
     AdId[] expectedAdIds = new AdId[] {CONTENT, ad(0), CONTENT, ad(1), CONTENT};
     ImaHostedTest hostedTest =
         new ImaHostedTest(Uri.parse(CONTENT_URI_LONG), adsResponse, expectedAdIds);
@@ -120,7 +131,7 @@ public final class ImaPlaybackTest {
             .waitForPlaybackState(Player.STATE_READY)
             .seek(12 * C.MILLIS_PER_SECOND)
             .build());
-    testRule.getActivity().runTest(hostedTest, TIMEOUT_MS);
+    checkNotNull(hostActivity).runTest(hostedTest, TIMEOUT_MS);
   }
 
   @Ignore("The second ad doesn't preload so playback gets stuck. See [internal: b/155615925].")
@@ -128,7 +139,8 @@ public final class ImaPlaybackTest {
   public void playbackWithMidrolls10And20WithSeekTo18_playsAdsAndContent() throws Exception {
     String adsResponse =
         TestUtil.getString(
-            /* context= */ testRule.getActivity(), "media/ad-responses/midroll10s_midroll20s.xml");
+            ApplicationProvider.getApplicationContext(),
+            "media/ad-responses/midroll10s_midroll20s.xml");
     AdId[] expectedAdIds = new AdId[] {CONTENT, ad(0), CONTENT, ad(1), CONTENT};
     ImaHostedTest hostedTest =
         new ImaHostedTest(Uri.parse(CONTENT_URI_LONG), adsResponse, expectedAdIds);
@@ -137,7 +149,7 @@ public final class ImaPlaybackTest {
             .waitForPlaybackState(Player.STATE_READY)
             .seek(18 * C.MILLIS_PER_SECOND)
             .build());
-    testRule.getActivity().runTest(hostedTest, TIMEOUT_MS);
+    checkNotNull(hostActivity).runTest(hostedTest, TIMEOUT_MS);
   }
 
   private static AdId ad(int groupIndex) {

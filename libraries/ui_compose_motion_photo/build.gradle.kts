@@ -36,6 +36,7 @@ dependencies {
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(project(":lib-session"))
   testImplementation(project(":test-utils"))
+  testImplementation(libs.guava.testlib)
   testImplementation(libs.robolectric)
   testImplementation(libs.mockito.core)
   testImplementation(libs.guava.testlib)

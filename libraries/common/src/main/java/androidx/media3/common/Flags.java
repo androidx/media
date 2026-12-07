@@ -140,6 +140,8 @@ public final class Flags {
    *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
    *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
    *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
+   *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
+   *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
    * </ul>
    */
   @Documented
@@ -173,6 +175,8 @@ public final class Flags {
         FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
         FLAG_DETECT_HEADERLESS_VBR_MP3,
         FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
+        FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
+        FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
       })
   public @interface Flag {}
 
@@ -419,8 +423,8 @@ public final class Flags {
    * <p>When enabled, {@code Mp3Extractor} parses {@code TLEN}/{@code TLE} frames even when {@code
    * FLAG_DISABLE_ID3_METADATA} is set, and uses valid positive values as the initial duration when
    * constant-bitrate assumptions are not used (including when falling back to index seeking or
-   * constant-bitrate seeking) or when falling back to index seeking for unknown-length streams.
-   * When disabled, {@code TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
+   * constant-bitrate seeking) or when the stream length is unknown. When disabled, {@code
+   * TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
    */
   @ExperimentalApi // TODO(b/590116371): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_USE_MP3_ID3_TLEN_DURATION = 22;
@@ -460,7 +464,31 @@ public final class Flags {
   @ExperimentalApi // TODO(b/592165693): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER = 25;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 26;
+  /**
+   * Flag to keep video joining catch-up active in {@code VideoFrameReleaseControl} after {@code
+   * allowedJoiningTimeMs} expires.
+   *
+   * <p>When enabled, if no caught-up video frame is released before the joining deadline elapses,
+   * {@code VideoFrameReleaseControl} stays in buffering and discards late frames until an on-time
+   * frame arrives instead of immediately force-releasing a stale first frame.
+   */
+  @ExperimentalApi // TODO(b/588395813): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE = 26;
+
+  /**
+   * Flag to update the initial first-period offset in {@code ConcatenatingMediaSource2} when an
+   * unprepared non-first child source delivers its first timeline.
+   *
+   * <p>When enabled, {@code ConcatenatingMediaSource2} synchronously updates the recorded offset
+   * and any active deferred {@code TimeOffsetMediaPeriod} instances on the first child timeline
+   * refresh, avoiding an {@link IllegalArgumentException} when a delayed non-first source has a
+   * non-zero first-period offset (for example, a clipped {@code MediaSource}).
+   */
+  @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
+  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
+  public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 28;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -3855,6 +3855,7 @@ public final class Util {
    * @return The size of the current mode, in pixels.
    */
   @UnstableApi
+  @SuppressWarnings("deprecation") // Using WindowManager.getDefaultDisplay() only as a fallback.
   public static Point getCurrentDisplayModeSize(Context context) {
     @Nullable Display defaultDisplay = null;
     @Nullable DisplayManager displayManager =

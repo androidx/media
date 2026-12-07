@@ -75,6 +75,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.collection.ArrayMap;
 import androidx.core.util.Pair;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
@@ -1393,7 +1394,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
         case CLIENT_MSG_GET_MEDIA_ITEM:
           serviceBinderImpl.getMediaItem(
               data.getString(DATA_MEDIA_ITEM_ID),
-              data.getParcelable(DATA_RESULT_RECEIVER),
+              BundleCollectionUtil.getParcelable(data, DATA_RESULT_RECEIVER, ResultReceiver.class),
               new ServiceCallbacksCompat(msg.replyTo));
           break;
         case CLIENT_MSG_REGISTER_CALLBACK_MESSENGER:
@@ -1417,7 +1418,8 @@ public abstract class MediaBrowserServiceCompat extends Service {
             serviceBinderImpl.search(
                 data.getString(DATA_SEARCH_QUERY),
                 searchExtras,
-                data.getParcelable(DATA_RESULT_RECEIVER),
+                BundleCollectionUtil.getParcelable(
+                    data, DATA_RESULT_RECEIVER, ResultReceiver.class),
                 new ServiceCallbacksCompat(msg.replyTo));
             break;
           }
@@ -1428,7 +1430,8 @@ public abstract class MediaBrowserServiceCompat extends Service {
             serviceBinderImpl.sendCustomAction(
                 data.getString(DATA_CUSTOM_ACTION),
                 customActionExtras,
-                data.getParcelable(DATA_RESULT_RECEIVER),
+                BundleCollectionUtil.getParcelable(
+                    data, DATA_RESULT_RECEIVER, ResultReceiver.class),
                 new ServiceCallbacksCompat(msg.replyTo));
             break;
           }

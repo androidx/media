@@ -1035,15 +1035,6 @@ public class MockPlayer implements Player {
     throw new UnsupportedOperationException();
   }
 
-  /**
-   * @deprecated Use {@link #getNextMediaItemIndex()} instead.
-   */
-  @Deprecated
-  @Override
-  public int getNextWindowIndex() {
-    throw new UnsupportedOperationException();
-  }
-
   @Override
   public int getNextMediaItemIndex() {
     throw new UnsupportedOperationException();

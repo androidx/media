@@ -17,6 +17,8 @@
 package androidx.media3.ui.compose.state
 
 import androidx.annotation.IntRange
+import androidx.collection.LongList
+import androidx.collection.emptyLongList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -116,6 +118,14 @@ fun rememberProgressStateWithTickCount(
  *   live stream.
  * @property[seekToDefaultPositionEnabled] Whether seeking to the default position is enabled, i.e.,
  *   [Player.COMMAND_SEEK_TO_DEFAULT_POSITION] is available.
+ * @property[unplayedAdGroupPositionsMs] The positions in milliseconds of the ad groups in the
+ *   current media item that still have ads to play, in ascending order, for example to show markers
+ *   on a progress bar where ads will play. Empty if the current media item has no such ad groups or
+ *   its duration is unknown, while an ad is playing (because [durationMs] is then the duration of
+ *   the ad) and for live streams.
+ * @property[playedAdGroupPositionsMs] The positions in milliseconds of the ad groups in the current
+ *   media item whose ads have all been played, skipped or failed, in ascending order. Empty in the
+ *   same cases as [unplayedAdGroupPositionsMs].
  */
 @Stable
 @UnstableApi
@@ -159,8 +169,16 @@ class ProgressStateWithTickCount(
   var seekToDefaultPositionEnabled: Boolean by mutableStateOf(false)
     private set
 
+  var unplayedAdGroupPositionsMs: LongList by mutableStateOf(emptyLongList())
+    private set
+
+  var playedAdGroupPositionsMs: LongList by mutableStateOf(emptyLongList())
+    private set
+
   private val window = Timeline.Window()
   private val period = Timeline.Period()
+  private var adGroupPositionsTimeline: Timeline? = null
+  private var adGroupPositionsMediaItemIndex = C.INDEX_UNSET
 
   private val updateJob = player?.let {
     ProgressStateJob(
@@ -279,6 +297,32 @@ class ProgressStateWithTickCount(
       player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
     durationMs = currentDurationMs
     originalDurationMs = getOriginalDurationMsOrDefault(player, window, period)
+    updateAdGroupPositions(player, currentIsLive)
+  }
+
+  private fun updateAdGroupPositions(player: Player, isLive: Boolean) {
+    val canReadAdGroups =
+      !isLive &&
+        player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
+        player.isCommandAvailable(Player.COMMAND_GET_TIMELINE) &&
+        !player.isPlayingAd
+    val timeline = if (canReadAdGroups) player.currentTimeline.takeUnless { it.isEmpty } else null
+    val mediaItemIndex = if (timeline != null) player.currentMediaItemIndex else C.INDEX_UNSET
+    // Timelines are immutable, so only recalculate the positions when the timeline or the current
+    // media item changes, rather than on every progress update.
+    if (timeline === adGroupPositionsTimeline && mediaItemIndex == adGroupPositionsMediaItemIndex) {
+      return
+    }
+    val positions =
+      if (timeline != null) {
+        getAdGroupPositions(timeline, mediaItemIndex, window, period)
+      } else {
+        AdGroupPositions.EMPTY
+      }
+    adGroupPositionsTimeline = timeline
+    adGroupPositionsMediaItemIndex = mediaItemIndex
+    unplayedAdGroupPositionsMs = positions.unplayedPositionsMs
+    playedAdGroupPositionsMs = positions.playedPositionsMs
   }
 
   private fun getPositionTick(position: Long, duration: Long, totalTickCount: Int): Int {

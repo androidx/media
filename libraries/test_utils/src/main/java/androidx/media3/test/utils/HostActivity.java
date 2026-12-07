@@ -179,6 +179,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
   }
 
   @Override
+  @SuppressWarnings("deprecation") // WIFI_MODE_FULL_HIGH_PERF is still functional before API 34.
   public void onStart() {
     Context appContext = getApplicationContext();
     WifiManager wifiManager =

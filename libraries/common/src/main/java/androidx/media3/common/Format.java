@@ -1871,7 +1871,8 @@ public final class Format {
     builder
         .setId(defaultIfNull(bundle.getString(FIELD_ID), DEFAULT.id))
         .setLabel(defaultIfNull(bundle.getString(FIELD_LABEL), DEFAULT.label));
-    @Nullable List<Bundle> labelsBundles = bundle.getParcelableArrayList(FIELD_LABELS);
+    @Nullable List<Bundle> labelsBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_LABELS, Bundle.class);
     List<Label> labels =
         labelsBundles == null
             ? ImmutableList.of()
@@ -1912,7 +1913,8 @@ public final class Format {
     }
     builder
         .setInitializationData(initializationData)
-        .setDrmInitData(bundle.getParcelable(FIELD_DRM_INIT_DATA))
+        .setDrmInitData(
+            BundleCollectionUtil.getParcelable(bundle, FIELD_DRM_INIT_DATA, DrmInitData.class))
         .setSubsampleOffsetUs(bundle.getLong(FIELD_SUBSAMPLE_OFFSET_US, DEFAULT.subsampleOffsetUs))
         // Video specific.
         .setWidth(bundle.getInt(FIELD_WIDTH, DEFAULT.width))

@@ -33,8 +33,8 @@ import androidx.media3.exoplayer.dash.offline.DashDownloader;
 import androidx.media3.test.utils.ActionSchedule;
 import androidx.media3.test.utils.HostActivity;
 import androidx.media3.test.utils.InMemoryDatabaseRule;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import androidx.test.rule.ActivityTestRule;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.After;
@@ -61,10 +61,9 @@ public final class DashDownloadTest {
 
   @Rule public final InMemoryDatabaseRule cacheRule = InMemoryDatabaseRule.create();
 
-  // TODO: b/464266190 - Migrate to ActivityScenarioRule
-  @SuppressWarnings("deprecation")
   @Rule
-  public final ActivityTestRule<HostActivity> testRule = new ActivityTestRule<>(HostActivity.class);
+  public final ActivityScenarioRule<HostActivity> testRule =
+      new ActivityScenarioRule<>(HostActivity.class);
 
   private DashTestRunner testRunner;
   private DataSource.Factory httpDataSourceFactory;
@@ -74,13 +73,13 @@ public final class DashDownloadTest {
   @Before
   public void setUp() throws Exception {
     cache = cacheRule.createSimpleCache();
-    testRunner =
-        new DashTestRunner(TAG, testRule.getActivity())
-            .setManifestUrl(DashTestData.H264_MANIFEST)
-            .setFullPlaybackNoSeeking(false)
-            .setCanIncludeAdditionalVideoFormats(false)
-            .setAudioVideoFormats(
-                DashTestData.AAC_AUDIO_REPRESENTATION_ID, DashTestData.H264_CDD_FIXED);
+    testRule.getScenario().onActivity(activity -> testRunner = new DashTestRunner(TAG, activity));
+    testRunner
+        .setManifestUrl(DashTestData.H264_MANIFEST)
+        .setFullPlaybackNoSeeking(false)
+        .setCanIncludeAdditionalVideoFormats(false)
+        .setAudioVideoFormats(
+            DashTestData.AAC_AUDIO_REPRESENTATION_ID, DashTestData.H264_CDD_FIXED);
     httpDataSourceFactory = new DefaultHttpDataSource.Factory();
     offlineDataSourceFactory = new CacheDataSource.Factory().setCache(cache);
   }

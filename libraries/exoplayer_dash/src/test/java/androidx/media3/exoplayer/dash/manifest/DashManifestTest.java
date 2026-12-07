@@ -243,6 +243,7 @@ public class DashManifestTest {
     assertManifestEquals(expectedManifest, copyManifest);
   }
 
+  @SuppressWarnings("deprecation") // Verify deprecated field is copied correctly.
   private static void assertManifestEquals(DashManifest expected, DashManifest actual) {
     assertThat(actual.availabilityStartTimeMs).isEqualTo(expected.availabilityStartTimeMs);
     assertThat(actual.durationMs).isEqualTo(expected.durationMs);

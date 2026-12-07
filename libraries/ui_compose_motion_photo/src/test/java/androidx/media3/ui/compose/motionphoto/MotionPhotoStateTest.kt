@@ -16,7 +16,6 @@
 
 package androidx.media3.ui.compose.motionphoto
 
-import android.annotation.SuppressLint
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,7 +34,6 @@ import androidx.media3.test.utils.FakePlayer
 import androidx.media3.test.utils.createTestTracks
 import androidx.media3.ui.compose.motionphoto.MotionPhotoConfig.Boundary
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.common.testing.EqualsTester
 import com.google.common.truth.Truth.assertThat
 import com.google.errorprone.annotations.CanIgnoreReturnValue
 import java.util.concurrent.TimeUnit
@@ -51,10 +49,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.robolectric.shadows.ShadowLooper
 
-/**
- * Unit tests for [MotionPhotoState], [MotionPhotoConfig], [MotionPhotoState.VisualState], and
- * [rememberMotionPhotoState].
- */
+/** Unit tests for [MotionPhotoState] and [rememberMotionPhotoState]. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class MotionPhotoStateTest {
@@ -4413,16 +4408,6 @@ class MotionPhotoStateTest {
   }
 
   @Test
-  fun motionPhotoConfig_invalidPhotoFrameTimestamp_throwsIllegalArgumentException() {
-    assertThrows(IllegalArgumentException::class.java) {
-      MotionPhotoConfig(photoFrameTimestampMs = -1L)
-    }
-    assertThrows(IllegalArgumentException::class.java) {
-      MotionPhotoConfig(photoFrameTimestampMs = C.TIME_END_OF_SOURCE)
-    }
-  }
-
-  @Test
   fun rememberMotionPhotoState_photoFrameTimestampWithoutMetadata_suppressesFallback() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, tracks = createTestTracks())
@@ -4911,156 +4896,6 @@ class MotionPhotoStateTest {
 
       assertThat(player.currentPosition).isAtLeast(250L)
     }
-
-  @Test
-  fun motionPhotoConfig_withInvalidLoopMode_throwsIllegalArgumentException() {
-    assertThrows(IllegalArgumentException::class.java) { MotionPhotoConfig(loopMode = -1) }
-    assertThrows(IllegalArgumentException::class.java) { MotionPhotoConfig(loopMode = 3) }
-  }
-
-  @Test
-  @SuppressLint("Range")
-  fun motionPhotoConfig_withNegativeTransitionDuration_throwsIllegalArgumentException() {
-    assertThrows(IllegalArgumentException::class.java) {
-      MotionPhotoConfig(transitionDurationMs = -1L)
-    }
-  }
-
-  @Test
-  fun boundary_presets_haveSelfAsOriginAndZeroOffset() {
-    assertThat(Boundary.START_OF_VIDEO.origin).isEqualTo(Boundary.START_OF_VIDEO)
-    assertThat(Boundary.START_OF_VIDEO.offsetMs).isEqualTo(0L)
-    assertThat(Boundary.PHOTO_FRAME.origin).isEqualTo(Boundary.PHOTO_FRAME)
-    assertThat(Boundary.PHOTO_FRAME.offsetMs).isEqualTo(0L)
-    assertThat(Boundary.END_OF_VIDEO.origin).isEqualTo(Boundary.END_OF_VIDEO)
-    assertThat(Boundary.END_OF_VIDEO.offsetMs).isEqualTo(0L)
-  }
-
-  @Test
-  fun plusMs_keepsOriginAndShiftsOffset() {
-    val boundary = Boundary.START_OF_VIDEO.plusMs(500L).minusMs(200L)
-
-    assertThat(boundary.origin).isEqualTo(Boundary.START_OF_VIDEO)
-    assertThat(boundary.offsetMs).isEqualTo(300L)
-  }
-
-  @Test
-  fun minusMs_matchesPlusMsWithNegatedDuration() {
-    val photoFrame = Boundary.PHOTO_FRAME
-
-    assertThat(photoFrame.minusMs(250L)).isEqualTo(photoFrame.plusMs(-250L))
-    assertThat(photoFrame.minusMs(-250L)).isEqualTo(photoFrame.plusMs(250L))
-  }
-
-  @Test
-  fun plusMsAndMinusMs_zeroDuration_equalsOriginal() {
-    val boundary = Boundary.PHOTO_FRAME.minusMs(250L)
-
-    assertThat(boundary.plusMs(0L)).isEqualTo(boundary)
-    assertThat(boundary.minusMs(0L)).isEqualTo(boundary)
-  }
-
-  @Test
-  fun boundary_equalsAndHashCode_followValueSemantics() {
-    val endOffset = Boundary.END_OF_VIDEO.minusMs(250L)
-    val equalEndOffset = Boundary.END_OF_VIDEO.minusMs(250L)
-    val photoNegative = Boundary.PHOTO_FRAME.minusMs(250L)
-    val photoDifferentOffset = Boundary.PHOTO_FRAME.minusMs(100L)
-    val photoPositive = Boundary.PHOTO_FRAME.plusMs(250L)
-    val startPositive = Boundary.START_OF_VIDEO.plusMs(250L)
-
-    assertThat(endOffset).isEqualTo(equalEndOffset)
-    assertThat(endOffset.hashCode()).isEqualTo(equalEndOffset.hashCode())
-    assertThat(photoNegative).isNotEqualTo(photoDifferentOffset)
-    assertThat(Boundary.PHOTO_FRAME).isNotEqualTo(Boundary.START_OF_VIDEO)
-    assertThat(startPositive).isNotEqualTo(photoPositive)
-    assertThat(photoNegative).isNotEqualTo(endOffset)
-    assertThat(photoNegative).isNotEqualTo(null)
-    assertThat(photoNegative).isNotEqualTo(Any())
-  }
-
-  @Test
-  fun motionPhotoConfig_presets_haveExpectedProperties() {
-    val defaultConfig = MotionPhotoConfig.DEFAULT
-
-    assertThat(defaultConfig.loopMode).isEqualTo(MotionPhotoConfig.LOOP_MODE_OFF)
-    assertThat(defaultConfig.transitionDurationMs).isEqualTo(200L)
-    assertThat(defaultConfig.resumeVideoFromPreviousPosition).isFalse()
-    assertThat(defaultConfig.rangeStart).isEqualTo(Boundary.START_OF_VIDEO)
-    assertThat(defaultConfig.rangeEnd).isEqualTo(Boundary.END_OF_VIDEO)
-    assertThat(defaultConfig.photoFrameTimestampMs).isEqualTo(C.TIME_UNSET)
-    assertThat(MotionPhotoConfig.LOOP)
-      .isEqualTo(defaultConfig.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START))
-    assertThat(MotionPhotoConfig.PLAY_TO_PHOTO)
-      .isEqualTo(defaultConfig.copy(rangeEnd = Boundary.PHOTO_FRAME))
-  }
-
-  @Test
-  fun motionPhotoConfig_copy_updatesSpecifiedProperties() {
-    val customConfig =
-      MotionPhotoConfig.LOOP.copy(
-        transitionDurationMs = 350L,
-        resumeVideoFromPreviousPosition = true,
-        rangeStart = Boundary.PHOTO_FRAME.minusMs(250L),
-        rangeEnd = Boundary.START_OF_VIDEO.plusMs(600L),
-        photoFrameTimestampMs = 420L,
-      )
-
-    assertThat(customConfig.loopMode).isEqualTo(MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START)
-    assertThat(customConfig.transitionDurationMs).isEqualTo(350L)
-    assertThat(customConfig.resumeVideoFromPreviousPosition).isTrue()
-    assertThat(customConfig.rangeStart).isEqualTo(Boundary.PHOTO_FRAME.minusMs(250L))
-    assertThat(customConfig.rangeEnd).isEqualTo(Boundary.START_OF_VIDEO.plusMs(600L))
-    assertThat(customConfig.photoFrameTimestampMs).isEqualTo(420L)
-
-    val photoFrameLoopConfig =
-      customConfig.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-
-    assertThat(photoFrameLoopConfig.loopMode)
-      .isEqualTo(MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    assertThat(photoFrameLoopConfig.transitionDurationMs).isEqualTo(350L)
-    assertThat(photoFrameLoopConfig.resumeVideoFromPreviousPosition).isTrue()
-    assertThat(photoFrameLoopConfig.rangeStart).isEqualTo(Boundary.PHOTO_FRAME.minusMs(250L))
-    assertThat(photoFrameLoopConfig.rangeEnd).isEqualTo(Boundary.START_OF_VIDEO.plusMs(600L))
-    assertThat(photoFrameLoopConfig.photoFrameTimestampMs).isEqualTo(420L)
-  }
-
-  @Test
-  fun motionPhotoConfig_equalsAndHashCode_useAllProperties() {
-    val config = MotionPhotoConfig.DEFAULT
-
-    EqualsTester()
-      .addEqualityGroup(config, MotionPhotoConfig())
-      .addEqualityGroup(
-        config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START),
-        MotionPhotoConfig(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START),
-      )
-      .addEqualityGroup(
-        config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME),
-        MotionPhotoConfig(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME),
-      )
-      .addEqualityGroup(
-        config.copy(resumeVideoFromPreviousPosition = true),
-        MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
-      )
-      .addEqualityGroup(
-        config.copy(transitionDurationMs = 350L),
-        MotionPhotoConfig(transitionDurationMs = 350L),
-      )
-      .addEqualityGroup(
-        config.copy(rangeStart = Boundary.PHOTO_FRAME.minusMs(250L)),
-        MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME.minusMs(250L)),
-      )
-      .addEqualityGroup(
-        config.copy(rangeEnd = Boundary.PHOTO_FRAME.plusMs(100L)),
-        MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.plusMs(100L)),
-      )
-      .addEqualityGroup(
-        config.copy(photoFrameTimestampMs = 420L),
-        MotionPhotoConfig(photoFrameTimestampMs = 420L),
-      )
-      .testEquals()
-  }
 
   @Test
   fun observe_nullPlayer_suspendsUntilCancelled() = runTest {

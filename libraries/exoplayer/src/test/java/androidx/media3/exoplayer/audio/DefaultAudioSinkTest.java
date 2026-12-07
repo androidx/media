@@ -23,6 +23,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1798,6 +1799,311 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  public void getCurrentPositionUs_backwardsDiscontinuity_notifiesAtPlayout() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer secondBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            secondBuffer, /* presentationTimeUs= */ 3_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    verify(mockListener).onAudioSinkError(any(AudioSink.UnexpectedDiscontinuityException.class));
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(1_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(3_000_000L);
+    verify(mockListener).onPositionDiscontinuity();
+    playoutPositionUs.set(1_500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(3_500_000L);
+    verify(mockListener).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_explicitDiscontinuity_notifiesAtPlayout() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer secondBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.handleDiscontinuity();
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            secondBuffer, /* presentationTimeUs= */ 10_900_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    verify(mockListener, never()).onAudioSinkError(any());
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(1_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_900_000L);
+    verify(mockListener).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_explicitDiscontinuityZeroDelta_noNotify() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer secondBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.handleDiscontinuity();
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            secondBuffer, /* presentationTimeUs= */ 11_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    playoutPositionUs.set(1_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(11_000_000L);
+    playoutPositionUs.set(1_500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(11_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_flushedBeforeDiscontinuityPlayout_noNotify() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer discontinuousBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer postFlushBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1500);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            discontinuousBuffer,
+            /* presentationTimeUs= */ 3_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    defaultAudioSink.flush();
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            postFlushBuffer,
+            /* presentationTimeUs= */ 20_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    playoutPositionUs.set(1_200_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(21_200_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_discontinuityWithConfigReuse_notifiesOnce() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer secondBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            secondBuffer, /* presentationTimeUs= */ 3_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(1_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(3_000_000L);
+    verify(mockListener).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_discontinuityThenSpeedChange_notifiesOnce() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer discontinuousBuffer = create44100HzNoiseBuffer(/* durationMs= */ 500);
+    ByteBuffer thirdBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            discontinuousBuffer,
+            /* presentationTimeUs= */ 3_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.setPlaybackParameters(new PlaybackParameters(/* speed= */ 2f));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            thirdBuffer, /* presentationTimeUs= */ 3_500_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(1_750_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(4_000_000L);
+    verify(mockListener).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_multipleDiscontinuities_notifiesAtEach() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer secondBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer thirdBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            secondBuffer, /* presentationTimeUs= */ 3_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            thirdBuffer, /* presentationTimeUs= */ 1_000_000L, /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    playoutPositionUs.set(1_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(3_000_000L);
+    verify(mockListener).onPositionDiscontinuity();
+    playoutPositionUs.set(2_000_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(1_000_000L);
+    verify(mockListener, times(2)).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_reconfigureBeforeDiscontinuity_notifies() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer discontinuousBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer postReconfigureBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            discontinuousBuffer,
+            /* presentationTimeUs= */ 3_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    defaultAudioSink.setAudioAttributes(
+        new AudioAttributes.Builder().setUsage(C.USAGE_ALARM).build());
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            postReconfigureBuffer,
+            /* presentationTimeUs= */ 4_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+
+    verify(mockListener, never()).onPositionDiscontinuity();
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(4_000_000L);
+    verify(mockListener).onPositionDiscontinuity();
+    playoutPositionUs.set(250_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(4_250_000L);
+    verify(mockListener).onPositionDiscontinuity();
+  }
+
+  @Test
+  public void getCurrentPositionUs_flushAfterReconfigure_noNotify() throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    AudioSink.Listener mockListener = mock(AudioSink.Listener.class);
+    setUpPositionControlledAudioSink(playoutPositionUs, mockListener);
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    ByteBuffer firstBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer discontinuousBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1000);
+    ByteBuffer postFlushBuffer = create44100HzNoiseBuffer(/* durationMs= */ 1500);
+
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            firstBuffer, /* presentationTimeUs= */ 10_000_000L, /* encodedAccessUnitCount= */ 1));
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            discontinuousBuffer,
+            /* presentationTimeUs= */ 3_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+    playoutPositionUs.set(500_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(10_500_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+    defaultAudioSink.setAudioAttributes(
+        new AudioAttributes.Builder().setUsage(C.USAGE_ALARM).build());
+    defaultAudioSink.flush();
+    retryUntilTrue(() ->
+        defaultAudioSink.handleBuffer(
+            postFlushBuffer,
+            /* presentationTimeUs= */ 20_000_000L,
+            /* encodedAccessUnitCount= */ 1));
+    defaultAudioSink.play();
+
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(20_000_000L);
+    playoutPositionUs.set(1_200_000L);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false))
+        .isEqualTo(21_200_000L);
+    verify(mockListener, never()).onPositionDiscontinuity();
+  }
+
+  @Test
   public void getFormatSupport_pcm16BitFloatOutputDisabled_supportedDirectly() {
     defaultAudioSink =
         new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build();
@@ -1894,6 +2200,7 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated builder methods.
   public void audioSinkWithAacAudioCapabilitiesWithoutOffload_doesNotSupportAac() {
     DefaultAudioSink defaultAudioSink =
         new DefaultAudioSink.Builder()
@@ -2152,8 +2459,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(expectedFormat)).isFalse();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void setPreferredDevice_audioCapabilitiesUpdated() {
@@ -2186,8 +2494,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(surroundFormat)).isTrue();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void onRoutingChanged_onActiveAudioTrack_audioCapabilitiesUpdated() throws Exception {
@@ -3746,8 +4055,9 @@ public final class DefaultAudioSinkTest {
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void addHdmiDevice() {
     ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_DTS_HD);
     ShadowAudioTrack.addDirectPlaybackSupport(
@@ -3798,8 +4108,9 @@ public final class DefaultAudioSinkTest {
     shadowOf(Looper.getMainLooper()).idle();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void removeHdmiDevice() {
     if (hdmiDevice != null) {
       ShadowAudioTrack.clearAllowedNonPcmEncodings();
@@ -3895,6 +4206,16 @@ public final class DefaultAudioSinkTest {
     return buffer;
   }
 
+  private void setUpPositionControlledAudioSink(
+      AtomicLong playoutPositionUs, AudioSink.Listener listener) {
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioProcessorChain(new DefaultAudioProcessorChain())
+            .setAudioOutputProvider(createPositionControllingAudioOutputProvider(playoutPositionUs))
+            .build();
+    defaultAudioSink.setListener(listener);
+  }
+
   private static AudioOutputProvider createPositionControllingAudioOutputProvider(
       AtomicLong playoutPositionUs) {
     return new ForwardingAudioOutputProvider(
@@ -3902,6 +4223,7 @@ public final class DefaultAudioSinkTest {
             .build()) {
       @Override
       public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+        playoutPositionUs.set(0L);
         return new ForwardingAudioOutput(super.getAudioOutput(config)) {
           @Override
           public long getPositionUs() {
