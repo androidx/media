@@ -307,6 +307,10 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `MediaItem.Builder.setDrmForceDefaultLicenseUri(boolean)`. Use
+        `MediaItem.Builder.setDrmConfiguration(DrmConfiguration)` and
+        `MediaItem.DrmConfiguration.Builder.setForceDefaultLicenseUri(boolean)`
+        instead.
     *   Remove `MediaItem.Builder.setLiveMaxPlaybackSpeed(float)`. Use
         `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
         `MediaItem.LiveConfiguration.Builder.setMaxPlaybackSpeed(float)`
