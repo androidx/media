@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.offline;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -229,14 +230,14 @@ public final class DownloadRequest implements Parcelable {
     int streamKeyCount = in.readInt();
     ArrayList<StreamKey> mutableStreamKeys = new ArrayList<>(streamKeyCount);
     for (int i = 0; i < streamKeyCount; i++) {
-      mutableStreamKeys.add(checkNotNull(in.readParcelable(StreamKey.class.getClassLoader())));
+      mutableStreamKeys.add(checkNotNull(readParcelable(in, StreamKey.class)));
     }
     streamKeys = Collections.unmodifiableList(mutableStreamKeys);
     keySetId = in.createByteArray();
     customCacheKey = in.readString();
     data = castNonNull(in.createByteArray());
-    byteRange = in.readParcelable(ByteRange.class.getClassLoader());
-    timeRange = in.readParcelable(TimeRange.class.getClassLoader());
+    byteRange = readParcelable(in, ByteRange.class);
+    timeRange = readParcelable(in, TimeRange.class);
   }
 
   /**
@@ -392,6 +393,15 @@ public final class DownloadRequest implements Parcelable {
           return new DownloadRequest[size];
         }
       };
+
+  private static <T extends Parcelable> @Nullable T readParcelable(Parcel in, Class<T> clazz) {
+    if (SDK_INT >= 34) {
+      return in.readParcelable(clazz.getClassLoader(), clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe method only reliable from API 34.
+    @Nullable T value = in.readParcelable(clazz.getClassLoader());
+    return value;
+  }
 
   /** Defines the byte range. */
   public static final class ByteRange implements Parcelable {

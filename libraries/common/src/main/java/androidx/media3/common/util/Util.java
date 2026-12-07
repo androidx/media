@@ -4573,7 +4573,7 @@ public final class Util {
     for (String iso2 : iso2Languages) {
       try {
         // This returns the ISO 639-2/T code for the language.
-        String iso3 = new Locale(iso2).getISO3Language();
+        String iso3 = Locale.forLanguageTag(iso2).getISO3Language();
         if (!TextUtils.isEmpty(iso3)) {
           replacedLanguages.put(iso3, iso2);
         }
