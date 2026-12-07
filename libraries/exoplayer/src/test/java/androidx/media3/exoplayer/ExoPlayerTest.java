@@ -13414,6 +13414,68 @@ public final class ExoPlayerTest {
   }
 
   @Test
+  public void loadControlBackBuffer_changedDuringPlayback_appliesToNextDiscard() throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(10_000_000);
+    LoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+        };
+    List<Long> discardPositionsUs = Collections.synchronizedList(new ArrayList<>());
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                mediaSourceEventDispatcher) {
+              @Override
+              public void discardBuffer(long positionUs, boolean toKeyframe) {
+                discardPositionsUs.add(positionUs);
+                super.discardBuffer(positionUs, toKeyframe);
+              }
+            };
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    player.play();
+
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 4_000);
+    List<Long> discardPositionsWithInitialBackBufferUs = new ArrayList<>(discardPositionsUs);
+    discardPositionsUs.clear();
+    backBufferDurationUs.set(2_000_000);
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 6_000);
+    List<Long> discardPositionsWithUpdatedBackBufferUs = new ArrayList<>(discardPositionsUs);
+    player.release();
+
+    long windowOffsetInPeriodUs = TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+    assertThat(discardPositionsWithInitialBackBufferUs).isNotEmpty();
+    assertThat(Collections.max(discardPositionsWithInitialBackBufferUs))
+        .isLessThan(windowOffsetInPeriodUs + 4_000_000 - 10_000_000);
+    assertThat(discardPositionsWithUpdatedBackBufferUs).isNotEmpty();
+    assertThat(Collections.min(discardPositionsWithUpdatedBackBufferUs))
+        .isAtLeast(windowOffsetInPeriodUs + 4_000_000 - 2_000_000);
+    assertThat(Collections.max(discardPositionsWithUpdatedBackBufferUs))
+        .isLessThan(windowOffsetInPeriodUs + 6_000_000 - 2_000_000);
+  }
+
+  @Test
   public void rendererError_whileReadingAhead_isReportedAfterMediaItemTransition()
       throws Exception {
     // Throw an exception as soon as we try to process a buffer for the second item. This happens
