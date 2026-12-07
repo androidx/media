@@ -568,14 +568,6 @@ import org.jspecify.annotations.Nullable;
     return super.getPreviousMediaItemIndex();
   }
 
-  @SuppressWarnings("deprecation") // Forwarding deprecated call
-  @Deprecated
-  @Override
-  public int getNextWindowIndex() {
-    verifyApplicationThread();
-    return super.getNextWindowIndex();
-  }
-
   @Override
   public int getNextMediaItemIndex() {
     verifyApplicationThread();
