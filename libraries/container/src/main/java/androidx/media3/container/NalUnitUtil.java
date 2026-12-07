@@ -56,11 +56,6 @@ public final class NalUnitUtil {
   /** H.264 coded slice of an IDR picture. */
   public static final int H264_NAL_UNIT_TYPE_IDR = 5;
 
-  /**
-   * @deprecated Use {@link #H264_NAL_UNIT_TYPE_IDR}
-   */
-  @Deprecated public static final int NAL_UNIT_TYPE_IDR = H264_NAL_UNIT_TYPE_IDR;
-
   /** H.264 supplemental enhancement information. */
   public static final int H264_NAL_UNIT_TYPE_SEI = 6;
 
