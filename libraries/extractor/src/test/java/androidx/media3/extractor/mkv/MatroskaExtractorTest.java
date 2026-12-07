@@ -17,6 +17,7 @@ package androidx.media3.extractor.mkv;
 
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.Assert.assertThrows;
@@ -234,5 +235,44 @@ public class MatroskaExtractorTest {
             ? new byte[] {(byte) (0x80 | payload.length)}
             : new byte[] {(byte) (0x40 | (payload.length >> 8)), (byte) payload.length};
     return Bytes.concat(id, sizeBytes, payload);
+  }
+
+  @Test
+  public void read_flacTrack_setsMaxInputSizeFromStreamInfoBlock() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mka/bear-flac-16bit.mka");
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), fileBytes);
+
+    Format format = checkNotNull(output.trackOutputs.get(1).lastFormat);
+    assertThat(format.maxInputSize).isEqualTo(19032);
+  }
+
+  @Test
+  public void read_flacTrackWithUnexpectedStreamInfoBlockSize_leavesMaxInputSizeUnset()
+      throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mka/bear-flac-16bit.mka");
+    int streamMarkerIndex = Bytes.indexOf(fileBytes, "fLaC".getBytes(US_ASCII));
+    // The metadata block header follows the stream marker: one byte for the last-block flag and
+    // the block type, then the size of the block content in three bytes.
+    int blockContentSizeIndex = streamMarkerIndex + 5;
+    assertThat(fileBytes[blockContentSizeIndex]).isEqualTo(0);
+    assertThat(fileBytes[blockContentSizeIndex + 1]).isEqualTo(0);
+    assertThat(fileBytes[blockContentSizeIndex + 2]).isEqualTo(34);
+    fileBytes[blockContentSizeIndex + 2] = 33;
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), fileBytes);
+
+    Format format = checkNotNull(output.trackOutputs.get(1).lastFormat);
+    assertThat(format.maxInputSize).isEqualTo(Format.NO_VALUE);
+    byte[] codecPrivate = Iterables.getOnlyElement(format.initializationData);
+    assertThat(codecPrivate[7]).isEqualTo(33);
   }
 }
