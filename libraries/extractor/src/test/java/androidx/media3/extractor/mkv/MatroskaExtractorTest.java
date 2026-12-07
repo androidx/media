@@ -17,7 +17,6 @@ package androidx.media3.extractor.mkv;
 
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -48,7 +47,6 @@ import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -59,48 +57,6 @@ import org.robolectric.RobolectricTestParameterInjector;
 /** Unit tests for {@link MatroskaExtractor}. */
 @RunWith(RobolectricTestParameterInjector.class)
 public class MatroskaExtractorTest {
-
-  @Test
-  public void initializeFormat_mpeg4FourCcAliases_setsMpeg4VisualMimeType() throws Exception {
-    for (String fourCc : new String[] {"DX50", "XVID", "xvid", "FMP4"}) {
-      MatroskaExtractor.Track track = new MatroskaExtractor.Track();
-      track.codecId = "V_MS/VFW/FOURCC";
-      // The compression FourCC starts at byte 16 of the 40-byte BITMAPINFOHEADER.
-      track.codecPrivate = new byte[40];
-      System.arraycopy(fourCc.getBytes(StandardCharsets.US_ASCII), 0, track.codecPrivate, 16, 4);
-
-      track.initializeFormat(/* trackId= */ 1);
-
-      assertThat(checkNotNull(track.format).sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
-    }
-  }
-
-  @Test
-  public void initializeFormat_mpeg4FourCcWithCodecPrivate_preservesDecoderInitializationData()
-      throws Exception {
-    byte[] initializationData = {0, 0, 1, (byte) 0xB0, 1, 0, 0, 1, 0x20, 0x00};
-    for (String fourCc : new String[] {"DX50", "XVID", "xvid", "FMP4"}) {
-      MatroskaExtractor.Track track = new MatroskaExtractor.Track();
-      track.codecId = "V_MS/VFW/FOURCC";
-      track.width = 320;
-      track.height = 240;
-      ByteBuffer bitmapInfoHeader =
-          ByteBuffer.allocate(40 + initializationData.length).order(ByteOrder.LITTLE_ENDIAN);
-      bitmapInfoHeader.putInt(40).putInt(track.width).putInt(track.height);
-      bitmapInfoHeader.position(16);
-      bitmapInfoHeader.put(fourCc.getBytes(StandardCharsets.US_ASCII));
-      bitmapInfoHeader.position(40);
-      bitmapInfoHeader.put(initializationData);
-      track.codecPrivate = bitmapInfoHeader.array();
-
-      track.initializeFormat(/* trackId= */ 1);
-
-      Format format = checkNotNull(track.format);
-      assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
-      assertThat(format.initializationData).hasSize(1);
-      assertThat(format.initializationData.get(0)).isEqualTo(initializationData);
-    }
-  }
 
   @Test
   public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
@@ -176,6 +132,12 @@ public class MatroskaExtractorTest {
     DIVX_UPPER("DIVX", MimeTypes.VIDEO_DIVX),
     DIVX_LOWER("divx", MimeTypes.VIDEO_DIVX),
     DIVX_MIXED("DiVx", MimeTypes.VIDEO_DIVX),
+    DX50_UPPER("DX50", MimeTypes.VIDEO_MP4V),
+    DX50_LOWER("dx50", MimeTypes.VIDEO_MP4V),
+    XVID_UPPER("XVID", MimeTypes.VIDEO_MP4V),
+    XVID_LOWER("xvid", MimeTypes.VIDEO_MP4V),
+    FMP4_UPPER("FMP4", MimeTypes.VIDEO_MP4V),
+    FMP4_LOWER("fmp4", MimeTypes.VIDEO_MP4V),
     H263_UPPER("H263", MimeTypes.VIDEO_H263),
     H263_LOWER("h263", MimeTypes.VIDEO_H263),
     UNKNOWN("UNKN", MimeTypes.VIDEO_UNKNOWN);
@@ -201,6 +163,79 @@ public class MatroskaExtractorTest {
     assertThat(format).isNotNull();
     assertThat(format.sampleMimeType).isEqualTo(testCase.expectedMimeType);
     assertThat(format.initializationData).isEmpty();
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithExtraData_setsInitializationData(
+      @TestParameter({"DX50", "dx50", "XVID", "xvid", "FMP4", "fmp4"}) String fourCc)
+      throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1, 0, 0, 1, 0x20, 0x00};
+    byte[] mkvBytes = buildMkvWithFourCcTrack(createFourCcCodecPrivate(fourCc, expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithOddHeaderSizePadding_trimsTrailingByte() throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1};
+    byte[] paddedExtraData = Bytes.concat(expectedInitData, new byte[] {0});
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate(
+                "XVID", /* bitmapInfoHeaderSize= */ 40 + expectedInitData.length, paddedExtraData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithOddHeaderSizeWithoutPadding_preservesData() throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1};
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate(
+                "XVID",
+                /* bitmapInfoHeaderSize= */ 40 + expectedInitData.length,
+                expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithEvenHeaderSizeOneByteShort_preservesData() throws Exception {
+    byte[] expectedInitData = new byte[] {0};
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate("XVID", /* bitmapInfoHeaderSize= */ 40, expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
   }
 
   @Test
@@ -272,13 +307,20 @@ public class MatroskaExtractorTest {
   }
 
   private static byte[] createFourCcCodecPrivate(String fourCc, byte... extraData) {
+    return createFourCcCodecPrivate(fourCc, /* bitmapInfoHeaderSize= */ 40, extraData);
+  }
+
+  private static byte[] createFourCcCodecPrivate(
+      String fourCc, int bitmapInfoHeaderSize, byte... extraData) {
     byte[] fourCcBytes = fourCc.getBytes(US_ASCII);
     checkArgument(fourCcBytes.length == 4);
-    // 40-byte BITMAPINFOHEADER with the 4-byte biCompression FourCC at offset 16.
-    byte[] bitmapInfoHeader = new byte[40];
-    System.arraycopy(
-        fourCcBytes, /* srcPos= */ 0, bitmapInfoHeader, /* destPos= */ 16, fourCcBytes.length);
-    return Bytes.concat(bitmapInfoHeader, extraData);
+    // 40-byte BITMAPINFOHEADER with its size at offset 0 and the 4-byte compression FourCC at
+    // offset 16.
+    ByteBuffer bitmapInfoHeader = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
+    bitmapInfoHeader.putInt(/* index= */ 0, bitmapInfoHeaderSize);
+    bitmapInfoHeader.position(16);
+    bitmapInfoHeader.put(fourCcBytes);
+    return Bytes.concat(bitmapInfoHeader.array(), extraData);
   }
 
   private static byte[] buildMkvWithFourCcTrack(byte[] codecPrivate) {

@@ -3067,13 +3067,18 @@ public class MatroskaExtractor implements Extractor {
      */
     private static Pair<String, @Nullable List<byte[]>> parseFourCcPrivate(ParsableByteArray buffer)
         throws ParserException {
-      if (buffer.bytesLeft() < 20) {
+      int codecPrivateLength = buffer.bytesLeft();
+      if (codecPrivateLength < 20) {
         throw ParserException.createForMalformedContainer(
             "Error parsing FourCC private data", /* cause= */ null);
       }
-      buffer.skipBytes(16); // size(4), width(4), height(4), planes(2), bitcount(2).
+      long bitmapInfoHeaderSize = buffer.readLittleEndianUnsignedInt();
+      buffer.skipBytes(12); // width(4), height(4), planes(2), bitcount(2).
       // Normalize ASCII case because legacy AVI/VfW encoders and muxers vary in FourCC casing.
       String compression = Ascii.toLowerCase(buffer.readString(4, US_ASCII));
+      // The remaining 20 bytes of BITMAPINFOHEADER are:
+      // sizeImage(4), xPel/m(4), yPel/m(4), clrUsed(4), clrImportant(4).
+      int extraDataStartOffset = buffer.getPosition() + 20;
       switch (compression) {
         case FOURCC_COMPRESSION_DIVX:
           return new Pair<>(MimeTypes.VIDEO_DIVX, null);
@@ -3082,23 +3087,26 @@ public class MatroskaExtractor implements Extractor {
         case FOURCC_COMPRESSION_FMP4:
           {
             // The MPEG-4 Visual decoder configuration follows the BITMAPINFOHEADER.
-            int initializationDataOffset = buffer.getPosition() + 20;
+            int extraDataEndOffset = buffer.limit();
+            // Work around FFmpeg / VfW muxers that pad odd-length BITMAPINFOHEADER + extradata
+            // payloads to an even byte length while recording the unpadded length in
+            // bitmapInfoHeaderSize.
+            if (bitmapInfoHeaderSize % 2 != 0 && bitmapInfoHeaderSize == codecPrivateLength - 1) {
+              extraDataEndOffset--;
+            }
             @Nullable List<byte[]> initializationData =
-                initializationDataOffset < buffer.limit()
+                extraDataStartOffset < extraDataEndOffset
                     ? ImmutableList.of(
                         Arrays.copyOfRange(
-                            buffer.getData(), initializationDataOffset, buffer.limit()))
+                            buffer.getData(), extraDataStartOffset, extraDataEndOffset))
                     : null;
             return new Pair<>(MimeTypes.VIDEO_MP4V, initializationData);
           }
         case FOURCC_COMPRESSION_H263:
           return new Pair<>(MimeTypes.VIDEO_H263, null);
         case FOURCC_COMPRESSION_VC1:
-          // Search for the initialization data from the end of the BITMAPINFOHEADER. The last 20
-          // bytes of which are: sizeImage(4), xPel/m (4), yPel/m (4), clrUsed(4), clrImportant(4).
-          int startOffset = buffer.getPosition() + 20;
           byte[] bufferData = buffer.getData();
-          for (int offset = startOffset; offset < bufferData.length - 4; offset++) {
+          for (int offset = extraDataStartOffset; offset < bufferData.length - 4; offset++) {
             if (bufferData[offset] == 0x00
                 && bufferData[offset + 1] == 0x00
                 && bufferData[offset + 2] == 0x01

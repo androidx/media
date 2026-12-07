@@ -92,6 +92,8 @@
         of the track's `SamplingFrequency`, which can hold the original input
         sample rate (e.g. 44.1 kHz) and cause decoders to reject the track
         ([#3613](https://github.com/androidx/media/issues/3613)).
+    *   Matroska: Recognize `DX50`, `XVID`, and `FMP4` FourCCs as MPEG-4 Visual
+        ([#3591](https://github.com/androidx/media/pull/3591)).
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
