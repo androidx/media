@@ -29,6 +29,7 @@ import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Util;
 import androidx.media3.session.SessionToken.SessionTokenImpl;
 import androidx.media3.session.legacy.MediaSessionCompat;
@@ -210,7 +211,8 @@ import org.jspecify.annotations.Nullable;
     int uid = bundle.getInt(FIELD_UID);
     checkArgument(bundle.containsKey(FIELD_TYPE), "type should be set.");
     int type = bundle.getInt(FIELD_TYPE);
-    @Nullable ComponentName componentName = bundle.getParcelable(FIELD_COMPONENT_NAME);
+    @Nullable ComponentName componentName =
+        BundleCollectionUtil.getParcelable(bundle, FIELD_COMPONENT_NAME, ComponentName.class);
     String packageName = bundle.getString(FIELD_PACKAGE_NAME);
     checkArgument(!TextUtils.isEmpty(packageName), "package name should be set.");
     @Nullable Bundle extras = convertToNullIfInvalid(bundle.getBundle(FIELD_EXTRAS));

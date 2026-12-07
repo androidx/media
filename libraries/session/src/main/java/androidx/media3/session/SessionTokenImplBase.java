@@ -25,6 +25,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.text.TextUtils;
 import androidx.core.app.BundleCompat;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Util;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
@@ -281,10 +282,11 @@ import org.jspecify.annotations.Nullable;
     checkArgument(!TextUtils.isEmpty(packageName), "package name should be set.");
     String serviceName = bundle.getString(FIELD_SERVICE_NAME, /* defaultValue= */ "");
     @Nullable IBinder iSession = BundleCompat.getBinder(bundle, FIELD_ISESSION);
-    @Nullable ComponentName componentName = bundle.getParcelable(FIELD_COMPONENT_NAME);
+    @Nullable ComponentName componentName =
+        BundleCollectionUtil.getParcelable(bundle, FIELD_COMPONENT_NAME, ComponentName.class);
     @Nullable Bundle extras = convertToNullIfInvalid(bundle.getBundle(FIELD_EXTRAS));
     MediaSession.@Nullable Token platformTokenFromBundle =
-        bundle.getParcelable(FIELD_PLATFORM_TOKEN);
+        BundleCollectionUtil.getParcelable(bundle, FIELD_PLATFORM_TOKEN, MediaSession.Token.class);
     if (platformTokenFromBundle != null) {
       platformToken = platformTokenFromBundle;
     }

@@ -202,16 +202,18 @@ import org.jspecify.annotations.Nullable;
     int sessionInterfaceVersion =
         bundle.getInt(FIELD_SESSION_INTERFACE_VERSION, /* defaultValue= */ 0);
     IBinder sessionBinder = checkNotNull(BundleCompat.getBinder(bundle, FIELD_SESSION_BINDER));
-    @Nullable PendingIntent sessionActivity = bundle.getParcelable(FIELD_SESSION_ACTIVITY);
+    @Nullable PendingIntent sessionActivity =
+        BundleCollectionUtil.getParcelable(bundle, FIELD_SESSION_ACTIVITY, PendingIntent.class);
     @Nullable List<Bundle> customLayoutArrayList =
-        bundle.getParcelableArrayList(FIELD_CUSTOM_LAYOUT);
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_CUSTOM_LAYOUT, Bundle.class);
     ImmutableList<CommandButton> customLayout =
         customLayoutArrayList != null
             ? BundleCollectionUtil.fromBundleList(
                 b -> CommandButton.fromBundle(b, sessionInterfaceVersion), customLayoutArrayList)
             : ImmutableList.of();
     @Nullable List<Bundle> mediaButtonPreferencesArrayList =
-        bundle.getParcelableArrayList(FIELD_MEDIA_BUTTON_PREFERENCES);
+        BundleCollectionUtil.getParcelableArrayList(
+            bundle, FIELD_MEDIA_BUTTON_PREFERENCES, Bundle.class);
     ImmutableList<CommandButton> mediaButtonPreferences =
         mediaButtonPreferencesArrayList != null
             ? BundleCollectionUtil.fromBundleList(
@@ -219,7 +221,8 @@ import org.jspecify.annotations.Nullable;
                 mediaButtonPreferencesArrayList)
             : ImmutableList.of();
     @Nullable List<Bundle> commandButtonsForMediaItemsArrayList =
-        bundle.getParcelableArrayList(FIELD_COMMAND_BUTTONS_FOR_MEDIA_ITEMS);
+        BundleCollectionUtil.getParcelableArrayList(
+            bundle, FIELD_COMMAND_BUTTONS_FOR_MEDIA_ITEMS, Bundle.class);
     ImmutableList<CommandButton> commandButtonsForMediaItems =
         commandButtonsForMediaItemsArrayList != null
             ? BundleCollectionUtil.fromBundleList(
@@ -250,7 +253,8 @@ import org.jspecify.annotations.Nullable;
         playerInfoBundle == null
             ? PlayerInfo.DEFAULT
             : PlayerInfo.fromBundle(playerInfoBundle, sessionInterfaceVersion);
-    @Nullable Token platformToken = bundle.getParcelable(FIELD_PLATFORM_TOKEN);
+    @Nullable Token platformToken =
+        BundleCollectionUtil.getParcelable(bundle, FIELD_PLATFORM_TOKEN, Token.class);
     @Nullable String packageNameOverride = bundle.getString(FIELD_PACKAGE_NAME_OVERRIDE);
     return new ConnectionState(
         libraryVersion,

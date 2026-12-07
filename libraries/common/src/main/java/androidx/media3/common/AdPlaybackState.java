@@ -31,6 +31,7 @@ import androidx.annotation.CheckResult;
 import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.VisibleForTesting;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.math.LongMath;
@@ -882,16 +883,17 @@ public final class AdPlaybackState {
       long timeUs = bundle.getLong(FIELD_TIME_US);
       int count = bundle.getInt(FIELD_COUNT);
       int originalCount = bundle.getInt(FIELD_ORIGINAL_COUNT);
-      @Nullable ArrayList<@Nullable Uri> uriList = bundle.getParcelableArrayList(FIELD_URIS);
+      @Nullable ArrayList<@Nullable Uri> uriList =
+          BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_URIS, Uri.class);
       @Nullable ArrayList<@Nullable Bundle> mediaItemBundleList =
-          bundle.getParcelableArrayList(FIELD_MEDIA_ITEMS);
+          BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_MEDIA_ITEMS, Bundle.class);
       @AdState int @Nullable [] states = bundle.getIntArray(FIELD_STATES);
       long @Nullable [] durationsUs = bundle.getLongArray(FIELD_DURATIONS_US);
       long contentResumeOffsetUs = bundle.getLong(FIELD_CONTENT_RESUME_OFFSET_US);
       boolean isServerSideInserted = bundle.getBoolean(FIELD_IS_SERVER_SIDE_INSERTED);
       @Nullable ArrayList<String> ids = bundle.getStringArrayList(FIELD_IDS);
       @Nullable ArrayList<@Nullable Bundle> skipInfoBundleList =
-          bundle.getParcelableArrayList(FIELD_SKIP_INFOS);
+          BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_SKIP_INFOS, Bundle.class);
       boolean isPlaceholder = bundle.getBoolean(FIELD_IS_PLACEHOLDER);
       return new AdGroup(
           timeUs,
@@ -1934,7 +1936,8 @@ public final class AdPlaybackState {
    * @param interfaceVersion The {@link MediaLibraryInfo#INTERFACE_VERSION} of the sending process.
    */
   public static AdPlaybackState fromBundle(Bundle bundle, int interfaceVersion) {
-    @Nullable ArrayList<Bundle> adGroupBundleList = bundle.getParcelableArrayList(FIELD_AD_GROUPS);
+    @Nullable ArrayList<Bundle> adGroupBundleList =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_AD_GROUPS, Bundle.class);
     AdGroup @Nullable [] adGroups;
     if (adGroupBundleList == null) {
       adGroups = new AdGroup[0];

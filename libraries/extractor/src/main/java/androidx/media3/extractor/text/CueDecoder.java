@@ -51,7 +51,9 @@ public final class CueDecoder {
     parcel.setDataPosition(0);
     Bundle bundle = parcel.readBundle(Bundle.class.getClassLoader());
     parcel.recycle();
-    ArrayList<Bundle> bundledCues = checkNotNull(bundle.getParcelableArrayList(BUNDLE_FIELD_CUES));
+    ArrayList<Bundle> bundledCues =
+        checkNotNull(
+            BundleCollectionUtil.getParcelableArrayList(bundle, BUNDLE_FIELD_CUES, Bundle.class));
     return new CuesWithTiming(
         BundleCollectionUtil.fromBundleList(Cue::fromBundle, bundledCues),
         startTimeUs,

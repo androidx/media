@@ -26,6 +26,7 @@ import android.os.IBinder;
 import android.os.SharedMemory;
 import android.system.OsConstants;
 import androidx.annotation.RequiresApi;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -143,7 +144,8 @@ public final class BundleableByteArray {
     }
 
     private static byte @Nullable [] readFromBundle(Bundle bundle) {
-      @Nullable SharedMemory sharedMemory = bundle.getParcelable(FIELD_SHARED_MEMORY);
+      @Nullable SharedMemory sharedMemory =
+          BundleCollectionUtil.getParcelable(bundle, FIELD_SHARED_MEMORY, SharedMemory.class);
       if (sharedMemory == null) {
         return null;
       }

@@ -29,6 +29,7 @@ import android.view.KeyEvent;
 import androidx.core.app.NotificationCompat;
 import androidx.core.graphics.drawable.IconCompat;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import org.jspecify.annotations.Nullable;
 
@@ -46,7 +47,7 @@ import org.jspecify.annotations.Nullable;
     if (extras != null) {
       try {
         if (extras.containsKey(Intent.EXTRA_KEY_EVENT)) {
-          return extras.getParcelable(Intent.EXTRA_KEY_EVENT);
+          return BundleCollectionUtil.getParcelable(extras, Intent.EXTRA_KEY_EVENT, KeyEvent.class);
         }
       } catch (RuntimeException e) {
         Log.w(TAG, "Failed to get parcelable key event", e);
@@ -138,8 +139,7 @@ import org.jspecify.annotations.Nullable;
    */
   public @Nullable String getCustomAction(Intent intent) {
     @Nullable Bundle extras = intent.getExtras();
-    @Nullable Object customAction = extras != null ? extras.get(EXTRAS_KEY_ACTION_CUSTOM) : null;
-    return customAction instanceof String ? (String) customAction : null;
+    return extras != null ? extras.getString(EXTRAS_KEY_ACTION_CUSTOM) : null;
   }
 
   /**
@@ -148,8 +148,8 @@ import org.jspecify.annotations.Nullable;
    */
   public Bundle getCustomActionExtras(Intent intent) {
     @Nullable Bundle extras = intent.getExtras();
-    @Nullable Object customExtras =
-        extras != null ? extras.get(EXTRAS_KEY_ACTION_CUSTOM_EXTRAS) : null;
-    return customExtras instanceof Bundle ? (Bundle) customExtras : Bundle.EMPTY;
+    @Nullable Bundle customExtras =
+        extras != null ? extras.getBundle(EXTRAS_KEY_ACTION_CUSTOM_EXTRAS) : null;
+    return customExtras != null ? customExtras : Bundle.EMPTY;
   }
 }

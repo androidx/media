@@ -185,7 +185,8 @@ public final class TrackGroup {
   /** Restores a {@code TrackGroup} from a {@link Bundle}. */
   @UnstableApi
   public static TrackGroup fromBundle(Bundle bundle) {
-    @Nullable List<Bundle> formatBundles = bundle.getParcelableArrayList(FIELD_FORMATS);
+    @Nullable List<Bundle> formatBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_FORMATS, Bundle.class);
     List<Format> formats =
         formatBundles == null
             ? ImmutableList.of()

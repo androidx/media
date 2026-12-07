@@ -29,6 +29,7 @@ import android.text.TextUtils;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.BitmapLoader;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaLibraryService.LibraryParams;
 import androidx.media3.session.legacy.MediaBrowserCompat;
@@ -476,8 +477,10 @@ import org.jspecify.annotations.Nullable;
           ArrayList<Bundle> parcelableArrayList = null;
           try {
             parcelableArrayList =
-                extras.getParcelableArrayList(
-                    BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST);
+                BundleCollectionUtil.getParcelableArrayList(
+                    extras,
+                    BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST,
+                    Bundle.class);
           } catch (RuntimeException e) {
             Log.w(TAG, "Failed to get custom browser action root list", e);
           }

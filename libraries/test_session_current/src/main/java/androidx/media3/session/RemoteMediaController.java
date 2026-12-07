@@ -422,7 +422,9 @@ public class RemoteMediaController {
 
   public ImmutableList<CommandButton> getCustomLayout() throws RemoteException {
     Bundle customLayoutBundle = binder.getCustomLayout(controllerId);
-    ArrayList<Bundle> list = customLayoutBundle.getParcelableArrayList(KEY_COMMAND_BUTTON_LIST);
+    ArrayList<Bundle> list =
+        BundleCollectionUtil.getParcelableArrayList(
+            customLayoutBundle, KEY_COMMAND_BUTTON_LIST, Bundle.class);
     ImmutableList.Builder<CommandButton> customLayout = new ImmutableList.Builder<>();
     for (Bundle bundle : list) {
       customLayout.add(CommandButton.fromBundle(bundle, MediaLibraryInfo.INTERFACE_VERSION));
@@ -433,7 +435,8 @@ public class RemoteMediaController {
   public ImmutableList<CommandButton> getMediaButtonPreferences() throws RemoteException {
     Bundle mediaButtonPreferencesBundle = binder.getMediaButtonPreferences(controllerId);
     ArrayList<Bundle> list =
-        mediaButtonPreferencesBundle.getParcelableArrayList(KEY_COMMAND_BUTTON_LIST);
+        BundleCollectionUtil.getParcelableArrayList(
+            mediaButtonPreferencesBundle, KEY_COMMAND_BUTTON_LIST, Bundle.class);
     ImmutableList.Builder<CommandButton> mediaButtonPreferences = new ImmutableList.Builder<>();
     for (Bundle bundle : list) {
       mediaButtonPreferences.add(
