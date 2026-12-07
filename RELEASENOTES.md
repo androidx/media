@@ -153,6 +153,9 @@
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,
         matching the WebVTT specification.
+    *   WebVTT: Support cue identifiers starting with `NOTE` or equal to `STYLE`
+        when followed by a cue timing line
+        ([#3594](https://github.com/androidx/media/pull/3594)).
 *   Metadata:
     *   Fix issue in `Id3Decoder` where a malformed sub-frame with an invalid
         declared size could cause the enclosing `CHAP` or `CTOC` frame to be
