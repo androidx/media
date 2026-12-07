@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer;
 
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION;
+import static androidx.media3.common.Player.DISCONTINUITY_REASON_SKIP;
 import static androidx.media3.common.Player.STATE_ENDED;
 import static androidx.media3.common.Player.STATE_READY;
 import static androidx.media3.common.Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED;
@@ -780,6 +781,143 @@ public final class ExoPlayerAdPlaybackEnforcementTest {
     assertThat(player.getCurrentAdGroupIndex()).isEqualTo(-1);
     assertThat(player.getCurrentPeriodIndex()).isEqualTo(0);
     assertThat(player.getMediaItemCount()).isEqualTo(1);
+    player.release();
+  }
+
+  @Test
+  public void skipCurrentAd_notEnforcedMultiAdGroup_playsRemainingAds() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setEnforceAdPlaybackOnTimelineRefresh(false)
+            .build();
+    long firstSampleTimeUs = DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+    AdPlaybackState initialAdPlaybackState =
+        new AdPlaybackState("adsId", firstSampleTimeUs)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 0,
+                MediaItem.fromUri("http://www.example.com/ad0"))
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 1,
+                MediaItem.fromUri("http://www.example.com/ad1"));
+    List<PositionInfo> capturedOldPositions = new ArrayList<>();
+    List<PositionInfo> capturedNewPositions = new ArrayList<>();
+    List<Integer> capturedReasons = new ArrayList<>();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, int reason) {
+            capturedOldPositions.add(oldPosition);
+            capturedNewPositions.add(newPosition);
+            capturedReasons.add(reason);
+          }
+        });
+    Timeline contentTimeline =
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(10_000_000L).build());
+    FakeAdsLoader fakeAdsLoader = new FakeAdsLoader();
+    AdsMediaSource adsMediaSource =
+        new AdsMediaSource(
+            new FakeMediaSource(contentTimeline),
+            new DataSpec(Uri.EMPTY),
+            "adsId",
+            new FakeMediaSourceFactory(
+                new TimelineWindowDefinition.Builder().setDurationUs(1_000_000L)),
+            fakeAdsLoader,
+            /* adViewProvider= */ () -> null);
+    player.setMediaSource(adsMediaSource);
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(
+            (Supplier<Boolean>) () -> fakeAdsLoader.eventListeners.get("adsId") != null);
+    fakeAdsLoader.eventListeners.get("adsId").onAdPlaybackState(initialAdPlaybackState);
+    advance(player).untilState(STATE_READY);
+
+    fakeAdsLoader
+        .eventListeners
+        .get("adsId")
+        .onAdPlaybackState(
+            initialAdPlaybackState.withSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0));
+
+    advance(player).untilState(STATE_ENDED);
+    assertThat(capturedReasons)
+        .containsExactly(DISCONTINUITY_REASON_SKIP, DISCONTINUITY_REASON_AUTO_TRANSITION)
+        .inOrder();
+    assertThat(capturedOldPositions.get(0).adGroupIndex).isEqualTo(0);
+    assertThat(capturedOldPositions.get(0).adIndexInAdGroup).isEqualTo(0);
+    assertThat(capturedNewPositions.get(0).adGroupIndex).isEqualTo(0);
+    assertThat(capturedNewPositions.get(0).adIndexInAdGroup).isEqualTo(1);
+    assertThat(capturedOldPositions.get(1).adGroupIndex).isEqualTo(0);
+    assertThat(capturedOldPositions.get(1).adIndexInAdGroup).isEqualTo(1);
+    assertThat(capturedNewPositions.get(1).adGroupIndex).isEqualTo(C.INDEX_UNSET);
+    assertThat(capturedNewPositions.get(1).adIndexInAdGroup).isEqualTo(C.INDEX_UNSET);
+    player.release();
+  }
+
+  @Test
+  public void skipLastAd_notEnforcedMultiAdGroup_transitionsToContent() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setEnforceAdPlaybackOnTimelineRefresh(false)
+            .build();
+    long firstSampleTimeUs = DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+    AdPlaybackState initialAdPlaybackState =
+        new AdPlaybackState("adsId", firstSampleTimeUs)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 1,
+                MediaItem.fromUri("http://www.example.com/ad1"));
+    List<PositionInfo> capturedOldPositions = new ArrayList<>();
+    List<PositionInfo> capturedNewPositions = new ArrayList<>();
+    List<Integer> capturedReasons = new ArrayList<>();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, int reason) {
+            capturedOldPositions.add(oldPosition);
+            capturedNewPositions.add(newPosition);
+            capturedReasons.add(reason);
+          }
+        });
+    Timeline contentTimeline =
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(10_000_000L).build());
+    FakeAdsLoader fakeAdsLoader = new FakeAdsLoader();
+    AdsMediaSource adsMediaSource =
+        new AdsMediaSource(
+            new FakeMediaSource(contentTimeline),
+            new DataSpec(Uri.EMPTY),
+            "adsId",
+            new FakeMediaSourceFactory(
+                new TimelineWindowDefinition.Builder().setDurationUs(1_000_000L)),
+            fakeAdsLoader,
+            /* adViewProvider= */ () -> null);
+    player.setMediaSource(adsMediaSource);
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(
+            (Supplier<Boolean>) () -> fakeAdsLoader.eventListeners.get("adsId") != null);
+    fakeAdsLoader.eventListeners.get("adsId").onAdPlaybackState(initialAdPlaybackState);
+    advance(player).untilState(STATE_READY);
+
+    fakeAdsLoader
+        .eventListeners
+        .get("adsId")
+        .onAdPlaybackState(
+            initialAdPlaybackState.withSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1));
+
+    advance(player).untilState(STATE_ENDED);
+    assertThat(capturedReasons).containsExactly(DISCONTINUITY_REASON_SKIP);
+    assertThat(capturedOldPositions.get(0).adGroupIndex).isEqualTo(0);
+    assertThat(capturedOldPositions.get(0).adIndexInAdGroup).isEqualTo(1);
+    assertThat(capturedNewPositions.get(0).adGroupIndex).isEqualTo(C.INDEX_UNSET);
+    assertThat(capturedNewPositions.get(0).adIndexInAdGroup).isEqualTo(C.INDEX_UNSET);
     player.release();
   }
 }

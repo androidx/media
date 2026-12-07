@@ -42,6 +42,10 @@
         its placeholder period is already active. This is guarded by
         `Flags.FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET`, which is enabled
         in canary mode.
+    *   Fix an issue where skipping or failing to load an ad in a multi-ad group
+        skipped all remaining ads in the group when
+        `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false`
+        ([#3603](https://github.com/androidx/media/issues/3603)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
