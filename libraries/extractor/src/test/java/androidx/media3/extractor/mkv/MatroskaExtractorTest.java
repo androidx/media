@@ -17,6 +17,7 @@ package androidx.media3.extractor.mkv;
 
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.Assert.assertThrows;
@@ -28,6 +29,7 @@ import android.content.Context;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
@@ -41,6 +43,7 @@ import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
+import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -189,6 +192,37 @@ public class MatroskaExtractorTest {
 
     assertThrows(
         ParserException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes));
+  }
+
+  // Opus always decodes at 48 kHz. The Matroska spec requires the track's SamplingFrequency to be
+  // the OpusHead input sample rate (the original source rate), so it must not be used as-is.
+  @Test
+  public void read_opusTrackWithNon48kHzSamplingFrequency_uses48kHzSampleRate() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mkv/sample_with_opus_audio.mkv");
+    // Overwrite the 64-bit SamplingFrequency element (ID 0xB5, VINT size 0x88) from 48 kHz to
+    // 44.1 kHz.
+    byte[] samplingFrequency48kHz =
+        Bytes.concat(
+            new byte[] {(byte) 0xB5, (byte) 0x88},
+            Longs.toByteArray(Double.doubleToRawLongBits(48_000.0)));
+    int samplingFrequencyIndex = Bytes.indexOf(data, samplingFrequency48kHz);
+    checkState(samplingFrequencyIndex != -1);
+    System.arraycopy(
+        Longs.toByteArray(Double.doubleToRawLongBits(44_100.0)),
+        /* srcPos= */ 0,
+        data,
+        /* destPos= */ samplingFrequencyIndex + 2,
+        /* length= */ 8);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_OPUS);
+    assertThat(format.sampleRate).isEqualTo(OpusUtil.SAMPLE_RATE);
   }
 
   private static byte[] createFourCcCodecPrivate(String fourCc, byte... extraData) {
