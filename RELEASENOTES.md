@@ -92,6 +92,9 @@
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getCachedDuration()` to return `-1` (and
+        `hasCacheReachedEndOfStream()` to return `true`) for non-network data
+        sources, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
