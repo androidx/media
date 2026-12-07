@@ -15,12 +15,15 @@
  */
 package androidx.media3.extractor.avi;
 
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
+import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import org.jspecify.annotations.Nullable;
 
@@ -57,7 +60,7 @@ import org.jspecify.annotations.Nullable;
     int width = body.readLittleEndianInt();
     int height = body.readLittleEndianInt();
     body.skipBytes(4); // biPlanes (2 bytes), biBitCount (2 bytes).
-    int compression = body.readLittleEndianInt();
+    String compression = body.readString(4, US_ASCII);
     String mimeType = getMimeTypeFromCompression(compression);
     if (mimeType == null) {
       Log.w(TAG, "Ignoring track with unsupported compression " + compression);
@@ -116,26 +119,23 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
-  private static @Nullable String getMimeTypeFromCompression(int compression) {
-    switch (compression) {
-      case 0x3234504d: // MP42
+  private static @Nullable String getMimeTypeFromCompression(String compression) {
+    // Normalize ASCII case because legacy AVI/VfW encoders and muxers vary in FourCC casing.
+    switch (Ascii.toLowerCase(compression)) {
+      case "mp42":
         return MimeTypes.VIDEO_MP42;
-      case 0x3334504d: // MP43
+      case "mp43":
         return MimeTypes.VIDEO_MP43;
-      case 0x34363248: // H264
-      case 0x31637661: // avc1
-      case 0x31435641: // AVC1
+      case "h264":
+      case "avc1":
         return MimeTypes.VIDEO_H264;
-      case 0x44495633: // 3VID
-      case 0x78766964: // divx
-      case 0x58564944: // DIVX
-      case 0x30355844: // DX50
-      case 0x34504d46: // FMP4
-      case 0x64697678: // xvid
-      case 0x44495658: // XVID
+      case "3vid":
+      case "divx":
+      case "dx50":
+      case "fmp4":
+      case "xvid":
         return MimeTypes.VIDEO_MP4V;
-      case 0x47504a4d: // MJPG
-      case 0x67706a6d: // mjpg
+      case "mjpg":
         return MimeTypes.VIDEO_MJPEG;
       default:
         return null;
