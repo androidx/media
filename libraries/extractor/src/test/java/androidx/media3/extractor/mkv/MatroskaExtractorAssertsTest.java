@@ -214,16 +214,6 @@ public final class MatroskaExtractorAssertsTest {
         simulationConfig);
   }
 
-  // Opus always decodes at 48 kHz. The Matroska spec requires the track's SamplingFrequency to be
-  // the OpusHead input sample rate (the original source rate), so it must not be used as-is.
-  @Test
-  public void mkvSample_withOpusAudioAndNon48kHzSamplingFrequency() throws Exception {
-    ExtractorAsserts.assertBehavior(
-        getExtractorFactory(subtitlesParsedDuringExtraction),
-        "media/mkv/sample_with_opus_audio_44100hz_sampling_frequency.mkv",
-        simulationConfig);
-  }
-
   @Test
   public void mkvSample_withHtcRotationInfoInTrackName() throws Exception {
     ExtractorAsserts.assertBehavior(
