@@ -82,6 +82,7 @@ public class TestUtils {
    * @return {@code true} if a contains b. {@code false} otherwise. This may be incorrect if any
    *     bundle contains a bundle.
    */
+  @SuppressWarnings("deprecation") // Comparing values of unknown type.
   public static boolean contains(@Nullable Bundle a, @Nullable Bundle b) {
     if (a == b) {
       return true;
@@ -126,13 +127,13 @@ public class TestUtils {
           (KeyguardManager) activity.getSystemService(KEYGUARD_SERVICE);
       keyguardManager.requestDismissKeyguard(activity, null);
     } else {
-      activity
-          .getWindow()
-          .addFlags(
-              WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                  | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                  | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                  | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+      @SuppressWarnings("deprecation") // Using window flags before API 27.
+      int flags =
+          WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+              | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+              | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+              | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD;
+      activity.getWindow().addFlags(flags);
     }
   }
 

@@ -299,7 +299,9 @@ public final class DefaultMediaItemConverter implements MediaItemConverter {
           if (customDataExtras == null) {
             customDataExtras = new JSONObject();
           }
-          putCustomField(customDataExtras, key, extras.get(key));
+          @SuppressWarnings("deprecation") // Reading a value of unknown type.
+          @Nullable Object value = extras.get(key);
+          putCustomField(customDataExtras, key, value);
         }
       }
     }
@@ -544,6 +546,7 @@ public final class DefaultMediaItemConverter implements MediaItemConverter {
       return false;
     }
     @MediaMetadata.FieldType int type = MediaMetadata.getTypeForKey(key);
+    @SuppressWarnings("deprecation") // Reading a value of unknown type.
     @Nullable Object value = extras.get(key);
     switch (type) {
       case MediaMetadata.FIELD_TYPE_STRING:
@@ -655,7 +658,9 @@ public final class DefaultMediaItemConverter implements MediaItemConverter {
       if (key == null || key.isEmpty()) {
         continue;
       }
-      putCustomField(json, key, bundle.get(key));
+      @SuppressWarnings("deprecation") // Reading a value of unknown type.
+      @Nullable Object value = bundle.get(key);
+      putCustomField(json, key, value);
     }
     return json;
   }
