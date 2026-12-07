@@ -17,7 +17,6 @@ package androidx.media3.effect;
 
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_TARGET_LOG2_HDR_HEADROOM;
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.base.Preconditions.checkNotNull;
 
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
@@ -52,12 +51,16 @@ import org.jspecify.annotations.Nullable;
    *
    * <p>May be called on any thread.
    *
+   * @param glExecutor The {@link Executor} to run OpenGL operations on. Must not be a direct
+   *     executor.
    * @param errorConsumerExecutor The {@link Executor} on which {@code errorConsumer} is invoked.
    * @param errorConsumer The {@link Consumer} to report errors to.
    */
   /* package */ HagcGlTextureFrameProcessor(
-      Executor errorConsumerExecutor, Consumer<VideoFrameProcessingException> errorConsumer) {
-    super(errorConsumerExecutor, errorConsumer);
+      Executor glExecutor,
+      Executor errorConsumerExecutor,
+      Consumer<VideoFrameProcessingException> errorConsumer) {
+    super(glExecutor, errorConsumerExecutor, errorConsumer);
   }
 
   @Override
@@ -69,18 +72,11 @@ import org.jspecify.annotations.Nullable;
   protected void onFrameDiscontinuity() {}
 
   @Override
-  protected boolean onQueueFrame(
-      GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
-      throws VideoFrameProcessingException {
-    if (hasValidToneMap(frame)) {
+  protected @QueueResult int onQueueFrame(GlTextureFrame inputFrame) {
+    if (hasValidToneMap(inputFrame)) {
       // TODO: b/575451990 - Apply GPU tone mapping.
     }
-    return checkNotNull(downstreamConsumer).queue(frame, listenerExecutor, wakeupListener);
-  }
-
-  @Override
-  protected void onEndOfStream() {
-    checkNotNull(downstreamConsumer).signalEndOfStream();
+    return PASSTHROUGH;
   }
 
   @Override

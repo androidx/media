@@ -15,6 +15,9 @@
  */
 package androidx.media3.effect;
 
+import static androidx.media3.effect.BaseGlTextureFrameProcessor.ACCEPTED;
+import static androidx.media3.effect.BaseGlTextureFrameProcessor.PASSTHROUGH;
+import static androidx.media3.effect.BaseGlTextureFrameProcessor.TRY_AGAIN_LATER;
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_FRAME_DISCONTINUITY_NUMBER;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
@@ -36,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -50,6 +54,8 @@ public final class BaseGlTextureFrameProcessorTest {
   private static final Format TEST_FORMAT =
       new Format.Builder().setWidth(TEXTURE_WIDTH).setHeight(TEXTURE_HEIGHT).build();
 
+  private ArrayDeque<Runnable> queuedGlTasks;
+  private Executor glExecutor;
   private ArrayDeque<Runnable> queuedWakeupTasks;
   private Executor wakeupExecutor;
   private ArrayDeque<Runnable> queuedErrorTasks;
@@ -60,6 +66,8 @@ public final class BaseGlTextureFrameProcessorTest {
 
   @Before
   public void setUp() {
+    queuedGlTasks = new ArrayDeque<>();
+    glExecutor = queuedGlTasks::add;
     queuedWakeupTasks = new ArrayDeque<>();
     wakeupExecutor = queuedWakeupTasks::add;
     queuedErrorTasks = new ArrayDeque<>();
@@ -67,7 +75,8 @@ public final class BaseGlTextureFrameProcessorTest {
     downstreamConsumer = new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
     errorReference = new AtomicReference<>();
     processor =
-        new FakeGlTextureFrameProcessor(errorExecutor, /* errorConsumer= */ errorReference::set);
+        new FakeGlTextureFrameProcessor(
+            glExecutor, errorExecutor, /* errorConsumer= */ errorReference::set);
     processor.setOutput(downstreamConsumer);
   }
 
@@ -77,18 +86,43 @@ public final class BaseGlTextureFrameProcessorTest {
   }
 
   @Test
-  public void setOutput_whenNoInFlightFrames_setsDownstreamConsumer() {
+  public void constructor_directGlExecutor_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new FakeGlTextureFrameProcessor(
+                directExecutor(), errorExecutor, /* errorConsumer= */ errorReference::set));
+  }
+
+  @Test
+  public void setOutput_noInFlightFrames_forwardsFramesToNewDownstream() {
     FakeGlTextureFrameConsumer newDownstream =
         new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
+    GlTextureFrame outputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
 
     processor.setOutput(newDownstream);
+    processor.queueOutputFrame(outputFrame);
 
-    assertThat(processor.downstreamConsumer).isSameInstanceAs(newDownstream);
+    assertThat(newDownstream.framesReceived).isEqualTo(1);
+    assertThat(newDownstream.lastReceivedFrame).isSameInstanceAs(outputFrame);
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
   }
 
   @Test
   public void setOutput_whenHasInFlightFrames_throwsIllegalStateException() {
     processor.hasInFlightFrames = true;
+    FakeGlTextureFrameConsumer newDownstream =
+        new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
+
+    assertThrows(IllegalStateException.class, () -> processor.setOutput(newDownstream));
+  }
+
+  @Test
+  public void setOutput_pendingOutputFrames_throwsIllegalStateException() {
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    processor.queueOutputFrame(
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger()));
     FakeGlTextureFrameConsumer newDownstream =
         new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
 
@@ -109,7 +143,8 @@ public final class BaseGlTextureFrameProcessorTest {
   @Test
   public void queue_beforeSetOutput_throwsIllegalStateException() {
     FakeGlTextureFrameProcessor unconfiguredProcessor =
-        new FakeGlTextureFrameProcessor(errorExecutor, /* errorConsumer= */ errorReference::set);
+        new FakeGlTextureFrameProcessor(
+            glExecutor, errorExecutor, /* errorConsumer= */ errorReference::set);
     GlTextureFrame inputFrame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
 
@@ -142,6 +177,54 @@ public final class BaseGlTextureFrameProcessorTest {
   }
 
   @Test
+  public void queue_whenPassthroughAndDownstreamAccepts_forwardsFrame() throws Exception {
+    processor.nextQueueResult = PASSTHROUGH;
+    AtomicInteger releaseCount = new AtomicInteger();
+    GlTextureFrame inputFrame = createFrame(/* metadata= */ ImmutableMap.of(), releaseCount);
+    AtomicBoolean wakeupCalled = new AtomicBoolean();
+
+    boolean queued =
+        processor.queue(
+            inputFrame, wakeupExecutor, /* wakeupListener= */ () -> wakeupCalled.set(true));
+    // On pass-through, downstreamConsumer (not processor) owns wakeupListener, so processor must
+    // not cache or invoke it.
+    processor.maybeInvokePendingWakeupListener();
+
+    assertThat(queued).isTrue();
+    assertThat(processor.attemptedQueuedFrames).containsExactly(inputFrame);
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(inputFrame);
+    assertThat(releaseCount.get()).isEqualTo(1);
+    assertThat(queuedWakeupTasks).isEmpty();
+    assertThat(wakeupCalled.get()).isFalse();
+  }
+
+  @Test
+  public void queue_whenPassthroughAndDownstreamRejects_forwardsWakeup() throws Exception {
+    processor.nextQueueResult = PASSTHROUGH;
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    AtomicInteger releaseCount = new AtomicInteger();
+    GlTextureFrame inputFrame = createFrame(/* metadata= */ ImmutableMap.of(), releaseCount);
+    AtomicBoolean wakeupCalled = new AtomicBoolean();
+
+    boolean queued =
+        processor.queue(
+            inputFrame, wakeupExecutor, /* wakeupListener= */ () -> wakeupCalled.set(true));
+
+    assertThat(queued).isFalse();
+    // Verify wakeupListener is owned by downstreamConsumer rather than cached in processor.
+    processor.maybeInvokePendingWakeupListener();
+    assertThat(queuedWakeupTasks).isEmpty();
+
+    downstreamConsumer.triggerWakeup();
+    assertThat(queuedWakeupTasks).hasSize(1);
+    queuedWakeupTasks.remove().run();
+    assertThat(wakeupCalled.get()).isTrue();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(releaseCount.get()).isEqualTo(0);
+  }
+
+  @Test
   public void queue_withStaleDiscontinuityNumber_dropsAndReleasesFrame() throws Exception {
     AtomicInteger currentReleaseCount = new AtomicInteger();
     AtomicInteger staleReleaseCount = new AtomicInteger();
@@ -169,7 +252,7 @@ public final class BaseGlTextureFrameProcessorTest {
   @Test
   public void queue_withStaleDiscontinuityAndPendingWakeup_preservesWakeupListener()
       throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     AtomicInteger staleReleaseCount = new AtomicInteger();
     AtomicBoolean wakeupCalled = new AtomicBoolean();
     GlTextureFrame currentFrame =
@@ -208,7 +291,7 @@ public final class BaseGlTextureFrameProcessorTest {
             /* metadata= */ ImmutableMap.of(KEY_FRAME_DISCONTINUITY_NUMBER, 1),
             /* releaseCount= */ new AtomicInteger());
     AtomicBoolean firstWakeupCalled = new AtomicBoolean();
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     // Force trigger wakeup to verify the wakeup is cleared.
     processor.triggerWakeupInOnFrameDiscontinuity = true;
     assertThat(
@@ -217,7 +300,7 @@ public final class BaseGlTextureFrameProcessorTest {
                 wakeupExecutor,
                 /* wakeupListener= */ () -> firstWakeupCalled.set(true)))
         .isFalse();
-    processor.acceptNextFrame = true;
+    processor.nextQueueResult = ACCEPTED;
 
     boolean queuedSecond =
         processor.queue(secondFrame, wakeupExecutor, /* wakeupListener= */ () -> {});
@@ -258,7 +341,7 @@ public final class BaseGlTextureFrameProcessorTest {
   @Test
   public void queue_rejectedTriggersWakeupTwice_invokesWakeupListenerExactlyOnceOnExecutor()
       throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     GlTextureFrame inputFrame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
     AtomicInteger wakeupCount = new AtomicInteger();
@@ -278,7 +361,7 @@ public final class BaseGlTextureFrameProcessorTest {
 
   @Test
   public void queue_sameFrameQueuedTwice_overwritesPreviousWakeupListener() throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     GlTextureFrame frame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
     AtomicBoolean firstWakeupCalled = new AtomicBoolean();
@@ -303,7 +386,7 @@ public final class BaseGlTextureFrameProcessorTest {
 
   @Test
   public void queue_whenAcceptedAfterPriorRejection_clearsStaleWakeupListener() throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     GlTextureFrame frame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
     AtomicBoolean firstWakeupCalled = new AtomicBoolean();
@@ -311,7 +394,7 @@ public final class BaseGlTextureFrameProcessorTest {
             processor.queue(
                 frame, wakeupExecutor, /* wakeupListener= */ () -> firstWakeupCalled.set(true)))
         .isFalse();
-    processor.acceptNextFrame = true;
+    processor.nextQueueResult = ACCEPTED;
 
     boolean queuedSecond = processor.queue(frame, wakeupExecutor, /* wakeupListener= */ () -> {});
     processor.maybeInvokePendingWakeupListener();
@@ -322,9 +405,25 @@ public final class BaseGlTextureFrameProcessorTest {
   }
 
   @Test
+  public void queue_syncWakeupInOnQueueFrame_throwsIllegalStateException() throws Exception {
+    processor.triggerWakeupInOnQueueFrame = true;
+    GlTextureFrame inputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> processor.queue(inputFrame, wakeupExecutor, /* wakeupListener= */ () -> {}));
+    // Verify isQueueingFrame is reset after the exception so subsequent calls succeed.
+    processor.triggerWakeupInOnQueueFrame = false;
+    assertThat(processor.queue(inputFrame, wakeupExecutor, /* wakeupListener= */ () -> {}))
+        .isTrue();
+    processor.maybeInvokePendingWakeupListener();
+  }
+
+  @Test
   public void maybeInvokePendingWakeupListener_whenListenerThrowsRuntimeException_reportsError()
       throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     GlTextureFrame inputFrame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
     IllegalStateException failure = new IllegalStateException("wakeup failure");
@@ -363,20 +462,223 @@ public final class BaseGlTextureFrameProcessorTest {
     processor.signalEndOfStream();
 
     assertThat(processor.onEndOfStreamCount).isEqualTo(1);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isTrue();
+  }
+
+  @Test
+  public void signalEndOfStream_pendingOutput_defersUntilOutputDrained() {
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    processor.queueOutputFrame(
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger()));
+
+    processor.signalEndOfStream();
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
+
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    queuedGlTasks.remove().run();
+
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isTrue();
   }
 
   @Test
   public void signalEndOfStream_beforeSetOutput_throwsIllegalStateException() {
     FakeGlTextureFrameProcessor unconfiguredProcessor =
-        new FakeGlTextureFrameProcessor(errorExecutor, /* errorConsumer= */ errorReference::set);
+        new FakeGlTextureFrameProcessor(
+            glExecutor, errorExecutor, /* errorConsumer= */ errorReference::set);
 
     assertThrows(IllegalStateException.class, unconfiguredProcessor::signalEndOfStream);
   }
 
   @Test
+  public void queueOutputFrame_downstreamAccepts_forwardsOutputToDownstream() throws Exception {
+    GlTextureFrame outputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    processor.outputFrameToQueueInOnQueueFrame = outputFrame;
+    GlTextureFrame inputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+
+    boolean queued = processor.queue(inputFrame, wakeupExecutor, /* wakeupListener= */ () -> {});
+
+    assertThat(queued).isTrue();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(outputFrame);
+    assertThat(queuedGlTasks).isEmpty();
+    assertThat(queuedWakeupTasks).isEmpty();
+  }
+
+  @Test
+  public void queue_downstreamRejectsThenWakeupListener_upstreamQueuesFrame() throws Exception {
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    GlTextureFrame outputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    processor.queueOutputFrame(outputFrame);
+    processor.nextQueueResult = TRY_AGAIN_LATER;
+    AtomicBoolean upstreamQueuedFrame = new AtomicBoolean();
+    GlTextureFrame inputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    assertThat(
+            processor.queue(
+                inputFrame,
+                wakeupExecutor,
+                /* wakeupListener= */ () -> {
+                  try {
+                    upstreamQueuedFrame.set(
+                        processor.queue(
+                            inputFrame, wakeupExecutor, /* wakeupListener= */ () -> {}));
+                  } catch (VideoFrameProcessingException e) {
+                    throw new AssertionError(e);
+                  }
+                }))
+        .isFalse();
+
+    // Downstream regains capacity and triggers its wakeup listener. Running the posted GL task
+    // drains the buffered outputFrame downstream and posts the upstream wakeup listener, which
+    // retries queueing inputFrame once processor has capacity again.
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(queuedGlTasks).hasSize(1);
+    queuedGlTasks.remove().run();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(outputFrame);
+    assertThat(queuedWakeupTasks).hasSize(1);
+    assertThat(upstreamQueuedFrame.get()).isFalse();
+
+    processor.nextQueueResult = ACCEPTED;
+    queuedWakeupTasks.remove().run();
+
+    assertThat(upstreamQueuedFrame.get()).isTrue();
+    assertThat(processor.attemptedQueuedFrames).containsExactly(inputFrame, inputFrame).inOrder();
+  }
+
+  @Test
+  public void queue_passthroughWithPendingOutput_waitsForPendingOutputToDrain() throws Exception {
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    GlTextureFrame outputFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    processor.queueOutputFrame(outputFrame);
+    processor.nextQueueResult = PASSTHROUGH;
+    AtomicInteger passthroughReleaseCount = new AtomicInteger();
+    GlTextureFrame passthroughFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), passthroughReleaseCount);
+    AtomicBoolean wakeupCalled = new AtomicBoolean();
+
+    // Verify a pass-through frame cannot overtake a buffered outputFrame: processor rejects it
+    // without forwarding or releasing it while pendingOutputFrames is non-empty.
+    boolean queuedBeforeDrain =
+        processor.queue(
+            passthroughFrame, wakeupExecutor, /* wakeupListener= */ () -> wakeupCalled.set(true));
+    assertThat(queuedBeforeDrain).isFalse();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(passthroughReleaseCount.get()).isEqualTo(0);
+
+    // Once downstream accepts frames and triggers wakeup, running the GL task drains outputFrame
+    // first and wakes upstream; retrying then forwards passthroughFrame second in order.
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    queuedGlTasks.remove().run();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(1);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(outputFrame);
+    queuedWakeupTasks.remove().run();
+    boolean queuedAfterDrain =
+        processor.queue(passthroughFrame, wakeupExecutor, /* wakeupListener= */ () -> {});
+
+    assertThat(wakeupCalled.get()).isTrue();
+    assertThat(queuedAfterDrain).isTrue();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(2);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(passthroughFrame);
+  }
+
+  @Test
+  public void queueOutputFrame_drainsPendingBeforeWakeup_wakesUpstream() throws Exception {
+    // Buffer outputFrame1 while downstream is full, then block an upstream PASSTHROUGH frame.
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    GlTextureFrame outputFrame1 =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    processor.queueOutputFrame(outputFrame1);
+    processor.nextQueueResult = PASSTHROUGH;
+    GlTextureFrame passthroughFrame =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    AtomicInteger wakeupCount = new AtomicInteger();
+    assertThat(
+            processor.queue(
+                passthroughFrame,
+                wakeupExecutor,
+                /* wakeupListener= */ wakeupCount::incrementAndGet))
+        .isFalse();
+
+    // Downstream regains capacity and posts onDownstreamWakeup, but a second async
+    // queueOutputFrame drains both pending outputs before that posted GL task runs.
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    GlTextureFrame outputFrame2 =
+        createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
+    processor.queueOutputFrame(outputFrame2);
+    queuedGlTasks.remove().run();
+    while (!queuedWakeupTasks.isEmpty()) {
+      queuedWakeupTasks.remove().run();
+    }
+
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(2);
+    assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(outputFrame2);
+    assertThat(wakeupCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void queue_withFrameDiscontinuity_releasesPendingOutputAndResetsEos() throws Exception {
+    // Queue a frame in stream 0, then block downstreamConsumer so processor holds a pending output
+    // frame and a pending EOS for stream 0 (downstreamConsumer has received neither).
+    GlTextureFrame firstFrame =
+        createFrame(
+            /* metadata= */ ImmutableMap.of(KEY_FRAME_DISCONTINUITY_NUMBER, 0),
+            /* releaseCount= */ new AtomicInteger());
+    assertThat(processor.queue(firstFrame, wakeupExecutor, /* wakeupListener= */ () -> {}))
+        .isTrue();
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    AtomicInteger outputReleaseCount = new AtomicInteger();
+    processor.queueOutputFrame(createFrame(/* metadata= */ ImmutableMap.of(), outputReleaseCount));
+    processor.signalEndOfStream();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
+
+    // Queueing a frame from stream 1 triggers a discontinuity: processor releases the pending
+    // stream-0 output frame and clears pending EOS. A subsequent downstream wakeup forwards
+    // nothing and does not signal EOS to downstreamConsumer.
+    GlTextureFrame secondFrame =
+        createFrame(
+            /* metadata= */ ImmutableMap.of(KEY_FRAME_DISCONTINUITY_NUMBER, 1),
+            /* releaseCount= */ new AtomicInteger());
+    boolean queuedSecond =
+        processor.queue(secondFrame, wakeupExecutor, /* wakeupListener= */ () -> {});
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    queuedGlTasks.remove().run();
+
+    assertThat(queuedSecond).isTrue();
+    assertThat(outputReleaseCount.get()).isEqualTo(1);
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
+  }
+
+  @Test
+  public void queueOutputFrame_downstreamThrows_releasesFrameAndPropagatesError() {
+    AtomicInteger outputReleaseCount = new AtomicInteger();
+    VideoFrameProcessingException failure = new VideoFrameProcessingException("downstream failed");
+    downstreamConsumer.exceptionToThrowOnQueueing = failure;
+
+    processor.queueOutputFrame(createFrame(/* metadata= */ ImmutableMap.of(), outputReleaseCount));
+    queuedErrorTasks.remove().run();
+
+    assertThat(outputReleaseCount.get()).isEqualTo(1);
+    assertThat(errorReference.get()).isSameInstanceAs(failure);
+  }
+
+  @Test
   public void close_withPendingWakeupListener_invokesOnCloseClearsWakeupAndLeavesDownstreamOpen()
       throws Exception {
-    processor.acceptNextFrame = false;
+    processor.nextQueueResult = TRY_AGAIN_LATER;
     GlTextureFrame inputFrame =
         createFrame(/* metadata= */ ImmutableMap.of(), /* releaseCount= */ new AtomicInteger());
     AtomicBoolean wakeupCalled = new AtomicBoolean();
@@ -393,6 +695,26 @@ public final class BaseGlTextureFrameProcessorTest {
     assertThat(downstreamConsumer.closeThread).isNull();
     assertThat(queuedWakeupTasks).isEmpty();
     assertThat(wakeupCalled.get()).isFalse();
+  }
+
+  @Test
+  public void close_withPendingOutput_releasesFramesAndIgnoresLateWakeup() throws Exception {
+    downstreamConsumer.shouldAcceptIncomingFrames = false;
+    AtomicInteger pendingReleaseCount = new AtomicInteger();
+    processor.queueOutputFrame(createFrame(/* metadata= */ ImmutableMap.of(), pendingReleaseCount));
+    processor.signalEndOfStream();
+    AtomicInteger lateReleaseCount = new AtomicInteger();
+
+    processor.close();
+    processor.queueOutputFrame(createFrame(/* metadata= */ ImmutableMap.of(), lateReleaseCount));
+    downstreamConsumer.shouldAcceptIncomingFrames = true;
+    downstreamConsumer.triggerWakeup();
+    queuedGlTasks.remove().run();
+
+    assertThat(pendingReleaseCount.get()).isEqualTo(1);
+    assertThat(lateReleaseCount.get()).isEqualTo(1);
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
   }
 
   private static GlTextureFrame createFrame(
@@ -416,17 +738,21 @@ public final class BaseGlTextureFrameProcessorTest {
 
     final List<GlTextureFrame> attemptedQueuedFrames;
     boolean hasInFlightFrames;
-    boolean acceptNextFrame;
+    @QueueResult int nextQueueResult;
     boolean triggerWakeupInOnFrameDiscontinuity;
+    boolean triggerWakeupInOnQueueFrame;
+    @Nullable GlTextureFrame outputFrameToQueueInOnQueueFrame;
     int onFrameDiscontinuityCount;
     int onEndOfStreamCount;
     int onCloseCount;
 
     FakeGlTextureFrameProcessor(
-        Executor errorConsumerExecutor, Consumer<VideoFrameProcessingException> errorConsumer) {
-      super(errorConsumerExecutor, errorConsumer);
+        Executor glExecutor,
+        Executor errorConsumerExecutor,
+        Consumer<VideoFrameProcessingException> errorConsumer) {
+      super(glExecutor, errorConsumerExecutor, errorConsumer);
       attemptedQueuedFrames = new ArrayList<>();
-      acceptNextFrame = true;
+      nextQueueResult = ACCEPTED;
     }
 
     void reportError(Exception exception) {
@@ -447,18 +773,22 @@ public final class BaseGlTextureFrameProcessorTest {
     }
 
     @Override
-    protected boolean onQueueFrame(
-        GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener) {
+    protected @QueueResult int onQueueFrame(GlTextureFrame frame) {
       attemptedQueuedFrames.add(frame);
-      if (!acceptNextFrame) {
-        setPendingWakeupListener(listenerExecutor, wakeupListener);
+      if (outputFrameToQueueInOnQueueFrame != null) {
+        queueOutputFrame(outputFrameToQueueInOnQueueFrame);
+        outputFrameToQueueInOnQueueFrame = null;
       }
-      return acceptNextFrame;
+      if (triggerWakeupInOnQueueFrame) {
+        maybeInvokePendingWakeupListener();
+      }
+      return nextQueueResult;
     }
 
     @Override
     protected void onEndOfStream() {
       onEndOfStreamCount++;
+      super.onEndOfStream();
     }
 
     @Override
