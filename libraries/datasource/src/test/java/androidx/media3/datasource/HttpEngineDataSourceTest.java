@@ -18,6 +18,7 @@ package androidx.media3.datasource;
 import static android.net.http.NetworkException.ERROR_HOSTNAME_NOT_RESOLVED;
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.min;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -45,18 +46,21 @@ import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.CookieHandler;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -86,11 +90,8 @@ public final class HttpEngineDataSourceTest {
   private static final String TEST_URL = "http://google.com/video/";
   private static final String TEST_CONTENT_TYPE = "test/test";
   private static final String TEST_REQUEST_COOKIE = "foo=bar";
-  private static final String TEST_REQUEST_COOKIE_2 = "baz=qux";
   private static final String TEST_RESPONSE_SET_COOKIE =
       TEST_REQUEST_COOKIE + ";path=/video; expires 31-12-2099 23:59:59 GMT";
-  private static final String TEST_RESPONSE_SET_COOKIE_2 =
-      TEST_REQUEST_COOKIE_2 + ";path=/; expires 31-12-2099 23:59:59 GMT";
   private static final byte[] TEST_POST_BODY = Util.getUtf8Bytes("test post body");
   private static final long TEST_CONTENT_LENGTH = 16000L;
 
@@ -1456,6 +1457,248 @@ public final class HttpEngineDataSourceTest {
     verify(mockUrlRequestBuilder).setDirectExecutorAllowed(true);
   }
 
+  @Test
+  public void open_reuseRedirectInvalidContentType_clearsCacheAndThrows() throws Exception {
+    dataSourceUnderTest =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+                .setContentTypePredicate(type -> type.startsWith("audio/"))
+                .setReuseRedirectedUri(true)
+                .createDataSource();
+    dataSourceUnderTest.addTransferListener(mockTransferListener);
+    testResponseHeader.put("Content-Type", "audio/mpeg");
+    String staleUrl = "http://cdn.example.com/stale";
+    String freshUrl = "http://cdn.example.com/fresh";
+    mockStartActions(
+        onResponseStartedAction(staleUrl),
+        () -> {
+          testResponseHeader.put("Content-Type", "text/html");
+          onResponseStartedAction(staleUrl).run();
+        },
+        () -> {
+          testResponseHeader.put("Content-Type", "audio/mpeg");
+          onResponseStartedAction(freshUrl).run();
+        },
+        onResponseStartedAction(freshUrl));
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    HttpDataSource.InvalidContentTypeException thrownType =
+        assertThrows(
+            HttpDataSource.InvalidContentTypeException.class,
+            () -> dataSourceUnderTest.open(testDataSpec));
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    Uri afterInvalidContentTypeUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+
+    assertThat(thrownType.contentType).isEqualTo("text/html");
+    assertThat(afterInvalidContentTypeUri).isEqualTo(Uri.parse(freshUrl));
+    assertRequestedUrls(TEST_URL, staleUrl, TEST_URL, freshUrl);
+  }
+
+  @Test
+  public void open_reuseRedirectNonCanonicalUri_doesNotCache() throws Exception {
+    dataSourceUnderTest = createReuseRedirectedUriDataSource();
+    String nonCanonicalUrl = "HTTP://TEST.EXAMPLE/file#frag";
+    String canonicalUrl = "http://test.example/file";
+    DataSpec nonCanonicalSpec = new DataSpec.Builder().setUri(nonCanonicalUrl).build();
+    mockStartActions(onResponseStartedAction(canonicalUrl), onResponseStartedAction(canonicalUrl));
+
+    dataSourceUnderTest.open(nonCanonicalSpec);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(nonCanonicalSpec);
+    dataSourceUnderTest.close();
+
+    assertRequestedUrls(nonCanonicalUrl, nonCanonicalUrl);
+  }
+
+  @Test
+  public void open_reusedRedirectWithSetCookie_forwardsCookieAndUpdatesCache() throws Exception {
+    List<Map<String, String>> capturedHeaders = new ArrayList<>();
+    when(mockHttpEngine.newUrlRequestBuilder(anyString(), any(), any()))
+        .thenAnswer(invocation -> {
+          Map<String, String> headers = new HashMap<>();
+          capturedHeaders.add(headers);
+          UrlRequest.Builder builder = mock(UrlRequest.Builder.class);
+          when(builder.setPriority(anyInt())).thenReturn(builder);
+          when(builder.setDirectExecutorAllowed(anyBoolean())).thenReturn(builder);
+          when(builder.addHeader(anyString(), anyString()))
+              .thenAnswer(headerInvocation -> {
+                headers.put(headerInvocation.getArgument(0), headerInvocation.getArgument(1));
+                return builder;
+              });
+          when(builder.build()).thenReturn(mockUrlRequest);
+          return builder;
+        });
+    dataSourceUnderTest =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+                .setHandleSetCookieRequests(true)
+                .setReuseRedirectedUri(true)
+                .createDataSource();
+    String hop1Url = "https://cdn.example.com/hop1";
+    String hop2Url = "https://cdn.example.com/hop2";
+    mockStartActions(
+        onResponseStartedAction(hop1Url),
+        () -> {
+          testResponseHeader.put("Set-Cookie", "session=fresh; Path=/");
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(hop1Url, 302), hop2Url);
+        },
+        () -> {
+          testResponseHeader.remove("Set-Cookie");
+          onResponseStartedAction(hop2Url).run();
+        },
+        onResponseStartedAction(hop2Url));
+    DataSpec specWithHeaders =
+        new DataSpec.Builder()
+            .setUri(TEST_URL)
+            .setHttpRequestHeaders(ImmutableMap.of("X-Custom", "keep"))
+            .build();
+
+    dataSourceUnderTest.open(specWithHeaders);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(specWithHeaders);
+    Uri resolvedUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(specWithHeaders);
+    dataSourceUnderTest.close();
+
+    assertThat(resolvedUri).isEqualTo(Uri.parse(hop2Url));
+    assertRequestedUrls(TEST_URL, hop1Url, hop2Url, hop2Url);
+    assertThat(capturedHeaders).hasSize(4);
+    assertThat(capturedHeaders.get(2)).containsEntry("Cookie", "session=fresh;");
+    assertThat(capturedHeaders.get(2)).containsEntry("X-Custom", "keep");
+    verify(mockUrlRequest, never()).followRedirect();
+  }
+
+  @Test
+  public void open_reuseRedirectInterrupted_preservesCache() throws Exception {
+    dataSourceUnderTest = createReuseRedirectedUriDataSource();
+    String redirectedUrl = "http://cdn.example.com/redirected";
+    mockStartActions(
+        onResponseStartedAction(redirectedUrl),
+        () -> Thread.currentThread().interrupt(),
+        onResponseStartedAction(redirectedUrl));
+    HttpDataSourceException thrownException;
+    boolean wasInterrupted;
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    try {
+      thrownException =
+          assertThrows(HttpDataSourceException.class, () -> dataSourceUnderTest.open(testDataSpec));
+      wasInterrupted = Thread.interrupted();
+    } finally {
+      Thread.interrupted();
+    }
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+
+    assertThat(wasInterrupted).isTrue();
+    assertThat(thrownException).hasCauseThat().isInstanceOf(InterruptedIOException.class);
+    assertRequestedUrls(TEST_URL, redirectedUrl, redirectedUrl);
+  }
+
+  @Test
+  public void read_byteArrayReusedInterruptedAtZeroBytes_preservesCache() throws Exception {
+    dataSourceUnderTest = createReuseRedirectedUriDataSource();
+    String redirectedUrl = "http://cdn.example.com/redirected";
+    mockStartActions(
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl));
+    doAnswer(invocation -> {
+          Thread.currentThread().interrupt();
+          return null;
+        })
+        .when(mockUrlRequest)
+        .read(any(ByteBuffer.class));
+    byte[] buffer = new byte[8];
+    HttpDataSourceException thrownException;
+    boolean wasInterrupted;
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    try {
+      dataSourceUnderTest.open(testDataSpec);
+      thrownException =
+          assertThrows(
+              HttpDataSourceException.class,
+              () -> dataSourceUnderTest.read(buffer, /* offset= */ 0, /* length= */ 8));
+      wasInterrupted = Thread.interrupted();
+    } finally {
+      Thread.interrupted();
+    }
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+
+    assertThat(wasInterrupted).isTrue();
+    assertThat(thrownException).hasCauseThat().isInstanceOf(InterruptedIOException.class);
+    assertRequestedUrls(TEST_URL, redirectedUrl, redirectedUrl);
+  }
+
+  @Test
+  public void read_byteBufferReusedFailAfterBytes_preservesCache() throws Exception {
+    dataSourceUnderTest = createReuseRedirectedUriDataSource();
+    String redirectedUrl = "http://cdn.example.com/redirected";
+    mockStartActions(
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl));
+    mockReadBytesThenFail(8);
+    ByteBuffer directBuffer = ByteBuffer.allocateDirect(8);
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    int bytesRead = dataSourceUnderTest.read(directBuffer);
+    directBuffer.clear();
+    assertThrows(HttpDataSourceException.class, () -> dataSourceUnderTest.read(directBuffer));
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+
+    assertThat(bytesRead).isEqualTo(8);
+    assertRequestedUrls(TEST_URL, redirectedUrl, redirectedUrl);
+  }
+
+  @Test
+  public void read_byteBufferReusedFailAtZeroBytes_clearsCache() throws Exception {
+    dataSourceUnderTest = createReuseRedirectedUriDataSource();
+    String redirectedUrl = "http://cdn.example.com/redirected";
+    mockStartActions(
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl),
+        onResponseStartedAction(redirectedUrl));
+    mockReadBytesThenFail(8);
+    ByteBuffer directBuffer = ByteBuffer.allocateDirect(8);
+
+    dataSourceUnderTest.open(testDataSpec);
+    int initialBytesRead = dataSourceUnderTest.read(directBuffer);
+    directBuffer.clear();
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    assertThrows(HttpDataSourceException.class, () -> dataSourceUnderTest.read(directBuffer));
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+
+    assertThat(initialBytesRead).isGreaterThan(0);
+    assertRequestedUrls(TEST_URL, redirectedUrl, TEST_URL);
+  }
+
   // Helper methods.
 
   private void mockStatusResponse() {
@@ -1661,5 +1904,68 @@ public final class HttpEngineDataSourceTest {
         return false;
       }
     };
+  }
+
+  private HttpEngineDataSource createReuseRedirectedUriDataSource() {
+    HttpEngineDataSource dataSource =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+                .setReuseRedirectedUri(true)
+                .createDataSource();
+    dataSource.addTransferListener(mockTransferListener);
+    return dataSource;
+  }
+
+  private Runnable onResponseStartedAction(String url) {
+    return () ->
+        dataSourceUnderTest
+            .getCurrentUrlRequestCallback()
+            .onResponseStarted(mockUrlRequest, createUrlResponseInfoWithUrl(url, 200));
+  }
+
+  private void assertRequestedUrls(String... expectedUrls) {
+    ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+    verify(mockHttpEngine, times(expectedUrls.length))
+        .newUrlRequestBuilder(urlCaptor.capture(), any(), any());
+    assertThat(urlCaptor.getAllValues()).containsExactlyElementsIn(expectedUrls).inOrder();
+  }
+
+  private void mockStartActions(Runnable... actions) {
+    Queue<Runnable> actionQueue = new ArrayDeque<>(Arrays.asList(actions));
+    doAnswer(invocation -> {
+          actionQueue.remove().run();
+          return null;
+        })
+        .when(mockUrlRequest)
+        .start();
+  }
+
+  private void mockReadBytesThenFail(int bytesBeforeFailure) {
+    AtomicInteger remaining = new AtomicInteger(bytesBeforeFailure);
+    doAnswer(invocation -> {
+          if (remaining.get() > 0) {
+            ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
+            int readLength = min(remaining.get(), inputBuffer.remaining());
+            inputBuffer.put(buildTestDataBuffer(0, readLength));
+            remaining.addAndGet(-readLength);
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onReadCompleted(mockUrlRequest, testUrlResponseInfo, inputBuffer);
+          } else {
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onFailed(
+                    mockUrlRequest,
+                    createUrlResponseInfo(500),
+                    createNetworkException(
+                        /* errorCode= */ Integer.MAX_VALUE,
+                        /* cause= */ new IllegalArgumentException()));
+          }
+          return null;
+        })
+        .when(mockUrlRequest)
+        .read(any(ByteBuffer.class));
   }
 }
