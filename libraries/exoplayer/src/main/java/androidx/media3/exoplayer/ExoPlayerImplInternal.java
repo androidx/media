@@ -1869,8 +1869,13 @@ import org.jspecify.annotations.Nullable;
   private long seekToPeriodPosition(
       MediaPeriodId periodId, long periodPositionUs, boolean forceBufferingState)
       throws ExoPlaybackException {
-    // Force disable renderers if they are reading from a period other than the one being played.
-    return seekToPeriodPosition(periodId, periodPositionUs, isReadingAhead(), forceBufferingState);
+    // Force disable all renderers if reading ahead without per-stream progression. With per-stream
+    // progression enabled, only renderers reading past the target period need to be disabled.
+    return seekToPeriodPosition(
+        periodId,
+        periodPositionUs,
+        /* forceDisableRenderers= */ !perStreamMediaProgressionEnabled && isReadingAhead(),
+        forceBufferingState);
   }
 
   private long seekToPeriodPosition(
@@ -1913,6 +1918,20 @@ import org.jspecify.annotations.Nullable;
         enableRenderers();
         setAllRenderersToCorrectState(newPlayingPeriodHolder);
       }
+    } else if (perStreamMediaProgressionEnabled
+        && newPlayingPeriodHolder != null
+        && isReadingAhead()) {
+      // Disable pre-warming before removing following periods and re-enabling renderers.
+      disableAndResetPrewarmingRenderers();
+      for (int i = 0; i < renderers.length; i++) {
+        if (renderers[i].isRendererEnabled()
+            && !renderers[i].isReadingFromPeriod(newPlayingPeriodHolder)) {
+          disableRenderer(i);
+        }
+      }
+      queue.removeAfter(newPlayingPeriodHolder);
+      enableRenderers();
+      setAllRenderersToCorrectState(newPlayingPeriodHolder);
     }
 
     // Disable pre-warming as following logic will reset any pre-warming media periods.

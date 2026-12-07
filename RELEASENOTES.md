@@ -46,6 +46,9 @@
         skipped all remaining ads in the group when
         `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false`
         ([#3603](https://github.com/androidx/media/issues/3603)).
+    *   Avoid disabling unaffected renderers on in-period seeks during
+        per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
