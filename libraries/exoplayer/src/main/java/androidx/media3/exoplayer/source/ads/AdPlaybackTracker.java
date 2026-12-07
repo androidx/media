@@ -174,6 +174,19 @@ public final class AdPlaybackTracker {
     /**
      * Called when timed {@link Metadata} is emitted while playing the specified ad.
      *
+     * <p>Metadata emitted while an ad is buffering before {@link #onAdStarted} (for example, at
+     * presentation time {@code 0} of a pre-roll ad) is deferred and delivered immediately after
+     * {@link #onAdStarted} once playback of the ad starts. Deferred metadata is discarded if the ad
+     * does not start (for example, if the ad is skipped or errors, an {@link AdPlaybackState}
+     * update marks it as no longer unplayed, playback moves away from the ad, or the player or
+     * session changes).
+     *
+     * <p>Note: Because {@link Player.Listener#onMetadata} does not identify the owning period,
+     * timed metadata emitted at the start of a newly entered period before {@link
+     * Player.Listener#onPositionDiscontinuity} updates the player's current period (such as at
+     * presentation time {@code 0} when transitioning from content to a mid-roll ad or between ads
+     * in an ad pod) may be dropped or attributed to the preceding ad.
+     *
      * @param adsId The session identifier.
      * @param adGroupIndex The ad group index.
      * @param adIndexInAdGroup The ad index in the ad group.
@@ -708,6 +721,7 @@ public final class AdPlaybackTracker {
 
   // Internal methods.
 
+  @SuppressWarnings("ReferenceEquality")
   private void setPlayerInternal(@Nullable Player player) {
     if (this.player == player) {
       return;
@@ -723,10 +737,8 @@ public final class AdPlaybackTracker {
       this.player.removeListener(playerListener);
     }
     for (AdSession session : ImmutableList.copyOf(sessionsByAdsId.values())) {
-      // End the ad group for any active sessions when the player listener is removed.
-      if (session.isInAdGroup()) {
-        session.endAdGroup();
-      }
+      // End the ad group and discard pending metadata for active sessions when detaching.
+      session.handlePlayerDetached();
     }
     this.player = player;
     if (player != null) {
@@ -1011,9 +1023,15 @@ public final class AdPlaybackTracker {
                     || reason == Player.DISCONTINUITY_REASON_SKIP)
                 && newPosition.adIndexInAdGroup != C.INDEX_UNSET
                 && newPosition.adIndexInAdGroup < oldPosition.adIndexInAdGroup;
-        if (!stayedOnSameAd && !preemptedByEarlierAdInSameGroup) {
-          oldSession.handleAdEnded(
-              oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup, reason, playWhenReady);
+        if (!stayedOnSameAd) {
+          if (preemptedByEarlierAdInSameGroup) {
+            // Covers the case when an earlier ad is re-enabled by the user and immediately
+            // promoted to play after the timeline refresh.
+            oldSession.handleAdPreempted(oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup);
+          } else {
+            oldSession.handleAdEnded(
+                oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup, reason, playWhenReady);
+          }
         }
         if (!stayedInSameAdGroup) {
           oldSession.endAdGroup();
@@ -1039,6 +1057,29 @@ public final class AdPlaybackTracker {
     @Override
     public void onAvailableCommandsChanged(Player.Commands availableCommands) {
       syncVolume();
+    }
+
+    // TODO(b/591868826): Remove the period-transition ordering caveat on SdkBridge.onAdMetadata
+    // once ExoPlayer orders timeUs = 0 metadata after onPositionDiscontinuity.
+    @Override
+    public void onMetadata(Metadata metadata) {
+      @Nullable Player currentPlayer = player;
+      if (currentPlayer == null || !currentPlayer.isPlayingAd()) {
+        return;
+      }
+      @Nullable AdSession session = getCurrentSession(currentPlayer, scratchPeriod);
+      if (session == null) {
+        return;
+      }
+      int adGroupIndex = currentPlayer.getCurrentAdGroupIndex();
+      int adIndexInAdGroup = currentPlayer.getCurrentAdIndexInAdGroup();
+      // Forward immediately if the ad has started, or allow AdSession to buffer metadata emitted
+      // while the player is still in STATE_BUFFERING waiting to start the ad (ignoring unstarted
+      // ads when already in another state, such as a player attached mid-ad).
+      if (session.isPlayingAd(adGroupIndex, adIndexInAdGroup)
+          || currentPlayer.getPlaybackState() == Player.STATE_BUFFERING) {
+        session.notifyAdMetadata(adGroupIndex, adIndexInAdGroup, metadata);
+      }
     }
 
     @Override
