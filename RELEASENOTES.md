@@ -214,6 +214,12 @@
         one place. It replaces the `SliderColors` parameter of `ProgressSlider`
         and is used by `ProgressSliderDefaults.Thumb` and
         `ProgressSliderDefaults.Track`.
+    *   Show markers for ad groups that still have ads to play on the default
+        track of `ProgressSlider`, using the new
+        `ProgressStateWithTickCount.unplayedAdGroupPositionsMs` and
+        `ProgressStateWithTickCount.playedAdGroupPositionsMs`. Their colors are
+        set with `ProgressSliderColors`, which hides played ad markers by
+        default.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:

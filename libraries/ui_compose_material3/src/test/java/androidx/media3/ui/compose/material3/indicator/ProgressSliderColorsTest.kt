@@ -143,6 +143,10 @@ class ProgressSliderColorsTest {
           disabledActiveTrackColor = Color.DarkGray,
           disabledInactiveTrackColor = Color.Gray,
           disabledBufferedTrackColor = Color.LightGray,
+          adMarkerColor = Color(0xFF111111),
+          playedAdMarkerColor = Color(0xFF222222),
+          disabledAdMarkerColor = Color(0xFF333333),
+          disabledPlayedAdMarkerColor = Color(0xFF444444),
         )
     }
 
@@ -156,6 +160,10 @@ class ProgressSliderColorsTest {
     assertThat(colors.disabledActiveTrackColor).isEqualTo(Color.DarkGray)
     assertThat(colors.disabledInactiveTrackColor).isEqualTo(Color.Gray)
     assertThat(colors.disabledBufferedTrackColor).isEqualTo(Color.LightGray)
+    assertThat(colors.adMarkerColor).isEqualTo(Color(0xFF111111))
+    assertThat(colors.playedAdMarkerColor).isEqualTo(Color(0xFF222222))
+    assertThat(colors.disabledAdMarkerColor).isEqualTo(Color(0xFF333333))
+    assertThat(colors.disabledPlayedAdMarkerColor).isEqualTo(Color(0xFF444444))
   }
 
   @Test
@@ -191,6 +199,14 @@ class ProgressSliderColorsTest {
       .isEqualTo(createColors(disabledInactiveTrackColor = Color.Magenta))
     assertThat(colors.copy(disabledBufferedTrackColor = Color.Magenta))
       .isEqualTo(createColors(disabledBufferedTrackColor = Color.Magenta))
+    assertThat(colors.copy(adMarkerColor = Color.Magenta))
+      .isEqualTo(createColors(adMarkerColor = Color.Magenta))
+    assertThat(colors.copy(playedAdMarkerColor = Color.Magenta))
+      .isEqualTo(createColors(playedAdMarkerColor = Color.Magenta))
+    assertThat(colors.copy(disabledAdMarkerColor = Color.Magenta))
+      .isEqualTo(createColors(disabledAdMarkerColor = Color.Magenta))
+    assertThat(colors.copy(disabledPlayedAdMarkerColor = Color.Magenta))
+      .isEqualTo(createColors(disabledPlayedAdMarkerColor = Color.Magenta))
   }
 
   @Test
@@ -213,6 +229,10 @@ class ProgressSliderColorsTest {
     assertThat(colors).isNotEqualTo(createColors(disabledActiveTrackColor = Color.Magenta))
     assertThat(colors).isNotEqualTo(createColors(disabledInactiveTrackColor = Color.Magenta))
     assertThat(colors).isNotEqualTo(createColors(disabledBufferedTrackColor = Color.Magenta))
+    assertThat(colors).isNotEqualTo(createColors(adMarkerColor = Color.Magenta))
+    assertThat(colors).isNotEqualTo(createColors(playedAdMarkerColor = Color.Magenta))
+    assertThat(colors).isNotEqualTo(createColors(disabledAdMarkerColor = Color.Magenta))
+    assertThat(colors).isNotEqualTo(createColors(disabledPlayedAdMarkerColor = Color.Magenta))
   }
 
   @Test
@@ -227,6 +247,45 @@ class ProgressSliderColorsTest {
     val colors = createColors()
 
     assertThat(colors.bufferedTrackColor(enabled = false)).isEqualTo(Color.DarkGray)
+  }
+
+  @Test
+  fun colors_unspecifiedAdMarkerColors_isTranslucentYellowAndHidesPlayedMarkers() {
+    lateinit var colors: ProgressSliderColors
+    composeTestRule.setContent { colors = ProgressSliderDefaults.colors() }
+
+    assertThat(colors.adMarkerColor).isEqualTo(Color(0xB2FFFF00))
+    assertThat(colors.playedAdMarkerColor).isEqualTo(Color.Transparent)
+    assertThat(colors.disabledAdMarkerColor.copy(alpha = 1f)).isEqualTo(Color(0xFFFFFF00))
+    assertThat(colors.disabledAdMarkerColor.alpha).isWithin(0.01f).of(0.7f * 0.38f)
+    assertThat(colors.disabledPlayedAdMarkerColor.alpha).isEqualTo(0f)
+  }
+
+  @Test
+  fun colors_unspecifiedDisabledAdMarkerColors_areAdMarkerColorsAt38PercentOpacity() {
+    lateinit var colors: ProgressSliderColors
+    composeTestRule.setContent {
+      colors =
+        ProgressSliderDefaults.colors(
+          adMarkerColor = Color.Red.copy(alpha = 0.5f),
+          playedAdMarkerColor = Color.Blue.copy(alpha = 0.8f),
+        )
+    }
+
+    assertThat(colors.disabledAdMarkerColor.copy(alpha = 1f)).isEqualTo(Color.Red)
+    assertThat(colors.disabledAdMarkerColor.alpha).isWithin(0.01f).of(0.19f)
+    assertThat(colors.disabledPlayedAdMarkerColor.copy(alpha = 1f)).isEqualTo(Color.Blue)
+    assertThat(colors.disabledPlayedAdMarkerColor.alpha).isWithin(0.01f).of(0.304f)
+  }
+
+  @Test
+  fun adMarkerColor_returnsColorForEnabledAndPlayedState() {
+    val colors = createColors()
+
+    assertThat(colors.adMarkerColor(enabled = true, played = false)).isEqualTo(Color(0xFF111111))
+    assertThat(colors.adMarkerColor(enabled = true, played = true)).isEqualTo(Color(0xFF222222))
+    assertThat(colors.adMarkerColor(enabled = false, played = false)).isEqualTo(Color(0xFF333333))
+    assertThat(colors.adMarkerColor(enabled = false, played = true)).isEqualTo(Color(0xFF444444))
   }
 
   @Test
@@ -252,6 +311,10 @@ class ProgressSliderColorsTest {
     disabledActiveTrackColor: Color = Color.LightGray,
     disabledInactiveTrackColor: Color = Color.White,
     disabledBufferedTrackColor: Color = Color.DarkGray,
+    adMarkerColor: Color = Color(0xFF111111),
+    playedAdMarkerColor: Color = Color(0xFF222222),
+    disabledAdMarkerColor: Color = Color(0xFF333333),
+    disabledPlayedAdMarkerColor: Color = Color(0xFF444444),
   ) =
     ProgressSliderColors(
       thumbColor = thumbColor,
@@ -264,5 +327,9 @@ class ProgressSliderColorsTest {
       disabledActiveTrackColor = disabledActiveTrackColor,
       disabledInactiveTrackColor = disabledInactiveTrackColor,
       disabledBufferedTrackColor = disabledBufferedTrackColor,
+      adMarkerColor = adMarkerColor,
+      playedAdMarkerColor = playedAdMarkerColor,
+      disabledAdMarkerColor = disabledAdMarkerColor,
+      disabledPlayedAdMarkerColor = disabledPlayedAdMarkerColor,
     )
 }

@@ -22,6 +22,7 @@ androidXLeanbackVersion = "1.0.0"
 androidxAnnotationExperimentalVersion = "1.3.1"
 androidxAnnotationVersion = "1.6.0"
 androidxAppCompatVersion = "1.7.0"
+androidxCollectionComposeVersion = "1.5.0"
 androidxCollectionVersion = "1.2.0"
 # See https://developer.android.com/develop/ui/compose/bom/bom-mapping
 androidxComposeBomVersion = "2026.11.01"
@@ -96,6 +97,7 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 androidx-annotation-experimental = { group = "androidx.annotation", name = "annotation-experimental", version.ref = "androidxAnnotationExperimentalVersion" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppCompatVersion" }
 androidx-collection = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionVersion" }
+androidx-collection-compose = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionComposeVersion" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBomVersion" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation"}
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3"}

@@ -17,6 +17,7 @@
 package androidx.media3.ui.compose.material3.indicator
 
 import androidx.annotation.VisibleForTesting
+import androidx.collection.LongList
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.FocusInteraction
@@ -46,9 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.layout
@@ -76,7 +80,8 @@ import kotlinx.coroutines.CoroutineScope
  * A Material3 [Slider] that displays the current position of the player.
  *
  * It also shows the buffered position on its track, and a label with the seek position above its
- * thumb while it's pressed, dragged or focused.
+ * thumb while it's pressed, dragged or focused. If the current media item has ads, the track also
+ * shows a marker at the position of each ad group.
  *
  * When [player] is an `ExoPlayer`, this composable automatically configures
  * `ScrubbingModeParameters.fractionalSeekToleranceBefore` and
@@ -135,7 +140,7 @@ fun ProgressSlider(player: Player?, modifier: Modifier = Modifier) {
  *   lambda receives the [ProgressStateWithTickCount] as its receiver, whose
  *   [ProgressStateWithTickCount.changingProgressEnabled] is whether the slider is enabled, and the
  *   current [SliderState]. By default, [ProgressSliderDefaults.Track] is shown, which also shows
- *   the buffered position.
+ *   the buffered position and a marker for each ad group.
  */
 @ExperimentalApi // TODO: b/490019662 - Move to stable/unstable
 @Composable
@@ -278,6 +283,8 @@ object ProgressSliderDefaults {
    * - The disabled buffered track color is the buffered track color at 38% of its opacity if
    *   [bufferedTrackColor] is specified, or the disabled active track color at 50% of its opacity
    *   otherwise.
+   * - Unplayed ad markers use a translucent highlight color, and played ad markers aren't shown.
+   * - The disabled ad marker colors are the enabled colors at 38% of their opacity.
    *
    * @param thumbColor The color of the thumb.
    * @param activeTrackColor The color of the track before the thumb.
@@ -292,6 +299,14 @@ object ProgressSliderDefaults {
    *   disabled.
    * @param disabledBufferedTrackColor The color of the buffered part of the track after the thumb
    *   when the slider is disabled.
+   * @param adMarkerColor The color of the markers of ad groups that still have ads to play.
+   *   [Color.Transparent] hides them.
+   * @param playedAdMarkerColor The color of the markers of ad groups whose ads have all been
+   *   played. [Color.Transparent] hides them.
+   * @param disabledAdMarkerColor The color of the markers of ad groups that still have ads to play
+   *   when the slider is disabled.
+   * @param disabledPlayedAdMarkerColor The color of the markers of ad groups whose ads have all
+   *   been played when the slider is disabled.
    */
   @Composable
   fun colors(
@@ -305,6 +320,10 @@ object ProgressSliderDefaults {
     disabledActiveTrackColor: Color = Color.Unspecified,
     disabledInactiveTrackColor: Color = Color.Unspecified,
     disabledBufferedTrackColor: Color = Color.Unspecified,
+    adMarkerColor: Color = Color.Unspecified,
+    playedAdMarkerColor: Color = Color.Unspecified,
+    disabledAdMarkerColor: Color = Color.Unspecified,
+    disabledPlayedAdMarkerColor: Color = Color.Unspecified,
   ): ProgressSliderColors {
     val sliderColors = SliderDefaults.colors()
     val resolvedActiveTrackColor = activeTrackColor.takeOrElse { sliderColors.activeTrackColor }
@@ -314,6 +333,8 @@ object ProgressSliderDefaults {
     val resolvedDisabledActiveTrackColor = disabledActiveTrackColor.takeOrElse {
       sliderColors.disabledActiveTrackColor
     }
+    val resolvedAdMarkerColor = adMarkerColor.takeOrElse { DefaultAdMarkerColor }
+    val resolvedPlayedAdMarkerColor = playedAdMarkerColor.takeOrElse { Color.Transparent }
     return ProgressSliderColors(
       thumbColor = thumbColor.takeOrElse { sliderColors.thumbColor },
       activeTrackColor = resolvedActiveTrackColor,
@@ -336,6 +357,18 @@ object ProgressSliderDefaults {
               alpha = resolvedDisabledActiveTrackColor.alpha * BufferedTrackAlpha
             )
           }
+        },
+      adMarkerColor = resolvedAdMarkerColor,
+      playedAdMarkerColor = resolvedPlayedAdMarkerColor,
+      disabledAdMarkerColor =
+        disabledAdMarkerColor.takeOrElse {
+          resolvedAdMarkerColor.copy(alpha = resolvedAdMarkerColor.alpha * DisabledAlpha)
+        },
+      disabledPlayedAdMarkerColor =
+        disabledPlayedAdMarkerColor.takeOrElse {
+          resolvedPlayedAdMarkerColor.copy(
+            alpha = resolvedPlayedAdMarkerColor.alpha * DisabledAlpha
+          )
         },
     )
   }
@@ -410,7 +443,9 @@ object ProgressSliderDefaults {
   /**
    * The default track of [ProgressSlider]. It's a Material3 [SliderDefaults.Track] that also shows
    * the buffered position of the player between the thumb and
-   * [ProgressStateWithTickCount.bufferedPositionProgress]. Unlike [SliderDefaults.Track], it has no
+   * [ProgressStateWithTickCount.bufferedPositionProgress], and a marker at each of the
+   * [ProgressStateWithTickCount.unplayedAdGroupPositionsMs] and
+   * [ProgressStateWithTickCount.playedAdGroupPositionsMs]. Unlike [SliderDefaults.Track], it has no
    * gap around the thumb.
    *
    * @param progressState The [ProgressStateWithTickCount] of the [ProgressSlider]. The track is
@@ -420,7 +455,7 @@ object ProgressSliderDefaults {
    *   is frozen while the thumb is pressed or dragged.
    * @param modifier The [Modifier] to be applied to the track.
    * @param colors [ProgressSliderColors] that will be used to resolve the colors used for this
-   *   track in different states. See [ProgressSliderDefaults.colors].
+   *   track and its ad markers in different states. See [ProgressSliderDefaults.colors].
    */
   @Composable
   fun Track(
@@ -458,26 +493,49 @@ object ProgressSliderDefaults {
               bufferedFraction = frozenBufferedPos ?: progressState.bufferedPositionProgress,
               endCornerSize = endCornerRadius.x,
               isRtl = isRtl,
-            ) ?: return@drawWithContent
-
-          // The corners next to the thumb are square, as there's no gap around it.
-          val leftCornerRadius = if (isRtl) endCornerRadius else CornerRadius.Zero
-          val rightCornerRadius = if (isRtl) CornerRadius.Zero else endCornerRadius
-
-          path.rewind()
-          path.addRoundRect(
-            RoundRect(
-              left = bounds.start,
-              top = 0f,
-              right = bounds.endInclusive,
-              bottom = size.height,
-              topLeftCornerRadius = leftCornerRadius,
-              bottomLeftCornerRadius = leftCornerRadius,
-              topRightCornerRadius = rightCornerRadius,
-              bottomRightCornerRadius = rightCornerRadius,
             )
-          )
-          drawPath(path = path, color = colors.bufferedTrackColor(enabled))
+          if (bounds != null) {
+            // The corners next to the thumb are square, as there's no gap around it.
+            val leftCornerRadius = if (isRtl) endCornerRadius else CornerRadius.Zero
+            val rightCornerRadius = if (isRtl) CornerRadius.Zero else endCornerRadius
+
+            path.rewind()
+            path.addRoundRect(
+              RoundRect(
+                left = bounds.start,
+                top = 0f,
+                right = bounds.endInclusive,
+                bottom = size.height,
+                topLeftCornerRadius = leftCornerRadius,
+                bottomLeftCornerRadius = leftCornerRadius,
+                topRightCornerRadius = rightCornerRadius,
+                bottomRightCornerRadius = rightCornerRadius,
+              )
+            )
+            drawPath(path = path, color = colors.bufferedTrackColor(enabled))
+          }
+
+          // Draw the ad group markers on top, clipped to the rounded ends of the track. Draw the
+          // unplayed ones last, so that they stay visible where they overlap played ones.
+          val unplayedPositionsMs = progressState.unplayedAdGroupPositionsMs
+          val playedPositionsMs = progressState.playedAdGroupPositionsMs
+          val unplayedColor = colors.adMarkerColor(enabled, played = false)
+          val playedColor = colors.adMarkerColor(enabled, played = true)
+          val durationMs = progressState.durationMs
+          val drawUnplayed = unplayedPositionsMs.isNotEmpty() && unplayedColor.alpha > 0f
+          val drawPlayed = playedPositionsMs.isNotEmpty() && playedColor.alpha > 0f
+          if ((!drawUnplayed && !drawPlayed) || durationMs <= 0) return@drawWithContent
+          val markerWidth = AdMarkerWidth.toPx().coerceAtMost(size.width)
+          path.rewind()
+          path.addRoundRect(RoundRect(0f, 0f, size.width, size.height, endCornerRadius))
+          clipPath(path) {
+            if (drawPlayed) {
+              drawAdMarkers(playedPositionsMs, playedColor, durationMs, markerWidth, isRtl)
+            }
+            if (drawUnplayed) {
+              drawAdMarkers(unplayedPositionsMs, unplayedColor, durationMs, markerWidth, isRtl)
+            }
+          }
         },
       enabled = enabled,
       colors = colors.sliderColors,
@@ -519,6 +577,51 @@ internal fun bufferedSegmentBounds(
   return if (isRtl) (width - end)..(width - start) else start..end
 }
 
+private fun DrawScope.drawAdMarkers(
+  positionsMs: LongList,
+  color: Color,
+  durationMs: Long,
+  markerWidth: Float,
+  isRtl: Boolean,
+) {
+  positionsMs.forEach { positionMs ->
+    val markerCenter =
+      adGroupMarkerCenter(
+        width = size.width,
+        positionFraction = positionMs.toFloat() / durationMs,
+        markerWidth = markerWidth,
+        isRtl = isRtl,
+      )
+    drawLine(
+      color = color,
+      start = Offset(markerCenter, 0f),
+      end = Offset(markerCenter, size.height),
+      strokeWidth = markerWidth,
+    )
+  }
+}
+
+/**
+ * Returns the horizontal center of the marker of an ad group, centered on its position but kept
+ * within the track.
+ *
+ * @param width The width of the track.
+ * @param positionFraction The position of the ad group as a fraction of the track.
+ * @param markerWidth The width of the marker. Must not be greater than [width].
+ * @param isRtl Whether the track is laid out from right to left.
+ */
+@VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+internal fun adGroupMarkerCenter(
+  width: Float,
+  positionFraction: Float,
+  markerWidth: Float,
+  isRtl: Boolean,
+): Float {
+  val halfWidth = markerWidth / 2
+  val center = (width * positionFraction).coerceIn(halfWidth, width - halfWidth)
+  return if (isRtl) width - center else center
+}
+
 @Composable
 private fun rememberInteractions(interactionSource: InteractionSource): List<Interaction> {
   val interactions = remember(interactionSource) { mutableStateListOf<Interaction>() }
@@ -542,4 +645,6 @@ private fun rememberInteractions(interactionSource: InteractionSource): List<Int
 private val ThumbSize = DpSize(PlayerTokens.HandleWidth, PlayerTokens.HandleHeight)
 private const val BufferedTrackAlpha = 0.5f
 private const val DisabledAlpha = 0.38f
+private val DefaultAdMarkerColor = Color(0xB2FFFF00)
+private val AdMarkerWidth = 4.dp
 private val SCRUBBING_TOLERANCE = 2.dp
