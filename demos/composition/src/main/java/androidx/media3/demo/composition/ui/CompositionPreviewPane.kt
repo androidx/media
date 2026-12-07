@@ -158,51 +158,50 @@ internal fun CompositionPreviewPane(
       verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.mini),
       modifier = Modifier.weight(1f).verticalScroll(scrollState),
     ) {
-      if (uiState.sequenceTrackTypes.isNotEmpty()) {
-        PrimaryScrollableTabRow(
-          selectedTabIndex = uiState.selectedSequenceIndex,
-          edgePadding = 0.dp,
-          containerColor = MaterialTheme.colorScheme.surface,
-          contentColor = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          uiState.sequenceTrackTypes.forEachIndexed { index, _ ->
-            Tab(
-              selected = uiState.selectedSequenceIndex == index,
-              onClick = { viewModel.onSequenceSelected(index) },
-              text = { Text(text = stringResource(R.string.sequence_label, index + 1)) },
-            )
-          }
-          // Add Sequence button
+      val sequences = uiState.sequences
+      val selectedSequence = sequences[uiState.selectedSequenceIndex]
+
+      PrimaryScrollableTabRow(
+        selectedTabIndex = uiState.selectedSequenceIndex,
+        edgePadding = 0.dp,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        sequences.forEachIndexed { index, _ ->
           Tab(
-            selected = false,
-            onClick = { viewModel.addSequence() },
-            text = {
-              Icon(
-                painterResource(R.drawable.add),
-                contentDescription = stringResource(R.string.add_sequence),
-              )
-            },
+            selected = uiState.selectedSequenceIndex == index,
+            onClick = { viewModel.onSequenceSelected(index) },
+            text = { Text(text = stringResource(R.string.sequence_label, index + 1)) },
           )
         }
-        SequencePane(
-          sequenceIndex = uiState.selectedSequenceIndex,
-          trackTypes = uiState.sequenceTrackTypes[uiState.selectedSequenceIndex],
-          selectedItems =
-            uiState.mediaState.selectedItemsBySequence.getOrNull(uiState.selectedSequenceIndex)
-              ?: emptyList(),
-          availableItems = uiState.mediaState.availableItems,
-          availableEffects = uiState.mediaState.availableEffects,
-          isEnabled = true,
-          onTrackTypeChanged = viewModel::onSequenceTrackTypeChanged,
-          onAddItem = viewModel::addItem,
-          onRemoveItem = viewModel::removeItem,
-          onUpdateMediaItem = viewModel::updateMediaItem,
-          onAddLocalItem = viewModel::addLocalItem,
-          onRemoveSequence = viewModel::removeSequence,
-          onAddGap = viewModel::addGap,
+        // Add Sequence button
+        Tab(
+          selected = false,
+          onClick = { viewModel.addSequence() },
+          text = {
+            Icon(
+              painterResource(R.drawable.add),
+              contentDescription = stringResource(R.string.add_sequence),
+            )
+          },
         )
       }
+      SequencePane(
+        sequenceIndex = uiState.selectedSequenceIndex,
+        trackTypes = selectedSequence.trackTypes,
+        selectedItems = selectedSequence.items,
+        availableItems = uiState.mediaState.availableItems,
+        availableEffects = uiState.mediaState.availableEffects,
+        isEnabled = true,
+        onTrackTypeChanged = viewModel::onSequenceTrackTypeChanged,
+        onAddItem = viewModel::addItem,
+        onRemoveItem = viewModel::removeItem,
+        onUpdateMediaItem = viewModel::updateMediaItem,
+        onAddLocalItem = viewModel::addLocalItem,
+        onRemoveSequence = viewModel::removeSequence,
+        onAddGap = viewModel::addGap,
+      )
 
       Row(
         verticalAlignment = Alignment.CenterVertically,

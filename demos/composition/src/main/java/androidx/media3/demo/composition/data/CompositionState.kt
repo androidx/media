@@ -17,6 +17,7 @@ package androidx.media3.demo.composition.data
 
 import androidx.annotation.OptIn
 import androidx.compose.ui.geometry.Size
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 
 /**
@@ -25,7 +26,6 @@ import androidx.media3.common.util.UnstableApi
  * This class aggregates all other state objects into one comprehensive model, following the
  * Unidirectional Data Flow (UDF) pattern.
  *
- * @param sequenceTrackTypes The list of track types for each sequence.
  * @param snackbarMessage A message to be shown in the snackbar.
  * @param isDebugTracingEnabled Whether debug tracing for media transformations is enabled.
  * @param currentFps The current playing FPS, or null if it shouldn't be displayed.
@@ -35,10 +35,10 @@ import androidx.media3.common.util.UnstableApi
  * @param isCompositionSet Whether the composition is set.
  * @param selectedPreset a key representing the selected preset.
  * @param selectedSequenceIndex The selected sequence index.
+ * @param sequences The list of sequences currently on the editing timeline.
  */
 @OptIn(UnstableApi::class)
 data class CompositionPreviewState(
-  val sequenceTrackTypes: List<Set<Int>> = emptyList(),
   val snackbarMessage: String? = null,
   val isDebugTracingEnabled: Boolean = false,
   val currentFps: Float? = null,
@@ -48,21 +48,41 @@ data class CompositionPreviewState(
   val isCompositionSet: Boolean = false,
   val selectedPreset: Preset,
   val selectedSequenceIndex: Int = 0,
-)
+  val sequences: List<SequenceState>,
+) {
+  init {
+    require(sequences.isNotEmpty()) { "At least one sequence is required." }
+    require(selectedSequenceIndex in sequences.indices) {
+      "Selected sequence index must be present in sequence list."
+    }
+  }
+}
 
 /**
- * Holds the state related to media items and their effects.
+ * Holds the state related to [media items][Item] and their effects.
  *
  * @param availableItems The list of all possible media items the user can add.
- * @param selectedItemsBySequence The list of media items currently on the editing timeline
- *   organized by sequence.
  * @param availableEffects The list of all available effects the user can apply.
  */
 data class MediaState(
   val availableItems: List<Item> = emptyList(),
-  val selectedItemsBySequence: List<List<Item>> = emptyList(),
   val availableEffects: List<String> = emptyList(),
 )
+
+/**
+ * Represents an [androidx.media3.transformer.EditedMediaItemSequence].
+ *
+ * @param trackTypes Enabled track types ([C.TRACK_TYPE_AUDIO] and/or [C.TRACK_TYPE_VIDEO]).
+ * @param items Ordered items ([Media] and [Gap]) in this sequence.
+ */
+data class SequenceState(
+  val trackTypes: Set<Int> = setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO),
+  val items: List<Item> = emptyList(),
+) {
+  init {
+    require(trackTypes.isNotEmpty()) { "At least one track type is required." }
+  }
+}
 
 /**
  * Represents either a gap or media, that can be added to the composition.
