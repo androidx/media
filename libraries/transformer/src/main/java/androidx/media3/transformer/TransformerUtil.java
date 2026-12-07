@@ -671,29 +671,32 @@ public final class TransformerUtil {
   }
 
   /**
-   * Returns the earliest timestamp of the next video frame to keep when maintaining a target frame
-   * rate, after a frame at {@code presentationTimeUs} has been kept.
+   * Returns the next expected frame timestamp with a given target frame interval, in microseconds.
    *
-   * <p>The expected timestamps are spaced by {@code expectedTimestampDeltaUs}, starting from the
-   * first kept frame. If the kept frame is at or after the next expected timestamp, for example
-   * because the frames before it were further apart than {@code expectedTimestampDeltaUs}, the
-   * expected timestamp skips forward to the first one after the kept frame. Otherwise the expected
+   * <p>This method is used only when maintaining a set frame rate (for example, via {@link
+   * EditedMediaItem.Builder#setFrameRate(int)}). It computes the earliest timestamp of the next
+   * video frame to keep after a frame at {@code keptFrameTimestampUs} has been kept.
+   *
+   * <p>{@code targetFrameIntervalUs} spaces the expected timestamps, starting from the first kept
+   * frame. If the kept frame is at or after the next expected timestamp (for example, because
+   * earlier frames were further apart than {@code targetFrameIntervalUs}), the expected timestamp
+   * skips forward to the first expected timestamp after the kept frame. Otherwise the expected
    * timestamps would fall behind, and later frames would not be dropped until they caught up.
    *
-   * @param nextExpectedTimestampUs The value returned for the previous kept frame, or {@link
+   * @param previousExpectedTimestampUs The value returned for the previous kept frame, or {@link
    *     C#TIME_UNSET} if no frame has been kept yet.
-   * @param presentationTimeUs The timestamp of the kept frame, in microseconds.
-   * @param expectedTimestampDeltaUs The minimum duration between kept frames, in microseconds.
+   * @param keptFrameTimestampUs The timestamp of the kept frame, in microseconds.
+   * @param targetFrameIntervalUs The minimum duration between kept frames, in microseconds.
    */
   /* package */ static long getNextExpectedFrameTimestampUs(
-      long nextExpectedTimestampUs, long presentationTimeUs, long expectedTimestampDeltaUs) {
-    if (nextExpectedTimestampUs == C.TIME_UNSET) {
-      return presentationTimeUs + expectedTimestampDeltaUs;
+      long previousExpectedTimestampUs, long keptFrameTimestampUs, long targetFrameIntervalUs) {
+    if (previousExpectedTimestampUs == C.TIME_UNSET) {
+      return keptFrameTimestampUs + targetFrameIntervalUs;
     }
-    long nextTimestampUs = nextExpectedTimestampUs + expectedTimestampDeltaUs;
-    if (nextTimestampUs <= presentationTimeUs) {
-      long stepCount = (presentationTimeUs - nextTimestampUs) / expectedTimestampDeltaUs + 1;
-      nextTimestampUs += stepCount * expectedTimestampDeltaUs;
+    long nextTimestampUs = previousExpectedTimestampUs + targetFrameIntervalUs;
+    if (nextTimestampUs <= keptFrameTimestampUs) {
+      long stepCount = (keptFrameTimestampUs - nextTimestampUs) / targetFrameIntervalUs + 1;
+      nextTimestampUs += stepCount * targetFrameIntervalUs;
     }
     return nextTimestampUs;
   }

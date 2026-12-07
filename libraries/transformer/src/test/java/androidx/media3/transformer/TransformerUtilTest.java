@@ -390,22 +390,22 @@ public final class TransformerUtilTest {
   }
 
   @Test
-  public void getNextExpectedFrameTimestampUs_firstFrame_returnsOneStepAfterFrame() {
+  public void getNextExpectedFrameTimestampUs_noPreviousFrame_returnsOneStepAfterFrame() {
     assertThat(
             TransformerUtil.getNextExpectedFrameTimestampUs(
-                /* nextExpectedTimestampUs= */ C.TIME_UNSET,
-                /* presentationTimeUs= */ 10_000,
-                /* expectedTimestampDeltaUs= */ 33_333))
+                /* previousExpectedTimestampUs= */ C.TIME_UNSET,
+                /* keptFrameTimestampUs= */ 10_000,
+                /* targetFrameIntervalUs= */ 33_333))
         .isEqualTo(43_333);
   }
 
   @Test
-  public void getNextExpectedFrameTimestampUs_frameBeforeNextStep_advancesByOneStep() {
+  public void getNextExpectedFrameTimestampUs_frameBeforeNextExpectedInterval_spacesByInterval() {
     assertThat(
             TransformerUtil.getNextExpectedFrameTimestampUs(
-                /* nextExpectedTimestampUs= */ 33_333,
-                /* presentationTimeUs= */ 50_000,
-                /* expectedTimestampDeltaUs= */ 33_333))
+                /* previousExpectedTimestampUs= */ 33_333,
+                /* keptFrameTimestampUs= */ 50_000,
+                /* targetFrameIntervalUs= */ 33_333))
         .isEqualTo(66_666);
   }
 
@@ -413,15 +413,15 @@ public final class TransformerUtilTest {
   public void getNextExpectedFrameTimestampUs_frameAtOrAfterNextStep_skipsToFirstStepAfterFrame() {
     assertThat(
             TransformerUtil.getNextExpectedFrameTimestampUs(
-                /* nextExpectedTimestampUs= */ 33_333,
-                /* presentationTimeUs= */ 66_666,
-                /* expectedTimestampDeltaUs= */ 33_333))
+                /* previousExpectedTimestampUs= */ 33_333,
+                /* keptFrameTimestampUs= */ 66_666,
+                /* targetFrameIntervalUs= */ 33_333))
         .isEqualTo(99_999);
     assertThat(
             TransformerUtil.getNextExpectedFrameTimestampUs(
-                /* nextExpectedTimestampUs= */ 33_333,
-                /* presentationTimeUs= */ 200_000,
-                /* expectedTimestampDeltaUs= */ 33_333))
+                /* previousExpectedTimestampUs= */ 33_333,
+                /* keptFrameTimestampUs= */ 200_000,
+                /* targetFrameIntervalUs= */ 33_333))
         .isEqualTo(233_331);
   }
 

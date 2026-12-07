@@ -254,10 +254,14 @@ public class ExoPlayerAssetLoaderTest {
         });
 
     assertThat(listener.exception.get()).isNull();
-    // The 0.5x part is output at 15fps, so all of its frames are kept. The 2x part would be output
-    // at 60fps, so every other frame is dropped to keep it at 30fps.
+    // IT35_MP4_ASSET has 30 frames at ~29.92 fps (~33.4 ms apart).
+    // At 0.5x speed (0 to 500 ms input -> 0 to 1000 ms output), frames are ~66.9 ms apart
+    // (~15 fps), so all 15 frames are kept. At 2x speed (500 ms to 1000 ms input -> 1000 ms to
+    // 1250 ms output), frames are ~16.7 ms apart (~60 fps), so every other frame is dropped to
+    // keep ~30 fps (~33.4 ms apart).
     assertThat(ImmutableList.sortedCopyOf(listener.metadataByFrameTimeUs.keySet()))
         .containsExactly(
+            // 0.5x part (15 frames kept, ~66.9 ms apart).
             0L,
             66_852L,
             133_704L,
@@ -273,6 +277,7 @@ public class ExoPlayerAssetLoaderTest {
             802_228L,
             869_080L,
             935_932L,
+            // 2x part (8 of 15 frames kept, ~33.4 ms apart).
             1_000_696L,
             1_034_123L,
             1_067_549L,
