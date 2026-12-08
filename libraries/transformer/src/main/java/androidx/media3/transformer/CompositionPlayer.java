@@ -1022,13 +1022,9 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     waitingForFrameAfterSeek = false;
     pendingSeekPositionMs = C.TIME_UNSET;
     removeSurfaceCallbacks();
-    // TODO: b/518679527 - Move close calls of frameAggregator and frameProcessor to the
-    // playback thread.
+    // TODO(b/518679527): Move close call of frameAggregator to the playback thread.
     if (frameAggregator != null) {
       frameAggregator.close();
-    }
-    if (frameProcessor != null) {
-      frameProcessor.close();
     }
     if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.close();
@@ -1512,7 +1508,8 @@ public final class CompositionPlayer extends SimpleBasePlayer {
               playbackVideoGraphWrapper,
               internalListener,
               compositionInternalListenerHandler,
-              videoPacketReleaseControl);
+              videoPacketReleaseControl,
+              frameProcessor);
       setVolumeInternal(volume);
       compositionPlayerInternalPrepared = true;
     }
