@@ -186,6 +186,11 @@ internal constructor(
   }
 
   private var _player by mutableStateOf<Player?>(null)
+  /**
+   * Runs until the crossfade to the still photo completes. Nothing seeks while it is set; when it
+   * completes, it reconciles so any owed rewind or updated start position runs.
+   */
+  private var photoCrossfadeJob: Job? = null
   private var deferredPlayJob: Job? = null
   private var positionState: PositionState = PositionState.InProgress
 
@@ -194,8 +199,9 @@ internal constructor(
     get() = _player
     set(value) {
       if (_player != value) {
-        transitionPositionState(PositionState.InProgress)
+        cancelPhotoCrossfade()
         cancelDeferredPlay()
+        positionState = PositionState.InProgress
         _player = value
         isMotionUnavailable = false
         isPlaybackRangeEmpty = false
@@ -316,13 +322,9 @@ internal constructor(
       if (_config.resumeVideoFromPreviousPosition) {
         val state = positionState
         if (state is PositionState.Stale && state.rewindPolicy == RewindPolicy.UNLESS_RESUMING) {
-          transitionPositionState(PositionState.InProgress)
+          positionState = PositionState.InProgress
         }
-      } else if (
-        previousConfig.resumeVideoFromPreviousPosition &&
-          isMotionHidden &&
-          positionState !is PositionState.RewindDeferred
-      ) {
+      } else if (previousConfig.resumeVideoFromPreviousPosition && isMotionHidden) {
         requestRewind(RewindPolicy.UNLESS_RESUMING)
       }
       // Play-once finishes on the still photo, so changing non-looping options (e.g., boundaries
@@ -371,14 +373,13 @@ internal constructor(
       currentPlayer.playbackState == Player.STATE_IDLE &&
         currentPlayer.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
         currentPlayer.currentPosition == 0L
-    transitionPositionState(
+    positionState =
       when {
         isUnpreparedAtStart -> PositionState.AtStart(0L)
         !_config.resumeVideoFromPreviousPosition ->
           PositionState.Stale(RewindPolicy.UNLESS_RESUMING)
         else -> PositionState.InProgress
       }
-    )
     updateMotionAvailability(currentPlayer)
     reconcile(currentPlayer, preparePolicy = PreparePolicy.REQUIRE_NO_ERROR_OR_ITEM_UPDATE)
   }
@@ -388,11 +389,10 @@ internal constructor(
     try {
       observePlayerEvents(currentPlayer)
     } finally {
-      // The effect running observe() shares this state's lifetime. A rewind that is still pending
-      // when it ends must not reach a player that a newer state may have re-bound in the meantime.
-      if (positionState is PositionState.RewindDeferred) {
-        requestRewind(RewindPolicy.UNLESS_RESUMING)
-      }
+      // The effect running observe() shares this state's lifetime. A crossfade that is still in
+      // flight when it ends must not reach a player that a newer state may have re-bound in the
+      // meantime.
+      cancelPhotoCrossfade()
       cancelDeferredPlay()
     }
   }
@@ -466,7 +466,7 @@ internal constructor(
           // REPEAT_MODE_ONE manually.
           if (isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)) {
             seekToDefaultPosition()
-            transitionPositionState(PositionState.InProgress)
+            positionState = PositionState.InProgress
             syncPlayWhenReady(this)
             return@listenTo
           } else {
@@ -653,42 +653,29 @@ internal constructor(
     }
   }
 
-  /**
-   * Transitions [positionState] to [newState], cancelling any in-flight deferred rewind coroutine
-   * when leaving [PositionState.RewindDeferred].
-   */
-  private fun transitionPositionState(newState: PositionState) {
-    val previousState = positionState
-    if (previousState is PositionState.RewindDeferred) {
-      previousState.job.cancel()
-    }
-    positionState = newState
-  }
-
   private fun currentHadAppliedPhotoFrame(): Boolean =
     when (val state = positionState) {
       is PositionState.AtStart -> state.appliedOffsetMs > 0L
       is PositionState.Stale -> state.hadAppliedPhotoFrame
-      is PositionState.RewindDeferred -> state.hadAppliedPhotoFrame
       is PositionState.InProgress -> false
     }
 
-  private fun currentRewindPolicy(): RewindPolicy =
-    when (val state = positionState) {
-      is PositionState.Stale -> state.rewindPolicy
-      is PositionState.RewindDeferred -> state.rewindPolicy
-      is PositionState.AtStart,
-      is PositionState.InProgress -> RewindPolicy.UNLESS_RESUMING
-    }
-
+  /**
+   * Owes a rewind to the start position under [rewindPolicy]. Does nothing for
+   * [RewindPolicy.UNLESS_RESUMING] while [MotionPhotoConfig.resumeVideoFromPreviousPosition] is
+   * enabled, and never weakens a [RewindPolicy.ALWAYS] rewind that is already owed.
+   */
   private fun requestRewind(rewindPolicy: RewindPolicy) {
-    val isAlwaysOwed = currentRewindPolicy() == RewindPolicy.ALWAYS
-    transitionPositionState(
+    if (rewindPolicy == RewindPolicy.UNLESS_RESUMING && _config.resumeVideoFromPreviousPosition) {
+      return
+    }
+    val current = positionState
+    val isAlwaysOwed = current is PositionState.Stale && current.rewindPolicy == RewindPolicy.ALWAYS
+    positionState =
       PositionState.Stale(
         rewindPolicy = if (isAlwaysOwed) RewindPolicy.ALWAYS else rewindPolicy,
         hadAppliedPhotoFrame = currentHadAppliedPhotoFrame(),
       )
-    )
   }
 
   private fun isAtExpectedStart(currentPlayer: Player): Boolean =
@@ -699,35 +686,23 @@ internal constructor(
 
   private fun transitionToInProgressIfAtStart() {
     if (positionState is PositionState.AtStart) {
-      transitionPositionState(PositionState.InProgress)
+      positionState = PositionState.InProgress
     }
   }
 
   /**
-   * Owes a rewind for the still photo that was just requested, deferred until the crossfade to it
-   * has completed if there is one, and reconciles [currentPlayer] to it.
+   * Owes a rewind for the still photo that was just requested, holds seeking until the crossfade to
+   * it has completed if there is one, and reconciles [currentPlayer] to it.
    */
   private fun transitionToStillPhoto(currentPlayer: Player) {
-    if (!_config.resumeVideoFromPreviousPosition) {
-      if (shouldDeferRewind()) {
-        val hadAppliedPhotoFrame = currentHadAppliedPhotoFrame()
-        val rewindPolicy = currentRewindPolicy()
-        val job = launchAfterTransition {
-          val state = positionState
-          if (state is PositionState.RewindDeferred) {
-            positionState =
-              PositionState.Stale(
-                rewindPolicy = state.rewindPolicy,
-                hadAppliedPhotoFrame = state.hadAppliedPhotoFrame,
-              )
-            reconcile(currentPlayer)
-          }
-        }
-        transitionPositionState(
-          PositionState.RewindDeferred(job, rewindPolicy, hadAppliedPhotoFrame)
-        )
-      } else {
-        requestRewind(RewindPolicy.UNLESS_RESUMING)
+    if (positionState !is PositionState.AtStart) {
+      requestRewind(RewindPolicy.UNLESS_RESUMING)
+    }
+    cancelPhotoCrossfade()
+    if (shouldWaitForPhotoCrossfade()) {
+      photoCrossfadeJob = launchAfterTransition {
+        photoCrossfadeJob = null
+        reconcile(currentPlayer)
       }
     }
     reconcile(currentPlayer, preparePolicy = PreparePolicy.REQUIRE_NO_ERROR)
@@ -738,13 +713,13 @@ internal constructor(
     resolvedRange: ResolvedPlaybackRange,
     preparePolicy: PreparePolicy,
   ) {
-    val currentState = positionState
-    if (
-      _config.resumeVideoFromPreviousPosition &&
-        currentState is PositionState.RewindDeferred &&
-        currentState.rewindPolicy == RewindPolicy.UNLESS_RESUMING
-    ) {
-      transitionPositionState(PositionState.InProgress)
+    if (!isPhotoTarget && photoCrossfadeJob != null) {
+      cancelPhotoCrossfade()
+      // Motion resumes from the frame the crossfade was covering, so keep that position.
+      transitionToInProgressIfAtStart()
+    }
+    if (photoCrossfadeJob != null) {
+      return
     }
     when (resolvedRange) {
       is ResolvedPlaybackRange.Empty -> {
@@ -757,21 +732,8 @@ internal constructor(
         }
       }
       is ResolvedPlaybackRange.NonEmpty -> {
-        val shouldCancelDeferredRewind =
-          !isPhotoTarget && positionState is PositionState.RewindDeferred
-        val shouldRewindEndedPlayer =
-          currentPlayer.playbackState == Player.STATE_ENDED &&
-            (!isPhotoTarget ||
-              (!_config.resumeVideoFromPreviousPosition &&
-                positionState !is PositionState.RewindDeferred))
-        if (shouldCancelDeferredRewind || shouldRewindEndedPlayer) {
-          requestRewind(
-            if (currentPlayer.playbackState == Player.STATE_ENDED && !isPhotoTarget) {
-              RewindPolicy.ALWAYS
-            } else {
-              RewindPolicy.UNLESS_RESUMING
-            }
-          )
+        if (currentPlayer.playbackState == Player.STATE_ENDED) {
+          requestRewind(if (isPhotoTarget) RewindPolicy.UNLESS_RESUMING else RewindPolicy.ALWAYS)
         }
         val targetOffsetMs = effectiveStartSeekPositionMs(currentPlayer, resolvedRange)
         when (val state = positionState) {
@@ -809,7 +771,6 @@ internal constructor(
               )
             }
           }
-          is PositionState.RewindDeferred,
           is PositionState.InProgress -> Unit
         }
       }
@@ -886,12 +847,17 @@ internal constructor(
     }
   }
 
+  private fun cancelPhotoCrossfade() {
+    photoCrossfadeJob?.cancel()
+    photoCrossfadeJob = null
+  }
+
   private fun cancelDeferredPlay() {
     deferredPlayJob?.cancel()
     deferredPlayJob = null
   }
 
-  private fun shouldDeferRewind(): Boolean =
+  private fun shouldWaitForPhotoCrossfade(): Boolean =
     isPhotoTarget &&
       hasRenderedFirstFrame &&
       !isMotionUnavailable &&
@@ -938,7 +904,7 @@ internal constructor(
     if (targetOffsetMs > 0L) {
       if (currentPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
         currentPlayer.seekTo(targetOffsetMs)
-        transitionPositionState(PositionState.AtStart(targetOffsetMs))
+        positionState = PositionState.AtStart(targetOffsetMs)
         isAwaitingStartSeekReady = currentPlayer.playbackState == Player.STATE_BUFFERING
         return
       }
@@ -946,7 +912,7 @@ internal constructor(
         currentPlayer.playbackState != Player.STATE_ENDED &&
           currentPlayer.currentPosition == targetOffsetMs
       ) {
-        transitionPositionState(PositionState.AtStart(targetOffsetMs))
+        positionState = PositionState.AtStart(targetOffsetMs)
         return
       }
       if (!fallbackToDefaultPosition) {
@@ -955,7 +921,7 @@ internal constructor(
     }
     if (currentPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)) {
       currentPlayer.seekToDefaultPosition()
-      transitionPositionState(PositionState.AtStart(0L))
+      positionState = PositionState.AtStart(0L)
       isAwaitingStartSeekReady =
         (wasAwaitingStartSeekReady || hadAppliedPhotoFrame) &&
           currentPlayer.playbackState == Player.STATE_BUFFERING
@@ -1070,7 +1036,8 @@ internal constructor(
         }
         // Ensure mediaItem is set on the player when boundaries cannot be resolved until the
         // player prepares the item and reports its timeline.
-        transitionPositionState(PositionState.AtStart(0L))
+        cancelPhotoCrossfade()
+        positionState = PositionState.AtStart(0L)
         currentPlayer.setMediaItem(mediaItem)
         updateMotionAvailability(currentPlayer)
         appliedRange = null
@@ -1093,7 +1060,8 @@ internal constructor(
           }
           val clippedMediaItem =
             mediaItem.buildUpon().setClippingConfiguration(clippingConfiguration).build()
-          transitionPositionState(PositionState.AtStart(0L))
+          cancelPhotoCrossfade()
+          positionState = PositionState.AtStart(0L)
           currentPlayer.setMediaItem(clippedMediaItem)
           updateMotionAvailability(currentPlayer)
           appliedRange = resolvedRange
@@ -1120,12 +1088,7 @@ internal constructor(
               Util.msToUs(currentPlayer.currentPosition) >=
                 resolvedRange.endPositionUs - startPositionUs)
         ) {
-          val currentPositionState = positionState
-          if (currentPositionState is PositionState.RewindDeferred) {
-            currentPositionState.rewindPolicy = RewindPolicy.ALWAYS
-          } else {
-            requestRewind(RewindPolicy.ALWAYS)
-          }
+          requestRewind(RewindPolicy.ALWAYS)
         }
         return true
       }
@@ -1143,24 +1106,11 @@ internal constructor(
     class Stale(val rewindPolicy: RewindPolicy, val hadAppliedPhotoFrame: Boolean = false) :
       PositionState
 
-    /**
-     * The playback position is stale, and the seek to the start position waits until the crossfade
-     * back to the still photo has completed.
-     */
-    class RewindDeferred(
-      val job: Job,
-      var rewindPolicy: RewindPolicy,
-      val hadAppliedPhotoFrame: Boolean = false,
-    ) : PositionState
-
     /** The playback position has progressed, or is being preserved for a preloaded player. */
     object InProgress : PositionState
   }
 
-  /**
-   * Policy deciding when a pending rewind in [PositionState.Stale] or
-   * [PositionState.RewindDeferred] applies.
-   */
+  /** Policy deciding when a pending rewind in [PositionState.Stale] applies. */
   private enum class RewindPolicy {
     /** Rewind unless [MotionPhotoConfig.resumeVideoFromPreviousPosition] is enabled. */
     UNLESS_RESUMING,

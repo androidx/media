@@ -434,7 +434,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun config_whenEndBoundaryUpdatedDuringDeferredRewind_keepsRewindDeferred() = runComposeUiTest {
+  fun config_whenEndBoundaryUpdatedDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
     val player = createSeekableFakePlayer(durationMs = 1_000L)
     val state = setContentWithPlayingMotionPhotoState(player)
     mainClock.autoAdvance = false
@@ -454,7 +454,7 @@ class MotionPhotoStatePlaybackRangeTest {
   }
 
   @Test
-  fun config_whenStartBoundaryUpdatedDuringDeferredRewind_keepsRewindDeferred() = runComposeUiTest {
+  fun config_whenStartBoundaryUpdatedDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
     val player = createSeekableFakePlayer(durationMs = 1_000L)
     val state = setContentWithPlayingMotionPhotoState(player)
     mainClock.autoAdvance = false
@@ -474,7 +474,7 @@ class MotionPhotoStatePlaybackRangeTest {
   }
 
   @Test
-  fun config_whenEndBoundaryMovedBeforePositionDuringDeferredRewind_keepsRewindDeferred() =
+  fun config_whenEndBoundaryMovedBeforePositionDuringPhotoCrossfade_defersRewind() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -495,7 +495,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun config_whenResumeEnabledAfterStartChangeDuringDeferredRewind_stillRewinds() =
+  fun config_whenResumeEnabledAfterStartChangeDuringPhotoCrossfade_stillRewinds() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -516,7 +516,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun config_whenStartBoundaryAndResumeUpdatedDuringDeferredRewind_keepsRewindDeferred() =
+  fun config_whenStartBoundaryAndResumeUpdatedDuringPhotoCrossfade_defersRewind() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -540,7 +540,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun config_whenEndBoundaryAndResumeUpdatedDuringDeferredRewind_cancelsRewind() =
+  fun config_whenEndBoundaryAndResumeUpdatedDuringPhotoCrossfade_cancelsRewind() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -564,7 +564,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun config_whenEndMovedBeforePositionAndResumeEnabledDuringDeferredRewind_stillRewinds() =
+  fun config_whenEndMovedBeforePositionAndResumeEnabledDuringPhotoCrossfade_stillRewinds() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -586,6 +586,74 @@ class MotionPhotoStatePlaybackRangeTest {
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
+
+  @Test
+  fun config_startChangedWithResumeDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    player.setPosition(300L)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
+
+    assertThat(seekPositionsMs).isEmpty()
+
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+
+    assertThat(seekPositionsMs).containsExactly(0L)
+  }
+
+  @Test
+  fun config_endMovedBeforePositionWithResumeDuringPhotoCrossfade_defersRewind() =
+    runComposeUiTest {
+      val player = createSeekableFakePlayer(durationMs = 1_000L)
+      val state =
+        setContentWithPlayingMotionPhotoState(
+          player,
+          initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+        )
+      player.setPosition(300L)
+      state.showStillPhoto()
+      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+      val seekPositionsMs = recordSeekPositionsMs(player)
+
+      state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO.plusMs(200L))
+
+      assertThat(seekPositionsMs).isEmpty()
+
+      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+
+      assertThat(seekPositionsMs).containsExactly(0L)
+    }
+
+  @Test
+  fun playMotion_afterStartChangeWithResumeDuringPhotoCrossfade_rewinds() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    player.setPosition(300L)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+    state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
+
+    state.playMotion()
+
+    assertThat(seekPositionsMs).containsExactly(0L)
+
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+
+    assertThat(seekPositionsMs).containsExactly(0L)
+  }
 
   @Test
   fun rememberMotionPhotoState_whenPlayerAlreadyHoldsMediaItemAndEndBoundaryChangesWithResumeFalse_rewindsToDefaultPosition() =
@@ -1649,7 +1717,7 @@ class MotionPhotoStatePlaybackRangeTest {
     }
 
   @Test
-  fun rememberMotionPhotoState_whenEmptyRangeClearsAtEndedDuringDeferredRewind_seeksOnce() =
+  fun rememberMotionPhotoState_whenEmptyRangeClearsAtEndedDuringPhotoCrossfade_seeksOnce() =
     runComposeUiTest {
       val player =
         createSeekableFakePlayer(

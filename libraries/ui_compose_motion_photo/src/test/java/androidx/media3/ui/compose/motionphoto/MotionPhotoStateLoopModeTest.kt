@@ -803,7 +803,7 @@ class MotionPhotoStateLoopModeTest {
   }
 
   @Test
-  fun config_loopFromPhotoFrameDuringDeferredRewind_rewindsAfterTransition() = runComposeUiTest {
+  fun config_loopFromPhotoFrameDuringPhotoCrossfade_rewindsAfterTransition() = runComposeUiTest {
     val player =
       createSeekableFakePlayer(
         durationMs = 1_000L,
@@ -831,6 +831,73 @@ class MotionPhotoStateLoopModeTest {
     mainClock.advanceTimeBy(100L)
 
     assertThat(positionMidTransitionMs).isAtLeast(750L)
+    assertThat(player.currentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  fun showStillPhoto_metadataDuringCrossfadeWithResume_seeksAfterCrossfade() = runComposeUiTest {
+    val player =
+      createSeekableFakePlayer(
+        durationMs = 1_000L,
+        tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L),
+        bufferingDelayMs = 100L,
+      )
+    val state =
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig =
+          MotionPhotoConfig(
+            loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
+            resumeVideoFromPreviousPosition = true,
+          ),
+      )
+    player.renderFirstFrame(true)
+    waitForIdle()
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+
+    assertThat(seekPositionsMs).containsExactly(600L)
+  }
+
+  @Test
+  fun playMotion_duringCrossfadeAfterPhotoFrameChangeWithResume_keepsPosition() = runComposeUiTest {
+    val player =
+      createSeekableFakePlayer(
+        durationMs = 1_000L,
+        tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L),
+        bufferingDelayMs = 100L,
+      )
+    val state =
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig =
+          MotionPhotoConfig(
+            loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
+            resumeVideoFromPreviousPosition = true,
+          ),
+      )
+    player.renderFirstFrame(true)
+    waitForIdle()
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+    player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
+    waitForIdle()
+
+    state.playMotion()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+
+    assertThat(seekPositionsMs).isEmpty()
     assertThat(player.currentPosition).isEqualTo(400L)
   }
 

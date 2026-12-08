@@ -41,7 +41,7 @@ import org.mockito.Mockito.verify
 import org.robolectric.shadows.ShadowLooper
 
 /**
- * Transition, first-frame hold, deferred play, and deferred rewind tests for [MotionPhotoState].
+ * Transition, first-frame hold, deferred play, and photo crossfade tests for [MotionPhotoState].
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -65,7 +65,7 @@ class MotionPhotoStateTransitionTest {
   }
 
   @Test
-  fun playMotion_beforeTransitionElapses_rewindsAndCancelsDeferredRewind() = runComposeUiTest {
+  fun playMotion_beforeTransitionElapses_rewindsAndCancelsPhotoCrossfade() = runComposeUiTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithPlayingMotionPhotoState(player)
     mainClock.autoAdvance = false
@@ -75,14 +75,14 @@ class MotionPhotoStateTransitionTest {
     assertThat(player.currentPosition).isAtLeast(300L)
 
     // Re-triggering motion before the fade-in completes rewinds immediately and cancels the pending
-    // deferred rewind.
+    // photo crossfade.
     state.playMotion()
 
     assertThat(player.currentPosition).isEqualTo(0L)
     assertThat(player.playWhenReady).isFalse()
     assertThat(state.visualState.isPhotoVisible).isFalse()
 
-    // Advancing past the remaining transition duration verifies the cancelled deferred rewind
+    // Advancing past the remaining transition duration verifies the cancelled photo crossfade
     // does not fire and rewind the newly started playback back to 0ms.
     player.setPosition(120L)
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
@@ -91,7 +91,7 @@ class MotionPhotoStateTransitionTest {
   }
 
   @Test
-  fun config_whenUnrelatedPropertyChangesDuringDeferredRewind_doesNotRestartDelay() =
+  fun config_whenUnrelatedPropertyChangesDuringPhotoCrossfade_doesNotRestartDelay() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -112,7 +112,7 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
-  fun config_whenTransitionDurationSetToZeroDuringDeferredRewind_completesOriginalDelayBeforeRewinding() =
+  fun config_transitionDurationZeroedDuringPhotoCrossfade_rewindsAfterOriginalDelay() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -134,7 +134,7 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
-  fun config_whenResumeVideoFromPreviousPositionEnabledDuringDeferredRewind_cancelsRewind() =
+  fun config_whenResumeVideoFromPreviousPositionEnabledDuringPhotoCrossfade_cancelsRewind() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -157,7 +157,7 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
-  fun rememberMotionPhotoState_whenPlayerReplacedDuringDeferredRewind_doesNotRewindPreviousPlayer() =
+  fun rememberMotionPhotoState_playerReplacedDuringPhotoCrossfade_doesNotRewindPreviousPlayer() =
     runComposeUiTest {
       val firstPlayer = FakePlayer(bufferingDelayMs = 0)
       val secondPlayer = FakePlayer(bufferingDelayMs = 0)
@@ -188,7 +188,7 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
-  fun rememberMotionPhotoState_whenMediaItemChangesDuringDeferredRewind_doesNotRewindNewMediaItem() =
+  fun rememberMotionPhotoState_mediaItemChangedDuringPhotoCrossfade_doesNotRewindNewMediaItem() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val secondMediaItem = MediaItem.fromUri("file:///second_motion_photo.jpg")
@@ -647,7 +647,7 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
-  fun config_resumeToggledOffDuringClippingDeferredRewind_waitsForCrossfadeBeforeSeeking() =
+  fun config_resumeOffDuringPhotoCrossfadeAfterClippingChange_waitsForCrossfadeBeforeSeeking() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state =
@@ -735,4 +735,71 @@ class MotionPhotoStateTransitionTest {
 
       assertThat(player.currentPosition).isAtLeast(250L)
     }
+
+  @Test
+  fun config_whenResumeDisabledDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    player.setPosition(300L)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
+
+    assertThat(seekPositionsMs).isEmpty()
+
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+
+    assertThat(seekPositionsMs).containsExactly(0L)
+  }
+
+  @Test
+  fun config_resumeToggledOffAndOnDuringPhotoCrossfade_doesNotRewind() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    player.setPosition(300L)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
+    state.config = state.config.copy(resumeVideoFromPreviousPosition = true)
+
+    assertThat(seekPositionsMs).isEmpty()
+
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  @Test
+  fun playMotion_resumeDisabledAfterResumingFromCrossfade_doesNotRewind() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    player.setPosition(300L)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.playMotion()
+    state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
+    player.renderFirstFrame(true)
+    waitForIdle()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
 }

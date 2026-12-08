@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -327,7 +328,7 @@ class MotionPhotoStateTest {
   }
 
   @Test
-  fun showStillPhoto_duringDeferredRewindAfterEnded_forcesPhotoWithoutRestartingRewind() =
+  fun showStillPhoto_duringPhotoCrossfadeAfterEnded_forcesPhotoWithoutRestartingRewind() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val state = setContentWithPlayingMotionPhotoState(player)
@@ -388,7 +389,7 @@ class MotionPhotoStateTest {
     }
 
   @Test
-  fun playMotion_afterDeferredRewindCompletes_doesNotSeekAgainWhenResumingPlayback() =
+  fun playMotion_afterPhotoCrossfadeCompletes_doesNotSeekAgainWhenResumingPlayback() =
     runComposeUiTest {
       val player =
         FakePlayer(
@@ -770,6 +771,7 @@ class MotionPhotoStateTest {
 
       player.setPosition(350L)
       state.showStillPhoto()
+      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
       assertThat(player.currentPosition).isAtLeast(350L)
 
       // Disabling resumeVideoFromPreviousPosition while showing the photo rewinds the player.
@@ -830,5 +832,65 @@ class MotionPhotoStateTest {
 
       assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
       assertThat(state.visualState.isPhotoVisible).isFalse()
+    }
+
+  @Test
+  fun config_resumeDisabledAfterMotionShownWithResume_doesNotRewind() = runComposeUiTest {
+    val player = createSeekableFakePlayer(durationMs = 1_000L)
+    player.prepare()
+    player.setPosition(300L)
+    val state =
+      setContentWithPlayingMotionPhotoState(
+        player,
+        initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
+      )
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
+    player.setPlaybackState(Player.STATE_BUFFERING)
+    player.setPlaybackState(Player.STATE_READY)
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  // TODO(b/593015648): Consider keeping the still photo visible until the pending rewind completes
+  // instead of showing the un-rewound frame and jumping once seeking becomes available.
+  @Test
+  fun rememberMotionPhotoState_seekUnavailableUntilFirstFrame_rewindsOnceSeekAvailable() =
+    runComposeUiTest {
+      val fakePlayer = createSeekableFakePlayer(durationMs = 1_000L)
+      var canSeekToDefaultPosition = false
+      val player =
+        object : ForwardingPlayer(fakePlayer) {
+          override fun isCommandAvailable(command: @Player.Command Int): Boolean =
+            (command != Player.COMMAND_SEEK_TO_DEFAULT_POSITION || canSeekToDefaultPosition) &&
+              super.isCommandAvailable(command)
+
+          override fun getAvailableCommands(): Player.Commands =
+            if (canSeekToDefaultPosition) {
+              super.getAvailableCommands()
+            } else {
+              super.getAvailableCommands()
+                .buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                .build()
+            }
+        }
+      fakePlayer.prepare()
+      fakePlayer.setPosition(300L)
+      val state = setContentWithMotionPhotoState(player = player, initialShowMotion = true)
+      val seekPositionsMs = recordSeekPositionsMs(fakePlayer)
+      fakePlayer.renderFirstFrame(true)
+      waitForIdle()
+      assertThat(state.visualState.isPhotoVisible).isFalse()
+      assertThat(seekPositionsMs).isEmpty()
+
+      canSeekToDefaultPosition = true
+      fakePlayer.setPlaybackState(Player.STATE_BUFFERING)
+      fakePlayer.setPlaybackState(Player.STATE_READY)
+      waitForIdle()
+
+      assertThat(seekPositionsMs).containsExactly(0L)
     }
 }
