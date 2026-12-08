@@ -182,7 +182,7 @@ public final class MediaCodecUtil {
    *     {@code null}, secure or tunneling decoding is required, or no matching extension decoder is
    *     available.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove or make non-experimental.
+  @ExperimentalApi // TODO(b/594633404): Remove or make non-experimental.
   public static List<MediaCodecInfo> getExtensionDecoderInfos(
       @Nullable String mimeType, boolean requiresSecureDecoder, boolean requiresTunnelingDecoder) {
     if (!Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER)
