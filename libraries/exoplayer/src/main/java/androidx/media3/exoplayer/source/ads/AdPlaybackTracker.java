@@ -359,11 +359,15 @@ public final class AdPlaybackTracker {
    * <p>Must be called on this tracker's {@link Looper} thread.
    *
    * @param player The {@link Player} to observe, or {@code null} to detach. If non-null, its {@link
-   *     Player#getApplicationLooper()} must match this tracker's {@link Looper}.
+   *     Player#getApplicationLooper()} must match this tracker's {@link Looper}, and both {@link
+   *     Player#COMMAND_GET_TIMELINE} and {@link Player#COMMAND_GET_CURRENT_MEDIA_ITEM} must be
+   *     available and remain available while attached.
    * @throws IllegalStateException If called on a thread other than this tracker's {@link Looper}
    *     thread or after {@link #release()}.
    * @throws IllegalArgumentException If {@code player} is non-null and its {@link
-   *     Player#getApplicationLooper()} does not match this tracker's {@link Looper}.
+   *     Player#getApplicationLooper()} does not match this tracker's {@link Looper}, or if {@link
+   *     Player#COMMAND_GET_TIMELINE} or {@link Player#COMMAND_GET_CURRENT_MEDIA_ITEM} is not
+   *     available.
    */
   public void setPlayer(@Nullable Player player) {
     verifyLooperThread();
@@ -732,6 +736,12 @@ public final class AdPlaybackTracker {
           "Player application looper (%s) must match tracker looper (%s)",
           player.getApplicationLooper(),
           looper);
+      checkArgument(
+          player.isCommandAvailable(Player.COMMAND_GET_TIMELINE),
+          "Player must support Player.COMMAND_GET_TIMELINE");
+      checkArgument(
+          player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM),
+          "Player must support Player.COMMAND_GET_CURRENT_MEDIA_ITEM");
     }
     if (this.player != null) {
       this.player.removeListener(playerListener);
