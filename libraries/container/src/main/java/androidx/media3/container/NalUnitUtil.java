@@ -2077,37 +2077,26 @@ public final class NalUnitUtil {
       byte[] buffer = csdBuffers.get(i);
       int limit = buffer.length;
       if (limit > 3) {
-        ImmutableList<Integer> nalUnitPositions = findNalUnitPositions(buffer);
-        for (int j = 0; j < nalUnitPositions.size(); j++) {
-          // Start code prefix of 3 bytes is included in the nalUnitPositions.
-          if (nalUnitPositions.get(j) + 3 < limit) {
-            // Use the base layer (layerId == 0) SPS to derive new codecs string.
-            ParsableNalUnitBitArray data =
-                new ParsableNalUnitBitArray(buffer, nalUnitPositions.get(j) + 3, limit);
-            H265NalHeader nalHeader = parseH265NalHeader(data);
-            if (nalHeader.nalUnitType == H265_NAL_UNIT_TYPE_SPS && nalHeader.layerId == 0) {
-              return createCodecStringFromH265SpsPalyoad(data);
-            }
+        boolean[] prefixFlags = new boolean[3];
+        int offset = 0;
+        while (offset < limit) {
+          int nalUnitOffset = findNalUnit(buffer, offset, limit, prefixFlags);
+          if (nalUnitOffset == limit) {
+            // There is no further NAL unit in this buffer.
+            break;
+          }
+          // Skip the start code prefix of 3 bytes.
+          offset = nalUnitOffset + 3;
+          // Use the base layer (layerId == 0) SPS to derive new codecs string.
+          ParsableNalUnitBitArray data = new ParsableNalUnitBitArray(buffer, offset, limit);
+          H265NalHeader nalHeader = parseH265NalHeader(data);
+          if (nalHeader.nalUnitType == H265_NAL_UNIT_TYPE_SPS && nalHeader.layerId == 0) {
+            return createCodecStringFromH265SpsPalyoad(data);
           }
         }
       }
     }
     return null;
-  }
-
-  /** Finds all NAL unit positions from a given bitstream buffer. */
-  private static ImmutableList<Integer> findNalUnitPositions(byte[] data) {
-    int offset = 0;
-    boolean[] prefixFlags = new boolean[3];
-    ImmutableList.Builder<Integer> nalUnitPositions = ImmutableList.builder();
-    while (offset < data.length) {
-      int nalUnitOffset = findNalUnit(data, offset, data.length, prefixFlags);
-      if (nalUnitOffset != data.length) {
-        nalUnitPositions.add(nalUnitOffset);
-      }
-      offset = nalUnitOffset + 3;
-    }
-    return nalUnitPositions.build();
   }
 
   /** Creates a RFC 6381 HEVC codec string from a given SPS NAL unit payload. */

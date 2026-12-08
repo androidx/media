@@ -29,6 +29,7 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Util;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Bytes;
 import com.google.common.primitives.UnsignedBytes;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -545,6 +546,40 @@ public final class NalUnitUtilTest {
     assertThat(spsData.colorRange).isEqualTo(2);
     assertThat(spsData.colorTransfer).isEqualTo(6);
     assertThat(spsData.maxNumReorderPics).isEqualTo(0);
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_spsAfterVps_returnsCodecsString() {
+    byte[] csd =
+        Bytes.concat(
+            NalUnitUtil.NAL_START_CODE,
+            H265_VPS_TEST_DATA,
+            NalUnitUtil.NAL_START_CODE,
+            H265_SPS_TEST_DATA);
+
+    String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
+
+    assertThat(codecs).isEqualTo("hvc1.2.4.H153.B0");
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_layer1SpsFirst_returnsLayer0CodecsString() {
+    byte[] layer1Csd = Bytes.concat(NalUnitUtil.NAL_START_CODE, H265_SPS_TEST_DATA_2VIEWS_VIEW_1);
+    byte[] layer0Csd = Bytes.concat(NalUnitUtil.NAL_START_CODE, H265_SPS_TEST_DATA_2VIEWS_VIEW_0);
+
+    String codecs =
+        NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(layer1Csd, layer0Csd));
+
+    assertThat(codecs).isEqualTo("hvc1.1.6.L120.B0");
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_noSps_returnsNull() {
+    byte[] csd = Bytes.concat(NalUnitUtil.NAL_START_CODE, H265_VPS_TEST_DATA);
+
+    String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
+
+    assertThat(codecs).isNull();
   }
 
   @Test
