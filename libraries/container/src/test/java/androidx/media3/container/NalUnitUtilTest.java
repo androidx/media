@@ -61,6 +61,9 @@ public final class NalUnitUtilTest {
           0xAA, 0xC0, 0x5A, 0x84, 0x89, 0x04, 0x8A, 0x00, 0x00, 0x07, 0xD2, 0x00, 0x00, 0xBB, 0x80,
           0xE4, 0x68, 0x7C, 0x9C, 0x00, 0x01, 0x2E, 0x1F, 0x80, 0x00, 0x21, 0xFD, 0x30, 0x00, 0x02,
           0x5C, 0x3F, 0x00, 0x00, 0x43, 0xFA, 0x62);
+  // 2 header bytes, 13 payload bytes (ending with general_level_idc), and 3 emulation prevention
+  // bytes.
+  private static final int H265_SPS_TEST_DATA_GENERAL_LEVEL_END_OFFSET = 18;
 
   // Below are MV-HEVC VPS and SPS samples obtained from the two sample clips in b/40937818.
   private static final byte[] H265_VPS_TEST_DATA_2VIEWS =
@@ -580,6 +583,39 @@ public final class NalUnitUtilTest {
     String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
 
     assertThat(codecs).isNull();
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_nalUnitHeaderCutOff_returnsNull() {
+    byte[] csd = Bytes.concat(NalUnitUtil.NAL_START_CODE, Arrays.copyOf(H265_SPS_TEST_DATA, 1));
+
+    String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
+
+    assertThat(codecs).isNull();
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_spsCutOffBeforeGeneralLevel_returnsNull() {
+    byte[] csd =
+        Bytes.concat(
+            NalUnitUtil.NAL_START_CODE,
+            Arrays.copyOf(H265_SPS_TEST_DATA, H265_SPS_TEST_DATA_GENERAL_LEVEL_END_OFFSET - 1));
+
+    String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
+
+    assertThat(codecs).isNull();
+  }
+
+  @Test
+  public void getH265BaseLayerCodecsString_spsCutOffAfterGeneralLevel_returnsCodecsString() {
+    byte[] sps = Arrays.copyOf(H265_SPS_TEST_DATA, H265_SPS_TEST_DATA_GENERAL_LEVEL_END_OFFSET);
+    // Set sps_max_sub_layers_minus1 to 2, so that sub-layer information would follow.
+    sps[2] = 0x05;
+    byte[] csd = Bytes.concat(NalUnitUtil.NAL_START_CODE, sps);
+
+    String codecs = NalUnitUtil.getH265BaseLayerCodecsString(ImmutableList.of(csd));
+
+    assertThat(codecs).isEqualTo("hvc1.2.4.H153.B0");
   }
 
   @Test
