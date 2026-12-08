@@ -176,10 +176,12 @@
         skipped.
 *   Image:
 *   DataSource:
-    *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory` and
-        `HttpEngineDataSource.Factory` so consecutive `GET` or `HEAD` requests
-        on the same `DataSource` instance reuse a previously resolved redirected
-        URI, clearing the cached URI on failure so subsequent retries use the
+    *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory`,
+        `HttpEngineDataSource.Factory`, `CronetDataSource.Factory`, and
+        `OkHttpDataSource.Factory` (and the `reuseRedirectedUri` parameter to
+        `KtorDataSource.Factory`) so consecutive `GET` or `HEAD` requests on the
+        same `DataSource` instance reuse a previously resolved redirected URI,
+        clearing the cached URI on failure so subsequent retries use the
         original URI.
     *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
         `FileDescriptorDataSource`, fixing data corruption when multiple

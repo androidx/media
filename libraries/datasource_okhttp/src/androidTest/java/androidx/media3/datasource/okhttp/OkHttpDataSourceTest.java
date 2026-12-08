@@ -21,21 +21,33 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 
+import android.net.Uri;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.common.util.Util;
+import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import com.google.common.net.HttpHeaders;
+import java.io.InterruptedIOException;
 import java.net.CookieManager;
 import java.net.SocketTimeoutException;
 import java.net.UnknownServiceException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.Headers;
 import okhttp3.JavaNetCookieJar;
 import okhttp3.OkHttpClient;
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -256,5 +268,153 @@ public class OkHttpDataSourceTest {
 
     Headers headers = mockWebServer.takeRequest(10, SECONDS).getHeaders();
     assertThat(headers.get("0")).isEqualTo("afterCreation");
+  }
+
+  @Test
+  public void open_reuseRedirectFailsContentType_clearsCacheAndThrows() throws Exception {
+    String staleUrl = mockWebServer.url("/stale").toString();
+    String freshUrl = mockWebServer.url("/fresh").toString();
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(302).addHeader(HttpHeaders.LOCATION, staleUrl));
+    mockWebServer.enqueue(
+        new MockResponse().addHeader(HttpHeaders.CONTENT_TYPE, "audio/mpeg").setBody("init"));
+    mockWebServer.enqueue(
+        new MockResponse().addHeader(HttpHeaders.CONTENT_TYPE, "text/html").setBody("expired"));
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(302).addHeader(HttpHeaders.LOCATION, freshUrl));
+    mockWebServer.enqueue(
+        new MockResponse().addHeader(HttpHeaders.CONTENT_TYPE, "audio/mpeg").setBody("audio"));
+    OkHttpDataSource dataSource =
+        new OkHttpDataSource.Factory(new OkHttpClient())
+            .setContentTypePredicate(type -> type.startsWith("audio/"))
+            .setReuseRedirectedUri(true)
+            .createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    HttpDataSource.InvalidContentTypeException exception =
+        assertThrows(
+            HttpDataSource.InvalidContentTypeException.class, () -> dataSource.open(dataSpec));
+    dataSource.close();
+    dataSource.open(dataSpec);
+    Uri recoveredUri = dataSource.getUri();
+    byte[] bytes = DataSourceUtil.readToEnd(dataSource);
+    dataSource.close();
+
+    assertThat(exception.contentType).isEqualTo("text/html");
+    assertThat(exception.dataSpec).isEqualTo(dataSpec);
+    assertThat(recoveredUri).isEqualTo(Uri.parse(freshUrl));
+    assertThat(bytes).isEqualTo(Util.getUtf8Bytes("audio"));
+    assertThat(mockWebServer.getRequestCount()).isEqualTo(5);
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/stale");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/stale");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
+  }
+
+  @Test
+  public void open_reusedInterrupted_preservesCache() throws Exception {
+    String redirectedUrl = mockWebServer.url("/redirected").toString();
+    ConditionVariable requestReceived = new ConditionVariable();
+    AtomicInteger requestCount = new AtomicInteger(0);
+    List<String> requestedPaths = Collections.synchronizedList(new ArrayList<>());
+    mockWebServer.setDispatcher(
+        new Dispatcher() {
+          @Override
+          public MockResponse dispatch(RecordedRequest request) {
+            requestedPaths.add(request.getPath());
+            int index = requestCount.getAndIncrement();
+            if (index == 0) {
+              return new MockResponse()
+                  .setResponseCode(302)
+                  .addHeader(HttpHeaders.LOCATION, redirectedUrl);
+            } else if (index == 2) {
+              requestReceived.open();
+              return new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE);
+            }
+            return new MockResponse().setBody("ok");
+          }
+        });
+    OkHttpDataSource dataSource =
+        new OkHttpDataSource.Factory(new OkHttpClient())
+            .setReuseRedirectedUri(true)
+            .createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+    AtomicReference<HttpDataSourceException> thrownException = new AtomicReference<>();
+    Thread openThread =
+        new Thread(() -> {
+          try {
+            dataSource.open(dataSpec);
+          } catch (HttpDataSourceException e) {
+            thrownException.set(e);
+          }
+        });
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    openThread.start();
+    boolean received = requestReceived.block(5000);
+    openThread.interrupt();
+    openThread.join(5000);
+    assertThat(received).isTrue();
+    assertThat(openThread.isAlive()).isFalse();
+    dataSource.close();
+    dataSource.open(dataSpec);
+    dataSource.close();
+
+    assertThat(thrownException.get()).hasCauseThat().isInstanceOf(InterruptedIOException.class);
+    assertThat(requestedPaths)
+        .containsExactly("/original", "/redirected", "/redirected", "/redirected")
+        .inOrder();
+  }
+
+  @Test
+  public void open_reusedTimeout_clearsCacheAndThrows() throws Exception {
+    String staleUrl = mockWebServer.url("/stale").toString();
+    String freshUrl = mockWebServer.url("/fresh").toString();
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(302).addHeader(HttpHeaders.LOCATION, staleUrl));
+    mockWebServer.enqueue(new MockResponse().setBody("init"));
+    mockWebServer.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(302).addHeader(HttpHeaders.LOCATION, freshUrl));
+    mockWebServer.enqueue(new MockResponse().setBody("fresh"));
+    mockWebServer.enqueue(new MockResponse().setBody("reused-fresh"));
+    OkHttpDataSource dataSource =
+        new OkHttpDataSource.Factory(
+                new OkHttpClient.Builder().readTimeout(500, MILLISECONDS).build())
+            .setReuseRedirectedUri(true)
+            .createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    HttpDataSourceException exception =
+        assertThrows(HttpDataSourceException.class, () -> dataSource.open(dataSpec));
+    dataSource.close();
+    dataSource.open(dataSpec);
+    String recoveredBody = Util.fromUtf8Bytes(DataSourceUtil.readToEnd(dataSource));
+    Uri recoveredUri = dataSource.getUri();
+    dataSource.close();
+    dataSource.open(dataSpec);
+    String reusedBody = Util.fromUtf8Bytes(DataSourceUtil.readToEnd(dataSource));
+    dataSource.close();
+
+    assertThat(exception).hasCauseThat().isInstanceOf(SocketTimeoutException.class);
+    assertThat(recoveredBody).isEqualTo("fresh");
+    assertThat(recoveredUri).isEqualTo(Uri.parse(freshUrl));
+    assertThat(reusedBody).isEqualTo("reused-fresh");
+    assertThat(mockWebServer.getRequestCount()).isEqualTo(6);
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/stale");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/stale");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
   }
 }
