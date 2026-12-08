@@ -15,7 +15,8 @@
  */
 package androidx.media3.extractor.text.webvtt;
 
-import android.text.TextUtils;
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.ParserException;
@@ -24,6 +25,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.LegacySubtitleUtil;
 import androidx.media3.extractor.text.SubtitleParser;
+import androidx.media3.extractor.text.webvtt.WebvttParserUtil.WebvttBlock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -43,15 +45,6 @@ public final class WebvttParser implements SubtitleParser {
    */
   public static final @CueReplacementBehavior int CUE_REPLACEMENT_BEHAVIOR =
       Format.CUE_REPLACEMENT_BEHAVIOR_MERGE;
-
-  private static final int EVENT_NONE = -1;
-  private static final int EVENT_END_OF_FILE = 0;
-  private static final int EVENT_COMMENT = 1;
-  private static final int EVENT_STYLE_BLOCK = 2;
-  private static final int EVENT_CUE = 3;
-
-  private static final String COMMENT_START = "NOTE";
-  private static final String STYLE_START = "STYLE";
 
   private final ParsableByteArray parsableWebvttData;
   private final WebvttCssParser cssParser;
@@ -83,58 +76,28 @@ public final class WebvttParser implements SubtitleParser {
     } catch (ParserException e) {
       throw new IllegalArgumentException(e);
     }
-    while (!TextUtils.isEmpty(parsableWebvttData.readLine())) {}
+    WebvttParserUtil.skipToEndOfBlock(parsableWebvttData);
 
-    int event;
     List<WebvttCueInfo> cueInfos = new ArrayList<>();
-    while ((event = getNextEvent(parsableWebvttData)) != EVENT_END_OF_FILE) {
-      if (event == EVENT_COMMENT) {
-        skipComment(parsableWebvttData);
-      } else if (event == EVENT_STYLE_BLOCK) {
+    @Nullable WebvttBlock block;
+    while ((block = WebvttParserUtil.findNextBlock(parsableWebvttData)) != null) {
+      if (block.cueHeaderMatcher == null) {
         if (!cueInfos.isEmpty()) {
           throw new IllegalArgumentException("A style block was found after the first cue.");
         }
-        parsableWebvttData.readLine(); // Consume the "STYLE" header.
         definedStyles.addAll(cssParser.parseBlock(parsableWebvttData));
-      } else if (event == EVENT_CUE) {
-        @Nullable WebvttCueInfo cueInfo =
-            WebvttCueParser.parseCue(parsableWebvttData, definedStyles);
-        if (cueInfo != null) {
-          cueInfos.add(cueInfo);
-        }
+      } else {
+        cueInfos.add(
+            WebvttCueParser.parseCueBody(
+                block.cueId,
+                block.startTimeUs,
+                block.endTimeUs,
+                checkNotNull(block.cueHeaderMatcher.group(3)),
+                parsableWebvttData,
+                definedStyles));
       }
     }
     WebvttSubtitle subtitle = new WebvttSubtitle(cueInfos);
     LegacySubtitleUtil.toCuesWithTiming(subtitle, outputOptions, output);
-  }
-
-  /**
-   * Positions the input right before the next event, and returns the kind of event found. Does not
-   * consume any data from such event, if any.
-   *
-   * @return The kind of event found.
-   */
-  private static int getNextEvent(ParsableByteArray parsableWebvttData) {
-    int foundEvent = EVENT_NONE;
-    int currentInputPosition = 0;
-    while (foundEvent == EVENT_NONE) {
-      currentInputPosition = parsableWebvttData.getPosition();
-      String line = parsableWebvttData.readLine();
-      if (line == null) {
-        foundEvent = EVENT_END_OF_FILE;
-      } else if (STYLE_START.equals(line)) {
-        foundEvent = EVENT_STYLE_BLOCK;
-      } else if (line.startsWith(COMMENT_START)) {
-        foundEvent = EVENT_COMMENT;
-      } else {
-        foundEvent = EVENT_CUE;
-      }
-    }
-    parsableWebvttData.setPosition(currentInputPosition);
-    return foundEvent;
-  }
-
-  private static void skipComment(ParsableByteArray parsableWebvttData) {
-    while (!TextUtils.isEmpty(parsableWebvttData.readLine())) {}
   }
 }

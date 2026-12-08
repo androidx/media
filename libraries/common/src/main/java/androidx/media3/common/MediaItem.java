@@ -322,18 +322,6 @@ public final class MediaItem {
 
     /**
      * @deprecated Use {@link #setDrmConfiguration(DrmConfiguration)} and {@link
-     *     DrmConfiguration.Builder#setForceDefaultLicenseUri(boolean)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setDrmForceDefaultLicenseUri(boolean forceDefaultLicenseUri) {
-      drmConfiguration.setForceDefaultLicenseUri(forceDefaultLicenseUri);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setDrmConfiguration(DrmConfiguration)} and {@link
      *     DrmConfiguration.Builder#setPlayClearContentWithoutKey(boolean)} instead.
      */
     @CanIgnoreReturnValue

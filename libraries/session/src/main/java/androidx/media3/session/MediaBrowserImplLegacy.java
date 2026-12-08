@@ -90,6 +90,7 @@ import org.jspecify.annotations.Nullable;
       browserCompat.disconnect();
     }
     browserCompats.clear();
+    subscribeCallbacks.clear();
     // Ensure that MediaController.Listener#onDisconnected() is called by super.release().
     super.release();
   }
@@ -185,7 +186,7 @@ import org.jspecify.annotations.Nullable;
     }
     // Note: don't use MediaBrowserCompat#unsubscribe(String) here, to keep the subscription
     // callback for getChildren.
-    List<SubscribeCallback> list = subscribeCallbacks.get(parentId);
+    List<SubscribeCallback> list = subscribeCallbacks.remove(parentId);
     if (list == null) {
       return Futures.immediateFuture(LibraryResult.ofError(ERROR_BAD_VALUE));
     }

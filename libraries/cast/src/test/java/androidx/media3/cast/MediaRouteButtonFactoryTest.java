@@ -19,6 +19,7 @@ package androidx.media3.cast;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,13 +52,14 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 import org.robolectric.fakes.RoboMenu;
 
 /** Tests for {@link MediaRouteButtonFactory}. */
 @RunWith(AndroidJUnit4.class)
 public final class MediaRouteButtonFactoryTest {
 
-  @Rule public final MockitoRule mocks = MockitoJUnit.rule();
+  @Rule public final MockitoRule mocks = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
   private static final int MENU_ITEM_ID = 123;
 
@@ -79,9 +81,11 @@ public final class MediaRouteButtonFactoryTest {
             ApplicationProvider.getApplicationContext(), R.style.Theme_TestAppTheme);
     mediaRouteSelector = new MediaRouteSelector.Builder().addControlCategory("category").build();
     cast = Cast.getSingletonInstance(context);
-    when(mockCastContextInitializer.init()).thenReturn(mockCastContextTask);
-    when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
-    when(mockCastContext.getMergedSelector()).thenReturn(mediaRouteSelector);
+    // Shared defaults are stubbed leniently so STRICT_STUBS won't fail tests that don't use them,
+    // while still catching unused stubbings in individual tests.
+    lenient().when(mockCastContextInitializer.init()).thenReturn(mockCastContextTask);
+    lenient().when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
+    lenient().when(mockCastContext.getMergedSelector()).thenReturn(mediaRouteSelector);
   }
 
   @After

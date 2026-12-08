@@ -46,7 +46,18 @@
         skipped all remaining ads in the group when
         `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false`
         ([#3603](https://github.com/androidx/media/issues/3603)).
+    *   Avoid disabling unaffected renderers on in-period seeks during
+        per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
+    *   Support dynamic runtime changes to `LoadControl` back buffer settings
+        (`getBackBufferDurationUs(PlayerId)` and
+        `retainBackBufferFromKeyframe(PlayerId)`)
+        ([#3615](https://github.com/androidx/media/issues/3615)).
 *   CompositionPlayer:
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
         when clamping an unsupported width to a device encoder's supported range
@@ -63,6 +74,10 @@
         post-processing. This is guarded by
         `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
         which is enabled in canary mode.
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Track Selection:
     *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
         (such as LL-HLS preload hints) caused bandwidth allocation to select the
@@ -92,6 +107,8 @@
         of the track's `SamplingFrequency`, which can hold the original input
         sample rate (e.g. 44.1 kHz) and cause decoders to reject the track
         ([#3613](https://github.com/androidx/media/issues/3613)).
+    *   Matroska: Recognize `DX50`, `XVID`, and `FMP4` FourCCs as MPEG-4 Visual
+        ([#3591](https://github.com/androidx/media/pull/3591)).
     *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
         complete audio frame at end of input so trailing metadata (such as
         APEv2 tags) does not inflate reported duration or seek ranges
@@ -154,12 +171,20 @@
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,
         matching the WebVTT specification.
+    *   WebVTT: Support cue identifiers starting with `NOTE` or equal to `STYLE`
+        when followed by a cue timing line
+        ([#3594](https://github.com/androidx/media/pull/3594)).
 *   Metadata:
     *   Fix issue in `Id3Decoder` where a malformed sub-frame with an invalid
         declared size could cause the enclosing `CHAP` or `CTOC` frame to be
         skipped.
 *   Image:
 *   DataSource:
+    *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory` and
+        `HttpEngineDataSource.Factory` so consecutive `GET` or `HEAD` requests
+        on the same `DataSource` instance reuse a previously resolved redirected
+        URI, clearing the cached URI on failure so subsequent retries use the
+        original URI.
     *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
         `FileDescriptorDataSource`, fixing data corruption when multiple
         `MediaExtractorCompat` instances read interleaved from a shared
@@ -169,6 +194,9 @@
         `PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE` from
         `open()` when the start position exceeds the file size (even when an
         explicit `length` is provided).
+    *   Handle invalid `MediaDataSource.readAt()` return values and negative or
+        changing `MediaDataSource.getSize()` values in `MediaDataSourceAdapter`,
+        matching the platform `MediaExtractor`.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -250,6 +278,10 @@
         and playback across discontinuities could fail after
         `#EXT-X-PROGRAM-DATE-TIME` tags scroll out of sliding-window playlists
         ([#3067](https://github.com/androidx/media/issues/3067)).
+    *   Fix an issue in LL-HLS live playback where seeking backward within the
+        back buffer while an unpublished preload part is buffered could stall
+        playback until the next playlist reload
+        ([#3616](https://github.com/androidx/media/issues/3616)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
@@ -311,6 +343,10 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `MediaItem.Builder.setDrmForceDefaultLicenseUri(boolean)`. Use
+        `MediaItem.Builder.setDrmConfiguration(DrmConfiguration)` and
+        `MediaItem.DrmConfiguration.Builder.setForceDefaultLicenseUri(boolean)`
+        instead.
     *   Remove `MediaItem.Builder.setLiveMaxPlaybackSpeed(float)`. Use
         `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
         `MediaItem.LiveConfiguration.Builder.setMaxPlaybackSpeed(float)`
@@ -324,6 +360,8 @@
         MediaLoadData)`. Use
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
         MediaLoadData, int)` instead.
+    *   Remove `NalUnitUtil.NAL_UNIT_TYPE_IDR`. Use
+        `NalUnitUtil.H264_NAL_UNIT_TYPE_IDR` instead.
     *   Remove `NalUnitUtil.NAL_UNIT_TYPE_NON_IDR`. Use
         `NalUnitUtil.H264_NAL_UNIT_TYPE_NON_IDR` instead.
     *   Remove `Player.getNextWindowIndex()`. Use

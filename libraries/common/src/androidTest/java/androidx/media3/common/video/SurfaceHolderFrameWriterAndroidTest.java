@@ -75,7 +75,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   private FakeListener listener;
   private SurfaceHolderFrameWriter frameWriter;
   private ExecutorService surfaceHolderExecutor;
-  private FakeHardwareBufferNativeHelpers nativeHelpers;
+  private CapturingHardwareBufferNativeHelpers nativeHelpers;
   private HandlerThread callbackThread;
   private Handler callbackHandler;
 
@@ -87,7 +87,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     surfaceHolder = new ImageReaderSurfaceHolder(callbackHandler);
     listener = new FakeListener();
     surfaceHolderExecutor = Util.newSingleThreadExecutor("SurfaceHolderThread");
-    nativeHelpers = new FakeHardwareBufferNativeHelpers();
+    nativeHelpers = new CapturingHardwareBufferNativeHelpers();
     frameWriter =
         SurfaceHolderFrameWriter.create(
             surfaceHolder, surfaceHolderExecutor, listener, directExecutor(), nativeHelpers);
@@ -555,40 +555,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   @Test
   @SdkSuppress(minSdkVersion = 33)
   public void surfaceChanged_afterQueueInputFrame_rendersLastFrame() throws Exception {
-    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
-    CountDownLatch wakeupLatch = new CountDownLatch(1);
-    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
-    Format format =
-        new Format.Builder()
-            .setWidth(WIDTH)
-            .setHeight(HEIGHT)
-            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
-            .build();
-    Future<?> unused =
-        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
-    frameWriter.configure(format, /* usage= */ 0);
-
-    AsyncFrame asyncFrame =
-        frameWriter.dequeueInputFrame(
-            /* wakeupExecutor= */ directExecutor(),
-            /* wakeupListener= */ () -> {
-              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-              wakeupLatch.countDown();
-            });
-
-    assertThat(asyncFrame).isNull();
-
-    allowSurfaceHolderExecution.open();
-    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    frameWriter.queueInputFrame(asyncFrameRef.get().frame, /* writeCompleteFence= */ null);
-    waitHandlerIdle(callbackHandler);
-    waitExecutorIdle(surfaceHolderExecutor);
-
-    surfaceHolder.drainSurface();
-
-    frameWriter.surfaceDestroyed(surfaceHolder);
-
-    // Set listener to wait for restored frame
+    queueFrameAndDestroySurface();
     CountDownLatch imageLatch = new CountDownLatch(1);
     surfaceHolder.imageReader.setOnImageAvailableListener(
         reader -> imageLatch.countDown(), callbackHandler);
@@ -596,10 +563,35 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
 
     assertThat(imageLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-
     try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
       assertThat(image).isNotNull();
     }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_afterQueueInputFrame_closesRestoredFrameHardwareBuffer()
+      throws Exception {
+    queueFrameAndDestroySurface();
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    HardwareBuffer restoredFrameHardwareBuffer = nativeHelpers.lastCopyDestination;
+    assertThat(restoredFrameHardwareBuffer).isNotNull();
+    assertThat(restoredFrameHardwareBuffer.isClosed()).isTrue();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_nativeCopyFails_closesRestoredHardwareBuffer() throws Exception {
+    queueFrameAndDestroySurface();
+    nativeHelpers.shouldSucceed = false;
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    HardwareBuffer restoredFrameHardwareBuffer = nativeHelpers.lastCopyDestination;
+    assertThat(restoredFrameHardwareBuffer).isNotNull();
+    assertThat(restoredFrameHardwareBuffer.isClosed()).isTrue();
   }
 
   @Test
@@ -840,6 +832,40 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     throw new IllegalArgumentException("Unsupported frame type: " + frame.getClass());
   }
 
+  /**
+   * Queues a frame, drains it from the {@link #surfaceHolder} and destroys the surface, so that the
+   * next surface change restores the last queued frame.
+   */
+  private void queueFrameAndDestroySurface() throws Exception {
+    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
+    CountDownLatch wakeupLatch = new CountDownLatch(1);
+    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    Future<?> unused =
+        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
+    frameWriter.configure(format, /* usage= */ 0);
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ directExecutor(),
+            /* wakeupListener= */ () -> {
+              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
+              wakeupLatch.countDown();
+            });
+    checkState(asyncFrame == null);
+    allowSurfaceHolderExecution.open();
+    checkState(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS));
+    frameWriter.queueInputFrame(asyncFrameRef.get().frame, /* writeCompleteFence= */ null);
+    waitHandlerIdle(callbackHandler);
+    waitExecutorIdle(surfaceHolderExecutor);
+    surfaceHolder.drainSurface();
+    frameWriter.surfaceDestroyed(surfaceHolder);
+  }
+
   private AsyncFrame dequeueInputFrameWithTimeout(SurfaceHolderFrameWriter frameWriter)
       throws InterruptedException {
     AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
@@ -868,6 +894,22 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   private void waitExecutorIdle(ExecutorService executor) throws Exception {
     Future<?> future = executor.submit(() -> {});
     future.get(TEST_TIMEOUT_MS, MILLISECONDS);
+  }
+
+  /**
+   * A {@link FakeHardwareBufferNativeHelpers} that records the destination of the last {@link
+   * HardwareBuffer} copy.
+   */
+  private static final class CapturingHardwareBufferNativeHelpers
+      extends FakeHardwareBufferNativeHelpers {
+    private volatile @Nullable HardwareBuffer lastCopyDestination;
+
+    @Override
+    public boolean nativeCopyHardwareBufferToHardwareBuffer(
+        HardwareBuffer srcHb, HardwareBuffer dstHb) {
+      lastCopyDestination = dstHb;
+      return super.nativeCopyHardwareBufferToHardwareBuffer(srcHb, dstHb);
+    }
   }
 
   private static class FakeListener implements SurfaceHolderFrameWriter.Listener {

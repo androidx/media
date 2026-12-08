@@ -271,7 +271,7 @@ public final class Dav1dCodecAdapter extends VideoExtensionCodecAdapter {
   public static final int THREAD_COUNT_PERFORMANCE_CORES = -1;
 
   /** Experimental setting that uses half the number of online processors on the device. */
-  @ExperimentalApi // TODO(b/562381449): Remove or make non-experimental.
+  @ExperimentalApi // TODO(b/594633404): Remove or make non-experimental.
   public static final int THREAD_COUNT_EXPERIMENTAL = -2;
 
   // LINT.ThenChange(

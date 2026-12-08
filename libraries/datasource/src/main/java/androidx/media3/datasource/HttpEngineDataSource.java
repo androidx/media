@@ -86,6 +86,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     private boolean resetTimeoutOnRedirects;
     private boolean handleSetCookieRequests;
     private boolean keepPostFor302Redirects;
+    private boolean reuseRedirectedUri;
 
     /**
      * Creates an instance.
@@ -238,6 +239,56 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     }
 
     /**
+     * Sets whether each {@link HttpEngineDataSource} instance created by this factory should
+     * remember the resolved redirected {@link Uri} from a successful {@code GET} or {@code HEAD}
+     * request and reuse it on immediately following {@link HttpEngineDataSource#open(DataSpec)}
+     * calls for the same original {@link Uri}.
+     *
+     * <p>This avoids repeating redirect hops on consecutive requests for the same resource (for
+     * example, range requests or seeks within a media item), which can otherwise add latency or
+     * resolve to a different target resource mid-playback (such as with dynamic ad insertion or
+     * session-based redirects).
+     *
+     * <ul>
+     *   <li>State is scoped strictly to each {@link HttpEngineDataSource} instance (not shared
+     *       across instances created by this factory), and is cleared when opening a different
+     *       original {@link Uri} with {@code GET} or {@code HEAD}.
+     *   <li>Only applies to {@link DataSpec#HTTP_METHOD_GET} and {@link DataSpec#HTTP_METHOD_HEAD}
+     *       requests; requests using other HTTP methods neither reuse, clear, nor update the cached
+     *       redirected {@link Uri}.
+     *   <li>Cross-origin redirects are not cached or reused when the request includes sensitive
+     *       headers ({@code Authorization}, {@code Proxy-Authorization}, {@code Cookie}, or {@code
+     *       Host}), so requests use normal redirect handling on the original {@link Uri}.
+     *   <li>If opening the reused redirected {@link Uri} fails (unless interrupted), the cached
+     *       redirect is cleared and the failure is thrown so subsequent retries use the original
+     *       {@link Uri}.
+     *   <li>If a non-interruption failure occurs while reading, the cached redirect is cleared if
+     *       no bytes have been read yet, whereas read failures after bytes have been read preserve
+     *       it.
+     *   <li>Reusing the final {@link Uri} directly bypasses intermediate redirect servers, so
+     *       per-request CDN steering, redirect-time token refreshes, or {@code Set-Cookie} headers
+     *       on intermediate redirects will not run until the cached redirect is cleared (for
+     *       example, on failure or when opening a different original {@link Uri}).
+     *   <li>Do not share a factory with this enabled across adaptive HLS/DASH manifest requests
+     *       (for example, via {@code DefaultMediaSourceFactory}), because those components reuse a
+     *       {@link DataSource} for periodic playlist reloads and may rely on temporary redirects
+     *       for CDN steering or failover.
+     * </ul>
+     *
+     * <p>The default is {@code false}.
+     *
+     * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
+     *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
+     * @return This factory.
+     */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Factory setReuseRedirectedUri(boolean reuseRedirectedUri) {
+      this.reuseRedirectedUri = reuseRedirectedUri;
+      return this;
+    }
+
+    /**
      * Sets the {@link TransferListener} that will be used.
      *
      * <p>The default is {@code null}.
@@ -269,7 +320,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
               userAgent,
               defaultRequestProperties,
               contentTypePredicate,
-              keepPostFor302Redirects);
+              keepPostFor302Redirects,
+              reuseRedirectedUri);
       if (transferListener != null) {
         dataSource.addTransferListener(transferListener);
       }
@@ -338,10 +390,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
 
   private @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
+  private final RedirectedUriCache redirectedUriCache;
 
   // Accessed by the calling thread only.
   private boolean transferStarted;
   private long bytesRemaining;
+  private boolean hasReadSinceOpen;
 
   private @Nullable DataSpec currentDataSpec;
   private @Nullable UrlRequestWrapper currentUrlRequestWrapper;
@@ -373,7 +427,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
       @Nullable String userAgent,
       @Nullable RequestProperties defaultRequestProperties,
       @Nullable Predicate<String> contentTypePredicate,
-      boolean keepPostFor302Redirects) {
+      boolean keepPostFor302Redirects,
+      boolean reuseRedirectedUri) {
     super(/* isNetwork= */ true);
     this.httpEngine = checkNotNull(httpEngine);
     this.executor = checkNotNull(executor);
@@ -386,6 +441,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     this.defaultRequestProperties = defaultRequestProperties;
     this.contentTypePredicate = contentTypePredicate;
     this.keepPostFor302Redirects = keepPostFor302Redirects;
+    this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
     clock = Clock.DEFAULT;
     requestProperties = new RequestProperties();
     operation = new ConditionVariable();
@@ -443,12 +499,24 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     checkNotNull(dataSpec);
     checkState(!transferStarted);
 
+    try {
+      return openInternal(dataSpec);
+    } catch (HttpDataSourceException e) {
+      redirectedUriCache.onOpenFailure(e);
+      throw e;
+    }
+  }
+
+  private long openInternal(DataSpec dataSpec) throws HttpDataSourceException {
     operation.close();
     resetConnectTimeout();
     currentDataSpec = dataSpec;
+    hasReadSinceOpen = false;
+    Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
+    Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
     UrlRequestWrapper urlRequestWrapper;
     try {
-      urlRequestWrapper = buildRequestWrapper(dataSpec);
+      urlRequestWrapper = buildRequestWrapper(dataSpec, requestUri, requestHeaders);
       currentUrlRequestWrapper = urlRequestWrapper;
     } catch (IOException e) {
       if (e instanceof HttpDataSourceException) {
@@ -503,6 +571,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         long documentSize =
             HttpUtil.getDocumentSize(getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
+          redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+          bytesRemaining = 0;
           transferStarted = true;
           transferStarted(dataSpec);
           return dataSpec.length != C.LENGTH_UNSET ? dataSpec.length : 0;
@@ -565,6 +635,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     transferStarted(dataSpec);
 
     skipFully(bytesToSkip, dataSpec);
+    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
     return bytesRemaining;
   }
 
@@ -585,7 +656,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
       operation.close();
       readBuffer.clear();
 
-      readInternal(readBuffer, castNonNull(currentDataSpec));
+      try {
+        readInternal(readBuffer, castNonNull(currentDataSpec));
+      } catch (HttpDataSourceException e) {
+        redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+        throw e;
+      }
 
       if (finished) {
         bytesRemaining = 0;
@@ -611,6 +687,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
+    hasReadSinceOpen = true;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -661,6 +738,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         if (bytesRemaining != C.LENGTH_UNSET) {
           bytesRemaining -= copyBytes;
         }
+        hasReadSinceOpen = true;
         bytesTransferred(copyBytes);
         return copyBytes;
       }
@@ -668,7 +746,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
 
     // Fill buffer with more data from HttpEngine.
     operation.close();
-    readInternal(buffer, castNonNull(currentDataSpec));
+    try {
+      readInternal(buffer, castNonNull(currentDataSpec));
+    } catch (HttpDataSourceException e) {
+      redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+      throw e;
+    }
 
     if (finished) {
       bytesRemaining = 0;
@@ -681,6 +764,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
+    hasReadSinceOpen = true;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -699,6 +783,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     responseInfo = null;
     exception = null;
     finished = false;
+    hasReadSinceOpen = false;
+    redirectedUriCache.onClose();
     if (transferStarted) {
       transferStarted = false;
       transferEnded();
@@ -714,27 +800,46 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         : currentUrlRequestWrapper.getUrlRequestCallback();
   }
 
-  private UrlRequestWrapper buildRequestWrapper(DataSpec dataSpec) throws IOException {
-    UrlRequestCallback callback = new UrlRequestCallback();
-    return new UrlRequestWrapper(buildRequestBuilder(dataSpec, callback).build(), callback);
-  }
-
-  private UrlRequest.Builder buildRequestBuilder(
-      DataSpec dataSpec, UrlRequest.Callback urlRequestCallback) throws IOException {
-    UrlRequest.Builder requestBuilder =
-        httpEngine
-            .newUrlRequestBuilder(dataSpec.uri.toString(), executor, urlRequestCallback)
-            .setPriority(requestPriority)
-            .setDirectExecutorAllowed(true);
-
-    // Set the headers.
+  private Map<String, String> buildRequestHeaders(DataSpec dataSpec) {
     Map<String, String> requestHeaders = new HashMap<>();
     if (defaultRequestProperties != null) {
       requestHeaders.putAll(defaultRequestProperties.getSnapshot());
     }
     requestHeaders.putAll(requestProperties.getSnapshot());
     requestHeaders.putAll(dataSpec.httpRequestHeaders);
+    return requestHeaders;
+  }
 
+  private UrlRequestWrapper buildRequestWrapper(
+      DataSpec dataSpec, Uri requestUri, Map<String, String> requestHeaders) throws IOException {
+    return buildRequestWrapper(
+        dataSpec, requestUri, requestHeaders, /* baseRequestHeaders= */ requestHeaders);
+  }
+
+  private UrlRequestWrapper buildRequestWrapper(
+      DataSpec dataSpec,
+      Uri requestUri,
+      Map<String, String> requestHeaders,
+      Map<String, String> baseRequestHeaders)
+      throws IOException {
+    UrlRequestCallback callback = new UrlRequestCallback(baseRequestHeaders);
+    return new UrlRequestWrapper(
+        buildRequestBuilder(dataSpec, requestUri, requestHeaders, callback).build(), callback);
+  }
+
+  private UrlRequest.Builder buildRequestBuilder(
+      DataSpec dataSpec,
+      Uri requestUri,
+      Map<String, String> requestHeaders,
+      UrlRequest.Callback urlRequestCallback)
+      throws IOException {
+    UrlRequest.Builder requestBuilder =
+        httpEngine
+            .newUrlRequestBuilder(requestUri.toString(), executor, urlRequestCallback)
+            .setPriority(requestPriority)
+            .setDirectExecutorAllowed(true);
+
+    // Set the headers.
     for (Entry<String, String> headerEntry : requestHeaders.entrySet()) {
       String key = headerEntry.getKey();
       String value = headerEntry.getValue();
@@ -995,7 +1100,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
   }
 
   final class UrlRequestCallback implements UrlRequest.Callback {
+    private final Map<String, String> baseRequestHeaders;
     private volatile boolean isClosed = false;
+
+    UrlRequestCallback(Map<String, String> baseRequestHeaders) {
+      this.baseRequestHeaders = baseRequestHeaders;
+    }
 
     public void close() {
       this.isClosed = true;
@@ -1073,17 +1183,20 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         redirectUrlDataSpec = dataSpec.withUri(Uri.parse(newLocationUrl));
       }
 
+      Map<String, String> redirectRequestHeaders = baseRequestHeaders;
       if (!TextUtils.isEmpty(cookieHeaders)) {
-        Map<String, String> requestHeaders = new HashMap<>();
-        requestHeaders.putAll(dataSpec.httpRequestHeaders);
-        requestHeaders.put(HttpHeaders.COOKIE, cookieHeaders);
-        redirectUrlDataSpec =
-            redirectUrlDataSpec.buildUpon().setHttpRequestHeaders(requestHeaders).build();
+        redirectRequestHeaders = new HashMap<>(baseRequestHeaders);
+        redirectRequestHeaders.put(HttpHeaders.COOKIE, cookieHeaders);
       }
 
       UrlRequestWrapper redirectUrlRequestWrapper;
       try {
-        redirectUrlRequestWrapper = buildRequestWrapper(redirectUrlDataSpec);
+        redirectUrlRequestWrapper =
+            buildRequestWrapper(
+                redirectUrlDataSpec,
+                redirectUrlDataSpec.uri,
+                redirectRequestHeaders,
+                baseRequestHeaders);
       } catch (IOException e) {
         exception = e;
         return;

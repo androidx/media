@@ -30,6 +30,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcelable;
 import androidx.annotation.StringRes;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.NotificationUtil;
@@ -635,7 +636,7 @@ public abstract class DownloadService extends Service {
         break;
       case ACTION_ADD_DOWNLOAD:
         @Nullable DownloadRequest downloadRequest =
-            checkNotNull(intent).getParcelableExtra(KEY_DOWNLOAD_REQUEST);
+            getParcelableExtra(checkNotNull(intent), KEY_DOWNLOAD_REQUEST, DownloadRequest.class);
         if (downloadRequest == null) {
           Log.e(TAG, "Ignored ADD_DOWNLOAD: Missing " + KEY_DOWNLOAD_REQUEST + " extra");
         } else {
@@ -669,7 +670,7 @@ public abstract class DownloadService extends Service {
         break;
       case ACTION_SET_REQUIREMENTS:
         @Nullable Requirements requirements =
-            checkNotNull(intent).getParcelableExtra(KEY_REQUIREMENTS);
+            getParcelableExtra(checkNotNull(intent), KEY_REQUIREMENTS, Requirements.class);
         if (requirements == null) {
           Log.e(TAG, "Ignored SET_REQUIREMENTS: Missing " + KEY_REQUIREMENTS + " extra");
         } else {
@@ -876,6 +877,15 @@ public abstract class DownloadService extends Service {
     } else {
       context.startService(intent);
     }
+  }
+
+  private static <T> @Nullable T getParcelableExtra(Intent intent, String name, Class<T> clazz) {
+    if (SDK_INT >= 34) {
+      return intent.getParcelableExtra(name, clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe method only reliable from API 34.
+    @Nullable Parcelable extra = intent.getParcelableExtra(name);
+    return clazz.isInstance(extra) ? clazz.cast(extra) : null;
   }
 
   private final class ForegroundNotificationUpdater {

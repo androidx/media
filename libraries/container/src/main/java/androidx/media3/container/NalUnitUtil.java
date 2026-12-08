@@ -56,11 +56,6 @@ public final class NalUnitUtil {
   /** H.264 coded slice of an IDR picture. */
   public static final int H264_NAL_UNIT_TYPE_IDR = 5;
 
-  /**
-   * @deprecated Use {@link #H264_NAL_UNIT_TYPE_IDR}
-   */
-  @Deprecated public static final int NAL_UNIT_TYPE_IDR = H264_NAL_UNIT_TYPE_IDR;
-
   /** H.264 supplemental enhancement information. */
   public static final int H264_NAL_UNIT_TYPE_SEI = 6;
 
@@ -2082,17 +2077,29 @@ public final class NalUnitUtil {
       byte[] buffer = csdBuffers.get(i);
       int limit = buffer.length;
       if (limit > 3) {
-        ImmutableList<Integer> nalUnitPositions = findNalUnitPositions(buffer);
-        for (int j = 0; j < nalUnitPositions.size(); j++) {
-          // Start code prefix of 3 bytes is included in the nalUnitPositions.
-          if (nalUnitPositions.get(j) + 3 < limit) {
-            // Use the base layer (layerId == 0) SPS to derive new codecs string.
-            ParsableNalUnitBitArray data =
-                new ParsableNalUnitBitArray(buffer, nalUnitPositions.get(j) + 3, limit);
-            H265NalHeader nalHeader = parseH265NalHeader(data);
-            if (nalHeader.nalUnitType == H265_NAL_UNIT_TYPE_SPS && nalHeader.layerId == 0) {
-              return createCodecStringFromH265SpsPalyoad(data);
-            }
+        boolean[] prefixFlags = new boolean[3];
+        int offset = 0;
+        while (offset < limit) {
+          int nalUnitOffset = findNalUnit(buffer, offset, limit, prefixFlags);
+          if (nalUnitOffset == limit) {
+            // There is no further NAL unit in this buffer.
+            break;
+          }
+          // Skip the start code prefix of 3 bytes.
+          offset = nalUnitOffset + 3;
+          if (limit - offset < 2) {
+            // The NAL unit header of 2 bytes is cut off at the end of the buffer.
+            break;
+          }
+          if (getH265NalUnitType(buffer, nalUnitOffset) != H265_NAL_UNIT_TYPE_SPS) {
+            // Skip NAL units of other types without parsing their header.
+            continue;
+          }
+          // Use the base layer (layerId == 0) SPS to derive new codecs string.
+          ParsableNalUnitBitArray data = new ParsableNalUnitBitArray(buffer, offset, limit);
+          H265NalHeader nalHeader = parseH265NalHeader(data);
+          if (nalHeader.layerId == 0) {
+            return createCodecStringFromH265SpsPalyoad(data);
           }
         }
       }
@@ -2100,32 +2107,25 @@ public final class NalUnitUtil {
     return null;
   }
 
-  /** Finds all NAL unit positions from a given bitstream buffer. */
-  private static ImmutableList<Integer> findNalUnitPositions(byte[] data) {
-    int offset = 0;
-    boolean[] prefixFlags = new boolean[3];
-    ImmutableList.Builder<Integer> nalUnitPositions = ImmutableList.builder();
-    while (offset < data.length) {
-      int nalUnitOffset = findNalUnit(data, offset, data.length, prefixFlags);
-      if (nalUnitOffset != data.length) {
-        nalUnitPositions.add(nalUnitOffset);
-      }
-      offset = nalUnitOffset + 3;
-    }
-    return nalUnitPositions.build();
-  }
-
-  /** Creates a RFC 6381 HEVC codec string from a given SPS NAL unit payload. */
+  /**
+   * Creates a RFC 6381 HEVC codec string from a given SPS NAL unit payload, or returns {@code null}
+   * if the payload is cut off before the end of its general profile, tier and level.
+   */
   private static @Nullable String createCodecStringFromH265SpsPalyoad(
       ParsableNalUnitBitArray data) {
+    // The 8 bits before profile_tier_level() and its general part of 96 bits are needed.
+    if (!data.canReadBits(8 + 96)) {
+      return null;
+    }
     data.skipBits(4); // sps_video_parameter_set_id
-    int maxSubLayersMinus1 = data.readBits(3);
+    data.skipBits(3); // sps_max_sub_layers_minus1
     data.skipBit(); // sps_temporal_id_nesting_flag
+    // Only the general profile, tier and level are needed, so the sub-layers are not parsed.
     H265ProfileTierLevel profileTierLevel =
         parseH265ProfileTierLevel(
             data,
             /* profilePresentFlag= */ true,
-            maxSubLayersMinus1,
+            /* maxSubLayersMinus1= */ 0,
             /* prevProfileTierLevel= */ null);
     return CodecSpecificDataUtil.buildHevcCodecString(
         profileTierLevel.generalProfileSpace,

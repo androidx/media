@@ -52,7 +52,13 @@ import java.util.concurrent.Executor;
   boolean queue(GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
       throws VideoFrameProcessingException;
 
-  /** Notifies the current stream has ended. */
+  /**
+   * Notifies this consumer that the current stream has ended.
+   *
+   * <p>No more frames may be queued for the current stream after calling this method. More frames
+   * may only be queued after a frame discontinuity starts a new stream (see {@link
+   * DefaultGlFrameProcessor#KEY_FRAME_DISCONTINUITY_NUMBER}).
+   */
   void signalEndOfStream();
 
   @Override

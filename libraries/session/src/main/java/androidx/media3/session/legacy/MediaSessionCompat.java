@@ -1531,9 +1531,7 @@ public class MediaSessionCompat {
         new Parcelable.Creator<Token>() {
           @Override
           public Token createFromParcel(Parcel in) {
-            @SuppressLint("ParcelClassLoader") // Using boot class loader for framework class.
-            MediaSession.Token inner = in.readParcelable(null);
-            return new Token(checkNotNull(inner));
+            return new Token(checkNotNull(readPlatformToken(in)));
           }
 
           @Override
@@ -1541,6 +1539,16 @@ public class MediaSessionCompat {
             return new Token[size];
           }
         };
+
+    @SuppressLint("ParcelClassLoader") // Using boot class loader for framework class.
+    private static MediaSession.@Nullable Token readPlatformToken(Parcel in) {
+      if (Build.VERSION.SDK_INT >= 34) {
+        return in.readParcelable(/* loader= */ null, MediaSession.Token.class);
+      }
+      @SuppressWarnings("deprecation") // Type-safe method only reliable from API 34.
+      MediaSession.@Nullable Token token = in.readParcelable(/* loader= */ null);
+      return token;
+    }
   }
 
   /**

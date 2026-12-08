@@ -129,7 +129,7 @@ public final class DefaultRenderersFactoryAsserts {
    * @param extensionCodecName The name of the extension decoder candidate.
    * @throws Exception If an error occurs initializing or running the renderer.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove or make non-experimental.
+  @ExperimentalApi // TODO(b/594633404): Remove or make non-experimental.
   public static void assertUnifiedExtensionDecoderPreference(
       Class<? extends Renderer> extensionRendererClass,
       @C.TrackType int trackType,

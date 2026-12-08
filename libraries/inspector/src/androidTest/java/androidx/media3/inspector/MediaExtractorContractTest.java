@@ -59,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntUnaryOperator;
+import java.util.function.LongSupplier;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
@@ -263,6 +265,59 @@ public class MediaExtractorContractTest {
     assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
 
     assertThat(mediaDataSource.isClosed()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceReturnsError_throwsIOException() {
+    FaultyMediaDataSource mediaDataSource = new FaultyMediaDataSource(size -> -2);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaDataSource.wasReadAtCalled()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceReturnsTooManyBytes_throwsIOException() {
+    FaultyMediaDataSource mediaDataSource = new FaultyMediaDataSource(size -> size + 1);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaDataSource.wasReadAtCalled()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceReturnsZeroBytes_treatedAsEmptyAndThrowsIOException() {
+    // Zero is treated as the end of the stream, so the source appears to be empty.
+    FaultyMediaDataSource mediaDataSource = new FaultyMediaDataSource(size -> 0);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaDataSource.wasReadAtCalled()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceNegativeSize_returnsTrackCount() throws IOException {
+    MediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"),
+            /* sizeSupplier= */ () -> -5);
+
+    mediaExtractorProxy.setDataSource(mediaDataSource);
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceChangingSize_returnsTrackCount() throws IOException {
+    AtomicBoolean isFirstGetSizeCall = new AtomicBoolean(true);
+    MediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"),
+            /* sizeSupplier= */ () -> isFirstGetSizeCall.getAndSet(false) ? -1 : 0);
+
+    mediaExtractorProxy.setDataSource(mediaDataSource);
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
   }
 
   @Test
@@ -1219,10 +1274,16 @@ public class MediaExtractorContractTest {
 
   private static final class ByteArrayMediaDataSource extends MediaDataSource {
     private final byte[] data;
+    private final LongSupplier sizeSupplier;
     private final AtomicBoolean closed;
 
     private ByteArrayMediaDataSource(byte[] data) {
+      this(data, /* sizeSupplier= */ () -> data.length);
+    }
+
+    private ByteArrayMediaDataSource(byte[] data, LongSupplier sizeSupplier) {
       this.data = data;
+      this.sizeSupplier = sizeSupplier;
       this.closed = new AtomicBoolean();
     }
 
@@ -1248,12 +1309,40 @@ public class MediaExtractorContractTest {
 
     @Override
     public long getSize() {
-      return data.length;
+      return sizeSupplier.getAsLong();
     }
 
     @Override
     public void close() {
       closed.set(true);
     }
+  }
+
+  private static final class FaultyMediaDataSource extends MediaDataSource {
+    private final IntUnaryOperator readAtResultForSize;
+    private final AtomicBoolean readAtCalled;
+
+    private FaultyMediaDataSource(IntUnaryOperator readAtResultForSize) {
+      this.readAtResultForSize = readAtResultForSize;
+      this.readAtCalled = new AtomicBoolean();
+    }
+
+    private boolean wasReadAtCalled() {
+      return readAtCalled.get();
+    }
+
+    @Override
+    public int readAt(long position, byte[] buffer, int offset, int size) {
+      readAtCalled.set(true);
+      return readAtResultForSize.applyAsInt(size);
+    }
+
+    @Override
+    public long getSize() {
+      return 100;
+    }
+
+    @Override
+    public void close() {}
   }
 }

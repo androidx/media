@@ -17,12 +17,21 @@ package androidx.media3.effect;
 
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_FRAME_DISCONTINUITY_NUMBER;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static java.lang.annotation.ElementType.TYPE_USE;
 
+import androidx.annotation.IntDef;
 import androidx.media3.common.C;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.effect.GlTextureFrameConsumer.GlTextureFrameProcessor;
+import java.lang.annotation.Documented;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -35,33 +44,76 @@ import org.jspecify.annotations.Nullable;
  */
 /* package */ abstract class BaseGlTextureFrameProcessor implements GlTextureFrameProcessor {
 
-  protected @MonotonicNonNull GlTextureFrameConsumer downstreamConsumer;
+  /**
+   * Result of {@link #onQueueFrame(GlTextureFrame)}. One of {@link #ACCEPTED}, {@link
+   * #TRY_AGAIN_LATER}, or {@link #PASSTHROUGH}.
+   */
+  @Documented
+  @Retention(RetentionPolicy.SOURCE)
+  @Target(TYPE_USE)
+  @IntDef({ACCEPTED, TRY_AGAIN_LATER, PASSTHROUGH})
+  protected @interface QueueResult {}
+
+  /**
+   * The processor accepted the frame. Neither the base class nor the subclass retains the caller's
+   * wakeup listener.
+   */
+  protected static final int ACCEPTED = 0;
+
+  /**
+   * The processor cannot accept the frame yet and should be retried after wakeup. The base class
+   * retains the caller's wakeup listener and invokes it when the subclass calls {@link
+   * #maybeInvokePendingWakeupListener()}.
+   */
+  protected static final int TRY_AGAIN_LATER = 1;
+
+  /**
+   * The frame should be forwarded directly to the downstream consumer unmodified. Both the frame
+   * and the caller's wakeup listener are passed directly downstream so neither the base class nor
+   * the subclass retains a reference to the listener, unless pending output frames must drain first
+   * (in which case the base class retains the wakeup listener until they drain).
+   */
+  protected static final int PASSTHROUGH = 2;
+
+  protected final Executor glExecutor;
 
   private final Executor errorConsumerExecutor;
   private final Consumer<VideoFrameProcessingException> errorConsumer;
+  private final Queue<GlTextureFrame> pendingOutputFrames;
 
+  private @MonotonicNonNull GlTextureFrameConsumer downstreamConsumer;
   private @Nullable Runnable pendingWakeupListener;
   private @Nullable Executor pendingWakeupExecutor;
   private int currentStreamDiscontinuityNumber;
+  private boolean isQueueingFrame;
+  private boolean pendingEndOfStream;
+  private boolean isClosed;
 
   /**
    * Creates an instance.
    *
    * <p>May be called on any thread.
    *
+   * @param glExecutor The {@link Executor} to run OpenGL operations on. Must not be a direct
+   *     executor.
    * @param errorConsumerExecutor The {@link Executor} on which {@code errorConsumer} is invoked.
    * @param errorConsumer The {@link Consumer} to report errors to.
    */
   protected BaseGlTextureFrameProcessor(
-      Executor errorConsumerExecutor, Consumer<VideoFrameProcessingException> errorConsumer) {
+      Executor glExecutor,
+      Executor errorConsumerExecutor,
+      Consumer<VideoFrameProcessingException> errorConsumer) {
+    checkArgument(!glExecutor.equals(directExecutor()));
+    this.glExecutor = glExecutor;
     this.errorConsumerExecutor = errorConsumerExecutor;
     this.errorConsumer = errorConsumer;
+    pendingOutputFrames = new ArrayDeque<>();
     currentStreamDiscontinuityNumber = C.INDEX_UNSET;
   }
 
   @Override
   public final void setOutput(GlTextureFrameConsumer downstreamConsumer) {
-    checkState(!hasInFlightFrames());
+    checkState(pendingOutputFrames.isEmpty() && !hasInFlightFrames());
     this.downstreamConsumer = downstreamConsumer;
   }
 
@@ -70,6 +122,7 @@ import org.jspecify.annotations.Nullable;
       GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
       throws VideoFrameProcessingException {
     checkArgument(!listenerExecutor.equals(directExecutor()));
+    @Nullable GlTextureFrameConsumer downstreamConsumer = this.downstreamConsumer;
     checkState(downstreamConsumer != null);
     int frameDiscontinuityNumber =
         (int)
@@ -88,11 +141,33 @@ import org.jspecify.annotations.Nullable;
         // Discontinuity number changed, need to flush internal state.
         currentStreamDiscontinuityNumber = frameDiscontinuityNumber;
         clearPendingWakeupListener();
+        releasePendingOutputFrames();
         onFrameDiscontinuity();
       }
     }
     clearPendingWakeupListener();
-    return onQueueFrame(frame, listenerExecutor, wakeupListener);
+    @QueueResult int result;
+    isQueueingFrame = true;
+    try {
+      result = onQueueFrame(frame);
+    } finally {
+      isQueueingFrame = false;
+    }
+    switch (result) {
+      case ACCEPTED:
+        return true;
+      case TRY_AGAIN_LATER:
+        setPendingWakeupListener(listenerExecutor, wakeupListener);
+        return false;
+      case PASSTHROUGH:
+        if (!pendingOutputFrames.isEmpty()) {
+          setPendingWakeupListener(listenerExecutor, wakeupListener);
+          return false;
+        }
+        return downstreamConsumer.queue(frame, listenerExecutor, wakeupListener);
+      default:
+        throw new IllegalStateException();
+    }
   }
 
   @Override
@@ -104,15 +179,28 @@ import org.jspecify.annotations.Nullable;
   @Override
   public final void close() throws VideoFrameProcessingException {
     // TODO: b/575451990 - Guard post-close calls and late callbacks.
+    isClosed = true;
     clearPendingWakeupListener();
-    onClose();
+    try {
+      releasePendingOutputFrames();
+    } finally {
+      onClose();
+    }
   }
 
-  /** Registers a wakeup listener to be invoked when capacity becomes available. */
-  protected final void setPendingWakeupListener(
-      Executor listenerExecutor, Runnable wakeupListener) {
-    pendingWakeupExecutor = listenerExecutor;
-    pendingWakeupListener = wakeupListener;
+  /**
+   * Queues a processed output frame to the downstream consumer, buffering it if downstream is at
+   * capacity and retrying when downstream signals readiness.
+   *
+   * <p>If this processor has been closed, {@code outputFrame} is released immediately.
+   */
+  protected final void queueOutputFrame(GlTextureFrame outputFrame) {
+    if (isClosed) {
+      outputFrame.release(/* releaseFence= */ null);
+      return;
+    }
+    pendingOutputFrames.add(outputFrame);
+    tryQueuePendingOutputFrames();
   }
 
   /**
@@ -128,9 +216,15 @@ import org.jspecify.annotations.Nullable;
   /**
    * Invokes and clears the pending wakeup listener on its executor, if one is registered.
    *
+   * <p>Must not be called synchronously during {@link #onQueueFrame(GlTextureFrame)}.
+   *
    * <p>Any {@link RuntimeException} thrown by the listener is forwarded to {@link #onError}.
    */
   protected final void maybeInvokePendingWakeupListener() {
+    checkState(
+        !isQueueingFrame,
+        "maybeInvokePendingWakeupListener() must not be called synchronously during"
+            + " onQueueFrame().");
     if (pendingWakeupListener == null || pendingWakeupExecutor == null) {
       return;
     }
@@ -159,28 +253,82 @@ import org.jspecify.annotations.Nullable;
   /**
    * Attempts to queue {@code frame} for processing.
    *
-   * <p>When returning {@code false}: if this processor handles the frame itself, delegate wakeup
-   * handling to the base class via {@link #setPendingWakeupListener(Executor, Runnable)}; if it
-   * passes the frame through, pass {@code listenerExecutor} and {@code wakeupListener} to {@link
-   * #downstreamConsumer} as well.
+   * <p>Implementations must not call {@link #maybeInvokePendingWakeupListener()} synchronously
+   * during this method.
    *
    * @param frame The input frame to process.
-   * @param listenerExecutor The {@link Executor} to run {@code wakeupListener} on.
-   * @param wakeupListener The callback invoked when capacity becomes available.
-   * @return {@code true} if the frame was accepted, or {@code false} if at capacity.
+   * @return The {@link QueueResult}: {@link #ACCEPTED} if accepted, {@link #TRY_AGAIN_LATER} if at
+   *     capacity (registering the caller's wakeup listener on this processor), or {@link
+   *     #PASSTHROUGH} to forward {@code frame} directly to the downstream consumer.
    */
-  // TODO: b/589742674 - Centralize wakeup registration and pass-through in
-  // BaseGlTextureFrameProcessor once GlShaderProgramAdapter avoids synchronous wakeups during
-  // signalEndOfCurrentInputStream().
-  protected abstract boolean onQueueFrame(
-      GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
+  protected abstract @QueueResult int onQueueFrame(GlTextureFrame frame)
       throws VideoFrameProcessingException;
 
-  /** Called from {@link #signalEndOfStream()} when an output consumer is set. */
-  protected abstract void onEndOfStream();
+  /**
+   * Called from {@link #signalEndOfStream()} when an output consumer is set.
+   *
+   * <p>The default implementation signals end of stream to the downstream consumer immediately if
+   * no output frames are pending, or defers signaling until all pending output frames have been
+   * queued downstream.
+   */
+  protected void onEndOfStream() {
+    if (isClosed) {
+      return;
+    }
+    if (pendingOutputFrames.isEmpty()) {
+      checkNotNull(downstreamConsumer).signalEndOfStream();
+    } else {
+      pendingEndOfStream = true;
+    }
+  }
 
   /** Called from {@link #close()} to release subclass resources. */
   protected abstract void onClose() throws VideoFrameProcessingException;
+
+  private void tryQueuePendingOutputFrames() {
+    GlTextureFrameConsumer downstreamConsumer = checkNotNull(this.downstreamConsumer);
+    while (!pendingOutputFrames.isEmpty()) {
+      GlTextureFrame frame = checkNotNull(pendingOutputFrames.peek());
+      try {
+        if (downstreamConsumer.queue(
+            frame, glExecutor, /* wakeupListener= */ this::onDownstreamWakeup)) {
+          pendingOutputFrames.remove();
+        } else {
+          return;
+        }
+      } catch (RuntimeException | VideoFrameProcessingException e) {
+        pendingOutputFrames.remove().release(/* releaseFence= */ null);
+        onError(e);
+        return;
+      }
+    }
+    if (pendingEndOfStream) {
+      downstreamConsumer.signalEndOfStream();
+      pendingEndOfStream = false;
+    }
+    if (!isQueueingFrame) {
+      maybeInvokePendingWakeupListener();
+    }
+  }
+
+  private void onDownstreamWakeup() {
+    if (isClosed) {
+      return;
+    }
+    tryQueuePendingOutputFrames();
+  }
+
+  private void releasePendingOutputFrames() {
+    while (!pendingOutputFrames.isEmpty()) {
+      pendingOutputFrames.remove().release(/* releaseFence= */ null);
+    }
+    pendingEndOfStream = false;
+  }
+
+  private void setPendingWakeupListener(Executor listenerExecutor, Runnable wakeupListener) {
+    pendingWakeupExecutor = listenerExecutor;
+    pendingWakeupListener = wakeupListener;
+  }
 
   private void clearPendingWakeupListener() {
     pendingWakeupListener = null;

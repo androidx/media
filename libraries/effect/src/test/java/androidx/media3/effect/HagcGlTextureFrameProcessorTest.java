@@ -35,10 +35,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
-import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -58,19 +56,18 @@ public final class HagcGlTextureFrameProcessorTest {
   // Reference white tone mapping (RWTMO) with baseline log2 headroom 3.0.
   private static final String RWTMO_BASELINE_THREE_HEX = "0040753080";
 
-  private ArrayDeque<Runnable> queuedWakeupTasks;
   private Executor wakeupExecutor;
   private FakeGlTextureFrameConsumer downstreamConsumer;
   private HagcGlTextureFrameProcessor processor;
 
   @Before
   public void setUp() {
-    queuedWakeupTasks = new ArrayDeque<>();
-    wakeupExecutor = queuedWakeupTasks::add;
+    wakeupExecutor = unused -> {};
     downstreamConsumer = new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
     processor =
         new HagcGlTextureFrameProcessor(
-            directExecutor(),
+            /* glExecutor= */ runnable -> {},
+            /* errorConsumerExecutor= */ directExecutor(),
             /* errorConsumer= */ e -> {
               throw new AssertionError(e);
             });
@@ -160,27 +157,6 @@ public final class HagcGlTextureFrameProcessorTest {
     assertThat(downstreamConsumer.lastReceivedFrame).isSameInstanceAs(secondFrame);
     assertThat(downstreamConsumer.framesReceived).isEqualTo(2);
     assertThat(releaseCount.get()).isEqualTo(2);
-  }
-
-  @Test
-  public void queue_whenDownstreamRejectsPassThroughFrame_forwardsWakeupListener()
-      throws Exception {
-    downstreamConsumer.shouldAcceptIncomingFrames = false;
-    AtomicBoolean wakeupCalled = new AtomicBoolean();
-    AtomicInteger releaseCount = new AtomicInteger();
-    GlTextureFrame inputFrame =
-        createBt2020LinearFrame(ImmutableMap.of(KEY_TARGET_LOG2_HDR_HEADROOM, 0.0f), releaseCount);
-
-    boolean queued =
-        processor.queue(
-            inputFrame, wakeupExecutor, /* wakeupListener= */ () -> wakeupCalled.set(true));
-    downstreamConsumer.triggerWakeup();
-    queuedWakeupTasks.remove().run();
-
-    assertThat(queued).isFalse();
-    assertThat(queuedWakeupTasks).isEmpty();
-    assertThat(wakeupCalled.get()).isTrue();
-    assertThat(releaseCount.get()).isEqualTo(0);
   }
 
   @Test

@@ -413,7 +413,7 @@ public final class Flags {
    *
    * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove this flag.
+  @ExperimentalApi // TODO(b/594633404): Remove this flag.
   public static final int FLAG_UNIFIED_DECODER_RENDERER = 21;
 
   /**

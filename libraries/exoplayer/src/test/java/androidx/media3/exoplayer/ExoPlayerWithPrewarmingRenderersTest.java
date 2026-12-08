@@ -1063,21 +1063,188 @@ public class ExoPlayerWithPrewarmingRenderersTest {
         .untilBackgroundThreadCondition(() -> videoRenderer.getState() == Renderer.STATE_ENABLED);
     @Renderer.State int videoState1 = videoRenderer.getState();
     @Renderer.State int secondaryVideoState1 = secondaryVideoRenderer.getState();
+    SampleStream videoStream1 = videoRenderer.getStream();
     // Seek to position in current period.
     player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 500);
     advance(player).untilPendingCommandsAreFullyHandled();
-    // Play until secondary renderer is being pre-warmed on third media item.
-    advance(player)
-        .untilBackgroundThreadCondition(
-            () -> secondaryVideoRenderer.getState() == Renderer.STATE_ENABLED);
+    // Play until the non-playing renderer is pre-warming on the third media item.
+    if (perStreamMediaProgressionEnabled) {
+      advance(player)
+          .untilBackgroundThreadCondition(() -> videoRenderer.getState() == Renderer.STATE_ENABLED);
+    } else {
+      advance(player)
+          .untilBackgroundThreadCondition(
+              () -> secondaryVideoRenderer.getState() == Renderer.STATE_ENABLED);
+    }
+    SampleStream videoStream2 = videoRenderer.getStream();
     @Renderer.State int videoState2 = videoRenderer.getState();
     @Renderer.State int secondaryVideoState2 = secondaryVideoRenderer.getState();
     player.release();
 
     assertThat(videoState1).isEqualTo(Renderer.STATE_ENABLED);
     assertThat(secondaryVideoState1).isEqualTo(Renderer.STATE_STARTED);
-    assertThat(videoState2).isEqualTo(Renderer.STATE_STARTED);
-    assertThat(secondaryVideoState2).isEqualTo(Renderer.STATE_ENABLED);
+    if (perStreamMediaProgressionEnabled) {
+      // With per-stream progression, the active secondary renderer stays enabled on period 1
+      // instead of swapping to primary, while primary is disabled and re-enabled on period 2.
+      assertThat(videoState2).isEqualTo(Renderer.STATE_ENABLED);
+      assertThat(secondaryVideoState2).isEqualTo(Renderer.STATE_STARTED);
+      assertThat(videoStream1).isNotEqualTo(videoStream2);
+    } else {
+      assertThat(videoState2).isEqualTo(Renderer.STATE_STARTED);
+      assertThat(secondaryVideoState2).isEqualTo(Renderer.STATE_ENABLED);
+    }
+  }
+
+  @Test
+  public void seekTo_secondaryPrewarmingAndAudioReadAhead_keepsVideoEnabled() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    AtomicReference<FakeVideoRenderer> videoRendererRef = new AtomicReference<>();
+    AtomicReference<FakeAudioRenderer> audioRendererRef = new AtomicReference<>();
+    RenderersFactory renderersFactory =
+        new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock) {
+          @Override
+          public Renderer[] createRenderers(
+              Handler eventHandler,
+              VideoRendererEventListener videoRendererEventListener,
+              AudioRendererEventListener audioRendererEventListener,
+              TextOutput textRendererOutput,
+              MetadataOutput metadataRendererOutput) {
+            FakeVideoRenderer videoRenderer =
+                new FakeVideoRenderer(
+                    fakeClock.createHandler(eventHandler.getLooper(), /* callback= */ null),
+                    videoRendererEventListener) {
+                  @Override
+                  public boolean isEnded() {
+                    return allowVideoEndOfStream.get() && super.isEnded();
+                  }
+                };
+            FakeAudioRenderer audioRenderer =
+                new FakeAudioRenderer(
+                    fakeClock.createHandler(eventHandler.getLooper(), /* callback= */ null),
+                    audioRendererEventListener) {
+                  @Override
+                  protected void onStreamChanged(
+                      Format[] formats,
+                      long startPositionUs,
+                      long offsetUs,
+                      MediaPeriodId mediaPeriodId)
+                      throws ExoPlaybackException {
+                    super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+                    if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+                      audioAdvancedToPeriod2.set(true);
+                    }
+                  }
+                };
+            videoRendererRef.set(videoRenderer);
+            audioRendererRef.set(audioRenderer);
+            return new Renderer[] {videoRenderer, audioRenderer};
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(renderersFactory)
+            .build();
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    MediaSource mediaSource1 =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder()
+                    .setPeriodCount(1)
+                    .setDurationUs(15_000_000L)
+                    .build()),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                FakeMediaPeriod.TrackDataFactory.singleSampleWithTimeUs(0),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              protected FakeSampleStream createSampleStream(
+                  Allocator allocator,
+                  MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+                  DrmSessionManager drmSessionManager,
+                  DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                  Format initialFormat,
+                  List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+                if (MimeTypes.isVideo(initialFormat.sampleMimeType)) {
+                  return new FakeSampleStream(
+                      allocator,
+                      mediaSourceEventDispatcher,
+                      drmSessionManager,
+                      drmEventDispatcher,
+                      initialFormat,
+                      fakeSampleStreamItems) {
+                    @Override
+                    public int readData(
+                        FormatHolder formatHolder, DecoderInputBuffer buffer, int readFlags) {
+                      int result = super.readData(formatHolder, buffer, readFlags);
+                      if (!allowVideoEndOfStream.get()
+                          && result == C.RESULT_BUFFER_READ
+                          && buffer.isEndOfStream()) {
+                        buffer.clear();
+                        return C.RESULT_NOTHING_READ;
+                      }
+                      return result;
+                    }
+                  };
+                }
+                return super.createSampleStream(
+                    allocator,
+                    mediaSourceEventDispatcher,
+                    drmSessionManager,
+                    drmEventDispatcher,
+                    initialFormat,
+                    fakeSampleStreamItems);
+              }
+            };
+          }
+        };
+    MediaSource mediaSource2 =
+        new FakeMediaSource(
+            new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 6_000);
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            audioAdvancedToPeriod2.get()
+                && secondaryVideoRenderer.getState() == Renderer.STATE_ENABLED);
+
+    player.seekTo(/* positionMs= */ 1_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(requireNonNull(videoRendererRef.get()).enabledCount).isEqualTo(1);
+    assertThat(requireNonNull(videoRendererRef.get()).getState()).isEqualTo(Renderer.STATE_STARTED);
+    assertThat(secondaryVideoRenderer.getState()).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(requireNonNull(audioRendererRef.get()).enabledCount).isEqualTo(2);
+
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
   }
 
   @Test

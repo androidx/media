@@ -670,9 +670,11 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     }
     try {
       if (hardwareBufferNativeHelpers != null) {
-        checkState(
-            hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
-                lastQueuedHardwareBuffer, checkNotNull(image.getHardwareBuffer())));
+        try (HardwareBuffer destinationHardwareBuffer = checkNotNull(image.getHardwareBuffer())) {
+          checkState(
+              hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
+                  lastQueuedHardwareBuffer, destinationHardwareBuffer));
+        }
       } else if (SDK_INT >= 29) {
         Bitmap bitmap =
             checkNotNull(

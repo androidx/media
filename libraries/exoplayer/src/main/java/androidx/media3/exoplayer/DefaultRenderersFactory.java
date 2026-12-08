@@ -229,7 +229,7 @@ public class DefaultRenderersFactory implements RenderersFactory {
    * @return This factory, for convenience.
    * @throws IllegalArgumentException If {@code codecName} is empty.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove or make non-experimental.
+  @ExperimentalApi // TODO(b/594633404): Remove or make non-experimental.
   @CanIgnoreReturnValue
   public final DefaultRenderersFactory setExtensionAdapterFactory(
       String codecName, MediaCodecAdapter.Factory factory) {
