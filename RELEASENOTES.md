@@ -180,6 +180,9 @@
         `PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE` from
         `open()` when the start position exceeds the file size (even when an
         explicit `length` is provided).
+    *   Handle invalid `MediaDataSource.readAt()` return values and negative or
+        changing `MediaDataSource.getSize()` values in `MediaDataSourceAdapter`,
+        matching the platform `MediaExtractor`.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`

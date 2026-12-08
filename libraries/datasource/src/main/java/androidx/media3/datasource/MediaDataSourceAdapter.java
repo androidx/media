@@ -58,14 +58,13 @@ public class MediaDataSourceAdapter extends BaseDataSource {
     position = dataSpec.position;
     transferInitializing(dataSpec);
 
-    if (mediaDataSource.getSize() != C.LENGTH_UNSET && position > mediaDataSource.getSize()) {
-      throw new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE);
-    }
-
-    if (mediaDataSource.getSize() == C.LENGTH_UNSET) {
+    long size = mediaDataSource.getSize();
+    if (size < 0) {
       bytesRemaining = C.LENGTH_UNSET;
+    } else if (position > size) {
+      throw new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE);
     } else {
-      bytesRemaining = mediaDataSource.getSize() - position;
+      bytesRemaining = size - position;
     }
 
     if (dataSpec.length != C.LENGTH_UNSET) {
@@ -94,8 +93,14 @@ public class MediaDataSourceAdapter extends BaseDataSource {
       throw new DataSourceException(e, PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
     }
 
-    if (bytesRead == -1) {
+    if (bytesRead == -1 || bytesRead == 0) {
+      // Platform MediaExtractor maps both -1 and 0 to end of stream, so treat 0 as end of input
+      // for parity.
       return C.RESULT_END_OF_INPUT;
+    } else if (bytesRead < 0 || bytesRead > bytesToRead) {
+      throw new DataSourceException(
+          "MediaDataSource.readAt() returned " + bytesRead + " for size " + bytesToRead,
+          PlaybackException.ERROR_CODE_IO_UNSPECIFIED);
     }
 
     position += bytesRead;
