@@ -113,6 +113,8 @@
         ([#3613](https://github.com/androidx/media/issues/3613)).
     *   Matroska: Recognize `DX50`, `XVID`, and `FMP4` FourCCs as MPEG-4 Visual
         ([#3591](https://github.com/androidx/media/pull/3591)).
+    *   Matroska: Add support for zlib-compressed subtitle tracks
+        ([#2361](https://github.com/androidx/media/issues/2361)).
 *   Inspector:
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
