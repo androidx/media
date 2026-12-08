@@ -228,8 +228,6 @@ import org.jspecify.annotations.Nullable;
   private final Looper playbackLooper;
   private final Timeline.Window window;
   private final Timeline.Period period;
-  private final long backBufferDurationUs;
-  private final boolean retainBackBufferFromKeyframe;
   private final DefaultMediaClock mediaClock;
   private final ArrayList<PendingMessageInfo> pendingMessages;
   private final Clock clock;
@@ -328,8 +326,6 @@ import org.jspecify.annotations.Nullable;
 
     playbackMaybeBecameStuckAtMs = C.TIME_UNSET;
     lastRebufferRealtimeMs = C.TIME_UNSET;
-    backBufferDurationUs = loadControl.getBackBufferDurationUs(playerId);
-    retainBackBufferFromKeyframe = loadControl.retainBackBufferFromKeyframe(playerId);
     lastPreloadPoolInvalidationTimeline = Timeline.EMPTY;
 
     playbackInfo = PlaybackInfo.createDummy(emptyTrackSelectorResult);
@@ -1505,7 +1501,8 @@ import org.jspecify.annotations.Nullable;
     if (playingPeriodHolder.prepared) {
       rendererPositionElapsedRealtimeUs = msToUs(clock.elapsedRealtime());
       playingPeriodHolder.mediaPeriod.discardBuffer(
-          playbackInfo.positionUs - backBufferDurationUs, retainBackBufferFromKeyframe);
+          playbackInfo.positionUs - loadControl.getBackBufferDurationUs(playerId),
+          loadControl.retainBackBufferFromKeyframe(playerId));
       for (int i = 0; i < renderers.length; i++) {
         RendererHolder renderer = renderers[i];
         if (renderer.getEnabledRendererCount() == 0) {
@@ -1964,7 +1961,8 @@ import org.jspecify.annotations.Nullable;
         } else {
           periodPositionUs = newPlayingPeriodHolder.mediaPeriod.seekToUs(periodPositionUs);
           newPlayingPeriodHolder.mediaPeriod.discardBuffer(
-              periodPositionUs - backBufferDurationUs, retainBackBufferFromKeyframe);
+              periodPositionUs - loadControl.getBackBufferDurationUs(playerId),
+              loadControl.retainBackBufferFromKeyframe(playerId));
         }
       }
       resetRendererPosition(
@@ -3786,7 +3784,8 @@ import org.jspecify.annotations.Nullable;
     if (!shouldContinueLoading
         && playingPeriodHolder.prepared
         && bufferedDurationUs < PLAYBACK_BUFFER_EMPTY_THRESHOLD_US
-        && (backBufferDurationUs > 0 || retainBackBufferFromKeyframe)) {
+        && (loadControl.getBackBufferDurationUs(playerId) > 0
+            || loadControl.retainBackBufferFromKeyframe(playerId))) {
       // LoadControl doesn't want to continue loading despite no buffered data. Clear back buffer
       // and try again in case it's blocked on memory usage of the back buffer.
       playingPeriodHolder.mediaPeriod.discardBuffer(

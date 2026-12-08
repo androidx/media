@@ -227,6 +227,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -13761,6 +13762,159 @@ public final class ExoPlayerTest {
   }
 
   @Test
+  public void loadControlBackBuffer_changedDuringPlayback_updatesDiscardBuffer() throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(0);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(false);
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 4_000L);
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    long positionBeforeChangeUs = Util.msToUs(player.getCurrentPosition());
+    Pair<Long, Boolean> discardBeforeChange = getLast(discardBufferCalls);
+
+    discardBufferCalls.clear();
+    backBufferDurationUs.set(3_000_000L);
+    retainBackBufferFromKeyframe.set(true);
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 5_500L);
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    long positionAfterChangeUs = Util.msToUs(player.getCurrentPosition());
+    assertThat(discardBeforeChange.first)
+        .isIn(
+            Range.closed(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionBeforeChangeUs
+                    - 1_000_000L,
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionBeforeChangeUs
+                    + 1_000L));
+    assertThat(discardBeforeChange.second).isFalse();
+    assertThat(discardBufferCalls).isNotEmpty();
+    Pair<Long, Boolean> discardAfterChange = getLast(discardBufferCalls);
+    assertThat(discardAfterChange.first)
+        .isIn(
+            Range.closed(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionAfterChangeUs
+                    - 3_000_000L
+                    - 1_000_000L,
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionAfterChangeUs
+                    - 3_000_000L
+                    + 1_000L));
+    assertThat(discardAfterChange.second).isTrue();
+    player.release();
+  }
+
+  @Test
+  public void loadControlBackBuffer_changedBeforeSeek_updatesDiscardBuffer() throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(4_000_000L);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(true);
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+
+    discardBufferCalls.clear();
+    backBufferDurationUs.set(1_000_000L);
+    retainBackBufferFromKeyframe.set(false);
+    player.seekTo(/* positionMs= */ 5_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(discardBufferCalls).isNotEmpty();
+    assertThat(discardBufferCalls.get(0))
+        .isEqualTo(
+            Pair.create(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US + 4_000_000L,
+                false));
+    player.release();
+  }
+
+  @Test
+  public void loadControlBackBuffer_increasedWhenLoadingBlocked_clearsBackBuffer()
+      throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(0);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(false);
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            return discardBufferCalls.stream()
+                .anyMatch(call ->
+                    call.first >= TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                        && !call.second);
+          }
+
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+
+    backBufferDurationUs.set(1_000_000_000L);
+    retainBackBufferFromKeyframe.set(true);
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(discardBufferCalls)
+        .contains(
+            Pair.create(TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US, false));
+    player.release();
+  }
+
+  @Test
   public void rendererError_whileReadingAhead_isReportedAfterMediaItemTransition()
       throws Exception {
     // Throw an exception as soon as we try to process a buffer for the second item. This happens
@@ -18221,6 +18375,38 @@ public final class ExoPlayerTest {
   private static FakeMediaSource createFakeMediaSource(Object id) {
     return new FakeMediaSource(
         new FakeTimeline(new TimelineWindowDefinition.Builder().setUid(id).build()));
+  }
+
+  private static FakeMediaSource createDiscardTrackingMediaSource(
+      List<Pair<Long, Boolean>> discardBufferCalls) {
+    return new FakeMediaSource(
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(10_000_000L).build()),
+        ExoPlayerTestRunner.VIDEO_FORMAT) {
+      @Override
+      protected MediaPeriod createMediaPeriod(
+          MediaPeriodId id,
+          TrackGroupArray trackGroupArray,
+          Allocator allocator,
+          MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+          DrmSessionManager drmSessionManager,
+          DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+          @Nullable TransferListener transferListener) {
+        return new FakeMediaPeriod(
+            trackGroupArray,
+            allocator,
+            FakeMediaPeriod.TrackDataFactory.singleSampleWithTimeUs(0),
+            mediaSourceEventDispatcher,
+            drmSessionManager,
+            drmEventDispatcher,
+            /* deferOnPrepared= */ false) {
+          @Override
+          public void discardBuffer(long positionUs, boolean toKeyframe) {
+            discardBufferCalls.add(Pair.create(positionUs, toKeyframe));
+            super.discardBuffer(positionUs, toKeyframe);
+          }
+        };
+      }
+    };
   }
 
   private static void deliverBroadcast(Intent intent) {

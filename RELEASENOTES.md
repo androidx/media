@@ -49,6 +49,10 @@
     *   Avoid disabling unaffected renderers on in-period seeks during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
+    *   Support dynamic runtime changes to `LoadControl` back buffer settings
+        (`getBackBufferDurationUs(PlayerId)` and
+        `retainBackBufferFromKeyframe(PlayerId)`)
+        ([#3615](https://github.com/androidx/media/issues/3615)).
 *   CompositionPlayer:
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
