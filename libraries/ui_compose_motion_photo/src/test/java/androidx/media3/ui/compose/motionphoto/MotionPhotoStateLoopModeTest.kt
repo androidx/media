@@ -32,6 +32,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.eq
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
+import org.mockito.Mockito.verify
 
 /** Loop mode and photo-frame loop start tests for [MotionPhotoState]. */
 @OptIn(ExperimentalTestApi::class)
@@ -62,25 +67,26 @@ class MotionPhotoStateLoopModeTest {
       player.setPosition(300L)
 
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.currentPosition).isEqualTo(0L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.currentPosition).isEqualTo(0L)
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       // When seeking to default position is also unavailable, falls back to showing the photo.
       player.removeCommands(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       // When COMMAND_SET_REPEAT_MODE becomes available later, repeatMode is synced.
       player.addCommands(Player.COMMAND_SET_REPEAT_MODE)
-      waitForIdle()
 
-      assertThat(player.repeatMode).isEqualTo(Player.REPEAT_MODE_ONE)
+      runOnIdle { assertThat(player.repeatMode).isEqualTo(Player.REPEAT_MODE_ONE) }
     }
 
   @Test
@@ -96,14 +102,12 @@ class MotionPhotoStateLoopModeTest {
             initialConfig = MotionPhotoConfig.LOOP,
           )
       }
-      waitForIdle()
       assertThat(state.config).isEqualTo(MotionPhotoConfig.LOOP)
 
       val newPlayer = FakePlayer(bufferingDelayMs = 0)
       currentPlayer = newPlayer
-      waitForIdle()
 
-      assertThat(newPlayer.repeatMode).isEqualTo(Player.REPEAT_MODE_ONE)
+      runOnIdle { assertThat(newPlayer.repeatMode).isEqualTo(Player.REPEAT_MODE_ONE) }
     }
 
   @Test
@@ -132,9 +136,10 @@ class MotionPhotoStateLoopModeTest {
     val state = setContentWithPlayingMotionPhotoState(player)
     player.setPosition(300L)
     player.setPlaybackState(Player.STATE_ENDED)
-    waitForIdle()
-    assertThat(state.visualState.isPhotoVisible).isTrue()
-    assertThat(player.playWhenReady).isFalse()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isTrue()
+      assertThat(player.playWhenReady).isFalse()
+    }
 
     state.config = MotionPhotoConfig.LOOP
 
@@ -155,10 +160,12 @@ class MotionPhotoStateLoopModeTest {
         )
       mainClock.autoAdvance = false
       player.setPosition(400L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.currentPosition).isAtLeast(400L)
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.currentPosition).isEqualTo(400L)
+      }
 
       state.config = MotionPhotoConfig.LOOP
 
@@ -293,10 +300,11 @@ class MotionPhotoStateLoopModeTest {
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-      waitForIdle()
 
-      assertThat(seekPositionsMs).containsExactly(400L)
-      assertThat(player.currentPosition).isEqualTo(400L)
+      runOnIdle {
+        assertThat(seekPositionsMs).containsExactly(400L)
+        assertThat(player.currentPosition).isEqualTo(400L)
+      }
     }
 
   @Test
@@ -316,13 +324,13 @@ class MotionPhotoStateLoopModeTest {
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       player.setTracks(Tracks.EMPTY)
-      waitForIdle()
-      val seeksWhileEmpty = seekPositionsMs.toList()
+      val seeksWhileEmpty = runOnIdle { seekPositionsMs.toList() }
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
-      assertThat(seeksWhileEmpty).isEmpty()
-      assertThat(player.currentPosition).isEqualTo(0L)
+      runOnIdle {
+        assertThat(seeksWhileEmpty).isEmpty()
+        assertThat(player.currentPosition).isEqualTo(0L)
+      }
     }
 
   @Test
@@ -345,13 +353,14 @@ class MotionPhotoStateLoopModeTest {
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 200L)
     mainClock.autoAdvance = false
     player.setPosition(750L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
     state.showStillPhoto()
     mainClock.advanceTimeBy(100L)
     val positionMidTransitionMs = player.currentPosition
     mainClock.advanceTimeBy(100L)
 
-    assertThat(positionMidTransitionMs).isAtLeast(750L)
+    assertThat(positionMidTransitionMs).isEqualTo(750L)
     assertThat(player.currentPosition).isEqualTo(400L)
   }
 
@@ -373,9 +382,8 @@ class MotionPhotoStateLoopModeTest {
       player.setPosition(900L)
 
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(player.currentPosition).isEqualTo(0L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
     }
 
   @Test
@@ -396,10 +404,11 @@ class MotionPhotoStateLoopModeTest {
       val positionBeforeSeekCommandMs = player.currentPosition
 
       player.addCommands(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-      waitForIdle()
 
-      assertThat(positionBeforeSeekCommandMs).isEqualTo(0L)
-      assertThat(player.currentPosition).isEqualTo(400L)
+      runOnIdle {
+        assertThat(positionBeforeSeekCommandMs).isEqualTo(0L)
+        assertThat(player.currentPosition).isEqualTo(400L)
+      }
     }
 
   @Test
@@ -449,9 +458,8 @@ class MotionPhotoStateLoopModeTest {
       fakePlayer.setTracks(
         createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
       )
-      waitForIdle()
 
-      assertThat(fakePlayer.currentPosition).isEqualTo(400L)
+      runOnIdle { assertThat(fakePlayer.currentPosition).isEqualTo(400L) }
     }
 
   @Test
@@ -475,21 +483,20 @@ class MotionPhotoStateLoopModeTest {
       fakePlayer.setTracks(
         createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
       )
-      waitForIdle()
-      renderFirstFrameAndCompleteTransition(fakePlayer)
+      runOnIdle { fakePlayer.renderFirstFrame(true) }
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
       fakePlayer.stop()
       fakePlayer.setTracks(Tracks.EMPTY)
-      waitForIdle()
 
-      state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
-      waitForIdle()
-      fakePlayer.prepare()
+      runOnIdle {
+        state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
+      }
+      runOnIdle { fakePlayer.prepare() }
       fakePlayer.setTracks(
         createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
       )
-      waitForIdle()
 
-      assertThat(fakePlayer.currentPosition).isEqualTo(300L)
+      runOnIdle { assertThat(fakePlayer.currentPosition).isEqualTo(300L) }
     }
 
   @Test
@@ -512,9 +519,8 @@ class MotionPhotoStateLoopModeTest {
         )
 
       state.config = state.config.copy(rangeEnd = MotionPhotoConfig.Boundary.END_OF_VIDEO)
-      waitForIdle()
 
-      assertThat(player.currentPosition).isEqualTo(400L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(400L) }
     }
 
   @Test
@@ -537,9 +543,8 @@ class MotionPhotoStateLoopModeTest {
     player.removeCommands(Player.COMMAND_CHANGE_MEDIA_ITEMS)
 
     state.config = state.config.copy(rangeEnd = MotionPhotoConfig.Boundary.END_OF_VIDEO)
-    waitForIdle()
 
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
   }
 
   @Test
@@ -559,11 +564,11 @@ class MotionPhotoStateLoopModeTest {
     player.setPosition(750L)
 
     state.config = state.config.copy(rangeEnd = MotionPhotoConfig.Boundary.START_OF_VIDEO)
-    waitForIdle()
-    state.config = state.config.copy(rangeEnd = MotionPhotoConfig.Boundary.END_OF_VIDEO)
-    waitForIdle()
+    runOnIdle {
+      state.config = state.config.copy(rangeEnd = MotionPhotoConfig.Boundary.END_OF_VIDEO)
+    }
 
-    assertThat(player.currentPosition).isEqualTo(400L)
+    runOnIdle { assertThat(player.currentPosition).isEqualTo(400L) }
   }
 
   @Test
@@ -582,9 +587,8 @@ class MotionPhotoStateLoopModeTest {
       )
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
-      assertThat(player.currentPosition).isEqualTo(0L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
     }
 
   @Test
@@ -614,15 +618,15 @@ class MotionPhotoStateLoopModeTest {
       canSeekToDefault = false
       fakePlayer.removeCommands(Player.COMMAND_SET_VOLUME)
       fakePlayer.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
-      val positionBeforeCommandMs = fakePlayer.currentPosition
+      val positionBeforeCommandMs = runOnIdle { fakePlayer.currentPosition }
 
       canSeekToDefault = true
       fakePlayer.addCommands(Player.COMMAND_SET_VOLUME)
-      waitForIdle()
 
-      assertThat(positionBeforeCommandMs).isEqualTo(400L)
-      assertThat(fakePlayer.currentPosition).isEqualTo(0L)
+      runOnIdle {
+        assertThat(positionBeforeCommandMs).isEqualTo(400L)
+        assertThat(fakePlayer.currentPosition).isEqualTo(0L)
+      }
     }
 
   @Test
@@ -643,20 +647,18 @@ class MotionPhotoStateLoopModeTest {
 
     player.stop()
     player.setTracks(Tracks.EMPTY)
-    waitForIdle()
-    player.prepare()
+    runOnIdle { player.prepare() }
     player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-    waitForIdle()
-    val positionAfterPhotoFramePrepareMs = player.currentPosition
+    val positionAfterPhotoFramePrepareMs = runOnIdle { player.currentPosition }
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START)
     player.setPosition(800L)
     player.stop()
-    waitForIdle()
-    player.prepare()
-    waitForIdle()
+    runOnIdle { player.prepare() }
 
-    assertThat(positionAfterPhotoFramePrepareMs).isEqualTo(400L)
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle {
+      assertThat(positionAfterPhotoFramePrepareMs).isEqualTo(400L)
+      assertThat(player.currentPosition).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -682,12 +684,10 @@ class MotionPhotoStateLoopModeTest {
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
       player.renderFirstFrame(true)
-      waitForIdle()
-      val isPhotoVisibleWhileBuffering = state.visualState.isPhotoVisible
+      val isPhotoVisibleWhileBuffering = runOnIdle { state.visualState.isPhotoVisible }
       val playWhenReadyWhileBuffering = player.playWhenReady
       player.setPlaybackState(Player.STATE_READY)
-      waitForIdle()
-      val isPhotoVisibleOnReady = state.visualState.isPhotoVisible
+      val isPhotoVisibleOnReady = runOnIdle { state.visualState.isPhotoVisible }
       val playWhenReadyBeforeCrossfade = player.playWhenReady
       mainClock.advanceTimeBy(200L)
 
@@ -719,21 +719,23 @@ class MotionPhotoStateLoopModeTest {
         )
       player.setPlaybackState(Player.STATE_READY)
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-      waitForIdle()
-      state.playMotion()
-      waitForIdle()
-      val isPhotoVisibleWhileBuffering = state.visualState.isPhotoVisible
+      runOnIdle {
+        player.setTracks(
+          createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
+        )
+      }
+      runOnIdle { state.playMotion() }
+      val isPhotoVisibleWhileBuffering = runOnIdle { state.visualState.isPhotoVisible }
       val playWhenReadyWhileBuffering = player.playWhenReady
       player.setPlaybackState(Player.STATE_READY)
-      waitForIdle()
 
-      assertThat(isPhotoVisibleWhileBuffering).isTrue()
-      assertThat(playWhenReadyWhileBuffering).isFalse()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(isPhotoVisibleWhileBuffering).isTrue()
+        assertThat(playWhenReadyWhileBuffering).isFalse()
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -750,13 +752,13 @@ class MotionPhotoStateLoopModeTest {
       )
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
-    val positionWhenEnabledMs = player.currentPosition
+    val positionWhenEnabledMs = runOnIdle { player.currentPosition }
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START)
-    waitForIdle()
 
-    assertThat(positionWhenEnabledMs).isEqualTo(400L)
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle {
+      assertThat(positionWhenEnabledMs).isEqualTo(400L)
+      assertThat(player.currentPosition).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -775,9 +777,8 @@ class MotionPhotoStateLoopModeTest {
       )
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
 
-    assertThat(player.currentPosition).isEqualTo(400L)
+    runOnIdle { assertThat(player.currentPosition).isEqualTo(400L) }
   }
 
   @Test
@@ -794,12 +795,15 @@ class MotionPhotoStateLoopModeTest {
         initialConfig = MotionPhotoConfig(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START),
       )
     renderFirstFrameAndCompleteTransition(player)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
 
-    assertThat(seekPositionsMs).isEmpty()
+    runOnIdle {
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+    }
   }
 
   @Test
@@ -822,15 +826,15 @@ class MotionPhotoStateLoopModeTest {
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 200L)
     mainClock.autoAdvance = false
     player.setPosition(750L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
     state.showStillPhoto()
     mainClock.advanceTimeBy(100L)
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
-    val positionMidTransitionMs = player.currentPosition
+    val positionMidTransitionMs = runOnIdle { player.currentPosition }
     mainClock.advanceTimeBy(100L)
 
-    assertThat(positionMidTransitionMs).isAtLeast(750L)
+    assertThat(positionMidTransitionMs).isEqualTo(750L)
     assertThat(player.currentPosition).isEqualTo(400L)
   }
 
@@ -853,15 +857,13 @@ class MotionPhotoStateLoopModeTest {
           ),
       )
     player.renderFirstFrame(true)
-    waitForIdle()
-    state.showStillPhoto()
+    runOnIdle { state.showStillPhoto() }
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
-    waitForIdle()
 
-    assertThat(seekPositionsMs).isEmpty()
+    runOnIdle { assertThat(seekPositionsMs).isEmpty() }
 
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
 
@@ -887,17 +889,17 @@ class MotionPhotoStateLoopModeTest {
           ),
       )
     player.renderFirstFrame(true)
-    waitForIdle()
-    state.showStillPhoto()
+    runOnIdle { state.showStillPhoto() }
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
     player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
-    waitForIdle()
 
-    state.playMotion()
+    runOnIdle { state.playMotion() }
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
     assertThat(player.currentPosition).isEqualTo(400L)
   }
 
@@ -920,10 +922,11 @@ class MotionPhotoStateLoopModeTest {
         rangeStart = Boundary.START_OF_VIDEO.plusMs(100L),
         loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
       )
-    waitForIdle()
 
-    assertThat(seekPositionsMs).containsExactly(300L)
-    assertThat(player.currentPosition).isEqualTo(300L)
+    runOnIdle {
+      assertThat(seekPositionsMs).containsExactly(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
+    }
   }
 
   @Test
@@ -942,13 +945,15 @@ class MotionPhotoStateLoopModeTest {
       )
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 0L)
     player.setPlaybackState(Player.STATE_ENDED)
-    waitForIdle()
 
-    state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
+    runOnIdle {
+      state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
+    }
 
-    assertThat(player.currentPosition).isEqualTo(400L)
-    assertThat(player.playWhenReady).isTrue()
+    runOnIdle {
+      assertThat(player.currentPosition).isEqualTo(400L)
+      assertThat(player.playWhenReady).isTrue()
+    }
   }
 
   @Test
@@ -960,16 +965,17 @@ class MotionPhotoStateLoopModeTest {
       )
     val state = setContentWithMotionPhotoState(player)
     player.renderFirstFrame(true)
-    waitForIdle()
-    mainClock.autoAdvance = false
+    runOnIdle { mainClock.autoAdvance = false }
     state.playMotion()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
     assertThat(player.playWhenReady).isTrue()
   }
 
@@ -986,15 +992,18 @@ class MotionPhotoStateLoopModeTest {
         initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
       )
     player.setPosition(700L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
     state.showStillPhoto()
-    waitForIdle()
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    runOnIdle { player.addListener(listener) }
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
-    waitForIdle()
 
-    assertThat(seekPositionsMs).isEmpty()
-    assertThat(player.currentPosition).isAtLeast(700L)
+    runOnIdle {
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+      assertThat(player.currentPosition).isEqualTo(700L)
+    }
   }
 
   @Test
@@ -1014,8 +1023,7 @@ class MotionPhotoStateLoopModeTest {
         )
       mainClock.autoAdvance = false
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2) }
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
@@ -1046,25 +1054,22 @@ class MotionPhotoStateLoopModeTest {
         )
       player.setPlaybackState(Player.STATE_READY)
       player.renderFirstFrame(true)
-      waitForIdle()
-      state.showStillPhoto()
-      waitForIdle()
-      player.setPlaybackState(Player.STATE_READY)
-      waitForIdle()
-      assertThat(player.currentPosition).isEqualTo(400L)
+      runOnIdle { state.showStillPhoto() }
+      runOnIdle { player.setPlaybackState(Player.STATE_READY) }
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(400L) }
 
       state.config = MotionPhotoConfig.PLAY_TO_PHOTO.copy(transitionDurationMs = 0L)
       state.playMotion()
-      waitForIdle()
-      val isPhotoVisibleWhileBuffering = state.visualState.isPhotoVisible
+      val isPhotoVisibleWhileBuffering = runOnIdle { state.visualState.isPhotoVisible }
       val playWhenReadyWhileBuffering = player.playWhenReady
       player.setPlaybackState(Player.STATE_READY)
-      waitForIdle()
 
-      assertThat(isPhotoVisibleWhileBuffering).isTrue()
-      assertThat(playWhenReadyWhileBuffering).isFalse()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(isPhotoVisibleWhileBuffering).isTrue()
+        assertThat(playWhenReadyWhileBuffering).isFalse()
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -1081,15 +1086,15 @@ class MotionPhotoStateLoopModeTest {
         initialShowMotion = true,
         initialConfig = MotionPhotoConfig.LOOP.copy(transitionDurationMs = 0L),
       )
-    waitForIdle()
     assertThat(player.playbackState).isEqualTo(Player.STATE_ENDED)
     assertThat(player.playWhenReady).isTrue()
 
     state.config = MotionPhotoConfig.DEFAULT.copy(transitionDurationMs = 0L)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
-    assertThat(player.playWhenReady).isFalse()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isTrue()
+      assertThat(player.playWhenReady).isFalse()
+    }
   }
 
   private fun asSeekablePlayer(fakePlayer: FakePlayer): Player =

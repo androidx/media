@@ -33,6 +33,7 @@ import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.TimeUnit
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.mock
@@ -70,9 +71,10 @@ class MotionPhotoStateTransitionTest {
     val state = setContentWithPlayingMotionPhotoState(player)
     mainClock.autoAdvance = false
     player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
     state.showStillPhoto()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
-    assertThat(player.currentPosition).isAtLeast(300L)
+    assertThat(player.currentPosition).isEqualTo(300L)
 
     // Re-triggering motion before the fade-in completes rewinds immediately and cancels the pending
     // photo crossfade.
@@ -87,7 +89,7 @@ class MotionPhotoStateTransitionTest {
     player.setPosition(120L)
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
     assertThat(player.playWhenReady).isTrue()
-    assertThat(player.currentPosition).isAtLeast(120L)
+    assertThat(player.currentPosition).isEqualTo(120L)
   }
 
   @Test
@@ -97,13 +99,14 @@ class MotionPhotoStateTransitionTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       mainClock.autoAdvance = false
       player.setPosition(300L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
 
       state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_RANGE_START)
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
 
       // The original delay completes after the remaining quarter instead of restarting.
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
@@ -118,6 +121,7 @@ class MotionPhotoStateTransitionTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       mainClock.autoAdvance = false
       player.setPosition(300L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
@@ -126,7 +130,7 @@ class MotionPhotoStateTransitionTest {
 
       // The crossfade that is already running keeps its original duration, so the rewind is
       // neither pulled forward (where it would show through the half-faded photo) nor lost.
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
@@ -140,19 +144,20 @@ class MotionPhotoStateTransitionTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       mainClock.autoAdvance = false
       player.setPosition(300L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
       state.config = state.config.copy(resumeVideoFromPreviousPosition = true)
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
 
       state.playMotion()
       assertThat(player.playWhenReady).isFalse()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
       assertThat(player.playWhenReady).isTrue()
     }
 
@@ -171,20 +176,18 @@ class MotionPhotoStateTransitionTest {
             initialShowMotion = true,
           )
       }
-      waitForIdle()
       firstPlayer.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       firstPlayer.setPosition(300L)
+      firstPlayer.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
       currentPlayer = secondPlayer
-      waitForIdle()
-      mainClock.advanceTimeUntil { state.player === secondPlayer }
+      runOnIdle { mainClock.advanceTimeUntil { state.player === secondPlayer } }
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
-      assertThat(firstPlayer.currentPosition).isAtLeast(300L)
+      assertThat(firstPlayer.currentPosition).isEqualTo(300L)
     }
 
   @Test
@@ -202,24 +205,26 @@ class MotionPhotoStateTransitionTest {
             initialShowMotion = true,
           )
       }
-      waitForIdle()
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       player.setPosition(300L)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
       // A new state binds the same player and starts playing the new item mid-delay.
       currentItem = secondMediaItem
-      waitForIdle()
-      mainClock.advanceTimeUntil { player.currentMediaItem == secondMediaItem }
+      runOnIdle { mainClock.advanceTimeUntil { player.currentMediaItem == secondMediaItem } }
       assertThat(player.playWhenReady).isTrue()
       player.setPosition(120L)
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
+      mainClock.advanceTimeBy(
+        MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS,
+        ignoreFrameDuration = true,
+      )
 
       // The previous state's pending rewind must not seek the new item.
-      assertThat(player.currentPosition).isAtLeast(120L)
+      assertThat(player.currentPosition)
+        .isEqualTo(120L + MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
     }
 
   @Test
@@ -232,8 +237,7 @@ class MotionPhotoStateTransitionTest {
           initialConfig = MotionPhotoConfig(transitionDurationMs = 0L),
         )
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
 
       state.playMotion()
 
@@ -245,8 +249,7 @@ class MotionPhotoStateTransitionTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithMotionPhotoState(player)
     player.renderFirstFrame(true)
-    waitForIdle()
-    mainClock.autoAdvance = false
+    runOnIdle { mainClock.autoAdvance = false }
 
     state.playMotion()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
@@ -264,8 +267,7 @@ class MotionPhotoStateTransitionTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithMotionPhotoState(player)
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
 
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
@@ -290,8 +292,7 @@ class MotionPhotoStateTransitionTest {
       val player = FakePlayer(bufferingDelayMs = 0)
       val state = setContentWithMotionPhotoState(player)
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
@@ -322,9 +323,10 @@ class MotionPhotoStateTransitionTest {
 
       // The first frame starts the crossfade, and playback starts once it has completed.
       player.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isFalse()
+      }
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
       assertThat(player.playWhenReady).isTrue()
@@ -340,19 +342,21 @@ class MotionPhotoStateTransitionTest {
       // A player that becomes ready without having rendered a frame (for example because its
       // surface was replaced while paused) only renders once it plays.
       ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
-      waitForIdle()
 
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(player.playWhenReady).isTrue()
-      assertThat(state.visualState.isPhotoVisible).isTrue()
+      runOnIdle {
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+        assertThat(player.playWhenReady).isTrue()
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+      }
 
       // Once playback produces that first frame, the photo crossfades out without re-pausing.
       mainClock.autoAdvance = false
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -374,8 +378,7 @@ class MotionPhotoStateTransitionTest {
     val player = createSeekableFakePlayer(durationMs = 1_000L)
     val state = setContentWithMotionPhotoState(player)
     player.renderFirstFrame(true)
-    waitForIdle()
-    mainClock.autoAdvance = false
+    runOnIdle { mainClock.autoAdvance = false }
 
     state.playMotion()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
@@ -403,17 +406,14 @@ class MotionPhotoStateTransitionTest {
             initialShowMotion = false,
           )
       }
-      waitForIdle()
       firstPlayer.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       assertThat(firstPlayer.playWhenReady).isFalse()
 
       currentPlayer = secondPlayer
-      waitForIdle()
-      mainClock.advanceTimeUntil { state.player === secondPlayer }
+      runOnIdle { mainClock.advanceTimeUntil { state.player === secondPlayer } }
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
       assertThat(firstPlayer.playWhenReady).isFalse()
@@ -434,18 +434,15 @@ class MotionPhotoStateTransitionTest {
             initialShowMotion = false,
           )
       }
-      waitForIdle()
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       assertThat(player.playWhenReady).isFalse()
 
       // A new state binds the same player with initialShowMotion = false mid-delay.
       currentItem = secondMediaItem
-      waitForIdle()
-      mainClock.advanceTimeUntil { player.currentMediaItem == secondMediaItem }
+      runOnIdle { mainClock.advanceTimeUntil { player.currentMediaItem == secondMediaItem } }
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
       assertThat(player.playWhenReady).isFalse()
@@ -457,8 +454,7 @@ class MotionPhotoStateTransitionTest {
       val player = FakePlayer(bufferingDelayMs = 0, throwWhenCommandUnavailable = true)
       val state = setContentWithMotionPhotoState(player)
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.autoAdvance = false
+      runOnIdle { mainClock.autoAdvance = false }
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       assertThat(player.playWhenReady).isFalse()
@@ -496,33 +492,31 @@ class MotionPhotoStateTransitionTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 1_000L)
       val state = setContentWithMotionPhotoState(player)
       player.renderFirstFrame(true)
-      waitForIdle()
       val listener = mock(Player.Listener::class.java)
-      player.addListener(listener)
+      runOnIdle { player.addListener(listener) }
       mainClock.autoAdvance = false
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
       player.stop()
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
       assertThat(player.playbackState).isEqualTo(Player.STATE_IDLE)
       assertThat(state.visualState.isPhotoVisible).isTrue()
       verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
 
       player.prepare()
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
       assertThat(player.playbackState).isEqualTo(Player.STATE_BUFFERING)
       verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
 
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
+      }
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
@@ -540,16 +534,14 @@ class MotionPhotoStateTransitionTest {
         )
       val state = setContentWithMotionPhotoState(player)
       player.renderFirstFrame(true)
-      waitForIdle()
       val listener = mock(Player.Listener::class.java)
-      player.addListener(listener)
+      runOnIdle { player.addListener(listener) }
       mainClock.autoAdvance = false
       state.playMotion()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
 
       player.setTracks(Tracks.EMPTY)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
       assertThat(state.visualState.isPhotoVisible).isTrue()
       verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
@@ -569,16 +561,18 @@ class MotionPhotoStateTransitionTest {
       assertThat(player.playWhenReady).isFalse()
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = null))
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       renderFirstFrameAndCompleteTransition(player)
 
@@ -599,8 +593,7 @@ class MotionPhotoStateTransitionTest {
       mainClock.autoAdvance = false
 
       player.addCommands(Player.COMMAND_SET_MEDIA_ITEM)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
       assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
       assertThat(player.playWhenReady).isFalse()
@@ -636,8 +629,7 @@ class MotionPhotoStateTransitionTest {
 
       player.setPlaybackState(Player.STATE_READY)
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2) }
       val playWhenReadyMidCrossfade = player.playWhenReady
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
@@ -657,6 +649,7 @@ class MotionPhotoStateTransitionTest {
         )
       mainClock.autoAdvance = false
       player.setPosition(500L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(50L)
 
@@ -665,13 +658,11 @@ class MotionPhotoStateTransitionTest {
           resumeVideoFromPreviousPosition = true,
           rangeStart = Boundary.START_OF_VIDEO.plusMs(100L),
         )
-      waitForIdle()
-      state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
-      waitForIdle()
-      val positionMidCrossfadeMs = player.currentPosition
+      runOnIdle { state.config = state.config.copy(resumeVideoFromPreviousPosition = false) }
+      val positionMidCrossfadeMs = runOnIdle { player.currentPosition }
       mainClock.advanceTimeBy(150L)
 
-      assertThat(positionMidCrossfadeMs).isAtLeast(500L)
+      assertThat(positionMidCrossfadeMs).isEqualTo(500L)
       assertThat(player.currentPosition).isEqualTo(0L)
     }
 
@@ -698,18 +689,17 @@ class MotionPhotoStateTransitionTest {
       renderFirstFrameAndCompleteTransition(fakePlayer, transitionDurationMs = 200L)
       mainClock.autoAdvance = false
       fakePlayer.setPosition(500L)
+      fakePlayer.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
-      waitForIdle()
 
-      state.showStillPhoto()
+      runOnIdle { state.showStillPhoto() }
       mainClock.advanceTimeBy(50L)
       allowSeekToDefaultPosition = true
       state.config = state.config.copy(resumeVideoFromPreviousPosition = true)
-      waitForIdle()
-      val positionMidCrossfadeMs = fakePlayer.currentPosition
+      val positionMidCrossfadeMs = runOnIdle { fakePlayer.currentPosition }
       mainClock.advanceTimeBy(150L)
 
-      assertThat(positionMidCrossfadeMs).isAtLeast(500L)
+      assertThat(positionMidCrossfadeMs).isEqualTo(500L)
       assertThat(fakePlayer.currentPosition).isEqualTo(0L)
     }
 
@@ -725,15 +715,13 @@ class MotionPhotoStateTransitionTest {
         )
       mainClock.autoAdvance = false
       player.setPosition(250L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       player.stop()
-      waitForIdle()
 
-      state.config = state.config.copy(resumeVideoFromPreviousPosition = true)
-      waitForIdle()
-      state.playMotion()
-      waitForIdle()
+      runOnIdle { state.config = state.config.copy(resumeVideoFromPreviousPosition = true) }
+      runOnIdle { state.playMotion() }
 
-      assertThat(player.currentPosition).isAtLeast(250L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(250L) }
     }
 
   @Test
@@ -769,16 +757,19 @@ class MotionPhotoStateTransitionTest {
     player.setPosition(300L)
     state.showStillPhoto()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
     state.config = state.config.copy(resumeVideoFromPreviousPosition = true)
 
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
 
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
 
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
   }
 
   @Test
@@ -792,14 +783,15 @@ class MotionPhotoStateTransitionTest {
     player.setPosition(300L)
     state.showStillPhoto()
     mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.playMotion()
     state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
     player.renderFirstFrame(true)
-    waitForIdle()
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+    runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
   }
 }

@@ -35,6 +35,7 @@ import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.TimeUnit
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.mock
@@ -52,15 +53,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeStart = Boundary.START_OF_VIDEO.plusMs(200L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeStart = Boundary.START_OF_VIDEO.plusMs(200L)),
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(200L)
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionUs)
@@ -87,13 +83,13 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(state.visualState.isPhotoVisible).isTrue()
 
       player.setOriginalDuration(player.currentTimeline.getWindow(0, Timeline.Window()).uid, 1_000L)
-      waitForIdle()
-      player.renderFirstFrame(true)
-      waitForIdle()
+      runOnIdle { player.renderFirstFrame(true) }
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(700L)
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(700L)
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       // An offset that reaches before the start of the video is clamped to it.
       state.config = state.config.copy(rangeStart = Boundary.END_OF_VIDEO.minusMs(1_500L))
@@ -153,9 +149,10 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(650L)
 
       player.addCommands(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(800L)
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(800L)
+      }
 
       // An offset equal to the video duration leaves an empty playback range.
       state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(1_000L))
@@ -180,14 +177,16 @@ class MotionPhotoStatePlaybackRangeTest {
       // duration of the whole video as the original duration of its period.
       val uid = player.currentTimeline.getWindow(0, Timeline.Window()).uid
       player.setDuration(uid, 400L)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(600L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(600L)
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       player.setOriginalDuration(uid, 1_200L)
-      waitForIdle()
-      state.config = state.config.copy(rangeStart = Boundary.END_OF_VIDEO.minusMs(300L))
+      runOnIdle {
+        state.config = state.config.copy(rangeStart = Boundary.END_OF_VIDEO.minusMs(300L))
+      }
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(900L)
       assertThat(player.playWhenReady).isTrue()
@@ -213,25 +212,20 @@ class MotionPhotoStatePlaybackRangeTest {
       player.setPosition(300L)
       val clippedItemUid = player.currentTimeline.getWindow(0, Timeline.Window()).uid
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialShowMotion = true,
-            initialConfig =
-              MotionPhotoConfig(
-                resumeVideoFromPreviousPosition = true,
-                rangeStart = Boundary.START_OF_VIDEO.plusMs(200L),
-              ),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig =
+          MotionPhotoConfig(
+            resumeVideoFromPreviousPosition = true,
+            rangeStart = Boundary.START_OF_VIDEO.plusMs(200L),
+          ),
+      )
 
       assertThat(player.currentTimeline.getWindow(0, Timeline.Window()).uid)
         .isEqualTo(clippedItemUid)
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(200L)
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
       assertThat(player.playWhenReady).isTrue()
     }
 
@@ -239,15 +233,10 @@ class MotionPhotoStatePlaybackRangeTest {
   fun rememberMotionPhotoState_withEndBoundaryStartOfVideoAndOffset_setsClippingEndPosition() =
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.START_OF_VIDEO.plusMs(400L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.START_OF_VIDEO.plusMs(400L)),
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(0L)
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(400L)
@@ -275,14 +264,14 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(state.visualState.isPhotoVisible).isTrue()
 
       player.setOriginalDuration(player.currentTimeline.getWindow(0, Timeline.Window()).uid, 1_000L)
-      waitForIdle()
-      player.renderFirstFrame(true)
-      waitForIdle()
+      runOnIdle { player.renderFirstFrame(true) }
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(0L)
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(0L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       // When the original duration becomes unknown again (e.g. C.TIME_UNSET), playback pauses and
       // the photo is shown again rather than keeping the previously cached duration.
@@ -290,10 +279,11 @@ class MotionPhotoStatePlaybackRangeTest {
         player.currentTimeline.getWindow(0, Timeline.Window()).uid,
         C.TIME_UNSET,
       )
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
     }
 
   @Test
@@ -306,6 +296,7 @@ class MotionPhotoStatePlaybackRangeTest {
       )
     val clippedItemUid = player.currentTimeline.getWindow(0, Timeline.Window()).uid
     player.setPosition(250L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
     assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs)
       .isEqualTo(C.TIME_END_OF_SOURCE)
     assertThat(state.visualState.isPhotoVisible).isFalse()
@@ -317,7 +308,7 @@ class MotionPhotoStatePlaybackRangeTest {
     assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(100L)
     assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(600L)
     assertThat(player.currentTimeline.getWindow(0, Timeline.Window()).uid).isEqualTo(clippedItemUid)
-    assertThat(player.currentPosition).isAtLeast(250L)
+    assertThat(player.currentPosition).isEqualTo(250L)
     assertThat(player.playWhenReady).isTrue()
     assertThat(state.visualState.isPhotoVisible).isFalse()
 
@@ -548,7 +539,8 @@ class MotionPhotoStatePlaybackRangeTest {
       player.setPosition(300L)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       state.config =
         state.config.copy(
@@ -556,11 +548,13 @@ class MotionPhotoStatePlaybackRangeTest {
           resumeVideoFromPreviousPosition = true,
         )
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
     }
 
   @Test
@@ -662,20 +656,15 @@ class MotionPhotoStatePlaybackRangeTest {
       player.pause()
       player.setPosition(300L)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialShowMotion = true,
-            initialConfig =
-              MotionPhotoConfig(
-                resumeVideoFromPreviousPosition = false,
-                rangeEnd = Boundary.START_OF_VIDEO.plusMs(600L),
-              ),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig =
+          MotionPhotoConfig(
+            resumeVideoFromPreviousPosition = false,
+            rangeEnd = Boundary.START_OF_VIDEO.plusMs(600L),
+          ),
+      )
 
       assertThat(player.currentTimeline.getWindow(0, Timeline.Window()).uid)
         .isEqualTo(MOTION_PHOTO_WINDOW_UID)
@@ -700,25 +689,21 @@ class MotionPhotoStatePlaybackRangeTest {
   fun rememberMotionPhotoState_withEndBoundaryBeyondUnknownDuration_setsClippedMediaItemOnce() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialShowMotion = true,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.START_OF_VIDEO.plusMs(1_500L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.START_OF_VIDEO.plusMs(1_500L)),
+      )
       val initialClippedItem = checkNotNull(player.currentMediaItem)
       assertThat(initialClippedItem.clippingConfiguration.endPositionMs).isEqualTo(1_500L)
 
       // Learning the duration does not update the clipped item again.
       player.setOriginalDuration(player.currentTimeline.getWindow(0, Timeline.Window()).uid, 1_000L)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem).isSameInstanceAs(initialClippedItem)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isSameInstanceAs(initialClippedItem)
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -790,15 +775,10 @@ class MotionPhotoStatePlaybackRangeTest {
           tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L),
         )
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME.minusMs(50L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME.minusMs(50L)),
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(350L)
     }
@@ -826,10 +806,11 @@ class MotionPhotoStatePlaybackRangeTest {
       player.setTracks(
         createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 1_200_000L)
       )
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
     }
 
   @Test
@@ -897,24 +878,25 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.playWhenReady).isFalse()
 
       ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
-      waitForIdle()
 
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       player.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle { assertThat(state.visualState.isPhotoVisible).isFalse() }
 
       // Rebuffering after tracks were already treated as known keeps the fallback clipping and
       // continues playing without showing the still photo again.
       player.setPlaybackState(Player.STATE_BUFFERING)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
-      assertThat(player.playWhenReady).isTrue()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+        assertThat(player.playWhenReady).isTrue()
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+      }
     }
 
   @Test
@@ -937,24 +919,28 @@ class MotionPhotoStatePlaybackRangeTest {
       // Populated tracks without the metadata treat the still photo as the last frame of the video
       // again, so the end boundary is updated in place to the end of the video.
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
-      assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       // Restoring the metadata resumes playback, then removing COMMAND_GET_TRACKS resets the
       // cached timestamp rather than keeping the stale photo frame.
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-      waitForIdle()
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(401_000L)
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(401_000L)
+      }
 
       player.removeCommands(Player.COMMAND_GET_TRACKS)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -966,15 +952,11 @@ class MotionPhotoStatePlaybackRangeTest {
           tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_666L),
         )
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO,
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        mediaItem = testMediaItem,
+        initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO,
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionUs).isEqualTo(0L)
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(601_666L)
@@ -1025,19 +1007,14 @@ class MotionPhotoStatePlaybackRangeTest {
           tracks = createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = C.TIME_UNSET),
         )
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig =
-              MotionPhotoConfig(
-                rangeStart = Boundary.PHOTO_FRAME.minusMs(400L),
-                rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L),
-              ),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig =
+          MotionPhotoConfig(
+            rangeStart = Boundary.PHOTO_FRAME.minusMs(400L),
+            rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L),
+          ),
+      )
 
       // Both boundaries resolve relative to the end of the video, without the photo frame
       // tolerance.
@@ -1063,10 +1040,11 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.playWhenReady).isFalse()
 
       player.setOriginalDuration(player.currentTimeline.getWindow(0, Timeline.Window()).uid, 1_000L)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       renderFirstFrameAndCompleteTransition(player)
 
@@ -1090,10 +1068,11 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(state.visualState.isPhotoVisible).isFalse()
 
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
     }
 
   @Test
@@ -1105,23 +1084,20 @@ class MotionPhotoStatePlaybackRangeTest {
           tracks = createTestTracks(selectedVideoTrackIndex = 0),
         )
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        mediaItem = testMediaItem,
+        initialConfig = MotionPhotoConfig(rangeStart = Boundary.PHOTO_FRAME),
+      )
       // Tracks without MotionPhotoMetadata treat the still photo as the last frame of the video, so
       // a start at the photo frame leaves nothing to play and the unclipped item on the player.
       assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 320_000L))
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(320L)
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(320L)
+      }
     }
 
   @Test
@@ -1145,23 +1121,25 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.playWhenReady).isFalse()
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
       // Tracks without MotionPhotoMetadata fall back to the end of the video, so the unclipped item
       // plays as it is without being set again, once its first frame has rendered underneath the
       // photo and the crossfade has completed.
-      assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
-      assertThat(setClippingEndPositionsUs).isEmpty()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
+        assertThat(setClippingEndPositionsUs).isEmpty()
+        assertThat(player.playWhenReady).isFalse()
+      }
       renderFirstFrameAndCompleteTransition(player)
       assertThat(player.playWhenReady).isTrue()
 
       // The tracks reported again do not set the item either.
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 1))
-      waitForIdle()
 
-      assertThat(setClippingEndPositionsUs).isEmpty()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(setClippingEndPositionsUs).isEmpty()
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -1170,22 +1148,19 @@ class MotionPhotoStatePlaybackRangeTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 100L)
       val setClippingEndPositionsUs = recordSetClippingEndPositionsUs(player)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
+      )
       assertThat(setClippingEndPositionsUs).isEmpty()
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 320_000L))
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(220_000L)
-      assertThat(setClippingEndPositionsUs).containsExactly(220_000L)
+      runOnIdle {
+        assertThat(setClippingEndPositionsUs).containsExactly(220_000L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(220_000L)
+      }
     }
 
   @Test
@@ -1194,16 +1169,11 @@ class MotionPhotoStatePlaybackRangeTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 0L)
       player.prepare()
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialShowMotion = true,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
       assertThat(player.playWhenReady).isTrue()
@@ -1214,16 +1184,11 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 0L)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialShowMotion = true,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialShowMotion = true,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
+      )
 
       assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
@@ -1236,15 +1201,10 @@ class MotionPhotoStatePlaybackRangeTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 100L)
       player.setPlaybackState(Player.STATE_ENDED)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
+      )
 
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
     }
@@ -1254,21 +1214,17 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L, bufferingDelayMs = 100L)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(300L)),
+      )
       assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
 
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+      }
     }
 
   @Test
@@ -1288,10 +1244,11 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.playWhenReady).isFalse()
 
       player.setOriginalDuration(player.currentTimeline.getWindow(0, Timeline.Window()).uid, 1_000L)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(700L)
+        assertThat(player.playWhenReady).isTrue()
+      }
     }
 
   @Test
@@ -1305,34 +1262,31 @@ class MotionPhotoStatePlaybackRangeTest {
         )
       val setClippingEndPositionsUs = recordSetClippingEndPositionsUs(player)
 
-      setContent {
-        val unused =
-          rememberMotionPhotoState(
-            player = player,
-            mediaItem = testMediaItem,
-            initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
-          )
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(
+        player = player,
+        initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
+      )
       assertThat(setClippingEndPositionsUs).containsExactly(300_000L)
 
       // Stop and re-prepare into STATE_BUFFERING, then clear tracks via EVENT_TRACKS_CHANGED
       // while buffering (matching ExoPlayer's lifecycle).
       player.stop()
-      waitForIdle()
-      player.prepare()
-      waitForIdle()
-      player.setTracks(Tracks.EMPTY)
-      waitForIdle()
+      runOnIdle { player.prepare() }
+      runOnIdle { player.setTracks(Tracks.EMPTY) }
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(300_000L)
-      assertThat(setClippingEndPositionsUs).containsExactly(300_000L)
+      runOnIdle {
+        assertThat(setClippingEndPositionsUs).containsExactly(300_000L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(300_000L)
+      }
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(300_000L)
-      assertThat(setClippingEndPositionsUs).containsExactly(300_000L)
+      runOnIdle {
+        assertThat(setClippingEndPositionsUs).containsExactly(300_000L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(300_000L)
+      }
     }
 
   @Test
@@ -1347,16 +1301,15 @@ class MotionPhotoStatePlaybackRangeTest {
           initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
         )
       ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
-      waitForIdle()
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       player.stop()
-      waitForIdle()
-      player.prepare()
+      runOnIdle { player.prepare() }
       player.renderFirstFrame(true)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
       // Transitioning through STATE_IDLE with empty tracks reset hasKnownTracks, so playback waits
       // even after a first frame rather than keeping the stale fallback state.
@@ -1364,10 +1317,12 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.playWhenReady).isFalse()
 
       player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L))
-      waitForIdle()
 
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(300_000L)
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(300_000L)
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       renderFirstFrameAndCompleteTransition(player)
 
@@ -1394,26 +1349,27 @@ class MotionPhotoStatePlaybackRangeTest {
             initialConfig = MotionPhotoConfig(rangeEnd = Boundary.PHOTO_FRAME.minusMs(100L)),
           )
       }
-      waitForIdle()
       assertThat(firstPlayer.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
 
       secondPlayer.prepare()
       currentPlayer = secondPlayer
-      waitForIdle()
 
       // Replacing with an already-buffering player must reset hasKnownTracks so secondPlayer stays
       // unclipped and paused until its own tracks are reported.
-      assertThat(secondPlayer.currentMediaItem).isEqualTo(testMediaItem)
-      assertThat(secondPlayer.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(secondPlayer.currentMediaItem).isEqualTo(testMediaItem)
+        assertThat(secondPlayer.playWhenReady).isFalse()
+      }
 
       secondPlayer.setTracks(
         createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 400_000L)
       )
-      waitForIdle()
 
-      assertThat(secondPlayer.currentMediaItem?.clippingConfiguration?.endPositionUs)
-        .isEqualTo(300_000L)
-      assertThat(secondPlayer.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(secondPlayer.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(300_000L)
+        assertThat(secondPlayer.playWhenReady).isFalse()
+      }
 
       renderFirstFrameAndCompleteTransition(secondPlayer)
 
@@ -1558,11 +1514,13 @@ class MotionPhotoStatePlaybackRangeTest {
             )
           }
         }
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       setContentWithMotionPhotoState(player, initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO)
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
       assertThat(fakePlayer.currentMediaItem?.clippingConfiguration?.endPositionUs)
         .isEqualTo(401_000L)
     }
@@ -1668,13 +1626,16 @@ class MotionPhotoStatePlaybackRangeTest {
         player,
         initialConfig = MotionPhotoConfig(rangeEnd = Boundary.END_OF_VIDEO.minusMs(100L)),
       )
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
-      waitForIdle()
 
-      assertThat(seekPositionsMs).isEmpty()
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
+      runOnIdle {
+        verify(listener, never())
+          .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
+      }
     }
 
   @Test
@@ -1687,12 +1648,15 @@ class MotionPhotoStatePlaybackRangeTest {
           bufferingDelayMs = 10_000L,
         )
       setContentWithMotionPhotoState(player, initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO)
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
 
-      assertThat(seekPositionsMs).isEmpty()
+      runOnIdle {
+        verify(listener, never())
+          .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+      }
     }
 
   @Test
@@ -1706,14 +1670,14 @@ class MotionPhotoStatePlaybackRangeTest {
         )
       setContentWithMotionPhotoState(player, initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO)
       player.renderFirstFrame(true)
-      waitForIdle()
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      runOnIdle { player.addListener(listener) }
 
       player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS) }
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
     }
 
   @Test
@@ -1741,13 +1705,11 @@ class MotionPhotoStatePlaybackRangeTest {
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, C.TIME_UNSET)
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val seekPositionsMs = runOnIdle { recordSeekPositionsMs(player) }
 
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
-      waitForIdle()
 
-      assertThat(seekPositionsMs).isEmpty()
+      runOnIdle { assertThat(seekPositionsMs).isEmpty() }
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
 
@@ -1770,13 +1732,11 @@ class MotionPhotoStatePlaybackRangeTest {
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, C.TIME_UNSET)
       player.setPosition(400L)
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val seekPositionsMs = runOnIdle { recordSeekPositionsMs(player) }
 
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
-      waitForIdle()
 
-      assertThat(seekPositionsMs).containsExactly(0L)
+      assertThat(runOnIdle { seekPositionsMs.toList() }).containsExactly(0L)
     }
 
   @Test
@@ -1789,14 +1749,14 @@ class MotionPhotoStatePlaybackRangeTest {
     val state = setContentWithPlayingMotionPhotoState(player)
     player.setPosition(400L)
     player.stop()
-    waitForIdle()
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val seekPositionsMs = runOnIdle { recordSeekPositionsMs(player) }
 
     state.playMotion()
-    waitForIdle()
 
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThat(seekPositionsMs).containsExactly(0L)
+    runOnIdle {
+      assertThat(seekPositionsMs).containsExactly(0L)
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+    }
   }
 
   @Test
@@ -1813,14 +1773,16 @@ class MotionPhotoStatePlaybackRangeTest {
       )
     player.setPosition(400L)
     player.stop()
-    waitForIdle()
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    runOnIdle { player.addListener(listener) }
 
     state.playMotion()
-    waitForIdle()
 
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThat(seekPositionsMs).isEmpty()
+    runOnIdle {
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+    }
   }
 
   @Test
@@ -1851,9 +1813,8 @@ class MotionPhotoStatePlaybackRangeTest {
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     state.playMotion()
-    waitForIdle()
 
-    assertThat(seekPositionsMs).containsExactly(0L)
+    assertThat(runOnIdle { seekPositionsMs.toList() }).containsExactly(0L)
   }
 
   @Test
@@ -1867,15 +1828,15 @@ class MotionPhotoStatePlaybackRangeTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       player.setPosition(400L)
       player.stop()
-      waitForIdle()
-      state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO)
+      runOnIdle { state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO) }
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config = MotionPhotoConfig.DEFAULT
-      waitForIdle()
 
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(seekPositionsMs).containsExactly(0L)
+      runOnIdle {
+        assertThat(seekPositionsMs).containsExactly(0L)
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+      }
     }
 
   @Test
@@ -1887,15 +1848,17 @@ class MotionPhotoStatePlaybackRangeTest {
       )
     val state = setContentWithMotionPhotoState(player)
     player.stop()
-    waitForIdle()
-    state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    runOnIdle { state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO) }
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.config = MotionPhotoConfig.DEFAULT
-    waitForIdle()
 
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThat(seekPositionsMs).isEmpty()
+    runOnIdle {
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+    }
   }
 
   @Test
@@ -1909,16 +1872,16 @@ class MotionPhotoStatePlaybackRangeTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       player.setPosition(400L)
       player.stop()
-      waitForIdle()
-      state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO)
+      runOnIdle { state.config = MotionPhotoConfig(rangeStart = Boundary.END_OF_VIDEO) }
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config = MotionPhotoConfig(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
-      waitForIdle()
 
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(seekPositionsMs).containsExactly(0L)
-      assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(100L)
+      runOnIdle {
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+        assertThat(seekPositionsMs).containsExactly(0L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(100L)
+      }
     }
 
   @Test
@@ -1936,10 +1899,11 @@ class MotionPhotoStatePlaybackRangeTest {
         rangeEnd = Boundary.END_OF_VIDEO.minusMs(100L),
         resumeVideoFromPreviousPosition = false,
       )
-    waitForIdle()
 
-    assertThat(seekPositionsMs).containsExactly(0L)
-    assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
+    runOnIdle {
+      assertThat(seekPositionsMs).containsExactly(0L)
+      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(900L)
+    }
   }
 
   @Test
@@ -2142,9 +2106,8 @@ class MotionPhotoStatePlaybackRangeTest {
 
     state.config =
       state.config.copy(resumeVideoFromPreviousPosition = false, rangeEnd = Boundary.PHOTO_FRAME)
-    waitForIdle()
 
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
   }
 
   @Test
@@ -2168,13 +2131,13 @@ class MotionPhotoStatePlaybackRangeTest {
       )
 
     state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
-    waitForIdle()
-    val positionWhileRangeEmptyMs = player.currentPosition
+    val positionWhileRangeEmptyMs = runOnIdle { player.currentPosition }
     player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, 1_000L)
-    waitForIdle()
 
-    assertThat(positionWhileRangeEmptyMs).isEqualTo(0L)
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle {
+      assertThat(positionWhileRangeEmptyMs).isEqualTo(0L)
+      assertThat(player.currentPosition).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -2193,21 +2156,20 @@ class MotionPhotoStatePlaybackRangeTest {
     renderFirstFrameAndCompleteTransition(player)
     mainClock.autoAdvance = false
     state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO)
-    waitForIdle()
-    player.setPosition(250L)
+    runOnIdle { player.setPosition(250L) }
 
     state.config =
       state.config.copy(
         resumeVideoFromPreviousPosition = false,
         loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
       )
-    waitForIdle()
-    val positionWhileRangeEmptyMs = player.currentPosition
+    val positionWhileRangeEmptyMs = runOnIdle { player.currentPosition }
     state.config = state.config.copy(rangeEnd = Boundary.END_OF_VIDEO.minusMs(100L))
-    waitForIdle()
 
-    assertThat(positionWhileRangeEmptyMs).isEqualTo(0L)
-    assertThat(player.currentPosition).isEqualTo(400L)
+    runOnIdle {
+      assertThat(positionWhileRangeEmptyMs).isEqualTo(0L)
+      assertThat(player.currentPosition).isEqualTo(400L)
+    }
   }
 
   @Test
@@ -2227,15 +2189,15 @@ class MotionPhotoStatePlaybackRangeTest {
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 0L)
     mainClock.autoAdvance = false
     state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO)
-    waitForIdle()
-    player.setPosition(250L)
+    runOnIdle { player.setPosition(250L) }
 
     state.config =
       state.config.copy(resumeVideoFromPreviousPosition = false, rangeEnd = Boundary.END_OF_VIDEO)
-    waitForIdle()
 
-    assertThat(player.currentPosition).isEqualTo(0L)
-    assertThat(player.playWhenReady).isTrue()
+    runOnIdle {
+      assertThat(player.currentPosition).isEqualTo(0L)
+      assertThat(player.playWhenReady).isTrue()
+    }
   }
 
   @Test
@@ -2257,9 +2219,8 @@ class MotionPhotoStatePlaybackRangeTest {
 
     state.config =
       state.config.copy(resumeVideoFromPreviousPosition = false, rangeEnd = Boundary.START_OF_VIDEO)
-    waitForIdle()
 
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
   }
 
   @Test
@@ -2277,11 +2238,13 @@ class MotionPhotoStatePlaybackRangeTest {
             )
           }
         }
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       setContentWithMotionPhotoState(player, initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO)
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
       assertThat(fakePlayer.currentMediaItem?.clippingConfiguration?.endPositionUs)
         .isEqualTo(401_000L)
     }
@@ -2305,10 +2268,11 @@ class MotionPhotoStatePlaybackRangeTest {
         loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
         photoFrameTimestampMs = 650L,
       )
-    waitForIdle()
 
-    assertThat(endPositionUs).isEqualTo(651_000L)
-    assertThat(player.currentPosition).isEqualTo(650L)
+    runOnIdle {
+      assertThat(endPositionUs).isEqualTo(651_000L)
+      assertThat(player.currentPosition).isEqualTo(650L)
+    }
   }
 
   @Test
@@ -2332,19 +2296,21 @@ class MotionPhotoStatePlaybackRangeTest {
     val initialPositionMs = player.currentPosition
 
     state.config = state.config.copy(photoFrameTimestampMs = 700L)
-    waitForIdle()
-    val updatedEndPositionUs = player.currentMediaItem?.clippingConfiguration?.endPositionUs
+    val updatedEndPositionUs = runOnIdle {
+      player.currentMediaItem?.clippingConfiguration?.endPositionUs
+    }
     val updatedPositionMs = player.currentPosition
 
     state.config = state.config.copy(photoFrameTimestampMs = C.TIME_UNSET)
-    waitForIdle()
 
-    assertThat(initialEndPositionUs).isEqualTo(400_000L)
-    assertThat(initialPositionMs).isEqualTo(300L)
-    assertThat(updatedEndPositionUs).isEqualTo(800_000L)
-    assertThat(updatedPositionMs).isEqualTo(700L)
-    assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(600_000L)
-    assertThat(player.currentPosition).isEqualTo(500L)
+    runOnIdle {
+      assertThat(initialEndPositionUs).isEqualTo(400_000L)
+      assertThat(initialPositionMs).isEqualTo(300L)
+      assertThat(updatedEndPositionUs).isEqualTo(800_000L)
+      assertThat(updatedPositionMs).isEqualTo(700L)
+      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs).isEqualTo(600_000L)
+      assertThat(player.currentPosition).isEqualTo(500L)
+    }
   }
 
   @Test
@@ -2367,15 +2333,15 @@ class MotionPhotoStatePlaybackRangeTest {
       val initialPositionMs = player.currentPosition
 
       state.config = state.config.copy(photoFrameTimestampMs = 700L)
-      waitForIdle()
-      val updatedPositionMs = player.currentPosition
+      val updatedPositionMs = runOnIdle { player.currentPosition }
 
       state.config = state.config.copy(photoFrameTimestampMs = C.TIME_UNSET)
-      waitForIdle()
 
-      assertThat(initialPositionMs).isEqualTo(300L)
-      assertThat(updatedPositionMs).isEqualTo(700L)
-      assertThat(player.currentPosition).isEqualTo(500L)
+      runOnIdle {
+        assertThat(initialPositionMs).isEqualTo(300L)
+        assertThat(updatedPositionMs).isEqualTo(700L)
+        assertThat(player.currentPosition).isEqualTo(500L)
+      }
     }
 
   @Test
@@ -2392,8 +2358,7 @@ class MotionPhotoStatePlaybackRangeTest {
         initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO.copy(photoFrameTimestampMs = 0L),
       )
     player.renderFirstFrame(true)
-    waitForIdle()
-    val isPhotoVisibleForPlayToPhoto = state.visualState.isPhotoVisible
+    val isPhotoVisibleForPlayToPhoto = runOnIdle { state.visualState.isPhotoVisible }
     val playWhenReadyForPlayToPhoto = player.playWhenReady
 
     state.config =
@@ -2401,11 +2366,12 @@ class MotionPhotoStatePlaybackRangeTest {
         loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
         photoFrameTimestampMs = 0L,
       )
-    waitForIdle()
 
-    assertThat(isPhotoVisibleForPlayToPhoto).isTrue()
-    assertThat(playWhenReadyForPlayToPhoto).isFalse()
-    assertThat(player.currentPosition).isEqualTo(0L)
+    runOnIdle {
+      assertThat(isPhotoVisibleForPlayToPhoto).isTrue()
+      assertThat(playWhenReadyForPlayToPhoto).isFalse()
+      assertThat(player.currentPosition).isEqualTo(0L)
+    }
   }
 
   @Test
@@ -2429,10 +2395,11 @@ class MotionPhotoStatePlaybackRangeTest {
     val initialPositionMs = player.currentPosition
 
     state.config = state.config.copy(photoFrameTimestampMs = 700L)
-    waitForIdle()
 
-    assertThat(initialPositionMs).isEqualTo(300L)
-    assertThat(player.currentPosition).isEqualTo(700L)
+    runOnIdle {
+      assertThat(initialPositionMs).isEqualTo(300L)
+      assertThat(player.currentPosition).isEqualTo(700L)
+    }
   }
 
   @Test
@@ -2451,21 +2418,21 @@ class MotionPhotoStatePlaybackRangeTest {
           loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
           photoFrameTimestampMs = 450L,
         )
-      waitForIdle()
-      val positionWithCustomMs = player.currentPosition
+      val positionWithCustomMs = runOnIdle { player.currentPosition }
 
       state.config =
         MotionPhotoConfig.PLAY_TO_PHOTO.copy(
           loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME,
           photoFrameTimestampMs = C.TIME_UNSET,
         )
-      waitForIdle()
 
-      assertThat(endWithCustomMs).isEqualTo(451_000L)
-      assertThat(positionWithCustomMs).isEqualTo(450L)
-      assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
-        .isEqualTo(C.TIME_END_OF_SOURCE)
-      assertThat(player.currentPosition).isEqualTo(0L)
+      runOnIdle {
+        assertThat(endWithCustomMs).isEqualTo(451_000L)
+        assertThat(positionWithCustomMs).isEqualTo(450L)
+        assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionUs)
+          .isEqualTo(C.TIME_END_OF_SOURCE)
+        assertThat(player.currentPosition).isEqualTo(0L)
+      }
     }
 
   @Test
@@ -2485,11 +2452,11 @@ class MotionPhotoStatePlaybackRangeTest {
       renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 0L)
       mainClock.autoAdvance = false
       player.setPosition(250L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
       state.config = state.config.copy(rangeEnd = Boundary.END_OF_VIDEO)
-      waitForIdle()
 
-      assertThat(player.currentPosition).isAtLeast(250L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(250L) }
     }
 
   @Test
@@ -2503,16 +2470,14 @@ class MotionPhotoStatePlaybackRangeTest {
         )
       player.setPosition(250L)
       player.stop()
-      waitForIdle()
 
-      state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
-      waitForIdle()
-      state.config = state.config.copy(transitionDurationMs = 50L)
-      waitForIdle()
-      state.playMotion()
-      waitForIdle()
+      runOnIdle {
+        state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
+      }
+      runOnIdle { state.config = state.config.copy(transitionDurationMs = 50L) }
+      runOnIdle { state.playMotion() }
 
-      assertThat(player.currentPosition).isEqualTo(0L)
+      runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
     }
 
   /**

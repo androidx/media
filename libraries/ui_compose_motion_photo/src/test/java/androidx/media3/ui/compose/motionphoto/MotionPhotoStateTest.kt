@@ -37,6 +37,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.mock
@@ -71,10 +72,7 @@ class MotionPhotoStateTest {
       val player = FakePlayer(bufferingDelayMs = 0, playWhenReady = true)
       player.setMediaItems(listOf(testMediaItem, secondMediaItem))
 
-      setContent {
-        val unused = rememberMotionPhotoState(player = player, mediaItem = testMediaItem)
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(player = player, mediaItem = testMediaItem)
 
       assertThat(player.mediaItemCount).isEqualTo(1)
       assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
@@ -90,10 +88,7 @@ class MotionPhotoStateTest {
       player.setMediaItem(existingItem)
       player.prepare()
 
-      setContent {
-        val unused = rememberMotionPhotoState(player = player, mediaItem = testMediaItem)
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(player = player, mediaItem = testMediaItem)
 
       assertThat(player.mediaItemCount).isEqualTo(1)
       assertThat(player.currentMediaItem).isSameInstanceAs(existingItem)
@@ -131,15 +126,15 @@ class MotionPhotoStateTest {
           )
       }
     }
-    waitForIdle()
     assertThat(player.playWhenReady).isTrue()
     assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
 
     inComposition = false
-    waitForIdle()
 
-    assertThat(player.playWhenReady).isTrue()
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+    runOnIdle {
+      assertThat(player.playWhenReady).isTrue()
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+    }
   }
 
   @Test
@@ -149,7 +144,6 @@ class MotionPhotoStateTest {
       var currentItem by mutableStateOf(testMediaItem)
       lateinit var state: MotionPhotoState
       setContent { state = rememberMotionPhotoState(player = player, mediaItem = currentItem) }
-      waitForIdle()
       state.playMotion()
       assertThat(player.playWhenReady).isTrue()
       val listener = mock(Player.Listener::class.java)
@@ -157,14 +151,15 @@ class MotionPhotoStateTest {
 
       val secondMediaItem = MediaItem.fromUri("file:///second_motion_photo.jpg")
       currentItem = secondMediaItem
-      waitForIdle()
 
-      assertThat(state.mediaItem).isEqualTo(secondMediaItem)
-      assertThat(player.currentMediaItem).isEqualTo(secondMediaItem)
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(player.playWhenReady).isFalse()
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      verify(listener, never()).onPlaybackStateChanged(Player.STATE_IDLE)
+      runOnIdle {
+        assertThat(state.mediaItem).isEqualTo(secondMediaItem)
+        assertThat(player.currentMediaItem).isEqualTo(secondMediaItem)
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+        assertThat(player.playWhenReady).isFalse()
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        verify(listener, never()).onPlaybackStateChanged(Player.STATE_IDLE)
+      }
     }
 
   @Test
@@ -185,10 +180,7 @@ class MotionPhotoStateTest {
       player.repeatMode = Player.REPEAT_MODE_ALL
       player.setPosition(400L)
 
-      setContent {
-        val unused = rememberMotionPhotoState(player = player, mediaItem = testMediaItem)
-      }
-      waitForIdle()
+      setContentWithMotionPhotoState(player = player, mediaItem = testMediaItem)
 
       assertThat(player.repeatMode).isEqualTo(Player.REPEAT_MODE_OFF)
       assertThat(player.currentPosition).isEqualTo(0L)
@@ -204,10 +196,11 @@ class MotionPhotoStateTest {
       state.playMotion()
       assertThat(player.playWhenReady).isTrue()
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       state.showStillPhoto()
 
@@ -220,10 +213,11 @@ class MotionPhotoStateTest {
       assertThat(player.playWhenReady).isTrue()
 
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
     }
 
   @Test
@@ -235,10 +229,11 @@ class MotionPhotoStateTest {
     state.toggle()
     assertThat(player.playWhenReady).isTrue()
     player.renderFirstFrame(true)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isFalse()
-    assertThat(player.playWhenReady).isTrue()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isFalse()
+      assertThat(player.playWhenReady).isTrue()
+    }
 
     // Toggling while motion is playing returns to the still photo.
     state.toggle()
@@ -250,10 +245,11 @@ class MotionPhotoStateTest {
     // next toggle replays motion from the start.
     state.toggle()
     player.setPlaybackState(Player.STATE_ENDED)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
-    assertThat(player.playWhenReady).isFalse()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isTrue()
+      assertThat(player.playWhenReady).isFalse()
+    }
 
     state.toggle()
 
@@ -270,7 +266,6 @@ class MotionPhotoStateTest {
     setContent {
       state = rememberMotionPhotoState(player = currentPlayer, mediaItem = testMediaItem)
     }
-    waitForIdle()
 
     state.toggle()
 
@@ -281,20 +276,17 @@ class MotionPhotoStateTest {
 
     val player1 = FakePlayer(bufferingDelayMs = 0)
     currentPlayer = player1
-    waitForIdle()
 
-    assertThat(player1.playWhenReady).isFalse()
+    runOnIdle { assertThat(player1.playWhenReady).isFalse() }
 
     // Toggling on while detached queues motion to start once a player attaches.
     currentPlayer = null
-    waitForIdle()
-    state.toggle()
+    runOnIdle { state.toggle() }
 
     val player2 = FakePlayer(bufferingDelayMs = 0)
     currentPlayer = player2
-    waitForIdle()
 
-    assertThat(player2.playWhenReady).isTrue()
+    runOnIdle { assertThat(player2.playWhenReady).isTrue() }
   }
 
   @Test
@@ -302,13 +294,15 @@ class MotionPhotoStateTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithMotionPhotoState(player)
     player.setPosition(300L)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.showStillPhoto()
 
     assertThat(player.playWhenReady).isFalse()
     assertThat(player.currentPosition).isEqualTo(300L)
-    assertThat(seekPositionsMs).isEmpty()
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
   }
 
   @Test
@@ -317,14 +311,17 @@ class MotionPhotoStateTest {
     val state = setContentWithPlayingMotionPhotoState(player)
     mainClock.autoAdvance = false
     player.setPosition(300L)
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.playMotion()
 
     assertThat(state.visualState.isPhotoVisible).isFalse()
     assertThat(player.playWhenReady).isTrue()
-    assertThat(player.currentPosition).isAtLeast(300L)
-    assertThat(seekPositionsMs).isEmpty()
+    assertThat(player.currentPosition).isEqualTo(300L)
+    verify(listener, never())
+      .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
   }
 
   @Test
@@ -335,8 +332,7 @@ class MotionPhotoStateTest {
       mainClock.autoAdvance = false
       player.setPosition(300L)
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2) }
 
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
@@ -372,6 +368,7 @@ class MotionPhotoStateTest {
       val state = setContentWithPlayingMotionPhotoState(player)
       mainClock.autoAdvance = false
       player.setPosition(300L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
@@ -379,7 +376,7 @@ class MotionPhotoStateTest {
       // During the fade-in, the player is paused on its current frame without jumping to 0ms.
       assertThat(state.visualState.isPhotoVisible).isTrue()
       assertThat(player.playWhenReady).isFalse()
-      assertThat(player.currentPosition).isAtLeast(300L)
+      assertThat(player.currentPosition).isEqualTo(300L)
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
 
@@ -406,11 +403,13 @@ class MotionPhotoStateTest {
       player.setPosition(300L)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
-      val seekPositionsMs = recordSeekPositionsMs(player)
+      val listener = mock(Player.Listener::class.java)
+      player.addListener(listener)
 
       state.playMotion()
 
-      assertThat(seekPositionsMs).isEmpty()
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
     }
 
   @Test
@@ -420,9 +419,8 @@ class MotionPhotoStateTest {
     assertThat(state.visualState.isPhotoVisible).isFalse()
 
     player.setPlayerError(testError)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
+    runOnIdle { assertThat(state.visualState.isPhotoVisible).isTrue() }
   }
 
   @Test
@@ -465,10 +463,11 @@ class MotionPhotoStateTest {
 
     // Even if video tracks appear later, the cancelled motion request keeps playback paused.
     player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
-    assertThat(player.playWhenReady).isFalse()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isTrue()
+      assertThat(player.playWhenReady).isFalse()
+    }
   }
 
   @Test
@@ -477,22 +476,18 @@ class MotionPhotoStateTest {
     val state = setContentWithPlayingMotionPhotoState(player)
 
     player.setTracks(createTestTracks(selectedVideoTrackIndex = null))
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
+    runOnIdle { assertThat(state.visualState.isPhotoVisible).isTrue() }
 
     player.setTracks(createTestTracks(selectedVideoTrackIndex = 0))
-    waitForIdle()
-    player.renderFirstFrame(true)
-    waitForIdle()
+    runOnIdle { player.renderFirstFrame(true) }
 
-    assertThat(state.visualState.isPhotoVisible).isFalse()
+    runOnIdle { assertThat(state.visualState.isPhotoVisible).isFalse() }
 
     // Clearing tracks to empty resets the first-frame gate until a new frame is rendered.
     player.setTracks(Tracks.EMPTY)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isTrue()
+    runOnIdle { assertThat(state.visualState.isPhotoVisible).isTrue() }
   }
 
   @Test
@@ -509,26 +504,25 @@ class MotionPhotoStateTest {
             initialShowMotion = true,
           )
       }
-      waitForIdle()
       player.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle { assertThat(state.visualState.isPhotoVisible).isFalse() }
 
       player.setPlayerError(playbackError("First item error"))
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playerError).isNotNull()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playerError).isNotNull()
+      }
 
       val secondMediaItem = MediaItem.fromUri("file:///second_motion_photo.jpg")
       currentItem = secondMediaItem
-      waitForIdle()
-      player.renderFirstFrame(true)
-      waitForIdle()
+      runOnIdle { player.renderFirstFrame(true) }
 
-      assertThat(player.currentMediaItem).isEqualTo(secondMediaItem)
-      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-      assertThat(player.playerError).isNull()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isEqualTo(secondMediaItem)
+        assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+        assertThat(player.playerError).isNull()
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+      }
     }
 
   @Test
@@ -546,25 +540,22 @@ class MotionPhotoStateTest {
             initialShowMotion = true,
           )
       }
-      waitForIdle()
 
       currentPlayer = player2
-      waitForIdle()
-      player2.renderFirstFrame(true)
-      waitForIdle()
+      runOnIdle { player2.renderFirstFrame(true) }
 
       // Error on detached player1 does not affect state.
-      player1.setPlayerError(playbackError("Detached error"))
-      waitForIdle()
+      runOnIdle { player1.setPlayerError(playbackError("Detached error")) }
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player2.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player2.playWhenReady).isTrue()
+      }
 
       // Error on active player2 falls back to still photo.
       player2.setPlayerError(playbackError("Active error"))
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
+      runOnIdle { assertThat(state.visualState.isPhotoVisible).isTrue() }
     }
 
   @Test
@@ -572,9 +563,8 @@ class MotionPhotoStateTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithPlayingMotionPhotoState(player)
     player.setPlayerError(testError)
-    waitForIdle()
 
-    state.showStillPhoto()
+    runOnIdle { state.showStillPhoto() }
 
     assertThat(state.visualState.isPhotoVisible).isTrue()
     assertThat(player.playbackState).isEqualTo(Player.STATE_IDLE)
@@ -587,16 +577,16 @@ class MotionPhotoStateTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithPlayingMotionPhotoState(player)
     player.setPlayerError(testError)
-    waitForIdle()
 
-    state.playMotion()
+    runOnIdle { state.playMotion() }
     player.renderFirstFrame(true)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isFalse()
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThat(player.playerError).isNull()
-    assertThat(player.playWhenReady).isTrue()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isFalse()
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+      assertThat(player.playerError).isNull()
+      assertThat(player.playWhenReady).isTrue()
+    }
   }
 
   @Test
@@ -605,11 +595,9 @@ class MotionPhotoStateTest {
       val player = FakePlayer(bufferingDelayMs = 1_000L)
       val state = setContentWithMotionPhotoState(player)
       ShadowLooper.idleMainLooper(1_000L, TimeUnit.MILLISECONDS)
-      waitForIdle()
-      player.setPlayerError(testError)
-      waitForIdle()
+      runOnIdle { player.setPlayerError(testError) }
       val listener = mock(Player.Listener::class.java)
-      player.addListener(listener)
+      runOnIdle { player.addListener(listener) }
       mainClock.autoAdvance = false
 
       state.playMotion()
@@ -617,16 +605,17 @@ class MotionPhotoStateTest {
       assertThat(player.playbackState).isEqualTo(Player.STATE_BUFFERING)
       assertThat(player.playWhenReady).isFalse()
 
-      waitForIdle()
-
-      verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
-      assertThat(state.visualState.isPhotoVisible).isTrue()
+      runOnIdle {
+        verify(listener, never()).onPlayWhenReadyChanged(eq(true), anyInt())
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+      }
 
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
@@ -638,16 +627,16 @@ class MotionPhotoStateTest {
     val player = FakePlayer(bufferingDelayMs = 0)
     val state = setContentWithPlayingMotionPhotoState(player)
     player.setPlayerError(testError)
-    waitForIdle()
 
-    state.toggle()
+    runOnIdle { state.toggle() }
     player.renderFirstFrame(true)
-    waitForIdle()
 
-    assertThat(state.visualState.isPhotoVisible).isFalse()
-    assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThat(player.playerError).isNull()
-    assertThat(player.playWhenReady).isTrue()
+    runOnIdle {
+      assertThat(state.visualState.isPhotoVisible).isFalse()
+      assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
+      assertThat(player.playerError).isNull()
+      assertThat(player.playWhenReady).isTrue()
+    }
   }
 
   @Test
@@ -684,9 +673,8 @@ class MotionPhotoStateTest {
       assertThat(state.visualState.isPhotoVisible).isFalse()
 
       player.addCommands(Player.COMMAND_GET_TRACKS)
-      waitForIdle()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
+      runOnIdle { assertThat(state.visualState.isPhotoVisible).isTrue() }
     }
 
   @Test
@@ -699,8 +687,7 @@ class MotionPhotoStateTest {
       assertThat(state.visualState.isPhotoVisible).isTrue()
 
       player.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle { assertThat(state.visualState.isPhotoVisible).isFalse() }
 
       // Switching back to still photo and replaying on the already-primed surface does not block on
       // a second EVENT_RENDERED_FIRST_FRAME.
@@ -728,28 +715,31 @@ class MotionPhotoStateTest {
 
       state.playMotion()
       player.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(player.currentPosition).isAtLeast(250L)
-      assertThat(player.playWhenReady).isTrue()
+      runOnIdle {
+        assertThat(player.currentPosition).isEqualTo(250L)
+        assertThat(player.playWhenReady).isTrue()
+      }
 
       player.setPosition(400L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
 
       assertThat(player.playWhenReady).isFalse()
-      assertThat(player.currentPosition).isAtLeast(400L)
+      assertThat(player.currentPosition).isEqualTo(400L)
 
       state.playMotion()
       assertThat(player.playWhenReady).isFalse()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
 
       assertThat(player.playWhenReady).isTrue()
-      assertThat(player.currentPosition).isAtLeast(400L)
+      assertThat(player.currentPosition).isEqualTo(400L)
 
       // Reaching STATE_ENDED returns to photo; subsequent playMotion() rewinds to 0L to restart.
       player.setPlaybackState(Player.STATE_ENDED)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isTrue()
+        assertThat(player.playWhenReady).isFalse()
+      }
 
       state.playMotion()
       assertThat(player.currentPosition).isEqualTo(0L)
@@ -770,9 +760,10 @@ class MotionPhotoStateTest {
         )
 
       player.setPosition(350L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
       state.showStillPhoto()
       mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
-      assertThat(player.currentPosition).isAtLeast(350L)
+      assertThat(player.currentPosition).isEqualTo(350L)
 
       // Disabling resumeVideoFromPreviousPosition while showing the photo rewinds the player.
       state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
@@ -790,12 +781,13 @@ class MotionPhotoStateTest {
           initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
         )
       player.setPosition(350L)
+      player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
       state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
 
       assertThat(state.visualState.isPhotoVisible).isFalse()
       assertThat(player.playWhenReady).isTrue()
-      assertThat(player.currentPosition).isAtLeast(350L)
+      assertThat(player.currentPosition).isEqualTo(350L)
     }
 
   @Test
@@ -828,10 +820,11 @@ class MotionPhotoStateTest {
 
       val state = setContentWithMotionPhotoState(player, initialShowMotion = true)
       player.renderFirstFrame(true)
-      waitForIdle()
 
-      assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
-      assertThat(state.visualState.isPhotoVisible).isFalse()
+      runOnIdle {
+        assertThat(player.currentMediaItem).isEqualTo(testMediaItem)
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+      }
     }
 
   @Test
@@ -844,14 +837,17 @@ class MotionPhotoStateTest {
         player,
         initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
       )
-    val seekPositionsMs = recordSeekPositionsMs(player)
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
 
     state.config = state.config.copy(resumeVideoFromPreviousPosition = false)
     player.setPlaybackState(Player.STATE_BUFFERING)
     player.setPlaybackState(Player.STATE_READY)
-    waitForIdle()
 
-    assertThat(seekPositionsMs).isEmpty()
+    runOnIdle {
+      verify(listener, never())
+        .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
+    }
   }
 
   // TODO(b/593015648): Consider keeping the still photo visible until the pending rewind completes
@@ -882,15 +878,15 @@ class MotionPhotoStateTest {
       val state = setContentWithMotionPhotoState(player = player, initialShowMotion = true)
       val seekPositionsMs = recordSeekPositionsMs(fakePlayer)
       fakePlayer.renderFirstFrame(true)
-      waitForIdle()
-      assertThat(state.visualState.isPhotoVisible).isFalse()
-      assertThat(seekPositionsMs).isEmpty()
+      runOnIdle {
+        assertThat(state.visualState.isPhotoVisible).isFalse()
+        assertThat(seekPositionsMs).isEmpty()
+      }
 
       canSeekToDefaultPosition = true
       fakePlayer.setPlaybackState(Player.STATE_BUFFERING)
       fakePlayer.setPlaybackState(Player.STATE_READY)
-      waitForIdle()
 
-      assertThat(seekPositionsMs).containsExactly(0L)
+      assertThat(runOnIdle { seekPositionsMs.toList() }).containsExactly(0L)
     }
 }

@@ -46,7 +46,6 @@ internal fun ComposeUiTest.setContentWithMotionPhotoState(
         initialConfig = initialConfig,
       )
   }
-  waitForIdle()
   return state
 }
 
@@ -67,8 +66,7 @@ internal fun ComposeUiTest.setContentWithPlayingMotionPhotoState(
       initialConfig = initialConfig,
     )
   player.renderFirstFrame(true)
-  waitForIdle()
-  check(player.playWhenReady)
+  runOnIdle { check(player.playWhenReady) }
   return state
 }
 
@@ -101,8 +99,7 @@ internal fun ComposeUiTest.renderFirstFrameAndCompleteTransition(
   transitionDurationMs: Long = MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS,
 ) {
   player.renderFirstFrame(true)
-  waitForIdle()
-  mainClock.advanceTimeBy(transitionDurationMs)
+  runOnIdle { mainClock.advanceTimeBy(transitionDurationMs) }
 }
 
 /**
