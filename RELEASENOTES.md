@@ -261,6 +261,10 @@
         and playback across discontinuities could fail after
         `#EXT-X-PROGRAM-DATE-TIME` tags scroll out of sliding-window playlists
         ([#3067](https://github.com/androidx/media/issues/3067)).
+    *   Fix an issue in LL-HLS live playback where seeking backward within the
+        back buffer while an unpublished preload part is buffered could stall
+        playback until the next playlist reload
+        ([#3616](https://github.com/androidx/media/issues/3616)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)

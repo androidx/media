@@ -755,6 +755,22 @@ public final class HlsSampleStreamWrapperTest {
 
   private HlsMediaChunk createMediaChunk(
       long startTimeUs, long durationUs, DataSource dataSource, boolean shouldSpliceIn) {
+    return createMediaChunk(
+        startTimeUs,
+        durationUs,
+        dataSource,
+        shouldSpliceIn,
+        /* isPreload= */ false,
+        new Format.Builder().build());
+  }
+
+  private HlsMediaChunk createMediaChunk(
+      long startTimeUs,
+      long durationUs,
+      DataSource dataSource,
+      boolean shouldSpliceIn,
+      boolean isPreload,
+      Format trackFormat) {
     HlsMediaPlaylist.Part part =
         new HlsMediaPlaylist.Part(
             /* url= */ "part1.ts",
@@ -769,7 +785,7 @@ public final class HlsSampleStreamWrapperTest {
             /* byteRangeLength= */ C.LENGTH_UNSET,
             /* hasGapTag= */ false,
             /* isIndependent= */ true,
-            /* isPreload= */ false);
+            isPreload);
     HlsMediaPlaylist playlist =
         new HlsMediaPlaylist(
             HlsMediaPlaylist.PLAYLIST_TYPE_UNKNOWN,
@@ -802,7 +818,7 @@ public final class HlsSampleStreamWrapperTest {
     return HlsMediaChunk.createInstance(
         mockExtractorFactory,
         dataSource,
-        new Format.Builder().build(),
+        trackFormat,
         /* startOfPlaylistInPeriodUs= */ 0L,
         playlist,
         new HlsChunkSource.SegmentBaseHolder(
@@ -1834,6 +1850,302 @@ public final class HlsSampleStreamWrapperTest {
 
     assertThat(registeredBeforeEos).isTrue();
     assertThat(registeredAfterEos).isFalse();
+  }
+
+  @Test
+  public void readData_backBufferSeekWithPreload_readsPublishedOnly() throws Exception {
+    Format audioFormat = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    HlsSampleStreamWrapper sampleStreamWrapper =
+        createAudioSampleStreamWrapper(
+            audioFormat,
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, new MediaSource.MediaPeriodId(new Object())));
+    SampleStream audioSampleStream = selectAllTracks(sampleStreamWrapper)[0];
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 0L, /* isPreload= */ false);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 1_000_000L, /* isPreload= */ false);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 2_000_000L, /* isPreload= */ true);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_NOTHING_READ);
+
+    boolean didReset = sampleStreamWrapper.seekToUs(/* positionUs= */ 0L, /* forceReset= */ false);
+    int firstReadResult = audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+    long firstSampleTimeUs = buffer.timeUs;
+    int secondReadResult = audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+    long secondSampleTimeUs = buffer.timeUs;
+    int preloadReadResult = audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+
+    assertThat(didReset).isFalse();
+    assertThat(firstReadResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(firstSampleTimeUs).isEqualTo(0L);
+    assertThat(secondReadResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(secondSampleTimeUs).isEqualTo(1_000_000L);
+    assertThat(preloadReadResult).isEqualTo(C.RESULT_NOTHING_READ);
+  }
+
+  @Test
+  public void readData_preloadPublishedAfterSeek_readsPreloadSample() throws Exception {
+    Format audioFormat = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    HlsSampleStreamWrapper sampleStreamWrapper =
+        createAudioSampleStreamWrapper(
+            audioFormat,
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, new MediaSource.MediaPeriodId(new Object())));
+    SampleStream audioSampleStream = selectAllTracks(sampleStreamWrapper)[0];
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 0L, /* isPreload= */ false);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 1_000_000L, /* isPreload= */ false);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, audioFormat, /* startTimeUs= */ 2_000_000L, /* isPreload= */ true);
+    assertThat(sampleStreamWrapper.seekToUs(/* positionUs= */ 0L, /* forceReset= */ false))
+        .isFalse();
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_NOTHING_READ);
+    when(mockChunkSource.getChunkPublicationState(any()))
+        .thenReturn(HlsChunkSource.CHUNK_PUBLICATION_STATE_PUBLISHED);
+    when(mockChunkSource.getPublishedPartDurationUs(any())).thenReturn(1_000_000L);
+
+    sampleStreamWrapper.onPlaylistUpdated();
+    int readResult = audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+
+    assertThat(readResult).isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(buffer.timeUs).isEqualTo(2_000_000L);
+  }
+
+  @Test
+  public void readData_secondTrackAtPreloadWithPriorChunk_returnsNothing() throws Exception {
+    HlsSampleStreamWrapper sampleStreamWrapper = createVideoAndId3SampleStreamWrapper();
+    SampleStream id3SampleStream = selectAllTracks(sampleStreamWrapper)[1];
+    loadVideoAndId3ChunkWithSingleSample(
+        sampleStreamWrapper, /* startTimeUs= */ 0L, /* isPreload= */ false);
+    loadVideoAndId3ChunkWithSingleSample(
+        sampleStreamWrapper, /* startTimeUs= */ 1_000_000L, /* isPreload= */ true);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    assertThat(id3SampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(id3SampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+
+    int preloadReadResult = id3SampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+
+    assertThat(preloadReadResult).isEqualTo(C.RESULT_NOTHING_READ);
+  }
+
+  @Test
+  public void readData_backBufferSeekWithQueuedChunks_keepsUnreadChunk() throws Exception {
+    Format format1 = new Format.Builder().setId("1").setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    Format format2 = new Format.Builder().setId("2").setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    Format format3 = new Format.Builder().setId("3").setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    MediaSourceEventListener.EventDispatcher eventDispatcher =
+        new MediaSourceEventListener.EventDispatcher()
+            .withParameters(/* windowIndex= */ 0, new MediaSource.MediaPeriodId(new Object()));
+    List<@Nullable Format> downstreamFormats = new ArrayList<>();
+    eventDispatcher.addEventListener(
+        createHandlerForCurrentLooper(),
+        new MediaSourceEventListener() {
+          @Override
+          public void onDownstreamFormatChanged(
+              int windowIndex,
+              MediaSource.@Nullable MediaPeriodId mediaPeriodId,
+              MediaLoadData mediaLoadData) {
+            downstreamFormats.add(mediaLoadData.trackFormat);
+          }
+        });
+    HlsSampleStreamWrapper sampleStreamWrapper =
+        createAudioSampleStreamWrapper(format1, eventDispatcher);
+    SampleStream audioSampleStream = selectAllTracks(sampleStreamWrapper)[0];
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, format1, /* startTimeUs= */ 0L, /* isPreload= */ false);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, format2, /* startTimeUs= */ 1_000_000L, /* isPreload= */ false);
+    FormatHolder formatHolder = new FormatHolder();
+    DecoderInputBuffer buffer =
+        new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0))
+        .isEqualTo(C.RESULT_BUFFER_READ);
+    assertThat(audioSampleStream.readData(formatHolder, buffer, SampleStream.FLAG_PEEK))
+        .isEqualTo(C.RESULT_FORMAT_READ);
+    loadChunkWithSingleSample(
+        sampleStreamWrapper, format3, /* startTimeUs= */ 2_000_000L, /* isPreload= */ false);
+    shadowOf(Looper.getMainLooper()).idle();
+    downstreamFormats.clear();
+
+    boolean didReset = sampleStreamWrapper.seekToUs(/* positionUs= */ 0L, /* forceReset= */ false);
+    int firstReadResult = audioSampleStream.readData(formatHolder, buffer, /* readFlags= */ 0);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(didReset).isFalse();
+    assertThat(firstReadResult).isEqualTo(C.RESULT_FORMAT_READ);
+    assertThat(downstreamFormats).isEmpty();
+  }
+
+  private HlsSampleStreamWrapper createAudioSampleStreamWrapper(
+      Format audioFormat, MediaSourceEventListener.EventDispatcher eventDispatcher) {
+    TrackGroup audioGroup = new TrackGroup(audioFormat);
+    HlsSampleStreamWrapper sampleStreamWrapper =
+        new HlsSampleStreamWrapper(
+            /* uid= */ "uid",
+            C.TRACK_TYPE_AUDIO,
+            mock(HlsSampleStreamWrapper.Callback.class),
+            mockChunkSource,
+            /* overridingDrmInitData= */ ImmutableMap.of(),
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* positionUs= */ 0L,
+            /* muxedAudioFormat= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            new DefaultLoadErrorHandlingPolicy(),
+            eventDispatcher,
+            /* metadataType= */ HlsMediaSource.METADATA_TYPE_ID3,
+            /* downloadExecutor= */ ReleasableExecutor.from(directExecutor(), e -> {}));
+    when(mockChunkSource.getTrackGroup()).thenReturn(audioGroup);
+    sampleStreamWrapper.prepareWithMultivariantPlaylistInfo(
+        new TrackGroup[] {audioGroup}, /* primaryTrackGroupIndex= */ 0);
+    return sampleStreamWrapper;
+  }
+
+  private void loadChunkWithSingleSample(
+      HlsSampleStreamWrapper sampleStreamWrapper,
+      Format format,
+      long startTimeUs,
+      boolean isPreload)
+      throws Exception {
+    AtomicReference<TrackOutput> trackOutputRef = new AtomicReference<>();
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          TrackOutput trackOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO);
+          trackOutput.format(format);
+          trackOutputRef.set(trackOutput);
+          extractorOutput.endTracks();
+          return null;
+        })
+        .when(mockExtractor)
+        .init(any());
+    doAnswer(invocation -> {
+          TrackOutput trackOutput = trackOutputRef.get();
+          trackOutput.sampleData(new ParsableByteArray(new byte[] {1, 2}), /* length= */ 2);
+          trackOutput.sampleMetadata(
+              startTimeUs,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 2,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          return false;
+        })
+        .when(mockExtractor)
+        .read(any());
+    FakeDataSource fakeDataSource = new FakeDataSource();
+    fakeDataSource.getDataSet().newDefaultData().appendReadData(10).endData();
+    HlsMediaChunk chunk =
+        createMediaChunk(
+            startTimeUs,
+            /* durationUs= */ 1_000_000L,
+            fakeDataSource,
+            /* shouldSpliceIn= */ false,
+            isPreload,
+            format);
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
+    sampleStreamWrapper.continueLoading(
+        new LoadingInfo.Builder().setPlaybackPositionUs(startTimeUs).build());
+    shadowOf(Looper.getMainLooper()).idle();
+  }
+
+  private void loadVideoAndId3ChunkWithSingleSample(
+      HlsSampleStreamWrapper sampleStreamWrapper, long startTimeUs, boolean isPreload)
+      throws Exception {
+    Format videoFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build();
+    Format id3Format = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_ID3).build();
+    AtomicReference<TrackOutput> videoTrackOutputRef = new AtomicReference<>();
+    AtomicReference<TrackOutput> id3TrackOutputRef = new AtomicReference<>();
+    doAnswer(invocation -> {
+          ExtractorOutput extractorOutput = invocation.getArgument(0);
+          TrackOutput videoOutput = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+          videoOutput.format(videoFormat);
+          videoTrackOutputRef.set(videoOutput);
+          TrackOutput id3Output = extractorOutput.track(/* id= */ 1, C.TRACK_TYPE_METADATA);
+          id3Output.format(id3Format);
+          id3TrackOutputRef.set(id3Output);
+          extractorOutput.endTracks();
+          return null;
+        })
+        .when(mockExtractor)
+        .init(any());
+    doAnswer(invocation -> {
+          TrackOutput videoOutput = videoTrackOutputRef.get();
+          videoOutput.sampleData(new ParsableByteArray(new byte[] {1, 2}), /* length= */ 2);
+          videoOutput.sampleMetadata(
+              startTimeUs,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 2,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          TrackOutput id3Output = id3TrackOutputRef.get();
+          id3Output.sampleData(new ParsableByteArray(new byte[] {3, 4}), /* length= */ 2);
+          id3Output.sampleMetadata(
+              startTimeUs,
+              C.BUFFER_FLAG_KEY_FRAME,
+              /* size= */ 2,
+              /* offset= */ 0,
+              /* cryptoData= */ null);
+          return false;
+        })
+        .when(mockExtractor)
+        .read(any());
+    FakeDataSource fakeDataSource = new FakeDataSource();
+    fakeDataSource.getDataSet().newDefaultData().appendReadData(10).endData();
+    HlsMediaChunk chunk =
+        createMediaChunk(
+            startTimeUs,
+            /* durationUs= */ 1_000_000L,
+            fakeDataSource,
+            /* shouldSpliceIn= */ false,
+            isPreload,
+            videoFormat);
+    doAnswer(invocation -> {
+          HlsChunkSource.HlsChunkHolder chunkHolder = invocation.getArgument(5);
+          chunkHolder.chunk = chunk;
+          return null;
+        })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), anyLong(), any(), anyBoolean(), any());
+    sampleStreamWrapper.continueLoading(
+        new LoadingInfo.Builder().setPlaybackPositionUs(startTimeUs).build());
+    shadowOf(Looper.getMainLooper()).idle();
   }
 
   private HlsSampleStreamWrapper createVideoAndId3SampleStreamWrapper() {
