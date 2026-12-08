@@ -1608,6 +1608,61 @@ public class CompositionPlayerTest {
   }
 
   @Test
+  public void frameProcessor_playbackAtHalfThen2xSpeedAt30Fps_dropsFramesAfterSpeedIncrease()
+      throws PlaybackException, TimeoutException {
+    TestSpeedProvider speedProvider =
+        TestSpeedProvider.createWithStartTimes(new long[] {0, 500_000}, new float[] {0.5f, 2.0f});
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(1_090_000L)
+                            .setSpeed(speedProvider)
+                            .setFrameRate(30)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+
+    player.setComposition(composition);
+    player.prepare();
+    player.play();
+    advance(player).untilState(STATE_ENDED);
+
+    CapturingFrameProcessor frameProcessor = frameProcessorFactory.getCreatedProcessor();
+    assertThat(frameProcessor).isNotNull();
+    // The 0.5x part is output at 15fps, so all of its frames are kept. The 2x part would be output
+    // at 60fps, so every other frame is dropped to keep it at 30fps.
+    assertThat(frameProcessor.getQueuedContentTimesUs())
+        .containsExactly(
+            ImmutableList.of(0L),
+            ImmutableList.of(66_732L),
+            ImmutableList.of(133_466L),
+            ImmutableList.of(200_200L),
+            ImmutableList.of(266_932L),
+            ImmutableList.of(333_666L),
+            ImmutableList.of(400_400L),
+            ImmutableList.of(467_132L),
+            ImmutableList.of(533_866L),
+            ImmutableList.of(600_600L),
+            ImmutableList.of(667_332L),
+            ImmutableList.of(734_066L),
+            ImmutableList.of(800_800L),
+            ImmutableList.of(867_532L),
+            ImmutableList.of(934_266L),
+            ImmutableList.of(1_000_250L),
+            ImmutableList.of(1_033_617L),
+            ImmutableList.of(1_066_983L),
+            ImmutableList.of(1_100_350L),
+            ImmutableList.of(1_133_717L),
+            ImmutableList.of(1_167_083L),
+            ImmutableList.of(1_200_450L),
+            ImmutableList.of(1_233_817L),
+            ImmutableList.of(C.TIME_UNSET))
+        .inOrder();
+  }
+
+  @Test
   public void frameProcessor_playbackAt5xSpeedUnsetFrameRate_doesNotDropFrames()
       throws PlaybackException, TimeoutException {
     TestSpeedProvider speedProvider =

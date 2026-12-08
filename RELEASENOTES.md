@@ -54,6 +54,10 @@
         `retainBackBufferFromKeyframe(PlayerId)`)
         ([#3615](https://github.com/androidx/media/issues/3615)).
 *   CompositionPlayer:
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Transformer:
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
         when clamping an unsupported width to a device encoder's supported range
@@ -70,6 +74,10 @@
         post-processing. This is guarded by
         `Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER`,
         which is enabled in canary mode.
+    *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
+        limiting the output video frame rate after a slower segment in a
+        variable-speed `SpeedProvider`
+        ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Track Selection:
     *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
         (such as LL-HLS preload hints) caused bandwidth allocation to select the
