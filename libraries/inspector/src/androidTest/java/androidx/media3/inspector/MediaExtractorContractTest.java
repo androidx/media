@@ -534,6 +534,95 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void readSampleData_withTooSmallBuffer_throwsAndLeavesBufferUnchanged() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(0);
+    int firstVideoSampleSize = 36_692;
+    ByteBuffer smallBuffer = ByteBuffer.allocate(16);
+    smallBuffer.position(3);
+    smallBuffer.limit(9);
+    ByteBuffer exactBuffer = ByteBuffer.allocate(firstVideoSampleSize);
+    exactBuffer.position(3);
+    exactBuffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(smallBuffer, /* offset= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(smallBuffer, /* offset= */ 16));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(exactBuffer, /* offset= */ 10));
+
+    assertThat(smallBuffer.position()).isEqualTo(3);
+    assertThat(smallBuffer.limit()).isEqualTo(9);
+    assertThat(exactBuffer.position()).isEqualTo(3);
+    assertThat(exactBuffer.limit()).isEqualTo(9);
+    assertThat(mediaExtractorProxy.readSampleData(exactBuffer, /* offset= */ 0))
+        .isEqualTo(firstVideoSampleSize);
+  }
+
+  @Test
+  public void readSampleData_withInvalidOffset_throwsAndLeavesBufferUnchanged() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(0);
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ 17));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ -1));
+
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
+  public void readSampleData_invalidOffsetWithNoTrack_throws() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ 17));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ -1));
+
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
+  public void readSampleData_offsetAtCapacityWithNoTrack_returnsMinusOne() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    int sampleSize = mediaExtractorProxy.readSampleData(buffer, /* offset= */ 16);
+
+    assertThat(sampleSize).isEqualTo(-1);
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
   public void readSampleData_withOffsetBeyondBufferLimit_ignoresBufferPositionAndLimit()
       throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {

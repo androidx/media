@@ -60,6 +60,7 @@ import androidx.media3.datasource.MediaDataSourceAdapter;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.decoder.CryptoInfo;
 import androidx.media3.decoder.DecoderInputBuffer;
+import androidx.media3.decoder.DecoderInputBuffer.InsufficientCapacityException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.ProgressiveMediaExtractor;
@@ -586,19 +587,38 @@ import org.jspecify.annotations.Nullable;
    * @param buffer the destination byte buffer.
    * @param offset The offset into the byte buffer at which to write.
    * @return the sample size, or -1 if no more samples are available.
+   * @throws IllegalArgumentException If {@code offset} is negative or greater than {@code
+   *     buffer.capacity()}, or if the sample doesn't fit into {@code buffer} starting at {@code
+   *     offset}. The position and limit of {@code buffer} are left unchanged in both cases.
    */
   /* package */ int readSampleData(ByteBuffer buffer, int offset) {
+    checkArgument(
+        offset >= 0 && offset <= buffer.capacity(),
+        "Invalid offset: %s (buffer capacity: %s)",
+        offset,
+        buffer.capacity());
     if (!advanceToSampleOrEndOfInput()) {
       return -1;
     }
+    int initialPosition = buffer.position();
+    int initialLimit = buffer.limit();
     // The platform media extractor implementation ignores the buffer's input position and limit.
     buffer.limit(buffer.capacity());
     buffer.position(offset);
     sampleHolderWithBufferReplacementDisabled.data = buffer;
+    boolean readSucceeded = false;
     try {
       peekNextSelectedTrackSample(
           sampleHolderWithBufferReplacementDisabled, /* omitSampleData= */ false);
+      readSucceeded = true;
+    } catch (InsufficientCapacityException e) {
+      throw new IllegalArgumentException(e);
     } finally {
+      if (!readSucceeded) {
+        // Like the platform, leave the buffer as it was if reading fails.
+        buffer.limit(initialLimit);
+        buffer.position(initialPosition);
+      }
       sampleHolderWithBufferReplacementDisabled.data = null;
     }
     buffer.flip();

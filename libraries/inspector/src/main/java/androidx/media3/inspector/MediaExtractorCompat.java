@@ -413,6 +413,9 @@ public final class MediaExtractorCompat {
    * @param buffer the destination byte buffer.
    * @param offset The offset into the byte buffer at which to write.
    * @return the sample size, or -1 if no more samples are available.
+   * @throws IllegalArgumentException If {@code offset} is negative or greater than {@code
+   *     buffer.capacity()}, or if the sample doesn't fit into {@code buffer} starting at {@code
+   *     offset}. The position and limit of {@code buffer} are left unchanged in both cases.
    */
   public int readSampleData(ByteBuffer buffer, int offset) {
     return delegate.readSampleData(buffer, offset);
