@@ -306,6 +306,8 @@
         automatically deferring session startup if `Cast` initialization is
         still in progress.
 *   Test Utilities:
+    *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
+        HTTP-specific contract tests for `HttpDataSource` implementations.
 *   Demo app:
 *   Remove deprecated symbols:
     *   Remove `AnalyticsListener.onLoadingChanged(EventTime, boolean)`. Use

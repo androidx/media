@@ -15,36 +15,18 @@
  */
 package androidx.media3.datasource;
 
-import androidx.media3.test.utils.DataSourceContractTest;
-import androidx.media3.test.utils.HttpDataSourceTestEnv;
+import androidx.media3.test.utils.HttpDataSourceContractTest;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import com.google.common.collect.ImmutableList;
-import java.util.List;
-import org.junit.Rule;
 import org.junit.runner.RunWith;
 
-/** {@link DataSource} contract tests for {@link DefaultHttpDataSource}. */
+/** {@link HttpDataSource} contract tests for {@link DefaultHttpDataSource}. */
 @RunWith(AndroidJUnit4.class)
-public class DefaultHttpDataSourceContractTest extends DataSourceContractTest {
-
-  @Rule public HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+public class DefaultHttpDataSourceContractTest extends HttpDataSourceContractTest {
 
   @Override
-  protected DataSource createDataSource() {
+  protected HttpDataSource.Factory createHttpDataSourceFactory() {
     return new DefaultHttpDataSource.Factory()
         // Ensure that 'resource not found' tests fail fast (b/403179253).
-        .setConnectTimeoutMs(800)
-        .setReadTimeoutMs(800)
-        .createDataSource();
-  }
-
-  @Override
-  protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
-  }
-
-  @Override
-  protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+        .setConnectTimeoutMs(800);
   }
 }
