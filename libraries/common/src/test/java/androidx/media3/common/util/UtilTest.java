@@ -1632,17 +1632,18 @@ public class UtilTest {
 
   @Test
   public void tableExists_withExistingTable() {
-    SQLiteDatabase database = getInMemorySQLiteOpenHelper().getWritableDatabase();
-    database.execSQL("CREATE TABLE TestTable (ID INTEGER NOT NULL)");
+    try (SQLiteDatabase database = getInMemorySQLiteOpenHelper().getWritableDatabase()) {
+      database.execSQL("CREATE TABLE TestTable (ID INTEGER NOT NULL)");
 
-    assertThat(Util.tableExists(database, "TestTable")).isTrue();
+      assertThat(Util.tableExists(database, "TestTable")).isTrue();
+    }
   }
 
   @Test
   public void tableExists_withNonExistingTable() {
-    SQLiteDatabase database = getInMemorySQLiteOpenHelper().getReadableDatabase();
-
-    assertThat(Util.tableExists(database, "table")).isFalse();
+    try (SQLiteDatabase database = getInMemorySQLiteOpenHelper().getReadableDatabase()) {
+      assertThat(Util.tableExists(database, "table")).isFalse();
+    }
   }
 
   @Test

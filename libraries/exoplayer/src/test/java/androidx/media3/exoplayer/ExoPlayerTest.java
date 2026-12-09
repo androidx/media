@@ -5190,17 +5190,25 @@ public final class ExoPlayerTest {
 
   @Test
   public void switchSurfaceOnEndedState() throws Exception {
-    ActionSchedule.Builder scheduleBuilder =
-        new ActionSchedule.Builder(TAG).waitForPlaybackState(Player.STATE_ENDED);
-    ActionSchedule waitForEndedAndSwitchSchedule = addSurfaceSwitch(scheduleBuilder).build();
-    parameterizeExoPlayerTestRunnerBuilder(
-            new ExoPlayerTestRunner.Builder(context)
-                .setTimeline(Timeline.EMPTY)
-                .setActionSchedule(waitForEndedAndSwitchSchedule))
-        .build()
-        .start()
-        .blockUntilActionScheduleFinished(TIMEOUT_MS)
-        .blockUntilEnded(TIMEOUT_MS);
+    Surface surface1 = new Surface(new SurfaceTexture(/* texName= */ 0));
+    Surface surface2 = new Surface(new SurfaceTexture(/* texName= */ 1));
+    try {
+      ActionSchedule.Builder scheduleBuilder =
+          new ActionSchedule.Builder(TAG).waitForPlaybackState(Player.STATE_ENDED);
+      ActionSchedule waitForEndedAndSwitchSchedule =
+          addSurfaceSwitch(scheduleBuilder, surface1, surface2).build();
+      parameterizeExoPlayerTestRunnerBuilder(
+              new ExoPlayerTestRunner.Builder(context)
+                  .setTimeline(Timeline.EMPTY)
+                  .setActionSchedule(waitForEndedAndSwitchSchedule))
+          .build()
+          .start()
+          .blockUntilActionScheduleFinished(TIMEOUT_MS)
+          .blockUntilEnded(TIMEOUT_MS);
+    } finally {
+      surface1.release();
+      surface2.release();
+    }
   }
 
   @Test
@@ -18488,9 +18496,8 @@ public final class ExoPlayerTest {
                 .onAudioFocusChange(focusChange));
   }
 
-  private static ActionSchedule.Builder addSurfaceSwitch(ActionSchedule.Builder builder) {
-    final Surface surface1 = new Surface(new SurfaceTexture(/* texName= */ 0));
-    final Surface surface2 = new Surface(new SurfaceTexture(/* texName= */ 1));
+  private static ActionSchedule.Builder addSurfaceSwitch(
+      ActionSchedule.Builder builder, Surface surface1, Surface surface2) {
     return builder
         .executeRunnable(
             new PlayerRunnable() {

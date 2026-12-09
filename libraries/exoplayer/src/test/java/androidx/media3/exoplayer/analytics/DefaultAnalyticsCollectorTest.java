@@ -148,6 +148,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
@@ -199,6 +200,9 @@ public final class DefaultAnalyticsCollectorTest {
           .setMultiSession(true)
           .build(new EmptyDrmCallback());
 
+  private final List<ExoPlayer> playersToRelease = new ArrayList<>();
+  private final List<Surface> surfacesToRelease = new ArrayList<>();
+
   private EventWindowAndPeriodId period0;
   private EventWindowAndPeriodId period1;
   private EventWindowAndPeriodId period0Seq0;
@@ -208,6 +212,18 @@ public final class DefaultAnalyticsCollectorTest {
   private EventWindowAndPeriodId period1Seq2;
   private EventWindowAndPeriodId window0Period1Seq0;
   private EventWindowAndPeriodId window1Period0Seq1;
+
+  @After
+  public void tearDown() {
+    for (ExoPlayer player : playersToRelease) {
+      player.release();
+    }
+    playersToRelease.clear();
+    for (Surface surface : surfacesToRelease) {
+      surface.release();
+    }
+    surfacesToRelease.clear();
+  }
 
   /**
    * Verify that {@link DefaultAnalyticsCollector} explicitly overrides all {@link Player.Listener}
@@ -2674,7 +2690,7 @@ public final class DefaultAnalyticsCollectorTest {
     };
   }
 
-  private static ExoPlayer setupPlayer() throws TimeoutException {
+  private ExoPlayer setupPlayer() throws TimeoutException {
     Clock clock = new FakeClock(/* isAutoAdvancing= */ true);
     return setupPlayer(
         /* renderersFactory= */ (eventHandler,
@@ -2692,18 +2708,20 @@ public final class DefaultAnalyticsCollectorTest {
         clock);
   }
 
-  private static ExoPlayer setupPlayer(RenderersFactory renderersFactory) throws TimeoutException {
+  private ExoPlayer setupPlayer(RenderersFactory renderersFactory) throws TimeoutException {
     return setupPlayer(renderersFactory, new FakeClock(/* isAutoAdvancing= */ true));
   }
 
-  private static ExoPlayer setupPlayer(RenderersFactory renderersFactory, Clock clock)
+  private ExoPlayer setupPlayer(RenderersFactory renderersFactory, Clock clock)
       throws TimeoutException {
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 0));
+    surfacesToRelease.add(surface);
     ExoPlayer player =
         new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
             .setClock(clock)
             .setRenderersFactory(renderersFactory)
             .build();
+    playersToRelease.add(player);
     player.setVideoSurface(surface);
     advance(player).untilPendingCommandsAreFullyHandled();
     return player;

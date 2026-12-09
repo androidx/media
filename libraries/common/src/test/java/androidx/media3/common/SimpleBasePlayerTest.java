@@ -56,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.shadows.ShadowLooper;
@@ -63,6 +64,15 @@ import org.robolectric.shadows.ShadowLooper;
 /** Unit test for {@link SimpleBasePlayer}. */
 @RunWith(AndroidJUnit4.class)
 public class SimpleBasePlayerTest {
+
+  private @Nullable Surface surface;
+
+  @After
+  public void tearDown() {
+    if (surface != null) {
+      surface.release();
+    }
+  }
 
   @Test
   public void allPlayerInterfaceMethods_declaredFinal() throws Exception {
@@ -4310,8 +4320,9 @@ public class SimpleBasePlayerTest {
         };
     Listener listener = mock(Listener.class);
     player.addListener(listener);
+    surface = new Surface(new SurfaceTexture(0));
 
-    player.setVideoSurface(new Surface(new SurfaceTexture(0)));
+    player.setVideoSurface(surface);
 
     assertThat(player.getSurfaceSize()).isEqualTo(updatedSize);
     verify(listener).onSurfaceSizeChanged(updatedSize.getWidth(), updatedSize.getHeight());
@@ -4342,8 +4353,9 @@ public class SimpleBasePlayerTest {
         };
     Listener listener = mock(Listener.class);
     player.addListener(listener);
+    surface = new Surface(new SurfaceTexture(0));
 
-    player.setVideoSurface(new Surface(new SurfaceTexture(0)));
+    player.setVideoSurface(surface);
 
     // Verify placeholder state and listener calls.
     assertThat(player.getSurfaceSize()).isEqualTo(Size.UNKNOWN);
@@ -4383,8 +4395,9 @@ public class SimpleBasePlayerTest {
             return Futures.immediateVoidFuture();
           }
         };
+    surface = new Surface(new SurfaceTexture(0));
 
-    player.setVideoSurface(new Surface(new SurfaceTexture(0)));
+    player.setVideoSurface(surface);
 
     assertThat(callForwarded.get()).isFalse();
   }

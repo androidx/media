@@ -304,6 +304,14 @@ public class MediaCodecVideoRendererTest {
 
   @After
   public void cleanUp() {
+    if (mediaCodecVideoRenderer.getState() == Renderer.STATE_STARTED) {
+      mediaCodecVideoRenderer.stop();
+    }
+    if (mediaCodecVideoRenderer.getState() == Renderer.STATE_ENABLED) {
+      mediaCodecVideoRenderer.disable();
+    }
+    mediaCodecVideoRenderer.reset();
+    mediaCodecVideoRenderer.release();
     surface.release();
   }
 
@@ -5842,9 +5850,13 @@ public class MediaCodecVideoRendererTest {
     mediaCodecVideoRenderer.render(/* positionUs= */ 0, SystemClock.elapsedRealtime() * 1000);
 
     Surface newSurface = new Surface(new SurfaceTexture(/* texName= */ 0));
-    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, newSurface);
+    try {
+      mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, newSurface);
 
-    assertThat(surfacesSet).containsExactly(newSurface);
+      assertThat(surfacesSet).containsExactly(newSurface);
+    } finally {
+      newSurface.release();
+    }
   }
 
   @Test
@@ -6417,7 +6429,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -6530,7 +6541,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -6748,7 +6758,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -8908,7 +8917,6 @@ public class MediaCodecVideoRendererTest {
                 .setMediaCodecSelector(mediaCodecSelector));
     FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
     renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    Surface surface = new Surface(new SurfaceTexture(0));
     renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         createFakeSampleStream(
