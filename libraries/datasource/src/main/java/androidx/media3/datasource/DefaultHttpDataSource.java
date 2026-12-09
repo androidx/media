@@ -17,6 +17,7 @@ package androidx.media3.datasource;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.datasource.HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES;
 import static androidx.media3.datasource.HttpUtil.buildRangeRequestHeader;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.min;
@@ -457,11 +458,16 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
       byte[] errorResponseBody;
       try {
         errorResponseBody =
-            errorStream != null ? ByteStreams.toByteArray(errorStream) : Util.EMPTY_BYTE_ARRAY;
+            errorStream != null
+                ? ByteStreams.toByteArray(
+                    ByteStreams.limit(errorStream, MAX_ERROR_RESPONSE_BODY_BYTES))
+                : Util.EMPTY_BYTE_ARRAY;
       } catch (IOException e) {
         errorResponseBody = Util.EMPTY_BYTE_ARRAY;
+      } finally {
+        closeConnectionQuietly();
+        Util.closeQuietly(errorStream);
       }
-      closeConnectionQuietly();
       @Nullable IOException cause =
           responseCode == 416
               ? new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)

@@ -16,6 +16,7 @@
 package androidx.media3.datasource.cronet;
 
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.datasource.HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES;
 import static androidx.media3.datasource.HttpUtil.buildRangeRequestHeader;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -775,7 +776,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
       byte[] responseBody;
       try {
-        responseBody = readResponseBody();
+        responseBody = readErrorResponseBody();
       } catch (IOException e) {
         responseBody = Util.EMPTY_BYTE_ARRAY;
       }
@@ -1154,26 +1155,45 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   }
 
   /**
-   * Reads the whole response body.
+   * Reads up to {@link HttpUtil#MAX_ERROR_RESPONSE_BODY_BYTES} bytes of the error response body.
    *
-   * @return The response body.
+   * @return The error response body, truncated to {@link HttpUtil#MAX_ERROR_RESPONSE_BODY_BYTES}
+   *     bytes if larger.
    * @throws IOException If an error occurs reading from the source.
    */
-  private byte[] readResponseBody() throws IOException {
+  private byte[] readErrorResponseBody() throws IOException {
     byte[] responseBody = Util.EMPTY_BYTE_ARRAY;
+    int totalBytesRead = 0;
     ByteBuffer readBuffer = getOrCreateReadBuffer();
-    while (!finished) {
+    while (!finished && totalBytesRead < MAX_ERROR_RESPONSE_BODY_BYTES) {
       operation.close();
       readBuffer.clear();
+      int remainingCapacity = MAX_ERROR_RESPONSE_BODY_BYTES - totalBytesRead;
+      if (readBuffer.remaining() > remainingCapacity) {
+        readBuffer.limit(remainingCapacity);
+      }
       readInternal(readBuffer, castNonNull(currentDataSpec));
       readBuffer.flip();
-      if (readBuffer.remaining() > 0) {
-        int existingResponseBodyEnd = responseBody.length;
-        responseBody = Arrays.copyOf(responseBody, responseBody.length + readBuffer.remaining());
-        readBuffer.get(responseBody, existingResponseBodyEnd, readBuffer.remaining());
+      int bytesRead = readBuffer.remaining();
+      if (bytesRead > 0) {
+        int newTotalBytesRead = totalBytesRead + bytesRead;
+        if (newTotalBytesRead > responseBody.length) {
+          int newCapacity =
+              Math.min(
+                  MAX_ERROR_RESPONSE_BODY_BYTES,
+                  Math.max(newTotalBytesRead, responseBody.length * 2));
+          responseBody = Arrays.copyOf(responseBody, newCapacity);
+        }
+        readBuffer.get(responseBody, totalBytesRead, bytesRead);
+        totalBytesRead = newTotalBytesRead;
       }
     }
-    return responseBody;
+    if (totalBytesRead == 0) {
+      return Util.EMPTY_BYTE_ARRAY;
+    }
+    return totalBytesRead == responseBody.length
+        ? responseBody
+        : Arrays.copyOf(responseBody, totalBytesRead);
   }
 
   /**

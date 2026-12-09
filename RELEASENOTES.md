@@ -202,6 +202,9 @@
     *   Handle invalid `MediaDataSource.readAt()` return values and negative or
         changing `MediaDataSource.getSize()` values in `MediaDataSourceAdapter`,
         matching the platform `MediaExtractor`.
+    *   Limit the error response body read into
+        `HttpDataSource.InvalidResponseCodeException.responseBody` in
+        `HttpDataSource` implementations to 64 KiB.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`

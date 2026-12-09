@@ -208,14 +208,19 @@ private constructor(
         }
       }
 
+      val headers = getResponseHeaders()
       val errorResponseBody: ByteArray =
         try {
           runBlocking {
             val ch = responseChannel ?: return@runBlocking Util.EMPTY_BYTE_ARRAY
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
-            while (!ch.isClosedForRead) {
-              val read = ch.readAvailable(buffer, 0, buffer.size)
+            while (!ch.isClosedForRead && output.size() < HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES) {
+              val remaining = HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES - output.size()
+              val read = ch.readAvailable(buffer, 0, min(buffer.size, remaining))
+              if (read < 0) {
+                break
+              }
               if (read > 0) {
                 output.write(buffer, 0, read)
               }
@@ -225,10 +230,9 @@ private constructor(
           }
         } catch (_: Exception) {
           Util.EMPTY_BYTE_ARRAY
+        } finally {
+          closeConnectionQuietly()
         }
-
-      val headers = getResponseHeaders()
-      closeConnectionQuietly()
 
       val cause: IOException? =
         if (responseCode == 416) {

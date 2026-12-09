@@ -413,6 +413,63 @@ public final class CronetDataSourceTest {
   }
 
   @Test
+  public void open_invalidResponseCodeWithBodyAtLimit_preservesFullBody() {
+    mockResponseStartSuccess();
+    mockReadSuccess(/* position= */ 0, /* length= */ 64 * 1024);
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 500);
+
+    InvalidResponseCodeException exception =
+        assertThrows(
+            InvalidResponseCodeException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(buildTestDataArray(0, 64 * 1024));
+    verify(mockUrlRequest, never()).cancel();
+    verify(mockTransferListener, never())
+        .onTransferStart(dataSourceUnderTest, testDataSpec, /* isNetwork= */ true);
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyOverLimit_truncatesToLimit() {
+    mockResponseStartSuccess();
+    mockReadSuccess(/* position= */ 0, /* length= */ 65 * 1024);
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 500);
+
+    InvalidResponseCodeException exception =
+        assertThrows(
+            InvalidResponseCodeException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(buildTestDataArray(0, 64 * 1024));
+    verify(mockUrlRequest, times(2)).read(any(ByteBuffer.class));
+    verify(mockUrlRequest, never()).cancel();
+    verify(mockTransferListener, never())
+        .onTransferStart(dataSourceUnderTest, testDataSpec, /* isNetwork= */ true);
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyOverLimitAndLargeReadBuffer_truncatesToLimit() {
+    dataSourceUnderTest =
+        (CronetDataSource)
+            createCronetDataSourceFactory().setReadBufferSize(128 * 1024).createDataSource();
+    dataSourceUnderTest.addTransferListener(mockTransferListener);
+    mockResponseStartSuccess();
+    mockReadSuccess(/* position= */ 0, /* length= */ 65 * 1024);
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 500);
+
+    InvalidResponseCodeException exception =
+        assertThrows(
+            InvalidResponseCodeException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(buildTestDataArray(0, 64 * 1024));
+    verify(mockUrlRequest).read(any(ByteBuffer.class));
+    verify(mockUrlRequest, never()).cancel();
+    verify(mockTransferListener, never())
+        .onTransferStart(dataSourceUnderTest, testDataSpec, /* isNetwork= */ true);
+  }
+
+  @Test
   public void
       requestOpen_withNon2xxResponseCode_andRequestBodyReadFailure_throwsInvalidResponseCodeExceptionWithoutBody()
           throws Exception {

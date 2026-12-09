@@ -29,6 +29,7 @@ import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
+import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import com.google.common.net.HttpHeaders;
@@ -38,6 +39,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownServiceException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -52,6 +54,7 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
+import okio.Buffer;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -153,6 +156,44 @@ public class OkHttpDataSourceTest {
 
     assertThat(exception.responseCode).isEqualTo(404);
     assertThat(exception.responseBody).isEqualTo("failure msg".getBytes(StandardCharsets.UTF_8));
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyAtLimit_preservesFullBody() {
+    byte[] body = TestUtil.buildTestData(/* length= */ 64 * 1024);
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(500).setBody(new Buffer().write(body)));
+    HttpDataSource okHttpDataSource =
+        new OkHttpDataSource.Factory(new OkHttpClient()).createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class,
+            () -> okHttpDataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(body);
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyOverLimit_truncatesToLimit() {
+    byte[] body = TestUtil.buildTestData(/* length= */ 65 * 1024);
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(500).setBody(new Buffer().write(body)));
+    HttpDataSource okHttpDataSource =
+        new OkHttpDataSource.Factory(new OkHttpClient()).createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class,
+            () -> okHttpDataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(Arrays.copyOf(body, 64 * 1024));
   }
 
   @Test

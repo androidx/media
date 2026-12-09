@@ -24,6 +24,7 @@ import androidx.media3.datasource.DataSourceUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.test.utils.TestUtil
 import com.google.common.net.HttpHeaders
 import com.google.common.truth.Truth.assertThat
 import com.google.testing.junit.testparameterinjector.TestParameter
@@ -57,6 +58,7 @@ import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
+import okio.Buffer
 import okio.BufferedSink
 import org.junit.After
 import org.junit.Assert.assertThrows
@@ -159,6 +161,40 @@ class KtorDataSourceTest(
 
     assertThat(exception.responseCode).isEqualTo(404)
     assertThat(exception.responseBody).isEqualTo("failure msg".toByteArray(StandardCharsets.UTF_8))
+  }
+
+  @Test
+  fun open_invalidResponseCodeWithBodyAtLimit_preservesFullBody() {
+    val body = TestUtil.buildTestData(/* length= */ 64 * 1024)
+    httpClient = HttpClient(httpClientEngineFactory)
+    mockWebServer.enqueue(MockResponse.Builder().code(500).body(Buffer().write(body)).build())
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+
+    val exception =
+      assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+        dataSource.open(dataSpec)
+      }
+
+    assertThat(exception.responseCode).isEqualTo(500)
+    assertThat(exception.responseBody).isEqualTo(body)
+  }
+
+  @Test
+  fun open_invalidResponseCodeWithBodyOverLimit_truncatesToLimit() {
+    val body = TestUtil.buildTestData(/* length= */ 65 * 1024)
+    httpClient = HttpClient(httpClientEngineFactory)
+    mockWebServer.enqueue(MockResponse.Builder().code(500).body(Buffer().write(body)).build())
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+
+    val exception =
+      assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+        dataSource.open(dataSpec)
+      }
+
+    assertThat(exception.responseCode).isEqualTo(500)
+    assertThat(exception.responseBody).isEqualTo(body.copyOf(64 * 1024))
   }
 
   @Test

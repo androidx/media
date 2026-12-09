@@ -27,6 +27,7 @@ import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import okhttp3.Headers;
@@ -143,6 +144,44 @@ public class DefaultHttpDataSourceTest {
 
     assertThat(exception.responseCode).isEqualTo(404);
     assertThat(exception.responseBody).isEqualTo(TestUtil.createByteArray(1, 2, 3));
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyAtLimit_preservesFullBody() {
+    byte[] body = TestUtil.buildTestData(/* length= */ 64 * 1024);
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(500).setBody(new Buffer().write(body)));
+    DefaultHttpDataSource defaultHttpDataSource =
+        new DefaultHttpDataSource.Factory().createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class,
+            () -> defaultHttpDataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(body);
+  }
+
+  @Test
+  public void open_invalidResponseCodeWithBodyOverLimit_truncatesToLimit() {
+    byte[] body = TestUtil.buildTestData(/* length= */ 65 * 1024);
+    mockWebServer.enqueue(
+        new MockResponse().setResponseCode(500).setBody(new Buffer().write(body)));
+    DefaultHttpDataSource defaultHttpDataSource =
+        new DefaultHttpDataSource.Factory().createDataSource();
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class,
+            () -> defaultHttpDataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(500);
+    assertThat(exception.responseBody).isEqualTo(Arrays.copyOf(body, 64 * 1024));
   }
 
   @Test
