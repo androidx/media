@@ -24,6 +24,7 @@ import androidx.annotation.CheckResult;
 import androidx.annotation.GuardedBy;
 import androidx.media3.common.C;
 import androidx.media3.common.FlagSet;
+import androidx.media3.common.Flags;
 import java.util.ArrayDeque;
 import java.util.concurrent.CopyOnWriteArraySet;
 import org.jspecify.annotations.Nullable;
@@ -306,6 +307,26 @@ public final class ListenerSet<T> {
   }
 
   /**
+   * Returns whether there are queued or flushing events, or listeners with pending {@link
+   * IterationFinishedEvent} notifications.
+   */
+  public boolean hasPendingEvents() {
+    verifyCurrentThread();
+    if (listeners.isEmpty()) {
+      return false;
+    }
+    if (!queuedEvents.isEmpty() || !flushingEvents.isEmpty()) {
+      return true;
+    }
+    for (ListenerHolder<T> holder : listeners) {
+      if (holder.needsIterationFinishedEvent && !holder.released) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Adds an event that is sent to the listeners when {@link #flushEvents} is called.
    *
    * <p>This call does not set an integer flag for this event to be reported in the {@link
@@ -327,9 +348,10 @@ public final class ListenerSet<T> {
   public void queueEvent(int eventFlag, Event<T> event) {
     verifyCurrentThread();
     CopyOnWriteArraySet<ListenerHolder<T>> listenerSnapshot = new CopyOnWriteArraySet<>(listeners);
+    boolean hasIterationFinishedEvent = iterationFinishedEvent != null;
     queuedEvents.add(() -> {
       for (ListenerHolder<T> holder : listenerSnapshot) {
-        holder.invoke(eventFlag, event);
+        holder.invoke(eventFlag, event, hasIterationFinishedEvent);
       }
     });
   }
@@ -455,12 +477,15 @@ public final class ListenerSet<T> {
       }
     }
 
-    public void invoke(int eventFlag, Event<T> event) {
+    public void invoke(int eventFlag, Event<T> event, boolean hasIterationFinishedEvent) {
       if (!released) {
-        if (eventFlag != C.INDEX_UNSET) {
-          flagsBuilder.add(eventFlag);
+        if (hasIterationFinishedEvent
+            || !Flags.isEnabled(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES)) {
+          if (eventFlag != C.INDEX_UNSET) {
+            flagsBuilder.add(eventFlag);
+          }
+          needsIterationFinishedEvent = true;
         }
-        needsIterationFinishedEvent = true;
         event.invoke(listener);
       }
     }

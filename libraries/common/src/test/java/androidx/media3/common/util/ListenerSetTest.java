@@ -15,6 +15,7 @@
  */
 package androidx.media3.common.util;
 
+import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -25,7 +26,13 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import android.os.Looper;
 import androidx.media3.common.C;
 import androidx.media3.common.FlagSet;
+import androidx.media3.common.Flags;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
@@ -35,6 +42,8 @@ import org.robolectric.shadows.ShadowLooper;
 /** Unit test for {@link ListenerSet}. */
 @RunWith(AndroidJUnit4.class)
 public class ListenerSetTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final int EVENT_ID_1 = 0;
   private static final int EVENT_ID_2 = 1;
@@ -480,6 +489,159 @@ public class ListenerSetTest {
     listenerSet.sendEvent(EVENT_ID_1, TestListener::callback1);
 
     verify(listener, never()).callback1();
+  }
+
+  @Test
+  public void hasPendingEvents_initially_returnsFalse() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_queuedWithoutListeners_returnsFalse() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+
+    listenerSet.queueEvent(EVENT_ID_1, TestListener::callback1);
+
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_untilIterationFinished_returnsTrueThenFalse() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+    AtomicBoolean hasPendingDuringCallback = new AtomicBoolean();
+    listenerSet.add(
+        new TestListener() {
+          @Override
+          public void callback1() {
+            hasPendingDuringCallback.set(listenerSet.hasPendingEvents());
+          }
+        });
+
+    listenerSet.queueEvent(EVENT_ID_1, TestListener::callback1);
+
+    assertThat(listenerSet.hasPendingEvents()).isTrue();
+
+    listenerSet.flushEvents();
+
+    assertThat(hasPendingDuringCallback.get()).isTrue();
+    assertThat(listenerSet.hasPendingEvents()).isTrue();
+
+    ShadowLooper.idleMainLooper();
+
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_multipleListeners_returnsFalseInLastIterationFinished() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+    List<Boolean> hasPendingInsideIterationFinished = new ArrayList<>();
+    TestListener listener1 =
+        new TestListener() {
+          @Override
+          public void iterationFinished(FlagSet flags) {
+            hasPendingInsideIterationFinished.add(listenerSet.hasPendingEvents());
+          }
+        };
+    TestListener listener2 =
+        new TestListener() {
+          @Override
+          public void iterationFinished(FlagSet flags) {
+            hasPendingInsideIterationFinished.add(listenerSet.hasPendingEvents());
+          }
+        };
+    listenerSet.add(listener1);
+    listenerSet.add(listener2);
+
+    listenerSet.sendEvent(EVENT_ID_1, TestListener::callback1);
+    ShadowLooper.idleMainLooper();
+
+    assertThat(hasPendingInsideIterationFinished).containsExactly(true, false).inOrder();
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_releaseWithMultipleListeners_returnsFalseInLastIterationFinished() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+    List<Boolean> hasPendingInsideIterationFinished = new ArrayList<>();
+    TestListener listener1 =
+        new TestListener() {
+          @Override
+          public void iterationFinished(FlagSet flags) {
+            hasPendingInsideIterationFinished.add(listenerSet.hasPendingEvents());
+          }
+        };
+    TestListener listener2 =
+        new TestListener() {
+          @Override
+          public void iterationFinished(FlagSet flags) {
+            hasPendingInsideIterationFinished.add(listenerSet.hasPendingEvents());
+          }
+        };
+    listenerSet.add(listener1);
+    listenerSet.add(listener2);
+    listenerSet.sendEvent(EVENT_ID_1, TestListener::callback1);
+
+    listenerSet.release();
+
+    assertThat(hasPendingInsideIterationFinished).containsExactly(true, false).inOrder();
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_removeSolePendingListener_returnsFalse() {
+    ListenerSet<TestListener> listenerSet =
+        new ListenerSet<>(Looper.myLooper(), Clock.DEFAULT, TestListener::iterationFinished);
+    TestListener listener = new TestListener() {};
+    listenerSet.add(listener);
+    listenerSet.sendEvent(EVENT_ID_1, TestListener::callback1);
+    assertThat(listenerSet.hasPendingEvents()).isTrue();
+
+    listenerSet.remove(listener);
+
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void hasPendingEvents_withoutIterationFinishedEvent_returnsFalseAfterFlush() {
+    Flags.enableFlag(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES);
+    ListenerSet<TestListener> listenerSet = new ListenerSet<>(Looper.myLooper());
+    AtomicBoolean hasPendingDuringCallback = new AtomicBoolean();
+    listenerSet.add(
+        new TestListener() {
+          @Override
+          public void callback1() {
+            hasPendingDuringCallback.set(listenerSet.hasPendingEvents());
+          }
+        });
+
+    listenerSet.queueEvent(EVENT_ID_1, TestListener::callback1);
+
+    assertThat(listenerSet.hasPendingEvents()).isTrue();
+
+    listenerSet.flushEvents();
+
+    assertThat(hasPendingDuringCallback.get()).isTrue();
+    assertThat(listenerSet.hasPendingEvents()).isFalse();
+  }
+
+  @Test
+  public void
+      hasPendingEvents_withoutIterationFinishedEventAndFlagDisabled_returnsTrueAfterFlush() {
+    Flags.disableFlag(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES);
+    ListenerSet<TestListener> listenerSet = new ListenerSet<>(Looper.myLooper());
+    listenerSet.add(new TestListener() {});
+
+    listenerSet.queueEvent(EVENT_ID_1, TestListener::callback1);
+    listenerSet.flushEvents();
+
+    assertThat(listenerSet.hasPendingEvents()).isTrue();
   }
 
   private interface TestListener {
