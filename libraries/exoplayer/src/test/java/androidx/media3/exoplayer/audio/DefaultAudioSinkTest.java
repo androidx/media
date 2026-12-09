@@ -128,7 +128,7 @@ public final class DefaultAudioSinkTest {
     arrayAudioBufferSink = new ArrayAudioBufferSink();
     TeeAudioProcessor teeAudioProcessor = new TeeAudioProcessor(arrayAudioBufferSink);
     defaultAudioSink =
-        new DefaultAudioSink.Builder()
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
             .setAudioProcessorChain(new DefaultAudioProcessorChain(teeAudioProcessor))
             .build();
   }
@@ -142,7 +142,9 @@ public final class DefaultAudioSinkTest {
   @Test
   public void handlesSpecializedAudioProcessorArray() {
     defaultAudioSink =
-        new DefaultAudioSink.Builder().setAudioProcessors(new TeeAudioProcessor[0]).build();
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioProcessors(new TeeAudioProcessor[0])
+            .build();
   }
 
   @Test
@@ -172,7 +174,7 @@ public final class DefaultAudioSinkTest {
   @Test
   public void handlesBuffer_updatesPositionUsingAudioProcessorChain() throws Exception {
     defaultAudioSink =
-        new DefaultAudioSink.Builder()
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
             .setAudioProcessorChain(
                 new AudioProcessorChain() {
                   private final AudioProcessor[] audioProcessors =

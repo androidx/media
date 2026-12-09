@@ -327,7 +327,7 @@ public class EffectPlaybackPixelTest {
       // Adding an EventLogger to use its log output in case the test fails.
       player.addAnalyticsListener(new EventLogger());
       endedFuture.setFuture(futureWhen(player).entersPlaybackState(Player.STATE_ENDED));
-      player.setVideoFrameMetadataListener(
+      player.addVideoFrameMetadataListener(
           (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
             if (presentationTimeUs != 0) {
               return;

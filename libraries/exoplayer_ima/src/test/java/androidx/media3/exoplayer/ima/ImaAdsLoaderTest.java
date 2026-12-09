@@ -164,7 +164,7 @@ public final class ImaAdsLoaderTest {
           @Override
           public ImmutableList<AdOverlayInfo> getAdOverlayInfos() {
             return ImmutableList.of(
-                new AdOverlayInfo(adOverlayView, AdOverlayInfo.PURPOSE_CLOSE_AD));
+                new AdOverlayInfo.Builder(adOverlayView, AdOverlayInfo.PURPOSE_CLOSE_AD).build());
           }
         };
     audioAdsAdViewProvider = () -> null;

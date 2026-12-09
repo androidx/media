@@ -1145,12 +1145,18 @@ public final class CompositionPlayer extends SimpleBasePlayer {
 
   /** Sets the {@link VideoFrameMetadataListener}. */
   public void setVideoFrameMetadataListener(VideoFrameMetadataListener videoFrameMetadataListener) {
+    @Nullable VideoFrameMetadataListener previousVideoFrameMetadataListener =
+        this.videoFrameMetadataListener;
     this.videoFrameMetadataListener = videoFrameMetadataListener;
     if (playerHolders.isEmpty()) {
       return;
     }
     if (frameProcessor == null) {
-      playerHolders.get(0).player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+      ExoPlayer player = playerHolders.get(0).player;
+      if (previousVideoFrameMetadataListener != null) {
+        player.removeVideoFrameMetadataListener(previousVideoFrameMetadataListener);
+      }
+      player.addVideoFrameMetadataListener(videoFrameMetadataListener);
     }
   }
 
@@ -1585,7 +1591,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
           createPrimarySequenceMediaSource(sequence, mediaSourceFactory, shouldGenerateBlankFrames),
           startPositionMs);
       if (videoFrameMetadataListener != null && frameProcessor == null) {
-        player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+        player.addVideoFrameMetadataListener(videoFrameMetadataListener);
       }
     } else {
       player.setMediaSource(

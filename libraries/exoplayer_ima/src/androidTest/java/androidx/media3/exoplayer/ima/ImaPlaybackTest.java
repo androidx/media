@@ -230,7 +230,10 @@ public final class ImaPlaybackTest {
 
             @Override
             public void onPositionDiscontinuity(
-                EventTime eventTime, @DiscontinuityReason int reason) {
+                EventTime eventTime,
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                @DiscontinuityReason int reason) {
               if (reason != Player.DISCONTINUITY_REASON_SEEK) {
                 maybeUpdateSeenAdIdentifiers();
               }

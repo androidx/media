@@ -76,7 +76,8 @@ public class DefaultDrmSessionManagerTest {
 
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
     drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
     drmSessionManager.prepare();
@@ -187,7 +188,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -212,7 +214,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -234,7 +237,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -258,7 +262,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -281,7 +286,7 @@ public class DefaultDrmSessionManagerTest {
   public void managerRelease_mediaDrmNotReleasedUntilLastSessionReleased() throws Exception {
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
             .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, new AppManagedProvider(exoMediaDrm))
@@ -547,7 +552,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -595,7 +601,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -640,7 +647,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -676,7 +684,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -717,7 +726,7 @@ public class DefaultDrmSessionManagerTest {
 
   @Test(timeout = 10_000)
   public void keyRefreshEvent_triggersKeyRefresh() throws Exception {
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
@@ -758,7 +767,7 @@ public class DefaultDrmSessionManagerTest {
 
   @Test(timeout = 10_000)
   public void keyRefreshEvent_whileManagerIsReleasing_triggersKeyRefresh() throws Exception {
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
@@ -1053,7 +1062,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
 
     assertThrows(
@@ -1074,7 +1084,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
 
     drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);

@@ -22,7 +22,6 @@ import static androidx.media3.test.utils.ExoPlayerTestRunner.AUDIO_FORMAT;
 import static androidx.media3.test.utils.ExoPlayerTestRunner.VIDEO_FORMAT;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.AD_PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.PERIOD_DURATION_MS;
-import static androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_DURATION_US;
 import static androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -2761,7 +2760,7 @@ public final class MediaPeriodQueueTest {
   public void
       invalidatePreloadPool_windowWithTwoPeriodsPreloadEnabled_preloadHolderForThirdPeriodCreated() {
     TimelineWindowDefinition window1 =
-        new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 1234);
+        new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(1234).build();
     setupTimelines(new FakeTimeline(window1), new FakeTimeline());
     mediaPeriodQueue.updatePreloadConfiguration(
         playbackInfo.timeline, new PreloadConfiguration(/* targetPreloadDurationUs= */ 5_000_000L));
@@ -2929,7 +2928,7 @@ public final class MediaPeriodQueueTest {
     AtomicBoolean releaseCalled = new AtomicBoolean();
     FakeMediaSource preloadedSource =
         new FakeMediaSource(
-            new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 1, "1234"))) {
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setUid("1234").build())) {
           @Override
           public void releasePeriod(MediaPeriod mediaPeriod) {
             releaseCalled.set(true);
@@ -3237,18 +3236,11 @@ public final class MediaPeriodQueueTest {
       throws InterruptedException {
     FakeTimeline fakeContentTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                isAdPeriodFlags.length,
-                windowId,
-                /* isSeekable= */ true,
-                /* isDynamic= */ false,
-                /* isLive= */ false,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ DEFAULT_WINDOW_DURATION_US,
-                /* defaultPositionUs= */ 0,
-                /* windowOffsetInFirstPeriodUs= */ DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
-                /* adPlaybackStates= */ ImmutableList.of(AdPlaybackState.NONE),
-                MediaItem.EMPTY));
+            new TimelineWindowDefinition.Builder()
+                .setPeriodCount(isAdPeriodFlags.length)
+                .setUid(windowId)
+                .setMediaItem(MediaItem.EMPTY)
+                .build());
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         FakeTimeline.createMultiPeriodAdTimeline(windowId, numberOfPlayedAds, isAdPeriodFlags)
             .getAdPlaybackStates(/* windowIndex= */ 0);

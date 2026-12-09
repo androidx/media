@@ -94,6 +94,7 @@ public final class EditedMediaItemAssetInfo {
   }
 
   /** Constant effects for a 0.5x speed change. */
+  @SuppressWarnings("deprecation") // TODO(b/530108514): Use EditedMediaItem.setSpeed() instead.
   public static final Pair<AudioProcessor, Effect> HALF_SPEED_CHANGE_EFFECTS =
       Effects.createExperimentalSpeedChangingEffect(
           new SpeedProvider() {
@@ -109,6 +110,7 @@ public final class EditedMediaItemAssetInfo {
           });
 
   /** Constant effects for a 2.0x speed change. */
+  @SuppressWarnings("deprecation") // TODO(b/530108514): Use EditedMediaItem.setSpeed() instead.
   public static final Pair<AudioProcessor, Effect> TWICE_SPEED_CHANGE_EFFECTS =
       Effects.createExperimentalSpeedChangingEffect(
           new SpeedProvider() {

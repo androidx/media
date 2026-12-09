@@ -72,6 +72,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1407,18 +1408,17 @@ public final class ConcatenatingMediaSource2Test {
       long defaultPositionMs,
       long windowOffsetInFirstPeriodMs,
       AdPlaybackState adPlaybackState) {
-    return new FakeTimeline.TimelineWindowDefinition(
-        periodCount,
-        /* id= */ new Object(),
-        isSeekable,
-        isDynamic,
-        /* isLive= */ false,
-        /* isPlaceholder= */ false,
-        Util.msToUs(durationMs),
-        Util.msToUs(defaultPositionMs),
-        Util.msToUs(windowOffsetInFirstPeriodMs),
-        ImmutableList.of(adPlaybackState),
-        new MediaItem.Builder().setMediaId("").build());
+    return new FakeTimeline.TimelineWindowDefinition.Builder()
+        .setPeriodCount(periodCount)
+        .setUid(new Object())
+        .setSeekable(isSeekable)
+        .setDynamic(isDynamic)
+        .setDurationUs(Util.msToUs(durationMs))
+        .setDefaultPositionUs(Util.msToUs(defaultPositionMs))
+        .setWindowPositionInFirstPeriodUs(Util.msToUs(windowOffsetInFirstPeriodMs))
+        .setAdPlaybackStates(Collections.nCopies(periodCount, adPlaybackState))
+        .setMediaItem(new MediaItem.Builder().setMediaId("").build())
+        .build();
   }
 
   private static final class TestConfig {

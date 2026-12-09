@@ -87,7 +87,6 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaSession.ConnectionResult;
-import androidx.media3.session.MediaSession.ConnectionResult.AcceptedResultBuilder;
 import androidx.media3.session.MediaSession.ControllerInfo;
 import androidx.media3.session.TestServiceRegistry.OnDestroyListener;
 import androidx.media3.test.session.common.CommonConstants;
@@ -310,8 +309,8 @@ public class MockMediaLibraryService extends MediaLibraryService {
           && !MEDIA_CONTROLLER_PACKAGE_NAME_API_21.equals(controller.getPackageName())) {
         return immediateFuture(MediaSession.ConnectionResult.reject());
       }
-      ConnectionResult connectionResult = new AcceptedResultBuilder(session).build();
-      SessionCommands.Builder builder = connectionResult.availableSessionCommands.buildUpon();
+      SessionCommands.Builder builder =
+          ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon();
       builder.add(new SessionCommand(CUSTOM_ACTION, /* extras= */ Bundle.EMPTY));
       builder.add(new SessionCommand(CUSTOM_ACTION_ASSERT_PARAMS, /* extras= */ Bundle.EMPTY));
       builder.add(new SessionCommand(CUSTOM_COMMAND_DOWNLOAD, /* extras= */ Bundle.EMPTY));
@@ -328,9 +327,9 @@ public class MockMediaLibraryService extends MediaLibraryService {
         handler.postDelayed(
             () -> {
               future.set(
-                  new MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                  new MediaSession.ConnectionResult.AcceptedResultBuilder()
                       .setAvailableSessionCommands(builder.build())
-                      .setAvailablePlayerCommands(connectionResult.availablePlayerCommands)
+                      .setAvailablePlayerCommands(ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                       .setSessionExtras(bundle)
                       .build());
             },
@@ -353,7 +352,7 @@ public class MockMediaLibraryService extends MediaLibraryService {
       return immediateFuture(
           MediaSession.ConnectionResult.accept(
               /* availableSessionCommands= */ builder.build(),
-              connectionResult.availablePlayerCommands));
+              ConnectionResult.DEFAULT_PLAYER_COMMANDS));
     }
 
     @Override

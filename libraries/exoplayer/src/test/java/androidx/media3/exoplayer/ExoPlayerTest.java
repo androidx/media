@@ -5764,10 +5764,10 @@ public final class ExoPlayerTest {
         new FakeTimeline(
             new TimelineWindowDefinition.Builder().setDurationUs(C.TIME_UNSET).build());
     Timeline timelineSetDuration = new FakeTimeline();
-    MediaSource mediaSource =
-        new ConcatenatingMediaSource(
-            new FakeMediaSource(timelineUnsetDuration, ExoPlayerTestRunner.VIDEO_FORMAT),
-            new FakeMediaSource(timelineSetDuration, ExoPlayerTestRunner.AUDIO_FORMAT));
+    MediaSource videoSource =
+        new FakeMediaSource(timelineUnsetDuration, ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource audioSource =
+        new FakeMediaSource(timelineSetDuration, ExoPlayerTestRunner.AUDIO_FORMAT);
     ActionSchedule actionSchedule =
         new ActionSchedule.Builder(TAG)
             .pause()
@@ -5779,7 +5779,7 @@ public final class ExoPlayerTest {
     List<Tracks> tracksList = new ArrayList<>();
     parameterizeExoPlayerTestRunnerBuilder(
             new ExoPlayerTestRunner.Builder(context)
-                .setMediaSources(mediaSource)
+                .setMediaSources(videoSource, audioSource)
                 .setSupportedFormats(
                     ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT)
                 .setActionSchedule(actionSchedule)
@@ -5938,7 +5938,8 @@ public final class ExoPlayerTest {
     Player.Listener playerListener =
         new Player.Listener() {
           @Override
-          public void onPositionDiscontinuity(@DiscontinuityReason int reason) {
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, @DiscontinuityReason int reason) {
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
               if (bufferedPositionAtFirstDiscontinuityMs.get() == C.TIME_UNSET) {
                 bufferedPositionAtFirstDiscontinuityMs.set(

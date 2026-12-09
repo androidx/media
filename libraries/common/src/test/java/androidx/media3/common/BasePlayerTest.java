@@ -360,7 +360,8 @@ public class BasePlayerTest {
                 /* durationUs= */ 10_000_000L,
                 /* positionInWindowUs= */ 0,
                 AdPlaybackState.NONE,
-                /* isPlaceholder= */ false);
+                /* isPlaceholder= */ false,
+                /* originalDurationUs= */ C.TIME_UNSET);
           }
 
           @Override

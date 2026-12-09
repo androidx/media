@@ -111,7 +111,8 @@ public final class ProgressiveMediaPeriodTest {
   public void prepareUsingBundledExtractors_updatesSourceInfoBeforeOnPreparedCallback()
       throws TimeoutException {
     testExtractorsUpdatesSourceInfoBeforeOnPreparedCallback(
-        new BundledExtractorsAdapter(Mp4Extractor.FACTORY), C.TIME_UNSET);
+        new BundledExtractorsAdapter(Mp4Extractor.newFactory(SubtitleParser.Factory.UNSUPPORTED)),
+        C.TIME_UNSET);
   }
 
   @Test

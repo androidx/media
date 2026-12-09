@@ -1197,7 +1197,8 @@ public class ExoPlayerAdTest {
     Player.Listener playerListener =
         new Player.Listener() {
           @Override
-          public void onPositionDiscontinuity(@DiscontinuityReason int reason) {
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, @DiscontinuityReason int reason) {
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
               contentStartPositionMs.set(playerReference.get().getContentPosition());
             }
@@ -1244,7 +1245,8 @@ public class ExoPlayerAdTest {
     Player.Listener playerListener =
         new Player.Listener() {
           @Override
-          public void onPositionDiscontinuity(@DiscontinuityReason int reason) {
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, @DiscontinuityReason int reason) {
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
               contentStartPositionMs.set(playerReference.get().getContentPosition());
             }

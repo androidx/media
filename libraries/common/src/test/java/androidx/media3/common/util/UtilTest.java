@@ -323,8 +323,8 @@ public class UtilTest {
   public void inferContentTypeForExtension() {
     assertThat(Util.inferContentTypeForExtension("m3u8")).isEqualTo(C.CONTENT_TYPE_HLS);
     assertThat(Util.inferContentTypeForExtension("mpd")).isEqualTo(C.CONTENT_TYPE_DASH);
-    assertThat(Util.inferContentTypeForExtension("ism")).isEqualTo(C.TYPE_SS);
-    assertThat(Util.inferContentTypeForExtension("isml")).isEqualTo(C.TYPE_SS);
+    assertThat(Util.inferContentTypeForExtension("ism")).isEqualTo(C.CONTENT_TYPE_SS);
+    assertThat(Util.inferContentTypeForExtension("isml")).isEqualTo(C.CONTENT_TYPE_SS);
     assertThat(Util.inferContentTypeForExtension("mp4")).isEqualTo(C.CONTENT_TYPE_OTHER);
   }
 

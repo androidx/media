@@ -28,10 +28,11 @@ import androidx.media3.common.util.Util;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
+import androidx.media3.effect.DefaultGlFrameProcessor;
 import androidx.media3.transformer.Composition;
-import androidx.media3.transformer.CompositionFrameMetadata;
 import androidx.media3.transformer.EditedMediaItemSequence;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -114,15 +115,7 @@ public final class FrameProcessorTestUtil {
         Frame frame = asyncFrame.frame;
         ExpectedFrame expectedFrame = expectedFrames.get(j);
 
-        CompositionFrameMetadata compositionFrameMetadata =
-            checkNotNull(
-                (CompositionFrameMetadata)
-                    frame
-                        .getMetadata()
-                        .get(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA));
-        assertThat(compositionFrameMetadata).isNotNull();
-
-        MediaItem itemFromMetadata = itemFromMetadata(compositionFrameMetadata);
+        MediaItem itemFromMetadata = itemFromMetadata(frame.getMetadata());
         MediaItem expectedItemAtTime =
             expectedItemAtTime(
                 compositionAssetInfo, expectedFrame.sequenceIndex, expectedFrame.contentTimeUs);
@@ -273,10 +266,10 @@ public final class FrameProcessorTestUtil {
       for (AsyncFrame asyncFrame : framesEvent.frames) {
         Frame frame = asyncFrame.frame;
         long contentTimeUs = frame.getContentTimeUs();
-        CompositionFrameMetadata metadata =
-            (CompositionFrameMetadata)
-                frame.getMetadata().get(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA);
-        int sequenceIndex = metadata != null ? metadata.sequenceIndex : C.INDEX_UNSET;
+        @Nullable Object sequenceIndexMetadata =
+            frame.getMetadata().get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX);
+        int sequenceIndex =
+            sequenceIndexMetadata != null ? (int) sequenceIndexMetadata : C.INDEX_UNSET;
         packet.add(new ExpectedFrame(contentTimeUs, sequenceIndex));
       }
       result.add(packet);
@@ -295,14 +288,12 @@ public final class FrameProcessorTestUtil {
   }
 
   /** Extracts the {@link MediaItem} that produced the frame from its metadata. */
-  private static MediaItem itemFromMetadata(CompositionFrameMetadata metadata) {
-    return metadata
-        .composition
-        .sequences
-        .get(metadata.sequenceIndex)
-        .editedMediaItems
-        .get(metadata.itemIndex)
-        .mediaItem;
+  private static MediaItem itemFromMetadata(ImmutableMap<String, Object> metadata) {
+    Composition composition = (Composition) checkNotNull(metadata.get(Composition.KEY_COMPOSITION));
+    int sequenceIndex =
+        (int) checkNotNull(metadata.get(DefaultGlFrameProcessor.KEY_COMPOSITION_SEQUENCE_INDEX));
+    int itemIndex = (int) checkNotNull(metadata.get(Composition.KEY_COMPOSITION_ITEM_INDEX));
+    return composition.sequences.get(sequenceIndex).editedMediaItems.get(itemIndex).mediaItem;
   }
 
   /**

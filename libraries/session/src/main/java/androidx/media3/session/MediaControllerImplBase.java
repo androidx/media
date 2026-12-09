@@ -3544,7 +3544,8 @@ import org.jspecify.annotations.Nullable;
             /* durationUs= */ C.TIME_UNSET,
             /* positionInWindowUs= */ 0,
             /* adPlaybackState= */ AdPlaybackState.NONE,
-            /* isPlaceholder= */ true);
+            /* isPlaceholder= */ true,
+            /* originalDurationUs= */ C.TIME_UNSET);
   }
 
   private static void rebuildPeriods(

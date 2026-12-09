@@ -256,6 +256,7 @@ import androidx.media3.test.utils.StubExoPlayer;
   }
 
   @Override
+  @Deprecated
   public TrackSelectionArray getCurrentTrackSelections() {
     return new TrackSelectionArray();
   }

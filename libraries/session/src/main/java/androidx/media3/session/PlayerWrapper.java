@@ -1011,7 +1011,8 @@ import org.jspecify.annotations.Nullable;
           durationUs,
           /* positionInWindowUs= */ 0,
           AdPlaybackState.NONE,
-          isPlaceholder);
+          isPlaceholder,
+          /* originalDurationUs= */ C.TIME_UNSET);
       return period;
     }
 

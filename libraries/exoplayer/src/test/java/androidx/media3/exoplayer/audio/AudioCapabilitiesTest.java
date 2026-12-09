@@ -120,7 +120,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(audioCapabilities.supportsEncoding(C.ENCODING_PCM_16BIT)).isTrue();
     for (int encoding : ALL_SURROUND_ENCODINGS_AND_MAX_CHANNELS.keySet()) {
@@ -156,7 +157,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(getDeviceTypes(audioDeviceInfos))
         .containsAtLeast(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_HDMI);
@@ -180,7 +182,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(getDeviceTypes(audioDeviceInfos))
         .containsAtLeast(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HDMI);
@@ -204,7 +207,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(getDeviceTypes(audioDeviceInfos))
         .containsAtLeast(AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HDMI);
@@ -230,7 +234,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(getDeviceTypes(audioDeviceInfos)).contains(AudioDeviceInfo.TYPE_HDMI);
     assertThat(getDeviceTypes(audioDeviceInfos))
@@ -268,7 +273,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(audioCapabilities.supportsEncoding(C.ENCODING_PCM_16BIT)).isTrue();
     assertThat(audioCapabilities.supportsEncoding(C.ENCODING_AC3)).isTrue();
@@ -291,7 +297,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
     Global.putInt(
         ApplicationProvider.getApplicationContext().getContentResolver(),
         "external_surround_sound_enabled",
@@ -300,7 +307,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(audioCapabilitiesWithoutFlag.supportsEncoding(C.ENCODING_PCM_16BIT)).isTrue();
     assertThat(audioCapabilitiesWithoutFlag.supportsEncoding(C.ENCODING_AC3)).isFalse();
@@ -408,7 +416,8 @@ public class AudioCapabilitiesTest {
         AudioCapabilities.getCapabilities(
             ApplicationProvider.getApplicationContext(),
             AudioAttributes.DEFAULT,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     assertThat(audioCapabilities).isEqualTo(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES);
   }
@@ -449,7 +458,8 @@ public class AudioCapabilitiesTest {
         getCapabilities(
             ApplicationProvider.getApplicationContext(),
             directPlaybackAudioAttributes,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
 
     Pair<Integer, Integer> encodingAndChannelConfig =
         audioCapabilities.getEncodingAndChannelConfigForPassthrough(
@@ -519,7 +529,8 @@ public class AudioCapabilitiesTest {
         getCapabilities(
             ApplicationProvider.getApplicationContext(),
             directPlaybackAudioAttributes,
-            /* routedDevice= */ null);
+            /* routedDevice= */ null,
+            /* spatializerChannelMasks= */ ImmutableList.of());
     AudioAttributes audioAttributes =
         new AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

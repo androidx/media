@@ -46,11 +46,12 @@ public class AssetListParserTest {
                 + "] }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -65,11 +66,12 @@ public class AssetListParserTest {
   public void load_withJsonArrayAsRoot_throwsParserException() {
     byte[] assetListBytes = "[]".getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -84,11 +86,12 @@ public class AssetListParserTest {
   public void load_missingAssetListAttribute_throwsParserException() {
     byte[] assetListBytes = "{}".getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -102,11 +105,12 @@ public class AssetListParserTest {
     byte[] assetListBytes =
         ("{\"ASSETS\": [ " + "{\"DURATION\": 12.0 }" + "]" + "}").getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -120,11 +124,12 @@ public class AssetListParserTest {
     byte[] assetListBytes =
         ("{\"ASSETS\": [ " + "{\"URI\": \"http://1\"}" + "]" + "}").getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -136,11 +141,12 @@ public class AssetListParserTest {
   @Test
   public void load_emptyInputStream_throwsParserException() {
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(" ".getBytes(UTF_8)),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(" ".getBytes(UTF_8)),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -159,11 +165,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -189,11 +196,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -218,11 +226,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -247,11 +256,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -278,11 +288,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -306,11 +317,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -338,11 +350,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     ParserException parserException = assertThrows(ParserException.class, parsingLoadable::load);
 
@@ -367,11 +380,12 @@ public class AssetListParserTest {
                 + " }")
             .getBytes(UTF_8);
     ParsingLoadable<Pair<AssetList, JSONObject>> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_AD,
-            new AssetListParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_AD,
+                new AssetListParser())
+            .build();
 
     parsingLoadable.load();
 

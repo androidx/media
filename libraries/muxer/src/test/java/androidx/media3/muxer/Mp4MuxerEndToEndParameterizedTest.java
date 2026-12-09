@@ -43,6 +43,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import android.content.Context;
 import androidx.media3.container.Mp4TimestampData;
 import androidx.media3.extractor.mp4.Mp4Extractor;
+import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.TestUtil;
@@ -107,7 +108,10 @@ public class Mp4MuxerEndToEndParameterizedTest {
     }
 
     FakeExtractorOutput fakeExtractorOutput =
-        TestUtil.extractAllSamplesFromFilePath(new Mp4Extractor(), checkNotNull(outputPath));
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(
+                SubtitleParser.Factory.UNSUPPORTED, Mp4Extractor.FLAG_EMIT_RAW_SUBTITLE_DATA),
+            checkNotNull(outputPath));
     DumpFileAsserts.assertOutput(
         context,
         fakeExtractorOutput,

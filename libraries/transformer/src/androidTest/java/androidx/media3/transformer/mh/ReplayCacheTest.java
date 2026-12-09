@@ -142,7 +142,7 @@ public class ReplayCacheTest {
       exoPlayer.addAnalyticsListener(new EventLogger());
       endedFuture.setFuture(futureWhen(exoPlayer).entersPlaybackState(Player.STATE_ENDED));
       exoPlayer.setVideoEffects(ImmutableList.of(new Contrast(0.5f)));
-      exoPlayer.setVideoFrameMetadataListener(
+      exoPlayer.addVideoFrameMetadataListener(
           new VideoFrameMetadataListener() {
             private final List<Long> replayedFrames = new ArrayList<>();
 
