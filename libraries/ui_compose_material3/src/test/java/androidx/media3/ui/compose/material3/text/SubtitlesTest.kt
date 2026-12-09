@@ -18,12 +18,14 @@ package androidx.media3.ui.compose.material3.text
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.provider.Settings
+import android.view.accessibility.CaptioningManager
+import android.view.accessibility.CaptioningManager.CaptionStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.ComposeUiTest
@@ -49,14 +51,7 @@ import com.google.common.truth.Truth.assertThat
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
-
-// TODO(b/572878706): Use the ShadowCaptioningManager setters once Robolectric releases them.
-// Hidden Settings.Secure keys that CaptioningManager reads the user's caption preferences from.
-private const val CAPTIONING_PRESET = "accessibility_captioning_preset"
-private const val CAPTIONING_FONT_SCALE = "accessibility_captioning_font_scale"
-
-// The index of the yellow text on black background preset in CaptionStyle.PRESETS.
-private const val PRESET_YELLOW_ON_BLACK = 2
+import org.robolectric.Shadows.shadowOf
 
 private val VIEWPORT = IntSize(300, 200)
 
@@ -69,6 +64,8 @@ private val DEFAULT_CUE_BOTTOM = VIEWPORT.height * (1 - CueUtil.DEFAULT_BOTTOM_P
 class SubtitlesTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
+  private val shadowCaptioningManager =
+    shadowOf(context.getSystemService(CaptioningManager::class.java))
 
   @Test
   fun subtitles_withImageCue_rendersImage() = runComposeUiTest {
@@ -103,7 +100,7 @@ class SubtitlesTest {
 
   @Test
   fun subtitles_withUserStyle_usesUserStyle() = runComposeUiTest {
-    Settings.Secure.putInt(context.contentResolver, CAPTIONING_PRESET, PRESET_YELLOW_ON_BLACK)
+    setUserStyle(foregroundColor = Color.Yellow)
     val cues = listOf(Cue.Builder().setText("Hello").build())
     val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
 
@@ -115,7 +112,7 @@ class SubtitlesTest {
 
   @Test
   fun subtitles_withFontScale_scalesDefaultTextSize() = runComposeUiTest {
-    Settings.Secure.putFloat(context.contentResolver, CAPTIONING_FONT_SCALE, 2f)
+    shadowCaptioningManager.setFontScale(2f)
     val cues = listOf(Cue.Builder().setText("Hello").build())
     val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
 
@@ -135,7 +132,7 @@ class SubtitlesTest {
     setContent { Subtitles(player = player) }
     player.setCurrentCues(CueGroup.EMPTY_TIME_ZERO)
     waitForIdle()
-    Settings.Secure.putInt(context.contentResolver, CAPTIONING_PRESET, PRESET_YELLOW_ON_BLACK)
+    setUserStyle(foregroundColor = Color.Yellow)
 
     player.setCurrentCues(CueGroup(listOf(Cue.Builder().setText("second").build()), 0))
     waitForIdle()
@@ -631,5 +628,16 @@ class SubtitlesTest {
     val textLayoutResults = mutableListOf<TextLayoutResult>()
     fetchSemanticsNode().config[GetTextLayoutResult].action?.invoke(textLayoutResults)
     return textLayoutResults.first()
+  }
+
+  private fun setUserStyle(foregroundColor: Color) {
+    shadowCaptioningManager.setUserStyle(
+      /* foregroundColor= */ foregroundColor.toArgb(),
+      /* backgroundColor= */ Color.Black.toArgb(),
+      CaptionStyle.EDGE_TYPE_NONE,
+      /* edgeColor= */ Color.Black.toArgb(),
+      /* windowColor= */ Color.Transparent.toArgb(),
+      /* typeface= */ null,
+    )
   }
 }
