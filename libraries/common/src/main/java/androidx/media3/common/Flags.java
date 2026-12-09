@@ -434,8 +434,10 @@ public final class Flags {
    *
    * <p>When enabled, {@code CanvasSubtitleOutput} resolves vertical bounding-box overlaps for text
    * cues positioned with {@link androidx.media3.common.text.Cue#DIMEN_UNSET} or {@link
-   * androidx.media3.common.text.Cue#LINE_TYPE_NUMBER}. When disabled, each cue is drawn
-   * independently at its original position.
+   * androidx.media3.common.text.Cue#LINE_TYPE_NUMBER}, stacking simultaneous cues in document
+   * order (first cue on top), and WebVTT cues with the same start time and no explicit line are
+   * also stacked in document order. When disabled, each cue is drawn independently at its original
+   * position.
    */
   @ExperimentalApi // TODO(b/590831385): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES = 23;

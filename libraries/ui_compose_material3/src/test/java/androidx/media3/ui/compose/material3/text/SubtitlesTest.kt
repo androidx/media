@@ -419,7 +419,7 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_multiLineNegativeLineCues_stacksWithoutOverlap() = runComposeUiTest {
+  fun subtitles_multiLineNegativeLineCues_shiftsEarlierCueAbove() = runComposeUiTest {
     val firstCue =
       Cue.Builder().setText("Line 1\nLine 2").setLine(-1f, Cue.LINE_TYPE_NUMBER).setSize(1f).build()
     val secondCue =
@@ -429,8 +429,9 @@ class SubtitlesTest {
 
     val firstBounds = onNodeWithText("Line 1\nLine 2").fetchSemanticsNode().boundsInRoot
     val secondBounds = onNodeWithText("Second").fetchSemanticsNode().boundsInRoot
-    assertThat(firstBounds.bottom).isWithin(1f).of(VIEWPORT.height.toFloat())
-    assertThat(secondBounds.bottom).isWithin(1f).of(firstBounds.top)
+    // The second cue keeps its position, 1 line above the bottom of the viewport.
+    assertThat(secondBounds.bottom).isWithin(1f).of(VIEWPORT.height - secondBounds.height)
+    assertThat(firstBounds.bottom).isWithin(1f).of(secondBounds.top)
   }
 
   @Test
@@ -449,16 +450,19 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_unsetLineCues_stacksWithoutOverlap() = runComposeUiTest {
+  fun subtitles_simultaneousUnsetLineCues_stacksInDocumentOrder() = runComposeUiTest {
     val firstCue = Cue.Builder().setText("First").build()
     val secondCue = Cue.Builder().setText("Second").build()
+    val thirdCue = Cue.Builder().setText("Third").build()
 
-    setSubtitlesContent(listOf(firstCue, secondCue), VIEWPORT)
+    setSubtitlesContent(listOf(firstCue, secondCue, thirdCue), VIEWPORT)
 
     val firstBounds = onNodeWithText("First").fetchSemanticsNode().boundsInRoot
     val secondBounds = onNodeWithText("Second").fetchSemanticsNode().boundsInRoot
-    assertThat(firstBounds.bottom).isWithin(1f).of(DEFAULT_CUE_BOTTOM)
-    assertThat(secondBounds.bottom).isWithin(1f).of(firstBounds.top)
+    val thirdBounds = onNodeWithText("Third").fetchSemanticsNode().boundsInRoot
+    assertThat(thirdBounds.bottom).isWithin(1f).of(DEFAULT_CUE_BOTTOM)
+    assertThat(secondBounds.bottom).isWithin(1f).of(thirdBounds.top)
+    assertThat(firstBounds.bottom).isWithin(1f).of(secondBounds.top)
   }
 
   @Test
@@ -490,7 +494,7 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_reverseOrderedCollidingNegativeLines_shiftsLaterCueAbove() = runComposeUiTest {
+  fun subtitles_reverseOrderedCollidingNegativeLines_shiftsEarlierCueAbove() = runComposeUiTest {
     val firstCue =
       Cue.Builder().setText("First").setLine(-3f, Cue.LINE_TYPE_NUMBER).setSize(1f).build()
     val secondCue =
@@ -504,9 +508,9 @@ class SubtitlesTest {
 
     val firstBounds = onNodeWithText("First").fetchSemanticsNode().boundsInRoot
     val secondBounds = onNodeWithText("Second top\nSecond bottom").fetchSemanticsNode().boundsInRoot
-    // The first cue keeps its position, 2 lines above the bottom of the viewport.
-    assertThat(firstBounds.bottom).isWithin(1f).of(VIEWPORT.height - 2 * firstBounds.height)
-    assertThat(secondBounds.bottom).isWithin(1f).of(firstBounds.top)
+    // The second cue keeps its position, 1 line above the bottom of the viewport.
+    assertThat(secondBounds.bottom).isWithin(1f).of(VIEWPORT.height - firstBounds.height)
+    assertThat(firstBounds.bottom).isWithin(1f).of(secondBounds.top)
   }
 
   @Test
@@ -588,7 +592,7 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_overlappingCueAdded_keepsExistingCueAndStacksNewCueAbove() = runComposeUiTest {
+  fun subtitles_overlappingCueAdded_shiftsExistingCueAboveNewCue() = runComposeUiTest {
     val firstCue =
       Cue.Builder().setText("Line 1\nLine 2").setLine(-1f, Cue.LINE_TYPE_NUMBER).setSize(1f).build()
     val secondCue =
@@ -602,9 +606,10 @@ class SubtitlesTest {
 
     val firstBounds = onNodeWithText("Line 1\nLine 2").fetchSemanticsNode().boundsInRoot
     val secondBounds = onNodeWithText("Second").fetchSemanticsNode().boundsInRoot
-    assertThat(firstBounds).isEqualTo(firstBoundsBefore)
-    assertThat(firstBounds.bottom).isWithin(1f).of(VIEWPORT.height.toFloat())
-    assertThat(secondBounds.bottom).isWithin(1f).of(firstBounds.top)
+    assertThat(firstBoundsBefore.bottom).isWithin(1f).of(VIEWPORT.height.toFloat())
+    // The new cue keeps its position, 1 line above the bottom of the viewport.
+    assertThat(secondBounds.bottom).isWithin(1f).of(VIEWPORT.height - secondBounds.height)
+    assertThat(firstBounds.bottom).isWithin(1f).of(secondBounds.top)
   }
 
   private fun ComposeUiTest.setSubtitlesContent(cue: Cue, viewportSize: IntSize) {
