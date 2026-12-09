@@ -87,7 +87,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -271,7 +270,7 @@ public class MatroskaExtractor implements Extractor {
   private static final int CONTENT_COMPRESSION_ZLIB = 0;
   private static final int CONTENT_COMPRESSION_HEADER_STRIPPING = 3;
   private static final int MAX_INFLATED_SUBTITLE_SIZE = 1024 * 1024;
-  private static final int SUBTITLE_INFLATE_INPUT_CHUNK_SIZE = 4096;
+  private static final int MAX_COMPRESSED_SUBTITLE_SIZE = MAX_INFLATED_SUBTITLE_SIZE * 2;
   private static final int ID_CONTENT_ENCRYPTION = 0x5035;
   private static final int ID_CONTENT_ENCRYPTION_ALGORITHM = 0x47E1;
   private static final int ID_CONTENT_ENCRYPTION_KEY_ID = 0x47E2;
@@ -544,7 +543,6 @@ public class MatroskaExtractor implements Extractor {
   private long blockGroupDiscardPaddingNs;
 
   // Sample writing state.
-  private boolean subtitleInflationFailed;
   private int sampleBytesRead;
   private int sampleBytesWritten;
   private int sampleCurrentNalBytesRemaining;
@@ -1053,9 +1051,15 @@ public class MatroskaExtractor implements Extractor {
         // Commit sample metadata.
         int sampleOffset = 0;
         for (int i = 0; i < blockSampleCount; i++) {
-          sampleOffset += max(0, blockSampleSizes[i]);
+          if (blockSampleSizes[i] != C.LENGTH_UNSET) {
+            sampleOffset += blockSampleSizes[i];
+          }
         }
         for (int i = 0; i < blockSampleCount; i++) {
+          int sampleSize = blockSampleSizes[i];
+          if (sampleSize == C.LENGTH_UNSET) {
+            continue;
+          }
           long sampleTimeUs = blockTimeUs + (i * track.defaultSampleDurationNs) / 1000;
           int sampleFlags = blockFlags;
           if (i == 0 && !blockHasReferenceBlock) {
@@ -1063,8 +1067,7 @@ public class MatroskaExtractor implements Extractor {
             // keyframe.
             sampleFlags |= C.BUFFER_FLAG_KEY_FRAME;
           }
-          int sampleSize = blockSampleSizes[i];
-          sampleOffset -= max(0, sampleSize); // The offset is to the end of the sample.
+          sampleOffset -= sampleSize; // The offset is to the end of the sample.
           commitSampleToOutput(track, sampleTimeUs, sampleFlags, sampleSize, sampleOffset);
         }
         blockState = BLOCK_STATE_START;
@@ -1101,7 +1104,7 @@ public class MatroskaExtractor implements Extractor {
           if (currentTrack.contentCompressionAlgorithm == CONTENT_COMPRESSION_ZLIB
               && !MimeTypes.isText(checkNotNull(currentTrack.format).sampleMimeType)) {
             throw ParserException.createForUnsupportedContainerFeature(
-                "Zlib compression is only supported for subtitle tracks");
+                "zlib compression is only supported for subtitle tracks");
           }
           currentTrack.output = extractorOutput.track(currentTrack.number, currentTrack.type);
           tracks.put(currentTrack.number, currentTrack);
@@ -1709,9 +1712,11 @@ public class MatroskaExtractor implements Extractor {
             int sampleSize =
                 writeSampleData(
                     input, track, blockSampleSizes[blockSampleIndex], /* isBlockGroup= */ false);
-            long sampleTimeUs =
-                blockTimeUs + (blockSampleIndex * track.defaultSampleDurationNs) / 1000;
-            commitSampleToOutput(track, sampleTimeUs, blockFlags, sampleSize, /* offset= */ 0);
+            if (sampleSize != C.LENGTH_UNSET) {
+              long sampleTimeUs =
+                  blockTimeUs + (blockSampleIndex * track.defaultSampleDurationNs) / 1000;
+              commitSampleToOutput(track, sampleTimeUs, blockFlags, sampleSize, /* offset= */ 0);
+            }
             blockSampleIndex++;
           }
           blockState = BLOCK_STATE_START;
@@ -1816,9 +1821,6 @@ public class MatroskaExtractor implements Extractor {
   @RequiresNonNull("#1.output")
   private void commitSampleToOutput(
       Track track, long timeUs, @C.BufferFlags int flags, int size, int offset) {
-    if (size == C.LENGTH_UNSET) {
-      return;
-    }
     if (track.trueHdSampleRechunker != null) {
       track.trueHdSampleRechunker.sampleMetadata(
           track.output, timeUs, flags, size, offset, track.cryptoData);
@@ -1903,6 +1905,8 @@ public class MatroskaExtractor implements Extractor {
       }
       int inflatedSize = inflatedSubtitleSample.limit();
       if (subtitlePrefix == null) {
+        // Bitmap subtitle codecs (PGS, VobSub, DVB) don't need a timecode prefix and can be
+        // emitted directly.
         track.output.sampleData(inflatedSubtitleSample, inflatedSize);
         sampleBytesWritten = inflatedSize;
       } else {
@@ -2114,7 +2118,6 @@ public class MatroskaExtractor implements Extractor {
 
   /** Resets state used by {@link #writeSampleData(ExtractorInput, Track, int, boolean)}. */
   private void resetWriteSampleData() {
-    subtitleInflationFailed = false;
     sampleBytesRead = 0;
     sampleBytesWritten = 0;
     sampleCurrentNalBytesRemaining = 0;
@@ -2148,59 +2151,17 @@ public class MatroskaExtractor implements Extractor {
   }
 
   private boolean readZlibSubtitleSample(ExtractorInput input, int size) throws IOException {
+    if (size > MAX_COMPRESSED_SUBTITLE_SIZE) {
+      input.skipFully(size);
+      return false;
+    }
+    scratch.reset(size);
+    input.readFully(scratch.getData(), /* offset= */ 0, size);
     if (subtitleInflater == null) {
       subtitleInflater = new Inflater();
     }
-    Inflater inflater = subtitleInflater;
-    if (sampleBytesRead == 0) {
-      inflater.reset();
-      subtitleInflationFailed = false;
-      inflatedSubtitleSample.reset(/* limit= */ 0);
-      scratch.ensureCapacity(SUBTITLE_INFLATE_INPUT_CHUNK_SIZE);
-    }
-    while (sampleBytesRead < size) {
-      int chunkSize = min(size - sampleBytesRead, SUBTITLE_INFLATE_INPUT_CHUNK_SIZE);
-      // Consume the entire sample, even when it cannot be decoded.
-      input.readFully(scratch.getData(), /* offset= */ 0, chunkSize);
-      sampleBytesRead += chunkSize;
-      if (!subtitleInflationFailed && !inflater.finished()) {
-        inflater.setInput(scratch.getData(), /* off= */ 0, chunkSize);
-        subtitleInflationFailed = !inflateSubtitleChunk(inflater);
-      }
-    }
-    return !subtitleInflationFailed && inflater.finished();
-  }
-
-  private boolean inflateSubtitleChunk(Inflater inflater) {
-    try {
-      while (!inflater.finished()) {
-        int writePosition = inflatedSubtitleSample.limit();
-        if (writePosition == inflatedSubtitleSample.capacity()) {
-          // Reserve an extra byte to distinguish a complete sample at the limit from overflow.
-          inflatedSubtitleSample.ensureCapacity(
-              Util.constrainValue(
-                  writePosition * 2,
-                  SUBTITLE_INFLATE_INPUT_CHUNK_SIZE,
-                  MAX_INFLATED_SUBTITLE_SIZE + 1));
-        }
-        int inflatedBytes =
-            inflater.inflate(
-                inflatedSubtitleSample.getData(),
-                writePosition,
-                inflatedSubtitleSample.capacity() - writePosition);
-        int inflatedSize = writePosition + inflatedBytes;
-        if (inflatedSize > MAX_INFLATED_SUBTITLE_SIZE || inflater.needsDictionary()) {
-          return false;
-        }
-        inflatedSubtitleSample.setLimit(inflatedSize);
-        if (inflatedBytes == 0) {
-          return inflater.finished() || inflater.needsInput();
-        }
-      }
-      return true;
-    } catch (DataFormatException e) {
-      return false;
-    }
+    return Util.inflate(
+        scratch, inflatedSubtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
   }
 
   /**

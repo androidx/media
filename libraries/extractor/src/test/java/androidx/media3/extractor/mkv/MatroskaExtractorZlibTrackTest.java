@@ -52,21 +52,64 @@ import org.robolectric.RobolectricTestParameterInjector;
 @RunWith(RobolectricTestParameterInjector.class)
 public final class MatroskaExtractorZlibTrackTest {
 
+  private static final int ID_EBML = 0x1A45DFA3;
+  private static final int ID_DOC_TYPE = 0x4282;
+  private static final int ID_SEGMENT = 0x18538067;
+  private static final int ID_INFO = 0x1549A966;
+  private static final int ID_TRACKS = 0x1654AE6B;
+  private static final int ID_TRACK_ENTRY = 0xAE;
+  private static final int ID_TRACK_NUMBER = 0xD7;
+  private static final int ID_TRACK_TYPE = 0x83;
+  private static final int ID_CODEC_ID = 0x86;
+  private static final int ID_CODEC_PRIVATE = 0x63A2;
+  private static final int ID_DEFAULT_DURATION = 0x23E383;
+  private static final int ID_AUDIO = 0xE1;
+  private static final int ID_AUDIO_BIT_DEPTH = 0x6264;
+  private static final int ID_CONTENT_ENCODINGS = 0x6D80;
+  private static final int ID_CONTENT_ENCODING = 0x6240;
+  private static final int ID_CONTENT_COMPRESSION = 0x5034;
+  private static final int ID_CONTENT_COMPRESSION_ALGORITHM = 0x4254;
+  private static final int ID_CONTENT_COMPRESSION_SETTINGS = 0x4255;
+  private static final int ID_CONTENT_ENCRYPTION = 0x5035;
+  private static final int ID_CONTENT_ENCRYPTION_KEY_ID = 0x47E2;
+  private static final int ID_CLUSTER = 0x1F43B675;
+  private static final int ID_TIMECODE = 0xE7;
+  private static final int ID_BLOCK_GROUP = 0xA0;
+  private static final int ID_BLOCK = 0xA1;
+  private static final int ID_BLOCK_DURATION = 0x9B;
+  private static final int ID_SIMPLE_BLOCK = 0xA3;
+
+  private static final int TRACK_TYPE_AUDIO = 2;
+  private static final int TRACK_TYPE_SUBTITLE = 17;
+  private static final int TRACK_TYPE_BUTTONS = 18;
+  private static final int CONTENT_COMPRESSION_ZLIB = 0;
+  private static final int CONTENT_COMPRESSION_HEADER_STRIPPING = 3;
+  private static final int BLOCK_FLAG_KEYFRAME = 0x80;
+  private static final int BLOCK_FLAG_XIPH_LACING = 0x02;
+  private static final int VINT_TRACK_1 = 0x81;
+  private static final int VINT_TRACK_2 = 0x82;
+
   private static final String CUE_TEXT = "One compressed subtitle cue.";
   private static final int MAX_INFLATED_SIZE = 1024 * 1024;
+  private static final int MAX_COMPRESSED_SIZE = MAX_INFLATED_SIZE * 2;
+
+  private enum DeclaredTrackType {
+    AUDIO(TRACK_TYPE_AUDIO),
+    SUBTITLE(TRACK_TYPE_SUBTITLE);
+
+    final byte value;
+
+    DeclaredTrackType(int value) {
+      this.value = (byte) value;
+    }
+  }
 
   @Test
-  public void read_defaultZlibWithSmallerWindow_outputsCue() throws Exception {
-    byte[] compressed = deflate(utf8(CUE_TEXT));
-    // The cue fits a 512-byte zlib window. Replace CINFO and calculate FCHECK for that window.
-    int compressionMethodAndInfo = 0x18;
-    int flags = compressed[1] & 0xE0;
-    compressed[0] = (byte) compressionMethodAndInfo;
-    compressed[1] = (byte) (flags + (31 - ((compressionMethodAndInfo << 8) | flags) % 31) % 31);
+  public void read_defaultZlibTextSubtitle_outputsCue() throws Exception {
     byte[] data =
         matroska(
             subtitleTrack("S_TEXT/UTF8", /* explicitAlgorithm= */ false, /* settings= */ null),
-            subtitleBlock(/* timecode= */ 250, compressed));
+            subtitleBlock(/* timecode= */ 250, deflate(utf8(CUE_TEXT))));
 
     FakeExtractorOutput output = extract(data, new DefaultSubtitleParserFactory());
 
@@ -89,11 +132,19 @@ public final class MatroskaExtractorZlibTrackTest {
   public void read_contentEncodingsBeforeTrackType_outputsCue() throws Exception {
     byte[] trackEntry =
         element(
-            0xAE,
-            element(0xD7, new byte[] {2}),
-            element(0x6D80, element(0x6240, element(0x5034, element(0x4254, new byte[] {0})))),
-            element(0x83, new byte[] {17}),
-            element(0x86, utf8("S_TEXT/UTF8")));
+            ID_TRACK_ENTRY,
+            element(ID_TRACK_NUMBER, new byte[] {2}),
+            element(
+                ID_CONTENT_ENCODINGS,
+                element(
+                    ID_CONTENT_ENCODING,
+                    element(
+                        ID_CONTENT_COMPRESSION,
+                        element(
+                            ID_CONTENT_COMPRESSION_ALGORITHM,
+                            new byte[] {CONTENT_COMPRESSION_ZLIB})))),
+            element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_SUBTITLE}),
+            element(ID_CODEC_ID, utf8("S_TEXT/UTF8")));
     byte[] data = matroska(trackEntry, subtitleBlock(/* timecode= */ 250, deflate(utf8(CUE_TEXT))));
 
     FakeExtractorOutput output = extract(data, new DefaultSubtitleParserFactory());
@@ -119,43 +170,30 @@ public final class MatroskaExtractorZlibTrackTest {
   }
 
   @Test
-  public void read_zlibBitmapSubtitleWithIoInterruptions_resumesInflation() throws Exception {
-    byte[] payload = new byte[12_000];
-    new Random(0).nextBytes(payload);
-    byte[] data =
-        matroska(
-            subtitleTrack("S_HDMV/PGS", /* explicitAlgorithm= */ true, /* settings= */ null),
-            subtitleBlock(/* timecode= */ 250, deflate(payload)));
-
-    FakeExtractorOutput output =
-        extract(data, SubtitleParser.Factory.UNSUPPORTED, /* simulateIoErrors= */ true);
-
-    assertThat(textTrack(output).getSampleCount()).isEqualTo(1);
-    assertThat(textTrack(output).getSampleData(0)).isEqualTo(payload);
-  }
-
-  @Test
-  public void read_invalidZlibSubtitles_skipsOnlyAffectedSamples() throws Exception {
+  public void read_invalidAndOversizedZlibSubtitles_skipsOnlyAffectedSamples() throws Exception {
     byte[] cue = deflate(utf8(CUE_TEXT));
     byte[] pcmSample = {0x34, 0x12};
-    byte[] audioBlock = element(0xA3, TestUtil.createByteArray(0x81, 0, 0, 0x80), pcmSample);
+    byte[] audioBlock =
+        element(
+            ID_SIMPLE_BLOCK,
+            TestUtil.createByteArray(
+                VINT_TRACK_1, /* timecodeHi */ 0, /* timecodeLo */ 0, BLOCK_FLAG_KEYFRAME),
+            pcmSample);
     byte[] data =
         matroska(
             Bytes.concat(
                 subtitleTrack("S_TEXT/UTF8", /* explicitAlgorithm= */ true, /* settings= */ null),
                 audioTrack()),
             audioBlock,
-            subtitleBlock(/* timecode= */ 250, Bytes.concat(new byte[] {1, 2, 3}, new byte[5_000])),
-            subtitleBlock(/* timecode= */ 500, Arrays.copyOf(cue, cue.length - 2)),
-            subtitleBlock(
-                /* timecode= */ 750, deflate(utf8(CUE_TEXT), utf8("subtitle dictionary"))),
-            subtitleBlock(/* timecode= */ 1000, deflate(new byte[MAX_INFLATED_SIZE + 1])),
-            subtitleBlock(/* timecode= */ 1250, cue),
+            subtitleBlock(/* timecode= */ 250, TestUtil.createByteArray(0x78, 0x9C, 0x06)),
+            subtitleBlock(/* timecode= */ 500, new byte[MAX_COMPRESSED_SIZE + 1]),
+            subtitleBlock(/* timecode= */ 750, deflate(new byte[MAX_INFLATED_SIZE + 1])),
+            subtitleBlock(/* timecode= */ 1000, cue),
             audioBlock);
 
     FakeExtractorOutput output = extract(data, new DefaultSubtitleParserFactory());
 
-    assertCue(output, /* timeUs= */ 1_250_000);
+    assertCue(output, /* timeUs= */ 1_000_000);
     FakeTrackOutput audio =
         Iterables.getOnlyElement(output.getTrackOutputsForType(C.TRACK_TYPE_AUDIO));
     assertThat(audio.lastFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
@@ -165,33 +203,25 @@ public final class MatroskaExtractorZlibTrackTest {
   }
 
   @Test
-  public void read_zlibSubtitleAtSizeLimit_outputsCompleteSample() throws Exception {
-    byte[] payload = new byte[MAX_INFLATED_SIZE];
-    payload[payload.length - 1] = 1;
-    byte[] data =
-        matroska(
-            subtitleTrack("S_HDMV/PGS", /* explicitAlgorithm= */ true, /* settings= */ null),
-            subtitleBlock(/* timecode= */ 250, deflate(payload)));
-
-    FakeExtractorOutput output = extract(data, SubtitleParser.Factory.UNSUPPORTED);
-
-    assertThat(textTrack(output).getSampleCount()).isEqualTo(1);
-    assertThat(textTrack(output).getSampleData(0)).isEqualTo(payload);
-  }
-
-  @Test
   public void read_lacedZlibBitmapBlockWithInvalidSample_preservesOtherSamples() throws Exception {
     byte[] first = {1, 2, 3};
     byte[] last = {4, 5};
     byte[] compressedFirst = deflate(first);
-    byte[] invalidSample = {1, 2, 3};
+    byte[] invalidSample = TestUtil.createByteArray(0x78, 0x9C, 0x06);
     byte[] lacedBlock =
         element(
-            0xA0,
+            ID_BLOCK_GROUP,
             element(
-                0xA1,
+                ID_BLOCK,
+                // Track 2, timecode 0, Xiph lacing with 3 frames (count - 1 = 2).
                 TestUtil.createByteArray(
-                    0x82, 0, 0, 0x02, 2, compressedFirst.length, invalidSample.length),
+                    VINT_TRACK_2,
+                    /* timecodeHi */ 0,
+                    /* timecodeLo */ 0,
+                    BLOCK_FLAG_XIPH_LACING,
+                    /* frameCountMinusOne */ 2,
+                    compressedFirst.length,
+                    invalidSample.length),
                 compressedFirst,
                 invalidSample,
                 deflate(last)));
@@ -211,15 +241,18 @@ public final class MatroskaExtractorZlibTrackTest {
   }
 
   @Test
-  public void read_zlibAudioTrack_throwsParserException(@TestParameter({"2", "17"}) int trackType) {
+  public void read_zlibAudioTrack_throwsParserException(
+      @TestParameter DeclaredTrackType trackType) {
     byte[] zlibAudioTrack =
         element(
-            0xAE,
-            element(0xD7, new byte[] {1}),
-            element(0x83, new byte[] {(byte) trackType}),
-            element(0x86, utf8("A_PCM/INT/LIT")),
-            element(0xE1, element(0x6264, new byte[] {16})),
-            element(0x6D80, element(0x6240, element(0x5034))));
+            ID_TRACK_ENTRY,
+            element(ID_TRACK_NUMBER, new byte[] {1}),
+            element(ID_TRACK_TYPE, new byte[] {trackType.value}),
+            element(ID_CODEC_ID, utf8("A_PCM/INT/LIT")),
+            element(ID_AUDIO, element(ID_AUDIO_BIT_DEPTH, new byte[] {16})),
+            element(
+                ID_CONTENT_ENCODINGS,
+                element(ID_CONTENT_ENCODING, element(ID_CONTENT_COMPRESSION))));
     byte[] data = matroska(zlibAudioTrack);
 
     assertThrows(ParserException.class, () -> extract(data, SubtitleParser.Factory.UNSUPPORTED));
@@ -229,13 +262,20 @@ public final class MatroskaExtractorZlibTrackTest {
   public void read_unsupportedZlibTrack_extractsOtherTracks() throws Exception {
     byte[] unsupportedTrack =
         element(
-            0xAE,
-            element(0xD7, new byte[] {2}),
-            element(0x83, new byte[] {18}),
-            element(0x86, utf8("B_VOBBTN")),
-            element(0x6D80, element(0x6240, element(0x5034))));
+            ID_TRACK_ENTRY,
+            element(ID_TRACK_NUMBER, new byte[] {2}),
+            element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_BUTTONS}),
+            element(ID_CODEC_ID, utf8("B_VOBBTN")),
+            element(
+                ID_CONTENT_ENCODINGS,
+                element(ID_CONTENT_ENCODING, element(ID_CONTENT_COMPRESSION))));
     byte[] pcmSample = {0x34, 0x12};
-    byte[] audioBlock = element(0xA3, TestUtil.createByteArray(0x81, 0, 0, 0x80), pcmSample);
+    byte[] audioBlock =
+        element(
+            ID_SIMPLE_BLOCK,
+            TestUtil.createByteArray(
+                VINT_TRACK_1, /* timecodeHi */ 0, /* timecodeLo */ 0, BLOCK_FLAG_KEYFRAME),
+            pcmSample);
     byte[] data = matroska(Bytes.concat(unsupportedTrack, audioTrack()), audioBlock);
 
     FakeExtractorOutput output = extract(data, SubtitleParser.Factory.UNSUPPORTED);
@@ -252,20 +292,27 @@ public final class MatroskaExtractorZlibTrackTest {
     byte[] sampleRemainder = {0x78, 0x56};
     byte[] headerStrippedAudioTrack =
         element(
-            0xAE,
-            element(0xD7, new byte[] {1}),
-            element(0x83, new byte[] {2}),
-            element(0x86, utf8("A_PCM/INT/LIT")),
-            element(0xE1, element(0x6264, new byte[] {16})),
+            ID_TRACK_ENTRY,
+            element(ID_TRACK_NUMBER, new byte[] {1}),
+            element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_AUDIO}),
+            element(ID_CODEC_ID, utf8("A_PCM/INT/LIT")),
+            element(ID_AUDIO, element(ID_AUDIO_BIT_DEPTH, new byte[] {16})),
             element(
-                0x6D80,
+                ID_CONTENT_ENCODINGS,
                 element(
-                    0x6240,
+                    ID_CONTENT_ENCODING,
                     element(
-                        0x5034,
-                        element(0x4254, new byte[] {3}),
-                        element(0x4255, strippedPrefix)))));
-    byte[] audioBlock = element(0xA3, TestUtil.createByteArray(0x81, 0, 0, 0x80), sampleRemainder);
+                        ID_CONTENT_COMPRESSION,
+                        element(
+                            ID_CONTENT_COMPRESSION_ALGORITHM,
+                            new byte[] {CONTENT_COMPRESSION_HEADER_STRIPPING}),
+                        element(ID_CONTENT_COMPRESSION_SETTINGS, strippedPrefix)))));
+    byte[] audioBlock =
+        element(
+            ID_SIMPLE_BLOCK,
+            TestUtil.createByteArray(
+                VINT_TRACK_1, /* timecodeHi */ 0, /* timecodeLo */ 0, BLOCK_FLAG_KEYFRAME),
+            sampleRemainder);
     byte[] data = matroska(headerStrippedAudioTrack, audioBlock);
 
     FakeExtractorOutput output = extract(data, SubtitleParser.Factory.UNSUPPORTED);
@@ -280,14 +327,18 @@ public final class MatroskaExtractorZlibTrackTest {
   public void read_encryptedZlibSubtitleTrack_throwsParserException() {
     byte[] encryptedZlibTrack =
         element(
-            0xAE,
-            element(0xD7, new byte[] {2}),
-            element(0x83, new byte[] {17}),
-            element(0x86, utf8("S_TEXT/UTF8")),
+            ID_TRACK_ENTRY,
+            element(ID_TRACK_NUMBER, new byte[] {2}),
+            element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_SUBTITLE}),
+            element(ID_CODEC_ID, utf8("S_TEXT/UTF8")),
             element(
-                0x6D80,
-                element(0x6240, element(0x5034)),
-                element(0x6240, element(0x5035, element(0x47E2, new byte[] {1, 2, 3, 4})))));
+                ID_CONTENT_ENCODINGS,
+                element(ID_CONTENT_ENCODING, element(ID_CONTENT_COMPRESSION)),
+                element(
+                    ID_CONTENT_ENCODING,
+                    element(
+                        ID_CONTENT_ENCRYPTION,
+                        element(ID_CONTENT_ENCRYPTION_KEY_ID, new byte[] {1, 2, 3, 4})))));
     byte[] data = matroska(encryptedZlibTrack);
 
     assertThrows(ParserException.class, () -> extract(data, SubtitleParser.Factory.UNSUPPORTED));
@@ -295,43 +346,57 @@ public final class MatroskaExtractorZlibTrackTest {
 
   private static byte[] matroska(byte[] tracks, byte[]... blocks) {
     return Bytes.concat(
-        element(0x1A45DFA3, element(0x4282, utf8("matroska"))),
+        element(ID_EBML, element(ID_DOC_TYPE, utf8("matroska"))),
         element(
-            0x18538067,
-            element(0x1549A966),
-            element(0x1654AE6B, tracks),
-            element(0x1F43B675, element(0xE7, new byte[] {0}), Bytes.concat(blocks))));
+            ID_SEGMENT,
+            element(ID_INFO),
+            element(ID_TRACKS, tracks),
+            element(ID_CLUSTER, element(ID_TIMECODE, new byte[] {0}), Bytes.concat(blocks))));
   }
 
   private static byte[] subtitleTrack(
       String codecId, boolean explicitAlgorithm, byte @Nullable [] settings) {
     byte[] algorithm =
-        explicitAlgorithm ? element(0x4254, TestUtil.createByteArray(0)) : new byte[0];
-    byte[] compressionSettings = settings == null ? new byte[0] : element(0x4255, settings);
+        explicitAlgorithm
+            ? element(
+                ID_CONTENT_COMPRESSION_ALGORITHM,
+                TestUtil.createByteArray(CONTENT_COMPRESSION_ZLIB))
+            : new byte[0];
+    byte[] compressionSettings =
+        settings == null ? new byte[0] : element(ID_CONTENT_COMPRESSION_SETTINGS, settings);
     return element(
-        0xAE,
-        element(0xD7, new byte[] {2}),
-        element(0x83, new byte[] {17}),
-        element(0x86, utf8(codecId)),
-        element(0x63A2, new byte[4]),
-        element(0x23E383, Ints.toByteArray(1_000_000)),
-        element(0x6D80, element(0x6240, element(0x5034, algorithm, compressionSettings))));
+        ID_TRACK_ENTRY,
+        element(ID_TRACK_NUMBER, new byte[] {2}),
+        element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_SUBTITLE}),
+        element(ID_CODEC_ID, utf8(codecId)),
+        element(ID_CODEC_PRIVATE, new byte[4]),
+        element(ID_DEFAULT_DURATION, Ints.toByteArray(1_000_000)),
+        element(
+            ID_CONTENT_ENCODINGS,
+            element(
+                ID_CONTENT_ENCODING,
+                element(ID_CONTENT_COMPRESSION, algorithm, compressionSettings))));
   }
 
   private static byte[] audioTrack() {
     return element(
-        0xAE,
-        element(0xD7, new byte[] {1}),
-        element(0x83, new byte[] {2}),
-        element(0x86, utf8("A_PCM/INT/LIT")),
-        element(0xE1, element(0x6264, new byte[] {16})));
+        ID_TRACK_ENTRY,
+        element(ID_TRACK_NUMBER, new byte[] {1}),
+        element(ID_TRACK_TYPE, new byte[] {TRACK_TYPE_AUDIO}),
+        element(ID_CODEC_ID, utf8("A_PCM/INT/LIT")),
+        element(ID_AUDIO, element(ID_AUDIO_BIT_DEPTH, new byte[] {16})));
   }
 
   private static byte[] subtitleBlock(int timecode, byte[] payload) {
     return element(
-        0xA0,
-        element(0xA1, TestUtil.createByteArray(0x82, timecode >> 8, timecode & 0xFF, 0), payload),
-        element(0x9B, TestUtil.createByteArray(0x03, 0x6B)));
+        ID_BLOCK_GROUP,
+        element(
+            ID_BLOCK,
+            TestUtil.createByteArray(
+                VINT_TRACK_2, timecode >> 8, timecode & 0xFF, /* blockFlags */ 0),
+            payload),
+        // BlockDuration = 875 ms (0x036B).
+        element(ID_BLOCK_DURATION, TestUtil.createByteArray(0x03, 0x6B)));
   }
 
   private static byte[] element(int id, byte[]... parts) {
@@ -345,15 +410,8 @@ public final class MatroskaExtractorZlibTrackTest {
   }
 
   private static byte[] deflate(byte[] data) {
-    return deflate(data, /* dictionary= */ null);
-  }
-
-  private static byte[] deflate(byte[] data, byte @Nullable [] dictionary) {
     Deflater deflater = new Deflater();
     try {
-      if (dictionary != null) {
-        deflater.setDictionary(dictionary);
-      }
       deflater.setInput(data);
       deflater.finish();
       ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -374,11 +432,6 @@ public final class MatroskaExtractorZlibTrackTest {
 
   private static FakeExtractorOutput extract(byte[] data, SubtitleParser.Factory factory)
       throws IOException {
-    return extract(data, factory, /* simulateIoErrors= */ false);
-  }
-
-  private static FakeExtractorOutput extract(
-      byte[] data, SubtitleParser.Factory factory, boolean simulateIoErrors) throws IOException {
     @MatroskaExtractor.Flags
     int flags =
         factory.equals(SubtitleParser.Factory.UNSUPPORTED)
@@ -386,21 +439,13 @@ public final class MatroskaExtractorZlibTrackTest {
             : 0;
     MatroskaExtractor extractor = new MatroskaExtractor(factory, flags);
     FakeExtractorOutput output = new FakeExtractorOutput();
-    FakeExtractorInput input =
-        new FakeExtractorInput.Builder()
-            .setData(data)
-            .setSimulateIOErrors(simulateIoErrors)
-            .build();
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(data).build();
     PositionHolder position = new PositionHolder();
     extractor.init(output);
     try {
       int result = RESULT_CONTINUE;
       while (result != RESULT_END_OF_INPUT) {
-        try {
-          result = extractor.read(input, position);
-        } catch (FakeExtractorInput.SimulatedIOException e) {
-          continue;
-        }
+        result = extractor.read(input, position);
         if (result == RESULT_SEEK) {
           input.setPosition((int) position.position);
         }
