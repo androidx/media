@@ -17,8 +17,6 @@
 package androidx.media3.exoplayer.rtsp;
 
 import static java.lang.Math.abs;
-import static java.lang.Math.max;
-import static java.lang.Math.min;
 
 import androidx.annotation.GuardedBy;
 import androidx.annotation.VisibleForTesting;
@@ -173,21 +171,8 @@ import org.jspecify.annotations.Nullable;
    *     means that {@code sequenceNumber} is logically before {@code previousSequenceNumber}.
    */
   private static int calculateSequenceNumberShift(int sequenceNumber, int previousSequenceNumber) {
-    int sequenceShift = sequenceNumber - previousSequenceNumber;
-    if (abs(sequenceShift) > MAX_SEQUENCE_LEAP_ALLOWED) {
-      int shift =
-          min(sequenceNumber, previousSequenceNumber)
-              - max(sequenceNumber, previousSequenceNumber)
-              + RtpPacket.MAX_SEQUENCE_NUMBER;
-      // Check whether this is actually an wrap-over. For example, it is a wrap around if receiving
-      // 65500 (prevSequenceNumber) after 1 (sequenceNumber); but it is not when prevSequenceNumber
-      // is 30000.
-      if (shift < MAX_SEQUENCE_LEAP_ALLOWED) {
-        return sequenceNumber < previousSequenceNumber
-            ? /* receiving 65000 (curr) then 1 (prev) */ shift
-            : /* receiving 1 (curr) then 65500 (prev) */ -shift;
-      }
-    }
-    return sequenceShift;
+    // Signed 16-bit difference computes the shortest modular shift in [-32768, 32767] across the
+    // 0xFFFF -> 0 wrap-around.
+    return (short) (sequenceNumber - previousSequenceNumber);
   }
 }

@@ -296,6 +296,10 @@
         ([#3538](https://github.com/androidx/media/pull/3538)).
 *   Smooth Streaming extension:
 *   RTSP extension:
+    *   Fix an off-by-one error in RTP sequence number wrap-around handling that
+        dropped packet `0` after `65535` and could corrupt fragmented H.265
+        units across wrap-around
+        ([#3621](https://github.com/androidx/media/issues/3621)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
