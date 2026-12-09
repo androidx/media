@@ -92,7 +92,9 @@ import android.view.SurfaceView;
 import android.view.WindowManager;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.C.ContentType;
@@ -220,6 +222,9 @@ public final class Util {
   private static final String ISM_DASH_FORMAT_EXTENSION = "format=mpd-time-csf";
 
   private static final int ZLIB_INFLATE_HEADER = 0x78;
+
+  @VisibleForTesting /* package */
+  static final int MAX_INFLATE_OUTPUT_SIZE_BYTES = 10 * 1024 * 1024;
 
   private static final String ANDROID_ASSET_PATH_PREFIX = "/android_asset/";
 
@@ -3738,64 +3743,112 @@ public final class Util {
   }
 
   /**
-   * Uncompresses the data in {@code input}.
+   * Uncompresses the data in {@code input}, capped at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
-   * @param inflater If not null, used to uncompressed the input. Otherwise a new {@link Inflater}
-   *     is created.
-   * @return Whether the input is uncompressed successfully.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean inflate(
       ParsableByteArray input, ParsableByteArray output, @Nullable Inflater inflater) {
+    return inflate(input, output, inflater, MAX_INFLATE_OUTPUT_SIZE_BYTES);
+  }
+
+  /**
+   * Uncompresses the data in {@code input}, capped at {@code maxOutputSizeBytes}.
+   *
+   * @param input Wraps the compressed input data.
+   * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @param maxOutputSizeBytes The maximum allowed uncompressed output size, in bytes. Must be at
+   *     least 0 and less than {@link Integer#MAX_VALUE}.
+   * @return Whether the input is uncompressed successfully within {@code maxOutputSizeBytes}.
+   * @throws IllegalArgumentException If {@code maxOutputSizeBytes} is negative or {@link
+   *     Integer#MAX_VALUE}.
+   */
+  @UnstableApi
+  public static boolean inflate(
+      ParsableByteArray input,
+      ParsableByteArray output,
+      @Nullable Inflater inflater,
+      @IntRange(from = 0, to = Integer.MAX_VALUE - 1) int maxOutputSizeBytes) {
+    checkArgument(maxOutputSizeBytes >= 0 && maxOutputSizeBytes < Integer.MAX_VALUE);
     if (input.bytesLeft() == 0) {
       return false;
     }
+    int maxBufferCapacity = maxOutputSizeBytes + 1;
     if (output.capacity() < input.bytesLeft()) {
-      output.ensureCapacity(2 * input.bytesLeft());
+      output.ensureCapacity((int) min(input.bytesLeft() * 2L, maxBufferCapacity));
     }
+    boolean createdInflater = inflater == null;
     if (inflater == null) {
       inflater = new Inflater();
     }
-    inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
+    boolean inflated = false;
     try {
+      inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
       int outputSize = 0;
       while (true) {
-        outputSize +=
-            inflater.inflate(output.getData(), outputSize, output.capacity() - outputSize);
+        int availableSpace = min(output.capacity(), maxBufferCapacity) - outputSize;
+        int inflatedBytes = inflater.inflate(output.getData(), outputSize, availableSpace);
+        outputSize += inflatedBytes;
+        if (outputSize > maxOutputSizeBytes) {
+          return false;
+        }
         if (inflater.finished()) {
+          output.setPosition(0);
           output.setLimit(outputSize);
+          inflated = true;
           return true;
         }
-        if (inflater.needsDictionary() || inflater.needsInput()) {
+        if (inflater.needsDictionary() || inflater.needsInput() || inflatedBytes == 0) {
           return false;
         }
         if (outputSize == output.capacity()) {
-          output.ensureCapacity(output.capacity() * 2);
+          output.ensureCapacity((int) min(output.capacity() * 2L, maxBufferCapacity));
         }
       }
     } catch (DataFormatException e) {
       return false;
     } finally {
-      inflater.reset();
+      if (!inflated) {
+        output.reset(EMPTY_BYTE_ARRAY);
+      }
+      if (createdInflater) {
+        inflater.end();
+      } else {
+        inflater.reset();
+      }
     }
   }
 
   /**
-   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}.
+   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}, capped
+   * at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
    * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
    *     created.
-   * @return Whether the input is uncompressed successfully.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean maybeInflate(

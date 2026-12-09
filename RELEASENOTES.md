@@ -7,6 +7,10 @@
         `UriUtil.resolve()`, so relative references with colons that do not
         start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
         longer misclassified as absolute URIs.
+    *   Cap uncompressed output in `Util.inflate()` and `Util.maybeInflate()` to
+        10 MiB to avoid excessive memory allocation on oversized zlib streams,
+        and add a `Util.inflate()` overload accepting a custom maximum output
+        size.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
