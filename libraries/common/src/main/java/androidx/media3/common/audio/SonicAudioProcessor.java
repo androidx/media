@@ -240,7 +240,7 @@ public final class SonicAudioProcessor implements AudioProcessor, MetricsProvide
   @Override
   public void queueEndOfStream() {
     // TODO(internal b/174554082): assert sonic is non-null here and in getOutput.
-    if (sonic != null) {
+    if (!inputEnded && sonic != null) {
       sonic.queueEndOfStream();
     }
     inputEnded = true;
