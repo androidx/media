@@ -40,6 +40,9 @@
     *   Avoid disabling unaffected renderers on track reselections during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
+    *   Limit per-stream early reading-period advancement to 3 seconds before
+        the next period when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
     *   Fix an `IllegalArgumentException` in `ConcatenatingMediaSource2` when a
         non-first source with a non-zero first-period offset (for example, a
         clipped `MediaSource` in `CompositionPlayer`) finishes preparing while

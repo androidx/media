@@ -217,6 +217,14 @@ import org.jspecify.annotations.Nullable;
    */
   private static final long DURATION_TO_ADVANCE_READING_THRESHOLD_US = 10 * C.MICROS_PER_SECOND;
 
+  /**
+   * If the playback duration to the next media item is under this threshold then an individual
+   * renderer's reading period may advance before all renderers have finished reading the current
+   * period.
+   */
+  private static final long DURATION_TO_ADVANCE_READING_PER_STREAM_THRESHOLD_US =
+      3 * C.MICROS_PER_SECOND;
+
   private final RendererHolder[] renderers;
   private final RendererCapabilities[] rendererCapabilities;
   private final boolean[] rendererReportedReady;
@@ -3170,14 +3178,17 @@ import org.jspecify.annotations.Nullable;
       }
     }
 
-    if (!haveAllRenderersFinishedReading(readingPeriodHolder)
-        && !isSafeToAdvancePerStream(readingPeriodHolder)) {
+    boolean allRenderersFinishedReading = haveAllRenderersFinishedReading(readingPeriodHolder);
+    long advanceReadingThresholdUs =
+        allRenderersFinishedReading
+            ? DURATION_TO_ADVANCE_READING_THRESHOLD_US
+            : DURATION_TO_ADVANCE_READING_PER_STREAM_THRESHOLD_US;
+    if (readingPeriodHolder.getNext().prepared
+        && getDurationToMediaPeriodUs(readingPeriodHolder.getNext()) > advanceReadingThresholdUs) {
       return;
     }
 
-    if (readingPeriodHolder.getNext().prepared
-        && getDurationToMediaPeriodUs(readingPeriodHolder.getNext())
-            > DURATION_TO_ADVANCE_READING_THRESHOLD_US) {
+    if (!allRenderersFinishedReading && !isSafeToAdvancePerStream(readingPeriodHolder)) {
       return;
     }
 
