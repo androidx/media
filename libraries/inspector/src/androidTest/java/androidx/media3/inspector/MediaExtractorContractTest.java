@@ -823,6 +823,35 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_calledTwice_throwsIOException() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+    String path = file.getAbsolutePath();
+    mediaExtractorProxy.setDataSource(path);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(path));
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      FileDescriptor fileDescriptor = inputStream.getFD();
+      assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(fileDescriptor));
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_calledTwice_closesSecondMediaDataSource() throws Exception {
+    byte[] data = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+    ByteArrayMediaDataSource firstMediaDataSource = new ByteArrayMediaDataSource(data);
+    ByteArrayMediaDataSource secondMediaDataSource = new ByteArrayMediaDataSource(data);
+    mediaExtractorProxy.setDataSource(firstMediaDataSource);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(secondMediaDataSource));
+
+    assertThat(secondMediaDataSource.isClosed()).isTrue();
+    assertThat(firstMediaDataSource.isClosed()).isFalse();
+  }
+
+  @Test
   public void seekTo_withNoTrackSelected_isNoOp() throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_ac3.mp4")) {
       mediaExtractorProxy.setDataSource(afd);

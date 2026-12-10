@@ -119,6 +119,10 @@
     *   Matroska: Add support for zlib-compressed subtitle tracks
         ([#2361](https://github.com/androidx/media/issues/2361)).
 *   Inspector:
+    *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
+        instead of `IllegalStateException` when a data source has already been
+        set, and to close the `MediaDataSource` passed to that call, matching
+        the platform `MediaExtractor`.
     *   Fix `MediaExtractorCompat` to throw `IllegalStateException` when a
         method is called after `release()`, matching the platform
         `MediaExtractor`.

@@ -1627,7 +1627,7 @@ public class MediaExtractorCompatTest {
     try (FileInputStream inputStream = new FileInputStream(file)) {
       FileDescriptor fd = inputStream.getFD();
       mediaExtractorCompat.setDataSource(fd);
-      assertThrows(IllegalStateException.class, () -> mediaExtractorCompat.setDataSource(fd));
+      assertThrows(IOException.class, () -> mediaExtractorCompat.setDataSource(fd));
     }
 
     assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
@@ -1689,15 +1689,31 @@ public class MediaExtractorCompatTest {
     CountingMediaDataSource secondDataSource = new CountingMediaDataSource();
     mediaExtractorCompat.setDataSource(firstDataSource);
 
-    assertThrows(
-        IllegalStateException.class, () -> mediaExtractorCompat.setDataSource(secondDataSource));
+    assertThrows(IOException.class, () -> mediaExtractorCompat.setDataSource(secondDataSource));
     assertThat(firstDataSource.getCloseCount()).isEqualTo(0);
-    assertThat(secondDataSource.getCloseCount()).isEqualTo(0);
+    assertThat(secondDataSource.getCloseCount()).isEqualTo(1);
 
     mediaExtractorCompat.release();
 
     assertThat(firstDataSource.getCloseCount()).isEqualTo(1);
-    assertThat(secondDataSource.getCloseCount()).isEqualTo(0);
+    assertThat(secondDataSource.getCloseCount()).isEqualTo(1);
+  }
+
+  // Unlike platform MediaExtractor, MediaExtractorCompat doesn't accept a data source after a
+  // failed attempt to set one.
+  @Test
+  public void setDataSource_afterFailedSetDataSource_throwsIOException() {
+    fakeExtractor.addReadAction((input, seekPosition) -> Extractor.RESULT_END_OF_INPUT);
+    assertThrows(
+        ParserException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    IOException exception =
+        assertThrows(
+            IOException.class,
+            () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(exception).isNotInstanceOf(ParserException.class);
   }
 
   // Happy-path extraction with the Context-less MediaExtractorCompat() constructor is tested by

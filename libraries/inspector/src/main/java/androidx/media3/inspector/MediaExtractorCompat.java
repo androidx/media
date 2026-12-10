@@ -200,11 +200,11 @@ public final class MediaExtractorCompat {
    *
    * @param uri The content {@link Uri} to extract from.
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(Uri uri, long offset) throws IOException {
     getDelegate().setDataSource(uri, offset);
@@ -218,11 +218,11 @@ public final class MediaExtractorCompat {
    * do so immediately after this method returns.
    *
    * @param assetFileDescriptor The {@link AssetFileDescriptor} for the file to extract from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(AssetFileDescriptor assetFileDescriptor) throws IOException {
     getDelegate().setDataSource(assetFileDescriptor);
@@ -235,11 +235,11 @@ public final class MediaExtractorCompat {
    * immediately after this method returns.
    *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(FileDescriptor fileDescriptor) throws IOException {
     getDelegate().setDataSource(fileDescriptor);
@@ -256,11 +256,11 @@ public final class MediaExtractorCompat {
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
    * @param length The length of the data to be extracted, in bytes, or {@link C#LENGTH_UNSET} if it
    *     is unknown.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
@@ -275,11 +275,11 @@ public final class MediaExtractorCompat {
    * @param uri The {@linkplain Uri content URI} of the media to extract from.
    * @param headers An optional {@link Map} of HTTP request headers to include when fetching the
    *     data, or {@code null} if no headers are to be included.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(Context context, Uri uri, @Nullable Map<String, String> headers)
       throws IOException {
@@ -290,11 +290,11 @@ public final class MediaExtractorCompat {
    * Sets the data source using the media stream obtained from the given file path or HTTP URL.
    *
    * @param path The path of the file, or the HTTP URL, to extract media from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(String path) throws IOException {
     getDelegate().setDataSource(path);
@@ -307,11 +307,11 @@ public final class MediaExtractorCompat {
    * @param path The path of the file, or the HTTP URL, to extract media from.
    * @param headers An optional {@link Map} of HTTP request headers to include when fetching the
    *     data, or {@code null} if no headers are to be included.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(String path, @Nullable Map<String, String> headers) throws IOException {
     getDelegate().setDataSource(path, headers);
@@ -324,11 +324,11 @@ public final class MediaExtractorCompat {
    * #release()} is called, or if setting the data source fails.
    *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance, or after
-   *     {@link #release()}.
+   * @throws IllegalStateException If this method is called after {@link #release()}.
    */
   public void setDataSource(MediaDataSource mediaDataSource) throws IOException {
     getDelegate().setDataSource(mediaDataSource);
