@@ -22,10 +22,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Looper;
+import androidx.annotation.GuardedBy;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Utility class to detect when audio is becoming noisy.
@@ -38,13 +40,14 @@ import androidx.media3.common.util.UnstableApi;
 public final class AudioBecomingNoisyManager {
 
   private static final String TAG = "AudioBecomingNoisyMgr";
+  private static final String THREAD_NAME = "ExoPlayer:AudioBecomingNoisyManager";
+  private static final int UNREACTIVE_BACKGROUND_HANDLER_UNREGISTER_DELAY_MS = 1000;
 
-  private final Context context;
-  private final AudioBecomingNoisyReceiver receiver;
+  private final AudioBecomingNoisyManagerInternal managerInternal;
   private final HandlerWrapper backgroundHandler;
+  private final HandlerWrapper mainHandler;
 
   private boolean isEnabled;
-  private boolean isReceiverRegistered;
 
   /** Listener for becoming noisy events. */
   public interface Listener {
@@ -67,11 +70,13 @@ public final class AudioBecomingNoisyManager {
       Looper eventLooper,
       Listener listener,
       Clock clock) {
-    this.context = context.getApplicationContext();
-    this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
-    this.receiver =
+    AudioBecomingNoisyReceiver receiver =
         new AudioBecomingNoisyReceiver(
             clock.createHandler(eventLooper, /* callback= */ null), listener);
+    this.managerInternal =
+        new AudioBecomingNoisyManagerInternal(context.getApplicationContext(), receiver);
+    this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
+    this.mainHandler = clock.createHandler(Looper.getMainLooper(), /* callback= */ null);
   }
 
   /**
@@ -86,29 +91,76 @@ public final class AudioBecomingNoisyManager {
       return;
     }
     isEnabled = enabled;
-    backgroundHandler.post(() -> updateReceiverRegistration(enabled));
+    if (enabled) {
+      backgroundHandler.post(() -> managerInternal.updateReceiverRegistration(/* enabled= */ true));
+    } else {
+      // When unregistering, add an emergency safeguard on the main thread in case the background
+      // handler thread is unresponsive.
+      AtomicBoolean emergencyUnregisterNeeded = new AtomicBoolean(true);
+      Runnable emergencyUnregisterRunnable =
+          () -> managerInternal.forceUnregisterReceiver(emergencyUnregisterNeeded);
+      mainHandler.postDelayed(
+          emergencyUnregisterRunnable, UNREACTIVE_BACKGROUND_HANDLER_UNREGISTER_DELAY_MS);
+      backgroundHandler.post(() -> {
+        emergencyUnregisterNeeded.set(false);
+        mainHandler.removeCallbacks(emergencyUnregisterRunnable);
+        managerInternal.updateReceiverRegistration(/* enabled= */ false);
+      });
+    }
   }
 
-  @SuppressLint("UnprotectedReceiver") // Protected system broadcasts must not specify protection.
-  private void updateReceiverRegistration(boolean enabled) {
-    if (enabled == isReceiverRegistered) {
-      return;
+  /**
+   * Internal receiver registration state, accessed from the background Looper, main Looper, and
+   * emergency unregister thread.
+   */
+  private static final class AudioBecomingNoisyManagerInternal {
+
+    private final Context applicationContext;
+    private final BroadcastReceiver receiver;
+
+    @GuardedBy("this")
+    private boolean isReceiverRegistered;
+
+    private AudioBecomingNoisyManagerInternal(
+        Context applicationContext, BroadcastReceiver receiver) {
+      this.applicationContext = applicationContext;
+      this.receiver = receiver;
     }
-    if (enabled) {
-      try {
-        context.registerReceiver(
-            receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
-        isReceiverRegistered = true;
-      } catch (RuntimeException e) {
-        Log.w(TAG, "Error registering becoming noisy receiver", e);
+
+    @SuppressLint("UnprotectedReceiver") // Protected system broadcasts must not specify protection.
+    private synchronized void updateReceiverRegistration(boolean enabled) {
+      if (enabled == isReceiverRegistered) {
+        return;
       }
-    } else {
-      try {
-        context.unregisterReceiver(receiver);
-      } catch (RuntimeException e) {
-        Log.w(TAG, "Error unregistering becoming noisy receiver", e);
+      if (enabled) {
+        try {
+          applicationContext.registerReceiver(
+              receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+          isReceiverRegistered = true;
+        } catch (RuntimeException e) {
+          Log.w(TAG, "Error registering becoming noisy receiver", e);
+        }
+      } else {
+        try {
+          applicationContext.unregisterReceiver(receiver);
+        } catch (RuntimeException e) {
+          Log.w(TAG, "Error unregistering becoming noisy receiver", e);
+        }
+        isReceiverRegistered = false;
       }
-      isReceiverRegistered = false;
+    }
+
+    private void forceUnregisterReceiver(AtomicBoolean shouldForceUnregister) {
+      if (shouldForceUnregister.get()) {
+        new Thread(() -> forceUnregisterReceiverInternal(shouldForceUnregister), THREAD_NAME)
+            .start();
+      }
+    }
+
+    private synchronized void forceUnregisterReceiverInternal(AtomicBoolean shouldForceUnregister) {
+      if (shouldForceUnregister.get()) {
+        updateReceiverRegistration(/* enabled= */ false);
+      }
     }
   }
 

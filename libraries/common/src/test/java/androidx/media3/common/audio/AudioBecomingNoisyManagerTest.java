@@ -16,6 +16,7 @@
 package androidx.media3.common.audio;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -32,8 +33,14 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.ConditionVariable;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -41,6 +48,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSystemClock;
 
 /** Unit tests for {@link AudioBecomingNoisyManager}. */
 @RunWith(AndroidJUnit4.class)
@@ -49,6 +57,7 @@ public final class AudioBecomingNoisyManagerTest {
   private FakeBroadcastContext context;
   private HandlerThread backgroundThread;
   private AudioBecomingNoisyManager.Listener listener;
+  private @Nullable ConditionVariable unblockBackgroundThread;
 
   @Before
   public void setUp() {
@@ -60,6 +69,9 @@ public final class AudioBecomingNoisyManagerTest {
 
   @After
   public void tearDown() {
+    if (unblockBackgroundThread != null) {
+      unblockBackgroundThread.open();
+    }
     backgroundThread.quit();
   }
 
@@ -186,6 +198,100 @@ public final class AudioBecomingNoisyManagerTest {
     verify(listener).onAudioBecomingNoisy();
   }
 
+  @Test
+  public void setEnabled_blockedBackgroundThread_unregistersAfterTimeout() throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+    CountDownLatch unregisterLatch = new CountDownLatch(1);
+    context.unregisterLatch = unregisterLatch;
+
+    manager.setEnabled(false);
+    ShadowLooper.idleMainLooper();
+
+    assertThat(context.activeReceivers).hasSize(1);
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+    ShadowLooper.idleMainLooper();
+    assertThat(unregisterLatch.await(5, SECONDS)).isTrue();
+    assertThat(context.activeReceivers).isEmpty();
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(1);
+
+    // Unblocking the background thread should not trigger a duplicate unregister or delivery.
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(1);
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_reenabledAfterTimeout_reregistersWhenUnblocked() throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+    CountDownLatch unregisterLatch = new CountDownLatch(1);
+    context.unregisterLatch = unregisterLatch;
+
+    manager.setEnabled(false);
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+    ShadowLooper.idleMainLooper();
+    assertThat(unregisterLatch.await(5, SECONDS)).isTrue();
+    assertThat(context.activeReceivers).isEmpty();
+
+    manager.setEnabled(true);
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+
+    assertThat(context.activeReceivers).hasSize(1);
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_normalUnregisterThenReenable_timeoutDoesNotUnregister() {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    manager.setEnabled(false);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime())
+        .isEqualTo(Duration.ZERO);
+
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+    ShadowLooper.idleMainLooper();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+
+    assertThat(context.activeReceivers).hasSize(1);
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(1);
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  private ConditionVariable blockLooper(Looper looper) throws Exception {
+    ConditionVariable blockerEntered = new ConditionVariable();
+    ConditionVariable unblock = new ConditionVariable();
+    unblockBackgroundThread = unblock;
+    new Handler(looper)
+        .post(() -> {
+          blockerEntered.open();
+          unblock.blockUninterruptible();
+        });
+    assertThat(blockerEntered.block(/* timeoutMs= */ 5000)).isTrue();
+    return unblock;
+  }
+
   private void deliverBroadcast(String action) {
     context.sendBroadcast(new Intent(action));
     ShadowLooper.idleMainLooper();
@@ -195,8 +301,10 @@ public final class AudioBecomingNoisyManagerTest {
 
     final AtomicInteger registerAttemptCount = new AtomicInteger();
     final AtomicInteger unregisterAttemptCount = new AtomicInteger();
+    final Set<BroadcastReceiver> activeReceivers = Collections.synchronizedSet(new HashSet<>());
     volatile boolean throwOnRegister;
     volatile boolean throwOnUnregister;
+    volatile @Nullable CountDownLatch unregisterLatch;
 
     FakeBroadcastContext(Context base) {
       super(base);
@@ -217,15 +325,26 @@ public final class AudioBecomingNoisyManagerTest {
       if (throwOnRegister) {
         throw new IllegalStateException("Simulated register failure");
       }
+      if (receiver != null) {
+        activeReceivers.add(receiver);
+      }
       return super.registerReceiver(receiver, filter);
     }
 
     @Override
     public void unregisterReceiver(BroadcastReceiver receiver) {
       unregisterAttemptCount.incrementAndGet();
-      super.unregisterReceiver(receiver);
-      if (throwOnUnregister) {
-        throw new IllegalArgumentException("Simulated unregister failure");
+      activeReceivers.remove(receiver);
+      try {
+        super.unregisterReceiver(receiver);
+        if (throwOnUnregister) {
+          throw new IllegalArgumentException("Simulated unregister failure");
+        }
+      } finally {
+        CountDownLatch latch = unregisterLatch;
+        if (latch != null) {
+          latch.countDown();
+        }
       }
     }
   }
