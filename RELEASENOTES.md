@@ -117,6 +117,9 @@
     *   Matroska: Recognize `DX50`, `XVID`, and `FMP4` FourCCs as MPEG-4 Visual
         ([#3591](https://github.com/androidx/media/pull/3591)).
 *   Inspector:
+    *   Fix `MediaExtractorCompat` to throw `IllegalStateException` when a
+        method is called after `release()`, matching the platform
+        `MediaExtractor`.
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.

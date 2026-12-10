@@ -803,6 +803,27 @@ public class MediaExtractorCompatTest {
     assertThat(mediaExtractorCompat.getLogSessionId()).isEqualTo(logSessionId);
   }
 
+  // Not a contract test, because platform MediaExtractor.setLogSessionId() crashes after release().
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void setLogSessionId_afterRelease_throwsIllegalStateException() {
+    mediaExtractorCompat.release();
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> mediaExtractorCompat.setLogSessionId(LogSessionId.LOG_SESSION_ID_NONE));
+  }
+
+  // Not a contract test, because platform MediaExtractor has no setDataSource(Uri, long).
+  @Test
+  public void setDataSource_withUriAfterRelease_throwsIllegalStateException() {
+    mediaExtractorCompat.release();
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+  }
+
   @Test
   public void getDrmInitData_withNoTracksHavingDrmInitData_returnsNull() throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
@@ -925,23 +946,6 @@ public class MediaExtractorCompatTest {
     } finally {
       compat.release();
     }
-  }
-
-  @Test
-  public void getCachedDuration_afterReleaseOfRemoteSource_returnsMinusOne() throws IOException {
-    addSingleSampleReadActions(fakeExtractor);
-    mediaExtractorCompat = createRemoteMediaExtractorCompat();
-    mediaExtractorCompat.setDataSource(PLACEHOLDER_HTTP_URI, /* offset= */ 0);
-    mediaExtractorCompat.selectTrack(0);
-    assertThat(mediaExtractorCompat.getCachedDuration()).isEqualTo(10_000);
-    assertThat(mediaExtractorCompat.hasCacheReachedEndOfStream()).isFalse();
-
-    mediaExtractorCompat.release();
-
-    // Platform MediaExtractor throws IllegalStateException after release(); this only verifies
-    // MediaExtractorCompat resets its network-source state.
-    assertThat(mediaExtractorCompat.getCachedDuration()).isEqualTo(-1);
-    assertThat(mediaExtractorCompat.hasCacheReachedEndOfStream()).isTrue();
   }
 
   @Test
@@ -1632,32 +1636,32 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
-  public void release_afterReadingSample_clearsTracksAndSampleState() throws IOException {
-    TrackOutput[] outputs = new TrackOutput[1];
+  public void getTrackCount_afterSetDataSourceFailsWithTrack_returnsZero() {
     fakeExtractor.addReadAction((input, seekPosition) -> {
-      outputs[0] = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
-      outputs[0].format(PLACEHOLDER_FORMAT_VIDEO);
-      extractorOutput.endTracks();
-      return Extractor.RESULT_CONTINUE;
-    });
-    fakeExtractor.addReadAction((input, seekPosition) -> {
-      outputSampleData(outputs[0], /* sampleData...= */ (byte) 1, (byte) 2, (byte) 3);
-      outputSample(outputs[0], /* timeUs= */ 1000, /* size= */ 3, /* offset= */ 0);
+      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+      output.format(PLACEHOLDER_FORMAT_VIDEO);
       return Extractor.RESULT_END_OF_INPUT;
     });
+
+    assertThrows(
+        ParserException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(mediaExtractorCompat.getTrackCount()).isEqualTo(0);
+  }
+
+  @Test
+  public void release_withBufferedSample_releasesAllocatedMemory() throws IOException {
+    Allocator allocator = mediaExtractorCompat.getAllocator();
+    addSingleSampleReadActions(fakeExtractor);
     mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
-    mediaExtractorCompat.selectTrack(0);
-    assertThat(mediaExtractorCompat.getTrackCount()).isEqualTo(1);
-    assertThat(mediaExtractorCompat.getSampleSize()).isEqualTo(3);
+    mediaExtractorCompat.selectTrack(/* trackIndex= */ 0);
+    assertThat(mediaExtractorCompat.getSampleTime()).isEqualTo(0);
+    assertThat(allocator.getTotalBytesAllocated()).isGreaterThan(0);
 
     mediaExtractorCompat.release();
 
-    assertThat(mediaExtractorCompat.getTrackCount()).isEqualTo(0);
-    assertThat(mediaExtractorCompat.getSampleTrackIndex()).isEqualTo(-1);
-    assertThat(mediaExtractorCompat.getSampleSize()).isEqualTo(-1);
-    assertThat(mediaExtractorCompat.getSampleTime()).isEqualTo(-1);
-    assertThat(mediaExtractorCompat.getSampleFlags()).isEqualTo(-1);
-    assertThat(mediaExtractorCompat.advance()).isFalse();
+    assertThat(allocator.getTotalBytesAllocated()).isEqualTo(0);
   }
 
   @Test
