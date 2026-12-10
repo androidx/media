@@ -60,6 +60,10 @@
         (`getBackBufferDurationUs(PlayerId)` and
         `retainBackBufferFromKeyframe(PlayerId)`)
         ([#3615](https://github.com/androidx/media/issues/3615)).
+    *   Fix an issue where ExoPlayer with `setPauseAtEndOfMediaItems(true)`
+        could read into the next media item before pausing when a media item
+        ends with a period shorter than the renderer read-ahead distance
+        ([#3583](https://github.com/androidx/media/issues/3583)).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

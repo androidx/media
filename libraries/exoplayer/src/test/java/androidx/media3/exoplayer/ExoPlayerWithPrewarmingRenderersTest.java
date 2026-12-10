@@ -17,6 +17,7 @@ package androidx.media3.exoplayer;
 
 import static androidx.media3.common.Player.REPEAT_MODE_ONE;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.format;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilError;
@@ -26,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
@@ -51,6 +53,7 @@ import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
 import androidx.media3.exoplayer.metadata.MetadataOutput;
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
@@ -3588,6 +3591,221 @@ public class ExoPlayerWithPrewarmingRenderersTest {
     assertThat(h264PrimaryRenderer.getFormatsRead()).containsExactly(formatH264);
     assertThat(av1Renderer.getFormatsRead()).containsExactly(formatAv1);
     assertThat(h264SecondaryRenderer.getFormatsRead()).containsExactly(formatH264);
+  }
+
+  @Test
+  public void pauseAtEndOfMediaItems_withShortLastPeriod_doesNotPrewarmNextItem() throws Exception {
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(
+                new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock))
+            .build();
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    MediaSource firstItemSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build()),
+                    ExoPlayerTestRunner.VIDEO_FORMAT))
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+                    ExoPlayerTestRunner.AUDIO_FORMAT))
+            .build();
+    MediaSource secondItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build()),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT);
+    Player.Listener listener = mock(Player.Listener.class);
+    player.addListener(listener);
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+    @Renderer.State int secondaryVideoStateAtPause = secondaryVideoRenderer.getState();
+    @Player.State int playbackStateAtPause = player.getPlaybackState();
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtPauseMs = player.getContentPosition();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(secondaryVideoStateAtPause).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(playbackStateAtPause).isEqualTo(Player.STATE_READY);
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(contentPositionAtPauseMs).isEqualTo(2_100);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
+    verify(listener, times(2))
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM);
+  }
+
+  @Test
+  public void setPauseAtEndOfMediaItems_enabledWhilePrewarmingNextItem_disablesPrewarmingAndPauses()
+      throws Exception {
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(
+                new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock))
+            .build();
+    Player.Listener listener = mock(Player.Listener.class);
+    player.addListener(listener);
+    Renderer primaryVideoRenderer = player.getRenderer(/* index= */ 0);
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    FakeTimeline timeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setDurationUs(2_000_000)
+                .setWindowPositionInFirstPeriodUs(0)
+                .build());
+    MediaSource firstItemSource =
+        new FakeMediaSource.Builder()
+            .setTimeline(timeline)
+            .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
+            .setTrackDataFactory((format, mediaPeriodId) ->
+                ImmutableList.of(
+                    format(format),
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 1_500_000, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM))
+            .build();
+    player.setMediaSources(
+        ImmutableList.of(
+            firstItemSource,
+            new FakeMediaSource(
+                timeline, ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT)));
+
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(
+            () -> secondaryVideoRenderer.getState() == Renderer.STATE_ENABLED);
+    boolean primaryHasReadToEndWhenEnabled = primaryVideoRenderer.hasReadStreamToEnd();
+    player.setPauseAtEndOfMediaItems(true);
+    advance(player).untilPlayWhenReadyIs(false);
+    @Renderer.State int secondaryVideoStateAtPause = secondaryVideoRenderer.getState();
+    @Player.State int playbackStateAtPause = player.getPlaybackState();
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtPauseMs = player.getContentPosition();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(primaryHasReadToEndWhenEnabled).isFalse();
+    assertThat(secondaryVideoStateAtPause).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(playbackStateAtPause).isEqualTo(Player.STATE_READY);
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(contentPositionAtPauseMs).isEqualTo(2_000);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
+    verify(listener, times(2))
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM);
+  }
+
+  @Test
+  public void
+      setPauseAtEndOfMediaItems_enabledWhilePrewarmingCurrentAndNextItem_keepsPrewarmingCurrentItem()
+          throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      // Renderers only prewarm different periods with per-stream media progression.
+      return;
+    }
+    Clock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setClock(fakeClock)
+            .setRenderersFactory(
+                new FakeRenderersFactorySupportingSecondaryVideoRenderer(fakeClock) {
+                  @Override
+                  public @Nullable Renderer createSecondaryRenderer(
+                      Renderer renderer,
+                      Handler eventHandler,
+                      VideoRendererEventListener videoRendererEventListener,
+                      AudioRendererEventListener audioRendererEventListener,
+                      TextOutput textRendererOutput,
+                      MetadataOutput metadataRendererOutput) {
+                    if (renderer instanceof FakeAudioRenderer) {
+                      return new FakeAudioRenderer(
+                          clock.createHandler(eventHandler.getLooper(), /* callback= */ null),
+                          audioRendererEventListener);
+                    }
+                    return super.createSecondaryRenderer(
+                        renderer,
+                        eventHandler,
+                        videoRendererEventListener,
+                        audioRendererEventListener,
+                        textRendererOutput,
+                        metadataRendererOutput);
+                  }
+                })
+            .build();
+    Renderer secondaryVideoRenderer = player.getSecondaryRenderer(/* index= */ 0);
+    Renderer secondaryAudioRenderer = player.getSecondaryRenderer(/* index= */ 1);
+    // The video renderer has no track in the last period of the first item, so it prewarms the
+    // second item while the audio renderer is still prewarming the last period of the first item.
+    MediaSource firstItemSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build()),
+                    ExoPlayerTestRunner.VIDEO_FORMAT,
+                    ExoPlayerTestRunner.AUDIO_FORMAT))
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build()),
+                    ExoPlayerTestRunner.AUDIO_FORMAT))
+            .build();
+    MediaSource secondItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build()),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource));
+
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            secondaryAudioRenderer.getState() == Renderer.STATE_ENABLED
+                && secondaryVideoRenderer.getState() == Renderer.STATE_ENABLED);
+    int mediaItemIndexWhenPrewarming = player.getCurrentMediaItemIndex();
+    long contentPositionWhenPrewarmingMs = player.getContentPosition();
+    player.setPauseAtEndOfMediaItems(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    @Renderer.State int secondaryAudioStateAfterEnabling = secondaryAudioRenderer.getState();
+    @Renderer.State int secondaryVideoStateAfterEnabling = secondaryVideoRenderer.getState();
+    advance(player).untilPlayWhenReadyIs(false);
+    @Player.State int playbackStateAtPause = player.getPlaybackState();
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtPauseMs = player.getContentPosition();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(mediaItemIndexWhenPrewarming).isEqualTo(0);
+    assertThat(contentPositionWhenPrewarmingMs).isLessThan(2_000);
+    assertThat(secondaryAudioStateAfterEnabling).isEqualTo(Renderer.STATE_ENABLED);
+    assertThat(secondaryVideoStateAfterEnabling).isEqualTo(Renderer.STATE_DISABLED);
+    assertThat(playbackStateAtPause).isEqualTo(Player.STATE_READY);
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(contentPositionAtPauseMs).isEqualTo(3_000);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
   }
 
   private static FakeMediaClockRenderer createMediaClockAudioRenderer(
