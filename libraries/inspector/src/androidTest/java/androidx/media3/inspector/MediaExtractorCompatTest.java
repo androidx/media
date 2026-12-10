@@ -69,6 +69,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.base.Function;
+import com.google.common.collect.ImmutableList;
 import com.google.common.io.Files;
 import com.google.common.primitives.Bytes;
 import com.google.common.truth.Expect;
@@ -1543,6 +1544,130 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING and the AV1 profile and level constants
+  public void getTrackFormat_av1CompatibilityTrack_returnsAv1ProfileAndLevel() throws Exception {
+    // An AV1CodecConfigurationRecord with seq_profile 0, seq_level_idx_0 8, high_bitdepth 1 and
+    // 4:2:0 chroma subsampling.
+    byte[] av1Config = TestUtil.createByteArray(0x81, 0x08, 0x4C, 0x00);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dav1.10.04")
+            .setInitializationData(ImmutableList.of(av1Config))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_AV1);
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_CODECS_STRING))
+        .isEqualTo("av01.0.08M.10");
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AV1Level4);
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING
+  public void getTrackFormat_compatibilityTrackNoCsd_omitsProfileAndLevel() throws Exception {
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.08.04")
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_CODECS_STRING)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING
+  public void getTrackFormat_compatibilityTrackNoSps_omitsProfileAndLevel() throws Exception {
+    byte[] pps = TestUtil.createByteArray(0x00, 0x00, 0x00, 0x01, 0x68, 0xEB, 0xEF, 0x2C);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvav.09.05")
+            .setInitializationData(ImmutableList.of(pps))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_CODECS_STRING)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING
+  public void getTrackFormat_compatibilityTrackPartialSps_omitsProfileAndLevel() throws Exception {
+    byte[] spsHeaderOnly = TestUtil.createByteArray(0x00, 0x00, 0x00, 0x01, 0x67);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvav.09.05")
+            .setInitializationData(ImmutableList.of(spsHeaderOnly))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_CODECS_STRING)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING
+  public void getTrackFormat_av1CompatibilityBadVersion_omitsProfileAndLevel() throws Exception {
+    // An AV1CodecConfigurationRecord with unsupported version 2 (0x82 instead of 0x81).
+    byte[] av1Config = TestUtil.createByteArray(0x82, 0x08, 0x4C, 0x00);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dav1.10.04")
+            .setInitializationData(ImmutableList.of(av1Config))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_AV1);
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_CODECS_STRING)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For KEY_CODECS_STRING
+  public void getTrackFormat_av1CompatibilityTruncatedCsd_omitsProfileAndLevel() throws Exception {
+    byte[] truncatedAv1Config = TestUtil.createByteArray(0x81);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dav1.10.04")
+            .setInitializationData(ImmutableList.of(truncatedAv1Config))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat compatibilityFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_AV1);
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_CODECS_STRING)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(compatibilityFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
   public void getTrackFormat_withFrameRateRoundingToZero_omitsFrameRate() throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
       TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
@@ -1793,6 +1918,15 @@ public class MediaExtractorCompatTest {
         },
         ENCRYPTED_SAMPLE_INITIALIZATION_VECTOR.toArray(),
         sampleData);
+  }
+
+  private void queueVideoTrack(Format format) {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+      extractorOutput.endTracks();
+      output.format(format);
+      return Extractor.RESULT_CONTINUE;
+    });
   }
 
   private void queueEncryptedSamples(TrackOutput.CryptoData cryptoData, byte[]... samples) {

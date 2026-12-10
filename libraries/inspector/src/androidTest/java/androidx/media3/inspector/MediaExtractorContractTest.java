@@ -686,6 +686,66 @@ public class MediaExtractorContractTest {
     assertThat(audioFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
   }
 
+  // Before API 30, platform MediaExtractor exposes a single track for a Dolby Vision stream.
+  @Test
+  @SdkSuppress(minSdkVersion = 30)
+  public void getTrackFormat_avcCompatibilityTrack_returnsAvcProfileAndLevel() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/video_dovi_1920x1080_60fps_dvav_09.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat dolbyVisionFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat compatibilityFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(dolbyVisionFormat.getString(MediaFormat.KEY_MIME))
+        .isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCLevel42);
+  }
+
+  // Before API 33, platform MediaExtractor reports HEVCProfileMain10HDR10 for this HLG stream.
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void getTrackFormat_hevcCompatibilityTrack_returnsHevcProfileAndLevel() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_edit_list.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat dolbyVisionFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat compatibilityFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(dolbyVisionFormat.getString(MediaFormat.KEY_MIME))
+        .isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4);
+  }
+
+  @Test
+  public void getTrackFormat_mvHevcStream_returnsHevcProfileAndLevel() throws Exception {
+    // Uses a MediaDataSource because openFd() only works for assets that are stored uncompressed.
+    mediaExtractorProxy.setDataSource(
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(
+                context, /* fileName= */ "media/mp4/water_180_mvhevc_5frames.mov")));
+    // Unlike the platform, MediaExtractorCompat exposes an MV-HEVC track before the HEVC track.
+    int hevcTrackIndex = mediaExtractorProxy.getTrackCount() - 1;
+
+    MediaFormat hevcFormat = mediaExtractorProxy.getTrackFormat(hevcTrackIndex);
+
+    assertThat(hevcFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(hevcFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain);
+    assertThat(hevcFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel52);
+  }
+
   @Test
   // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
   @SdkSuppress(minSdkVersion = 26)

@@ -147,6 +147,9 @@
     *   Fix `MediaExtractorCompat.getTrackFormat()` to expose
         `MediaFormat.KEY_LANGUAGE` as a 3-letter ISO 639-2/T language code
         instead of a BCP 47 tag, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to report the codecs string,
+        profile and level of the base layer for the backward-compatible track of
+        Dolby Vision and MV-HEVC streams.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a

@@ -15,7 +15,6 @@
  */
 package androidx.media3.inspector;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_OMIT_SAMPLE_DATA;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_PEEK;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_REQUIRE_FORMAT;
@@ -52,6 +51,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.NalUnitUtil;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
@@ -69,6 +69,7 @@ import androidx.media3.exoplayer.source.SampleStream.ReadDataResult;
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
+import androidx.media3.extractor.Av1Config;
 import androidx.media3.extractor.DiscardingTrackOutput;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.Extractor.ReadResult;
@@ -1067,10 +1068,17 @@ import org.jspecify.annotations.Nullable;
       this.compatibilityTrackMimeType = compatibilityTrackMimeType;
     }
 
-    @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_CODECS_STRING
     private MediaFormat createDownstreamMediaFormat(
         FormatHolder scratchFormatHolder, DecoderInputBuffer scratchNoDataDecoderInputBuffer) {
       Format format = getFormat(scratchFormatHolder, scratchNoDataDecoderInputBuffer);
+      if (compatibilityTrackMimeType != null) {
+        format =
+            format
+                .buildUpon()
+                .setSampleMimeType(compatibilityTrackMimeType)
+                .setCodecs(getCompatibilityTrackCodecs(format, compatibilityTrackMimeType))
+                .build();
+      }
       // MediaExtractor exposes the frame rate as an integer, and omits it if it rounds to zero.
       int frameRate = Math.round(format.frameRate);
       if (frameRate <= 0 && format.frameRate != Format.NO_VALUE) {
@@ -1087,12 +1095,6 @@ import org.jspecify.annotations.Nullable;
         mediaFormatResult.setString(
             MediaFormat.KEY_LANGUAGE, Util.bcp47LanguageTagToIso3(format.language));
       }
-      if (compatibilityTrackMimeType != null) {
-        if (SDK_INT >= 29) {
-          mediaFormatResult.removeKey(MediaFormat.KEY_CODECS_STRING);
-        }
-        mediaFormatResult.setString(MediaFormat.KEY_MIME, compatibilityTrackMimeType);
-      }
       Pair<Integer, Integer> profileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
       if (profileAndLevel != null) {
@@ -1105,6 +1107,41 @@ import org.jspecify.annotations.Nullable;
         }
       }
       return mediaFormatResult;
+    }
+
+    /** Returns the codecs string of a compatibility track, or {@code null} if it is unknown. */
+    private static @Nullable String getCompatibilityTrackCodecs(
+        Format upstreamFormat, String compatibilityTrackMimeType) {
+      if (upstreamFormat.initializationData.isEmpty()) {
+        return null;
+      }
+      byte[] firstBuffer = upstreamFormat.initializationData.get(0);
+      switch (compatibilityTrackMimeType) {
+        case MimeTypes.VIDEO_H264:
+          // The header of the SPS NAL unit is followed by the profile, constraint flags and level.
+          int spsOffset =
+              NalUnitUtil.findNalUnit(firstBuffer, 0, firstBuffer.length, new boolean[3]) + 3;
+          if (spsOffset + 4 > firstBuffer.length
+              || (firstBuffer[spsOffset] & 0x9F) != NalUnitUtil.H264_NAL_UNIT_TYPE_SPS) {
+            return null;
+          }
+          return CodecSpecificDataUtil.buildAvcCodecString(
+              firstBuffer[spsOffset + 1] & 0xFF,
+              firstBuffer[spsOffset + 2] & 0xFF,
+              firstBuffer[spsOffset + 3] & 0xFF);
+        case MimeTypes.VIDEO_H265:
+          return NalUnitUtil.getH265BaseLayerCodecsString(upstreamFormat.initializationData);
+        case MimeTypes.VIDEO_AV1:
+          try {
+            @Nullable Av1Config av1Config = Av1Config.parse(firstBuffer);
+            return av1Config != null ? av1Config.codecs : null;
+          } catch (ParserException e) {
+            Log.w(TAG, "Ignoring malformed AV1 initialization data.", e);
+            return null;
+          }
+        default:
+          return null;
+      }
     }
 
     private Format getFormat(
