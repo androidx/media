@@ -122,6 +122,9 @@
         ([#3591](https://github.com/androidx/media/pull/3591)).
     *   Matroska: Add support for zlib-compressed subtitle tracks
         ([#2361](https://github.com/androidx/media/issues/2361)).
+    *   Matroska: Add support for WebVTT subtitle and caption tracks
+        (`D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`) in WebM files
+        ([#3594](https://github.com/androidx/media/pull/3594)).
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been

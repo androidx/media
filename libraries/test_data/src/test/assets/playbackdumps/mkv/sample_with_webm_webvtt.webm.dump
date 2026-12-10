@@ -1,0 +1,49 @@
+MediaCodecAdapter (media3.video.vp9):
+  inputBuffers:
+    count = 4
+    input buffer #0:
+      timeUs = 1000000000000
+      contents = length 28, hash D379A5BE
+    input buffer #1:
+      timeUs = 1000000500000
+      contents = length 15, hash 945C2B7A
+    input buffer #2:
+      timeUs = 1000001000000
+      contents = length 15, hash 6FADB198
+    input buffer #3:
+      timeUs = 0
+      flags = 4
+      contents = length 0, hash 1
+  outputBuffers:
+    count = 3
+    output buffer #0:
+      timeUs = 1000000000000
+      size = 28
+      rendered = true
+    output buffer #1:
+      timeUs = 1000000500000
+      size = 15
+      rendered = true
+    output buffer #2:
+      timeUs = 1000001000000
+      size = 15
+      rendered = true
+TextOutput:
+  Subtitle[0]:
+    presentationTimeUs = 0
+    Cues = []
+  Subtitle[1]:
+    presentationTimeUs = 250000
+    Cue[0]:
+      text = First line
+             Second line
+      textAlignment = ALIGN_CENTER
+      line = 0.18
+      lineType = 0
+      lineAnchor = 0
+      position = 0.5
+      positionAnchor = 1
+      size = 1.0
+  Subtitle[2]:
+    presentationTimeUs = 1125000
+    Cues = []

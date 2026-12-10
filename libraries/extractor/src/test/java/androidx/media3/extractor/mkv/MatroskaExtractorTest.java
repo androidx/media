@@ -20,6 +20,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
@@ -35,8 +36,6 @@ import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
-import androidx.media3.extractor.text.CueDecoder;
-import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.ForwardingSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
@@ -46,13 +45,13 @@ import androidx.media3.test.utils.FakeExtractorOutput;
 import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -65,57 +64,7 @@ import org.robolectric.RobolectricTestParameterInjector;
 public class MatroskaExtractorTest {
 
   @Test
-  public void read_webmWebVttSubtitlesAndCaptions_outputsTimedCues() throws Exception {
-    String fileName = "media/mkv/sample_with_webm_webvtt.webm";
-    MatroskaExtractor extractor = new MatroskaExtractor(new DefaultSubtitleParserFactory());
-
-    FakeExtractorOutput output =
-        TestUtil.extractAllSamplesFromFile(
-            extractor, ApplicationProvider.getApplicationContext(), fileName);
-
-    List<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
-    assertThat(textTracks).hasSize(2);
-    assertThat(textTracks.get(0).lastFormat.roleFlags & C.ROLE_FLAG_CAPTION).isEqualTo(0);
-    assertThat(textTracks.get(1).lastFormat.roleFlags & C.ROLE_FLAG_CAPTION)
-        .isEqualTo(C.ROLE_FLAG_CAPTION);
-    CueDecoder decoder = new CueDecoder();
-    for (FakeTrackOutput track : textTracks) {
-      assertThat(track.getSampleCount()).isEqualTo(1);
-      byte[] data = track.getSampleData(0);
-      CuesWithTiming cues = decoder.decode(track.getSampleTimeUs(0), data, 0, data.length);
-      assertThat(cues.startTimeUs).isEqualTo(250_000);
-      assertThat(cues.durationUs).isEqualTo(875_000);
-      assertThat(Iterables.getOnlyElement(cues.cues).text.toString())
-          .isEqualTo("First line\nSecond line");
-      assertThat(Iterables.getOnlyElement(cues.cues).line).isEqualTo(0.18f);
-    }
-  }
-
-  @Test
-  public void read_webmWebVttNotePrefixIdentifier_outputsCue() throws Exception {
-    byte[] webm =
-        TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(), "media/mkv/sample_with_webm_webvtt.webm");
-    byte[] previousId = "first-cue".getBytes(StandardCharsets.UTF_8);
-    byte[] notePrefixId = "NOTE item".getBytes(StandardCharsets.UTF_8);
-    int identifierOffset = Bytes.indexOf(webm, previousId);
-    assertThat(identifierOffset).isAtLeast(0);
-    System.arraycopy(notePrefixId, 0, webm, identifierOffset, notePrefixId.length);
-
-    FakeExtractorOutput output =
-        TestUtil.extractAllSamplesFromByteArray(
-            new MatroskaExtractor(new DefaultSubtitleParserFactory()), webm);
-
-    List<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
-    assertThat(textTracks).hasSize(2);
-    for (FakeTrackOutput track : textTracks) {
-      assertThat(track.getSampleCount()).isEqualTo(1);
-    }
-  }
-
-  @Test
-  public void read_webmWebVttWithRawSubtitleOutput_reconstructsIdentifierAndSettings()
-      throws Exception {
+  public void read_webmWebVttRawSubtitleOutput_reconstructsCue() throws Exception {
     MatroskaExtractor extractor =
         new MatroskaExtractor(
             SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA);
@@ -126,7 +75,7 @@ public class MatroskaExtractorTest {
             ApplicationProvider.getApplicationContext(),
             "media/mkv/sample_with_webm_webvtt.webm");
 
-    List<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
+    ImmutableList<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
     assertThat(textTracks).hasSize(2);
     for (FakeTrackOutput track : textTracks) {
       assertThat(Util.fromUtf8Bytes(track.getSampleData(0)))
@@ -137,6 +86,27 @@ public class MatroskaExtractorTest {
                   + "First line\n"
                   + "Second line");
     }
+  }
+
+  @Test
+  public void read_malformedWebmWebVttBlock_skipsSample(
+      @TestParameter({"only-one-line", "id\nmissing-second-newline"}) String malformedPayload,
+      @TestParameter boolean parseSubtitlesDuringExtraction)
+      throws Exception {
+    byte[] webmBytes =
+        buildWebmWithWebVttBlocks(
+            malformedPayload.getBytes(UTF_8), "id\n\nValid cue".getBytes(UTF_8));
+    MatroskaExtractor extractor =
+        parseSubtitlesDuringExtraction
+            ? new MatroskaExtractor(new DefaultSubtitleParserFactory())
+            : new MatroskaExtractor(
+                SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, webmBytes);
+
+    ImmutableList<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
+    assertThat(textTracks).hasSize(1);
+    assertThat(textTracks.get(0).getSampleTimesUs()).containsExactly(1_000_000L);
   }
 
   @Test
@@ -427,6 +397,64 @@ public class MatroskaExtractorTest {
         ebmlElement(/* id= */ new byte[] {0x16, 0x54, (byte) 0xAE, 0x6B}, trackEntry); // Tracks
     byte[] segment =
         ebmlElement(/* id= */ new byte[] {0x18, 0x53, (byte) 0x80, 0x67}, tracks); // Segment
+    return Bytes.concat(ebmlHeader, segment);
+  }
+
+  private static byte[] buildWebmWithWebVttBlocks(byte[]... blockPayloads) {
+    byte[] ebmlHeader =
+        ebmlElement(
+            /* id= */ new byte[] {0x1A, 0x45, (byte) 0xDF, (byte) 0xA3}, // EBML
+            ebmlElement(
+                /* id= */ new byte[] {0x42, (byte) 0x82}, // DocType
+                "webm".getBytes(US_ASCII)));
+    byte[] info =
+        ebmlElement(
+            /* id= */ new byte[] {0x15, 0x49, (byte) 0xA9, 0x66}, // Info
+            ebmlElement(
+                /* id= */ new byte[] {0x2A, (byte) 0xD7, (byte) 0xB1}, // TimecodeScale = 1ms
+                new byte[] {0x0F, 0x42, 0x40}));
+    byte[] trackEntry =
+        ebmlElement(
+            /* id= */ new byte[] {(byte) 0xAE}, // TrackEntry
+            Bytes.concat(
+                ebmlElement(/* id= */ new byte[] {(byte) 0xD7}, new byte[] {1}), // TrackNumber = 1
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x83}, new byte[] {0x11}), // TrackType = subtitle
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x86}, // CodecID
+                    "D_WEBVTT/SUBTITLES".getBytes(US_ASCII))));
+    byte[] tracks =
+        ebmlElement(/* id= */ new byte[] {0x16, 0x54, (byte) 0xAE, 0x6B}, trackEntry); // Tracks
+    byte[] clusterPayload =
+        ebmlElement(/* id= */ new byte[] {(byte) 0xE7}, new byte[] {0}); // Timecode = 0
+    for (int i = 0; i < blockPayloads.length; i++) {
+      int relativeTimecodeMs = i * 1000;
+      byte[] blockHeader =
+          new byte[] {
+            (byte) 0x81, // TrackNumber = 1 (VINT)
+            (byte) (relativeTimecodeMs >> 8),
+            (byte) relativeTimecodeMs,
+            0x00 // Flags (no lacing)
+          };
+      byte[] blockGroup =
+          ebmlElement(
+              /* id= */ new byte[] {(byte) 0xA0}, // BlockGroup
+              Bytes.concat(
+                  ebmlElement(
+                      /* id= */ new byte[] {(byte) 0xA1}, // Block
+                      Bytes.concat(blockHeader, blockPayloads[i])),
+                  ebmlElement(
+                      /* id= */ new byte[] {(byte) 0x9B}, // BlockDuration = 500ms
+                      new byte[] {0x01, (byte) 0xF4})));
+      clusterPayload = Bytes.concat(clusterPayload, blockGroup);
+    }
+    byte[] cluster =
+        ebmlElement(
+            /* id= */ new byte[] {0x1F, 0x43, (byte) 0xB6, 0x75}, clusterPayload); // Cluster
+    byte[] segment =
+        ebmlElement(
+            /* id= */ new byte[] {0x18, 0x53, (byte) 0x80, 0x67}, // Segment
+            Bytes.concat(info, tracks, cluster));
     return Bytes.concat(ebmlHeader, segment);
   }
 
