@@ -36,6 +36,7 @@ dependencies {
   api(platform(libs.androidx.compose.bom))
   api(libs.androidx.compose.foundation)
 
+  implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.guava)
 
   testImplementation(libs.androidx.compose.ui.test)

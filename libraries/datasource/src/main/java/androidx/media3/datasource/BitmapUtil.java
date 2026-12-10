@@ -47,6 +47,8 @@ public final class BitmapUtil {
    *     method, or {@link C#LENGTH_UNSET} if no limits are enforced.
    * @throws ParserException if the {@code data} could not be decoded.
    */
+  // TODO(b/595370611): Share bitmap decoding and Exif handling with AsyncImage (including flip
+  // support, recycling the unrotated bitmap, and streaming).
   // BitmapFactory's options parameter is null-ok.
   @SuppressWarnings("nullness:argument.type.incompatible")
   public static Bitmap decode(
