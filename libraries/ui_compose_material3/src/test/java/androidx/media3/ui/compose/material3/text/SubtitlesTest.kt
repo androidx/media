@@ -142,6 +142,35 @@ class SubtitlesTest {
   }
 
   @Test
+  fun subtitles_withUserStyleChangedWhileCuesShown_restylesCues() = runComposeUiTest {
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+    setContent { Subtitles(player = player) }
+
+    setUserStyle(foregroundColor = Color.Yellow)
+    waitForIdle()
+
+    val style = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style
+    assertThat(style.color).isEqualTo(Color.Yellow)
+  }
+
+  @Test
+  fun subtitles_withFontScaleChangedWhileCuesShown_rescalesDefaultTextSize() = runComposeUiTest {
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+    setContent { Subtitles(player = player) }
+
+    shadowCaptioningManager.setFontScale(2f)
+    waitForIdle()
+
+    val fontSize = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize
+    val viewHeight = onRoot().fetchSemanticsNode().size.height
+    val expectedFontSize =
+      with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp() }
+    assertThat(fontSize.value).isWithin(0.01f).of(expectedFontSize.value)
+  }
+
+  @Test
   fun subtitles_textCueWithoutPositionAndLine_fallsBackToDefaultPositions() = runComposeUiTest {
     val cue = Cue.Builder().setText("Hello").build() // Position/line are DIMEN_UNSET
 

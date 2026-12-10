@@ -265,6 +265,10 @@
     *   Fix overlapping text cues with unset or line-number positioning in the
         subtitles of the `Player` composable in `media3-ui-compose-material3`
         ([#2237](https://github.com/androidx/media/issues/2237)).
+    *   Update the subtitles of the `Player` composable in
+        `media3-ui-compose-material3` when the user changes the system caption
+        style or font scale, using the new `CaptioningState` and
+        `rememberCaptioningState()` in `media3-ui-compose`.
     *   Add `thumb` and `track` parameters to `ProgressSlider`. The defaults,
         `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
         the seek position above the thumb while seeking and the buffered
