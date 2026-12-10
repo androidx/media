@@ -125,7 +125,9 @@ import org.jspecify.annotations.Nullable;
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
   private @Nullable DataSource currentDataSource;
+  private boolean isCurrentDataSourceOpen;
   private boolean isCurrentDataSourceNetwork;
+  private @Nullable Uri currentUri;
   private @Nullable MediaDataSource currentMediaDataSource;
   private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
@@ -363,6 +365,7 @@ import org.jspecify.annotations.Nullable;
       Util.closeQuietly(mediaDataSource);
       throw e;
     }
+    checkNotNull(mediaDataSource);
     currentMediaDataSource = mediaDataSource;
     // Platform MediaExtractor treats MediaDataSource as uncached (getCachedDuration returns -1),
     // so mark the adapter as non-network.
@@ -391,17 +394,12 @@ import org.jspecify.annotations.Nullable;
     hasBeenPrepared = true;
     offsetInCurrentFile = dataSpec.position;
     currentDataSource = dataSource;
+    currentUri = dataSpec.uri;
 
     try {
       currentDataSource.addTransferListener(transferListener);
-      long length = currentDataSource.open(dataSpec);
-      progressiveMediaExtractor.init(
-          currentDataSource,
-          checkNotNull(currentDataSource.getUri()),
-          currentDataSource.getResponseHeaders(),
-          /* position= */ 0,
-          length,
-          new ExtractorOutputImpl());
+      long length = openCurrentDataSource(dataSpec);
+      initProgressiveMediaExtractor(/* position= */ 0, length);
 
       boolean preparing = true;
       Throwable error = null;
@@ -457,9 +455,10 @@ import org.jspecify.annotations.Nullable;
     seekMap = null;
     pendingSeek = null;
     httpRequestHeaders = null;
-    DataSourceUtil.closeQuietly(currentDataSource);
+    closeCurrentDataSourceQuietly();
     currentDataSource = null;
     isCurrentDataSourceNetwork = false;
+    currentUri = null;
     Util.closeQuietly(currentMediaDataSource);
     currentMediaDataSource = null;
     if (duplicatedFileDescriptor != null) {
@@ -907,8 +906,9 @@ import org.jspecify.annotations.Nullable;
     }
     try {
       maybeResolvePendingSeek();
-    } catch (IOException e) {
+    } catch (Exception | OutOfMemoryError e) {
       Log.w(TAG, "Treating exception as the end of input.", e);
+      hasReachedEndOfInput = true;
       return false;
     }
 
@@ -953,22 +953,66 @@ import org.jspecify.annotations.Nullable;
   }
 
   private void reopenCurrentDataSource(long newPositionInStream) throws IOException {
-    DataSource currentDataSource = checkNotNull(this.currentDataSource);
-    Uri currentUri = checkNotNull(currentDataSource.getUri());
-    DataSourceUtil.closeQuietly(currentDataSource);
-    long length =
-        currentDataSource.open(
-            buildDataSpec(currentUri, offsetInCurrentFile + newPositionInStream));
-    if (length != C.LENGTH_UNSET) {
-      length += newPositionInStream;
+    Uri currentUri = checkNotNull(this.currentUri);
+    if (newPositionInStream < 0 || newPositionInStream > Long.MAX_VALUE - offsetInCurrentFile) {
+      throw ParserException.createForMalformedContainer(
+          "Invalid seek position: " + newPositionInStream, /* cause= */ null);
     }
-    progressiveMediaExtractor.init(
-        currentDataSource,
-        currentUri,
-        currentDataSource.getResponseHeaders(),
-        newPositionInStream,
-        length,
-        new ExtractorOutputImpl());
+    closeCurrentDataSourceQuietly();
+    long length =
+        openCurrentDataSource(buildDataSpec(currentUri, offsetInCurrentFile + newPositionInStream));
+    if (length != C.LENGTH_UNSET) {
+      if (length > Long.MAX_VALUE - newPositionInStream) {
+        length = C.LENGTH_UNSET;
+      } else {
+        length += newPositionInStream;
+      }
+    }
+    initProgressiveMediaExtractor(newPositionInStream, length);
+  }
+
+  private long openCurrentDataSource(DataSpec dataSpec) throws IOException {
+    DataSource currentDataSource = checkNotNull(this.currentDataSource);
+    isCurrentDataSourceOpen = true;
+    try {
+      long length = currentDataSource.open(dataSpec);
+      return length < 0 ? C.LENGTH_UNSET : length;
+    } catch (IOException e) {
+      closeCurrentDataSourceQuietly();
+      throw e;
+    } catch (Exception | OutOfMemoryError e) {
+      closeCurrentDataSourceQuietly();
+      // Wrap unchecked exceptions and OutOfMemoryError so that failures opening the source surface
+      // as an IOException, matching the platform MediaExtractor.
+      throw new IOException("Exception encountered while opening data source.", e);
+    }
+  }
+
+  private void closeCurrentDataSourceQuietly() {
+    if (isCurrentDataSourceOpen) {
+      isCurrentDataSourceOpen = false;
+      DataSourceUtil.closeQuietly(currentDataSource);
+    }
+  }
+
+  private void initProgressiveMediaExtractor(long position, long length) throws IOException {
+    DataSource currentDataSource = checkNotNull(this.currentDataSource);
+    try {
+      progressiveMediaExtractor.init(
+          currentDataSource,
+          checkNotNull(currentDataSource.getUri()),
+          currentDataSource.getResponseHeaders(),
+          position,
+          length,
+          new ExtractorOutputImpl());
+    } catch (IOException e) {
+      throw e;
+    } catch (Exception | OutOfMemoryError e) {
+      // Wrap unchecked exceptions and OutOfMemoryError like the read loop does, so that failures
+      // while sniffing or initializing the extractor surface as a ParserException.
+      throw ParserException.createForMalformedContainer(
+          "Exception encountered while initializing extractor.", /* cause= */ e);
+    }
   }
 
   private void onSampleQueueFormatInitialized(
@@ -997,9 +1041,9 @@ import org.jspecify.annotations.Nullable;
       return; // Nothing to do.
     }
     SeekPoint pendingSeek = checkNotNull(this.pendingSeek);
+    this.pendingSeek = null;
     progressiveMediaExtractor.seek(pendingSeek.position, pendingSeek.timeUs);
     reopenCurrentDataSource(pendingSeek.position);
-    this.pendingSeek = null;
   }
 
   /**

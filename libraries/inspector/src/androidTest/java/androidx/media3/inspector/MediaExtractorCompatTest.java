@@ -22,6 +22,7 @@ import static androidx.media3.common.MimeTypes.VIDEO_H264;
 import static androidx.media3.common.MimeTypes.VIDEO_MP4;
 import static androidx.media3.test.utils.TestUtil.buildTestData;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
@@ -44,10 +45,13 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
@@ -293,6 +297,268 @@ public class MediaExtractorCompatTest {
             ParserException.class,
             () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
     assertThat(exception).hasCauseThat().isInstanceOf(OutOfMemoryError.class);
+  }
+
+  @Test
+  public void setDataSource_sniffThrowsOutOfMemoryError_throwsParserException() {
+    Extractor sniffFailingExtractor =
+        new FakeExtractor() {
+          @Override
+          public boolean sniff(ExtractorInput input) {
+            throw new OutOfMemoryError();
+          }
+        };
+    // The input is only sniffed if there is more than one extractor.
+    ExtractorsFactory factory = () -> new Extractor[] {sniffFailingExtractor, fakeExtractor};
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(
+            factory, new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class, () -> extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(exception).hasCauseThat().isInstanceOf(OutOfMemoryError.class);
+  }
+
+  @Test
+  public void setDataSource_openThrowsOutOfMemoryError_throwsIOException() {
+    AtomicInteger closeCount = new AtomicInteger();
+    FakeDataSource dataSource =
+        createOpenFailingFakeDataSource(
+            /* failOnOpenIndex= */ 0,
+            () -> {
+              throw new OutOfMemoryError("open failed");
+            },
+            closeCount);
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(() -> new Extractor[] {fakeExtractor}, () -> dataSource);
+
+    IOException exception =
+        assertThrows(
+            IOException.class, () -> extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(exception).isNotInstanceOf(ParserException.class);
+    assertThat(exception).hasCauseThat().isInstanceOf(OutOfMemoryError.class);
+    assertThat(closeCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void setDataSource_openThrowsIOException_propagatesUnchanged() {
+    IOException expectedException = new IOException("open io failed");
+    DataSource dataSource =
+        new ResolvingDataSource(
+            new FakeDataSource(),
+            dataSpec -> {
+              throw expectedException;
+            });
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(() -> new Extractor[] {fakeExtractor}, () -> dataSource);
+
+    IOException thrown =
+        assertThrows(
+            IOException.class, () -> extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(thrown).isSameInstanceAs(expectedException);
+  }
+
+  @Test
+  public void setDataSource_unrecognizedInput_throwsUnrecognizedInputFormatException() {
+    Extractor nonMatchingExtractor =
+        new FakeExtractor() {
+          @Override
+          public boolean sniff(ExtractorInput input) {
+            return false;
+          }
+        };
+    ExtractorsFactory factory = () -> new Extractor[] {nonMatchingExtractor, nonMatchingExtractor};
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(
+            factory, new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
+
+    assertThrows(
+        UnrecognizedInputFormatException.class,
+        () -> extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+  }
+
+  @Test
+  public void setDataSource_seekToNegativePosition_throwsParserException() {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      seekPosition.position = -1;
+      return Extractor.RESULT_SEEK;
+    });
+
+    assertThrows(
+        ParserException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+  }
+
+  @Test
+  public void setDataSource_seekPositionOverflowsOffset_throwsParserException() {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      seekPosition.position = Long.MAX_VALUE - 5;
+      return Extractor.RESULT_SEEK;
+    });
+
+    assertThrows(
+        ParserException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 10));
+  }
+
+  @Test
+  public void setDataSource_nullMediaDataSource_throwsNullPointerException() {
+    assertThrows(
+        NullPointerException.class,
+        () -> mediaExtractorCompat.setDataSource((MediaDataSource) null));
+  }
+
+  @Test
+  public void advance_seekReopenThrowsOutOfMemoryError_staysAtEnd() throws Exception {
+    AtomicInteger closeCount = new AtomicInteger();
+    FakeDataSource dataSource =
+        createOpenFailingFakeDataSource(
+            /* failOnOpenIndex= */ 1,
+            () -> {
+              throw new OutOfMemoryError("reopen failed");
+            },
+            closeCount);
+    addSingleSampleReadActions(fakeExtractor);
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(() -> new Extractor[] {fakeExtractor}, () -> dataSource);
+    extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+    extractor.selectTrack(/* trackIndex= */ 0);
+    extractor.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+
+    boolean firstAdvance = extractor.advance();
+    long sampleTimeAfterFailure = extractor.getSampleTime();
+    boolean secondAdvance = extractor.advance();
+    extractor.release();
+
+    assertThat(firstAdvance).isFalse();
+    assertThat(sampleTimeAfterFailure).isEqualTo(-1);
+    assertThat(secondAdvance).isFalse();
+    assertThat(dataSource.getAndClearOpenedDataSpecs()).hasLength(2);
+    assertThat(closeCount.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void seekTo_afterSeekReopenThrowsOutOfMemoryError_recovers() throws Exception {
+    AtomicInteger closeCount = new AtomicInteger();
+    FakeDataSource dataSource =
+        createOpenFailingFakeDataSource(
+            /* failOnOpenIndex= */ 1,
+            () -> {
+              throw new OutOfMemoryError("reopen failed");
+            },
+            closeCount);
+    addSingleSampleReadActions(fakeExtractor);
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(() -> new Extractor[] {fakeExtractor}, () -> dataSource);
+    extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+    extractor.selectTrack(/* trackIndex= */ 0);
+    extractor.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+    assertThat(extractor.advance()).isFalse();
+
+    extractor.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+    long sampleTimeAfterRecovery = extractor.getSampleTime();
+    extractor.release();
+
+    assertThat(sampleTimeAfterRecovery).isEqualTo(0);
+    assertThat(dataSource.getAndClearOpenedDataSpecs()).hasLength(3);
+    assertThat(closeCount.get()).isEqualTo(3);
+  }
+
+  @Test
+  public void seekTo_afterRedirect_reopensWithOriginalUri() throws Exception {
+    Uri originalUri = Uri.parse("https://example.com/original.mp4");
+    Uri redirectedUri = Uri.parse("https://cdn.other.example/redirected.mp4");
+    FakeDataSource fakeDataSource =
+        new FakeDataSource(
+            new FakeDataSet().setData(originalUri, new byte[] {0}), /* isNetwork= */ true);
+    DataSource redirectingDataSource =
+        new ResolvingDataSource(
+            fakeDataSource,
+            new ResolvingDataSource.Resolver() {
+              @Override
+              public DataSpec resolveDataSpec(DataSpec dataSpec) {
+                return dataSpec;
+              }
+
+              @Override
+              public Uri resolveReportedUri(Uri uri) {
+                return redirectedUri;
+              }
+            });
+    addSingleSampleReadActions(fakeExtractor);
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(
+            () -> new Extractor[] {fakeExtractor}, () -> redirectingDataSource);
+    extractor.setDataSource(originalUri, /* offset= */ 0);
+    extractor.selectTrack(/* trackIndex= */ 0);
+
+    extractor.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+    long sampleTime = extractor.getSampleTime();
+    extractor.release();
+
+    assertThat(sampleTime).isEqualTo(0);
+    DataSpec[] openedDataSpecs = fakeDataSource.getAndClearOpenedDataSpecs();
+    assertThat(openedDataSpecs).hasLength(2);
+    assertThat(openedDataSpecs[0].uri).isEqualTo(originalUri);
+    assertThat(openedDataSpecs[1].uri).isEqualTo(originalUri);
+  }
+
+  @Test
+  public void setDataSource_reopenLengthOverflows_usesLengthUnset() throws Exception {
+    long[] observedReopenLength = new long[] {0};
+    DataSource oversizedLengthDataSource =
+        new BaseDataSource(/* isNetwork= */ false) {
+          private boolean openCalled;
+          private @Nullable Uri uri;
+
+          @Override
+          public long open(DataSpec dataSpec) {
+            checkState(!openCalled);
+            openCalled = true;
+            uri = dataSpec.uri;
+            return Long.MAX_VALUE;
+          }
+
+          @Override
+          public int read(byte[] buffer, int offset, int length) {
+            return C.RESULT_END_OF_INPUT;
+          }
+
+          @Override
+          public @Nullable Uri getUri() {
+            return uri;
+          }
+
+          @Override
+          public void close() {
+            checkState(openCalled);
+            openCalled = false;
+            uri = null;
+          }
+        };
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      seekPosition.position = 10;
+      return Extractor.RESULT_SEEK;
+    });
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      observedReopenLength[0] = input.getLength();
+      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+      extractorOutput.endTracks();
+      output.format(PLACEHOLDER_FORMAT_VIDEO);
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    MediaExtractorCompat extractor =
+        new MediaExtractorCompat(
+            () -> new Extractor[] {fakeExtractor}, () -> oversizedLengthDataSource);
+
+    extractor.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+    extractor.release();
+
+    assertThat(observedReopenLength[0]).isEqualTo(C.LENGTH_UNSET);
   }
 
   @Test
@@ -2048,6 +2314,39 @@ public class MediaExtractorCompatTest {
       outputSample(outputs[0], /* timeUs= */ 0, /* size= */ 3, /* offset= */ 0);
       return Extractor.RESULT_CONTINUE;
     });
+  }
+
+  private static FakeDataSource createOpenFailingFakeDataSource(
+      int failOnOpenIndex, Runnable onFailOpen, AtomicInteger closeCount) {
+    FakeDataSource dataSource =
+        new FakeDataSource(new FakeDataSet().setData(PLACEHOLDER_URI, new byte[] {0})) {
+          @Override
+          protected void onClosed() {
+            closeCount.incrementAndGet();
+          }
+        };
+    AtomicInteger openCount = new AtomicInteger();
+    dataSource.addTransferListener(
+        new TransferListener() {
+          @Override
+          public void onTransferInitializing(
+              DataSource source, DataSpec dataSpec, boolean isNetwork) {
+            if (openCount.getAndIncrement() == failOnOpenIndex) {
+              onFailOpen.run();
+            }
+          }
+
+          @Override
+          public void onTransferStart(DataSource source, DataSpec dataSpec, boolean isNetwork) {}
+
+          @Override
+          public void onBytesTransferred(
+              DataSource source, DataSpec dataSpec, boolean isNetwork, int bytesTransferred) {}
+
+          @Override
+          public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {}
+        });
+    return dataSource;
   }
 
   // Internal classes.

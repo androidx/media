@@ -150,6 +150,9 @@
     *   Fix `MediaExtractorCompat.getTrackFormat()` to report the codecs string,
         profile and level of the base layer for the backward-compatible track of
         Dolby Vision and MV-HEVC streams.
+    *   Fix `MediaExtractorCompat.setDataSource()` to wrap unchecked exceptions
+        and `OutOfMemoryError` from opening or initializing the input as an
+        `IOException`, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a

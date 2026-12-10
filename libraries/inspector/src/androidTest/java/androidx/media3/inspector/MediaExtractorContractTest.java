@@ -242,6 +242,55 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_mediaDataSourceReadAtThrowsRuntimeException_throwsIOException() {
+    AtomicBoolean readAtCalled = new AtomicBoolean(false);
+    MediaDataSource mediaDataSource =
+        new MediaDataSource() {
+          @Override
+          public int readAt(long position, byte[] buffer, int offset, int size) {
+            readAtCalled.set(true);
+            throw new IllegalStateException();
+          }
+
+          @Override
+          public long getSize() {
+            // Report a non-empty source so that reads are attempted.
+            return 1024;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+    assertThat(readAtCalled.get()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceGetSizeThrowsRuntimeException_throwsIOException() {
+    AtomicBoolean getSizeCalled = new AtomicBoolean(false);
+    MediaDataSource mediaDataSource =
+        new MediaDataSource() {
+          @Override
+          public int readAt(long position, byte[] buffer, int offset, int size) {
+            return -1;
+          }
+
+          @Override
+          public long getSize() {
+            getSizeCalled.set(true);
+            throw new IllegalStateException();
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+    assertThat(getSizeCalled.get()).isTrue();
+  }
+
+  @Test
   public void release_withMediaDataSource_closesMediaDataSource() throws IOException {
     ByteArrayMediaDataSource mediaDataSource =
         new ByteArrayMediaDataSource(
