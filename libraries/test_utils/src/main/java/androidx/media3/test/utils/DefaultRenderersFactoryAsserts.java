@@ -42,6 +42,7 @@ import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
@@ -114,6 +115,48 @@ public final class DefaultRenderersFactoryAsserts {
   }
 
   /**
+   * Asserts that an extension decoder is properly prioritized in the unified renderer pipeline
+   * according to {@link DefaultRenderersFactory.ExtensionRendererMode}.
+   *
+   * <p>This method is experimental and may be renamed or removed in a future release.
+   *
+   * @param extensionRendererClass The legacy extension renderer class that should not be
+   *     instantiated.
+   * @param trackType The track type (either {@link C#TRACK_TYPE_VIDEO} or {@link
+   *     C#TRACK_TYPE_AUDIO}).
+   * @param format The media format to decode. For {@link C#TRACK_TYPE_VIDEO}, {@link Format#codecs}
+   *     must be {@code null} (use {@link #assertUnifiedExtensionDecoderPreference(Class, int,
+   *     Format, MediaCodecInfo, String)} when testing explicit codec profile/level capabilities).
+   * @param platformCodecName The name of the platform decoder candidate.
+   * @param extensionCodecName The name of the extension decoder candidate.
+   * @throws Exception If an error occurs initializing or running the renderer.
+   */
+  @ExperimentalApi // TODO(b/594633404): Remove or make non-experimental.
+  public static void assertUnifiedExtensionDecoderPreference(
+      Class<? extends Renderer> extensionRendererClass,
+      @C.TrackType int trackType,
+      Format format,
+      String platformCodecName,
+      String extensionCodecName)
+      throws Exception {
+    checkNotNull(format.sampleMimeType);
+    checkArgument(
+        trackType != C.TRACK_TYPE_VIDEO || format.codecs == null,
+        "Pass a MediaCodecInfo with CodecCapabilities when testing video Format.codecs");
+    MediaCodecInfo platformCodecInfo =
+        MediaCodecInfo.newInstance(
+            platformCodecName,
+            format.sampleMimeType,
+            format.sampleMimeType,
+            /* capabilities= */ null,
+            /* hardwareAccelerated= */ false,
+            /* softwareOnly= */ true,
+            /* vendor= */ false);
+    assertUnifiedExtensionDecoderPreference(
+        extensionRendererClass, trackType, format, platformCodecInfo, extensionCodecName);
+  }
+
+  /**
    * Asserts that when {@link Flags#FLAG_UNIFIED_DECODER_RENDERER} is enabled, {@link
    * DefaultRenderersFactory} orders {@code platformCodecInfo} and {@code extensionCodecName}
    * according to {@link DefaultRenderersFactory.ExtensionRendererMode} without instantiating {@code
@@ -123,7 +166,8 @@ public final class DefaultRenderersFactoryAsserts {
    *
    * @param extensionRendererClass The legacy extension renderer class that must not be
    *     instantiated.
-   * @param trackType The track type ({@link C#TRACK_TYPE_VIDEO}).
+   * @param trackType The track type (either {@link C#TRACK_TYPE_VIDEO} or {@link
+   *     C#TRACK_TYPE_AUDIO}).
    * @param format The media format to decode.
    * @param platformCodecInfo The platform decoder candidate.
    * @param extensionCodecName The name of the extension decoder candidate.
@@ -137,7 +181,9 @@ public final class DefaultRenderersFactoryAsserts {
       MediaCodecInfo platformCodecInfo,
       String extensionCodecName)
       throws Exception {
-    checkArgument(trackType == C.TRACK_TYPE_VIDEO, "trackType must be TRACK_TYPE_VIDEO");
+    checkArgument(
+        trackType == C.TRACK_TYPE_VIDEO || trackType == C.TRACK_TYPE_AUDIO,
+        "trackType must be TRACK_TYPE_VIDEO or TRACK_TYPE_AUDIO");
     checkNotNull(format.sampleMimeType);
     checkState(
         Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER),
@@ -221,43 +267,45 @@ public final class DefaultRenderersFactoryAsserts {
         .containsExactly(platformCodecName, extensionCodecName)
         .inOrder();
 
-    List<String> secondaryCodecsPrefer =
-        getAttemptedCodecNames(
-            extensionRendererClass,
-            trackType,
-            format,
-            platformCodecInfo,
-            EXTENSION_RENDERER_MODE_PREFER,
-            /* useSecondaryRenderer= */ true);
-    assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_PREFER")
-        .that(secondaryCodecsPrefer)
-        .containsExactly(extensionCodecName, platformCodecName)
-        .inOrder();
+    if (trackType == C.TRACK_TYPE_VIDEO) {
+      List<String> secondaryCodecsPrefer =
+          getAttemptedCodecNames(
+              extensionRendererClass,
+              trackType,
+              format,
+              platformCodecInfo,
+              EXTENSION_RENDERER_MODE_PREFER,
+              /* useSecondaryRenderer= */ true);
+      assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_PREFER")
+          .that(secondaryCodecsPrefer)
+          .containsExactly(extensionCodecName, platformCodecName)
+          .inOrder();
 
-    List<String> secondaryCodecsOn =
-        getAttemptedCodecNames(
-            extensionRendererClass,
-            trackType,
-            format,
-            platformCodecInfo,
-            EXTENSION_RENDERER_MODE_ON,
-            /* useSecondaryRenderer= */ true);
-    assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_ON")
-        .that(secondaryCodecsOn)
-        .containsExactly(platformCodecName, extensionCodecName)
-        .inOrder();
+      List<String> secondaryCodecsOn =
+          getAttemptedCodecNames(
+              extensionRendererClass,
+              trackType,
+              format,
+              platformCodecInfo,
+              EXTENSION_RENDERER_MODE_ON,
+              /* useSecondaryRenderer= */ true);
+      assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_ON")
+          .that(secondaryCodecsOn)
+          .containsExactly(platformCodecName, extensionCodecName)
+          .inOrder();
 
-    List<String> secondaryCodecsOff =
-        getAttemptedCodecNames(
-            extensionRendererClass,
-            trackType,
-            format,
-            platformCodecInfo,
-            EXTENSION_RENDERER_MODE_OFF,
-            /* useSecondaryRenderer= */ true);
-    assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_OFF")
-        .that(secondaryCodecsOff)
-        .containsExactly(platformCodecName);
+      List<String> secondaryCodecsOff =
+          getAttemptedCodecNames(
+              extensionRendererClass,
+              trackType,
+              format,
+              platformCodecInfo,
+              EXTENSION_RENDERER_MODE_OFF,
+              /* useSecondaryRenderer= */ true);
+      assertWithMessage("secondary renderer in EXTENSION_RENDERER_MODE_OFF")
+          .that(secondaryCodecsOff)
+          .containsExactly(platformCodecName);
+    }
   }
 
   private static Renderer[] createRenderers(
@@ -328,8 +376,13 @@ public final class DefaultRenderersFactoryAsserts {
       @Nullable Renderer targetRenderer = null;
       for (Renderer renderer : renderers) {
         assertThat(renderer).isNotInstanceOf(extensionRendererClass);
-        if (renderer.getTrackType() == trackType && renderer instanceof MediaCodecVideoRenderer) {
-          targetRenderer = renderer;
+        if (renderer.getTrackType() == trackType) {
+          if (trackType == C.TRACK_TYPE_VIDEO && renderer instanceof MediaCodecVideoRenderer) {
+            targetRenderer = renderer;
+          } else if (trackType == C.TRACK_TYPE_AUDIO
+              && renderer instanceof MediaCodecAudioRenderer) {
+            targetRenderer = renderer;
+          }
         }
       }
       assertThat(targetRenderer).isNotNull();
@@ -347,18 +400,22 @@ public final class DefaultRenderersFactoryAsserts {
         nonNullRenderer = checkNotNull(secondaryRenderer);
       }
 
-      surfaceTexture = new SurfaceTexture(/* texName= */ 0);
-      surface =
-          new Surface(surfaceTexture) {
-            @Override
-            public boolean isValid() {
-              return true;
-            }
-          };
+      if (trackType == C.TRACK_TYPE_VIDEO) {
+        surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+        surface =
+            new Surface(surfaceTexture) {
+              @Override
+              public boolean isValid() {
+                return true;
+              }
+            };
+      }
 
       try {
         nonNullRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
-        nonNullRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+        if (surface != null) {
+          nonNullRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+        }
         FakeSampleStream sampleStream =
             new FakeSampleStream(
                 new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),

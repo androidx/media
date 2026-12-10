@@ -159,6 +159,62 @@ public final class DefaultMediaCodecAdapterFactoryTest {
     assertThat(receivedConfig.get()).isSameInstanceAs(configuration);
   }
 
+  @Test
+  public void createAdapter_withLibopusWithoutExtensionBundled_throwsIOException() {
+    Context context = ApplicationProvider.getApplicationContext();
+    DefaultMediaCodecAdapterFactory factory = new DefaultMediaCodecAdapterFactory(context);
+    MediaCodecInfo libopusCodecInfo =
+        ExtensionCodecInfo.newInstance("c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS);
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).build();
+    MediaCodecAdapter.Configuration configuration =
+        MediaCodecAdapter.Configuration.createForAudioDecoding(
+            libopusCodecInfo,
+            new MediaFormat(),
+            format,
+            /* crypto= */ null,
+            /* loudnessCodecController= */ null);
+
+    IOException thrown =
+        assertThrows(IOException.class, () -> factory.createAdapter(configuration));
+
+    assertThat(thrown).hasCauseThat().isInstanceOf(ClassNotFoundException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("androidx.media3.decoder.opus.LibopusCodecAdapter$Factory");
+  }
+
+  @Test
+  public void createAdapter_withRegisteredExtensionAdapterFactoryForLibopus_overridesBuiltInLookup()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    MediaCodecInfo libopusCodecInfo =
+        ExtensionCodecInfo.newInstance("c2.media3.opus.libopus.decoder", MimeTypes.AUDIO_OPUS);
+    Format format = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).build();
+    MediaCodecAdapter.Configuration configuration =
+        MediaCodecAdapter.Configuration.createForAudioDecoding(
+            libopusCodecInfo,
+            new MediaFormat(),
+            format,
+            /* crypto= */ null,
+            /* loudnessCodecController= */ null);
+    MediaCodecAdapter expectedAdapter = new NoOpMediaCodecAdapter();
+    AtomicReference<MediaCodecAdapter.Configuration> receivedConfig = new AtomicReference<>();
+    DefaultMediaCodecAdapterFactory factory =
+        new DefaultMediaCodecAdapterFactory(context)
+            .setExtensionAdapterFactory(
+                "c2.media3.opus.libopus.decoder",
+                config -> {
+                  receivedConfig.set(config);
+                  return expectedAdapter;
+                });
+
+    MediaCodecAdapter result = factory.createAdapter(configuration);
+
+    assertThat(result).isSameInstanceAs(expectedAdapter);
+    assertThat(receivedConfig.get()).isSameInstanceAs(configuration);
+  }
+
   private static final class NoOpMediaCodecAdapter implements MediaCodecAdapter {
     @Override
     public int dequeueInputBufferIndex() {

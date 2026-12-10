@@ -81,6 +81,9 @@ public final class MediaCodecUtil {
   private static final ExtensionDecoderLoader DAV1D_EXTENSION_LOADER =
       new ExtensionDecoderLoader(MimeTypes.VIDEO_AV1);
 
+  private static final ExtensionDecoderLoader LIBOPUS_EXTENSION_LOADER =
+      new ExtensionDecoderLoader(MimeTypes.AUDIO_OPUS);
+
   // Lazily initialized.
   private static int maxH264DecodableFrameSize = -1;
 
@@ -193,11 +196,12 @@ public final class MediaCodecUtil {
     }
 
     String normalizedMimeType = MimeTypes.normalizeMimeType(mimeType);
-    if (!normalizedMimeType.equals(MimeTypes.VIDEO_AV1)) {
-      return ImmutableList.of();
+    if (normalizedMimeType.equals(MimeTypes.VIDEO_AV1)) {
+      return DAV1D_EXTENSION_LOADER.getCodecInfos();
+    } else if (normalizedMimeType.equals(MimeTypes.AUDIO_OPUS)) {
+      return LIBOPUS_EXTENSION_LOADER.getCodecInfos();
     }
-
-    return DAV1D_EXTENSION_LOADER.getCodecInfos();
+    return ImmutableList.of();
   }
 
   /**
@@ -950,36 +954,30 @@ public final class MediaCodecUtil {
       ImmutableList<MediaCodecInfo> codecInfos;
       synchronized (this) {
         if (!extensionLoaded) {
-          if (!mimeType.equals(MimeTypes.VIDEO_AV1)) {
+          if (mimeType.equals(MimeTypes.VIDEO_AV1)) {
+            // LINT.IfChange(dav1d_extension_discovery)
+            loadExtension(
+                "androidx.media3.decoder.av1.Dav1dLibrary",
+                "androidx.media3.decoder.av1.Dav1dCodecInfo");
+            // LINT.ThenChange(
+            //     ../../../../../../../proguard-rules.txt,
+            //
+            // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dLibrary.java:is_available,
+            //
+            // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecInfo.java:constructor)
+          } else if (mimeType.equals(MimeTypes.AUDIO_OPUS)) {
+            // LINT.IfChange(libopus_extension_discovery)
+            loadExtension(
+                "androidx.media3.decoder.opus.OpusLibrary",
+                "androidx.media3.decoder.opus.LibopusCodecInfo");
+            // LINT.ThenChange(
+            //     ../../../../../../../proguard-rules.txt,
+            //
+            // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/OpusLibrary.java:is_available,
+            //
+            // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/LibopusCodecInfo.java:constructor)
+          } else {
             throw new IllegalArgumentException("Unsupported extension MIME type: " + mimeType);
-          }
-          // LINT.IfChange(dav1d_extension_discovery)
-          @Nullable Class<?> libraryClass = null;
-          try {
-            libraryClass = Class.forName("androidx.media3.decoder.av1.Dav1dLibrary");
-          } catch (ClassNotFoundException e) {
-            // Expected if extension artifact is not bundled.
-          }
-          if (libraryClass != null) {
-            try {
-              Method loadedIsAvailableMethod = libraryClass.getMethod("isAvailable");
-              MediaCodecInfo codecInfo =
-                  Class.forName("androidx.media3.decoder.av1.Dav1dCodecInfo")
-                      .asSubclass(MediaCodecInfo.class)
-                      .getConstructor()
-                      .newInstance();
-              // LINT.ThenChange(
-              //     ../../../../../../../proguard-rules.txt,
-              //
-              // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dLibrary.java:is_available,
-              //
-              // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecInfo.java:constructor)
-              this.isAvailableMethod = loadedIsAvailableMethod;
-              this.codecInfos = ImmutableList.of(codecInfo);
-            } catch (Exception e) {
-              // The extension is present, but reflective lookup or instantiation failed.
-              throw new IllegalStateException("Error loading extension for " + mimeType, e);
-            }
           }
           extensionLoaded = true;
         }
@@ -997,6 +995,39 @@ public final class MediaCodecUtil {
         return isLibraryAvailable ? codecInfos : ImmutableList.of();
       } catch (Exception e) {
         throw new IllegalStateException("Error querying extension for " + mimeType, e);
+      }
+    }
+
+    @GuardedBy("this")
+    private void loadExtension(String libraryClassName, String codecInfoClassName) {
+      @Nullable Class<?> libraryClass = null;
+      try {
+        libraryClass = Class.forName(libraryClassName);
+      } catch (ClassNotFoundException e) {
+        // Expected if extension artifact is not bundled.
+      }
+      if (libraryClass == null) {
+        return;
+      }
+      try {
+        // LINT.IfChange(load_extension)
+        Method loadedIsAvailableMethod = libraryClass.getMethod("isAvailable");
+        MediaCodecInfo codecInfo =
+            Class.forName(codecInfoClassName)
+                .asSubclass(MediaCodecInfo.class)
+                .getConstructor()
+                .newInstance();
+        // LINT.ThenChange(
+        // ../../../../../../../proguard-rules.txt,
+        // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dLibrary.java:is_available,
+        // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecInfo.java:constructor,
+        // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/OpusLibrary.java:is_available,
+        // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/LibopusCodecInfo.java:constructor)
+        this.isAvailableMethod = loadedIsAvailableMethod;
+        this.codecInfos = ImmutableList.of(codecInfo);
+      } catch (Exception e) {
+        // The extension is present, but reflective lookup or instantiation failed.
+        throw new IllegalStateException("Error loading extension for " + mimeType, e);
       }
     }
   }

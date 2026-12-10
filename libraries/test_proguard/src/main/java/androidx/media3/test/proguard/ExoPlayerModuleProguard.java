@@ -43,6 +43,7 @@ import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory;
 import androidx.media3.exoplayer.offline.DownloadRequest;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -142,13 +143,51 @@ public final class ExoPlayerModuleProguard {
 
   /** Creates a LibopusAudioRenderer with {@link DefaultRenderersFactory}. */
   public static void createLibopusAudioRendererWithDefaultRenderersFactory(Context context) {
-    for (Renderer renderer : createDefaultRenderersFactoryRenderers(context)) {
-      // Don't use instanceof to prevent including the class in the apk directly.
-      if ("LibopusAudioRenderer".equals(renderer.getName())) {
-        return;
+    Flags.disableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    try {
+      Renderer[] renderers = createDefaultRenderersFactoryRenderers(context);
+      try {
+        for (Renderer renderer : renderers) {
+          // Don't use instanceof to prevent including the class in the apk directly.
+          if (renderer.getName().equals("LibopusAudioRenderer")) {
+            return;
+          }
+        }
+      } finally {
+        for (Renderer renderer : renderers) {
+          renderer.release();
+        }
       }
+    } finally {
+      Flags.resetForTesting();
     }
     throw new IllegalStateException();
+  }
+
+  /**
+   * Queries Opus support and initializes a {@code LibopusCodecAdapter} via {@link
+   * DefaultRenderersFactory} without falling back to platform {@code MediaCodec} decoders.
+   */
+  public static void createLibopusCodecAdapterWithDefaultRenderersFactory(Context context)
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+    try {
+      Format format =
+          new Format.Builder()
+              .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+              .setChannelCount(2)
+              .setSampleRate(48000)
+              .setInitializationData(
+                  ImmutableList.of(
+                      new byte[] {
+                        79, 112, 117, 115, 72, 101, 97, 100, 0, 2, 1, 56, 0, 0, -69, -128, 0, 0, 0
+                      }))
+              .build();
+      initializeExtensionCodecViaDefaultRenderersFactory(
+          context, MediaCodecAudioRenderer.class, format);
+    } finally {
+      Flags.resetForTesting();
+    }
   }
 
   /** Creates a LibflacAudioRenderer with {@link DefaultRenderersFactory}. */
