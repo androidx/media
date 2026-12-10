@@ -16,7 +16,6 @@
 package androidx.media3.exoplayer.audio;
 
 import static androidx.media3.exoplayer.audio.AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY;
-import static androidx.media3.exoplayer.audio.AudioOutputProvider.FORMAT_UNSUPPORTED;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -44,9 +43,9 @@ import org.robolectric.shadows.AudioDeviceInfoBuilder;
 import org.robolectric.shadows.AudioProfileBuilder;
 import org.robolectric.shadows.ShadowAudioTrack;
 
-/** Unit tests for {@link TrueHdMatAudioOutputProvider}. */
+/** Unit tests for {@link PassthroughAudioOutputProvider}. */
 @RunWith(AndroidJUnit4.class)
-public final class TrueHdMatAudioOutputProviderTest {
+public final class PassthroughAudioOutputProviderTest {
 
   private static final Format TRUEHD_FORMAT =
       new Format.Builder()
@@ -65,7 +64,7 @@ public final class TrueHdMatAudioOutputProviderTest {
 
   private Context context;
   private AudioManager audioManager;
-  private TrueHdMatAudioOutputProvider provider;
+  private PassthroughAudioOutputProvider provider;
 
   @Before
   public void setUp() {
@@ -73,7 +72,7 @@ public final class TrueHdMatAudioOutputProviderTest {
     audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
     shadowOf(audioManager).setOutputDevices(ImmutableList.of());
     ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_IEC61937);
-    provider = new TrueHdMatAudioOutputProvider(context);
+    provider = new PassthroughAudioOutputProvider(context);
   }
 
   @Test
@@ -90,7 +89,7 @@ public final class TrueHdMatAudioOutputProviderTest {
 
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_PCM_16BIT);
     assertThat(outputConfig.channelMask)
-        .isNotEqualTo(TrueHdMatAudioOutputProvider.CHANNEL_MASK_IEC61937);
+        .isNotEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
     assertThat(audioOutput).isInstanceOf(AudioTrackAudioOutput.class);
     audioOutput.release();
   }
@@ -205,7 +204,7 @@ public final class TrueHdMatAudioOutputProviderTest {
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_DOLBY_TRUEHD);
     assertThat(outputConfig.sampleRate).isEqualTo(48_000);
     assertThat(outputConfig.channelMask)
-        .isEqualTo(TrueHdMatAudioOutputProvider.CHANNEL_MASK_IEC61937);
+        .isEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
     assertThat(outputConfig.bufferSize).isEqualTo(12 * TrueHdMatPacker.MAT_FRAME_SIZE);
     assertThat(outputConfig.audioSessionId).isEqualTo(42);
     assertThat(outputConfig.isTunneling).isFalse();
@@ -252,7 +251,7 @@ public final class TrueHdMatAudioOutputProviderTest {
     }
 
     assertThat(outputConfig.channelMask)
-        .isNotEqualTo(TrueHdMatAudioOutputProvider.CHANNEL_MASK_IEC61937);
+        .isNotEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
   }
 
   @Test

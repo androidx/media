@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.os.Build;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
@@ -29,7 +30,6 @@ import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput.CapabilityChangeListener;
-import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 
 /**
@@ -68,16 +68,13 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   // Number of MAT frames the IEC 61937 track should be able to hold at least.
   private static final int MIN_BUFFERED_MAT_FRAMES = 4;
 
-  private final AudioTrackAudioOutput iecOutput;
-  private final TrueHdMatPacker packer;
-  private final int trueHdSampleRate;
-  private final int iecSampleRate;
-
-  private byte[] accessUnitData;
-  @Nullable private TrueHdMatPacker.MatFrame pendingMatFrame;
-  private boolean inputBufferPacked;
-  private boolean stopPending;
-
+  private static android.media.AudioAttributes getTunnelingAudioAttributes() {
+    return new android.media.AudioAttributes.Builder()
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+        .setFlags(android.media.AudioAttributes.FLAG_HW_AV_SYNC)
+        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+        .build();
+  }
   /**
    * Creates an instance, including its IEC 61937 {@link AudioTrack}.
    *
@@ -96,7 +93,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       Clock clock)
       throws InitializationException {
     checkArgument(trueHdConfig.encoding == C.ENCODING_DOLBY_TRUEHD);
-    int iecSampleRate = getIecSampleRate(trueHdConfig.sampleRate);
+    int iecSampleRate = PassthroughAudioOutputProvider.getIecSampleRate(trueHdConfig.sampleRate);
     int minBufferSize = TrueHdMatPacker.MAT_FRAME_SIZE * MIN_BUFFERED_MAT_FRAMES;
     int bufferSize =
         Util.ceilDivide(Math.max(trueHdConfig.bufferSize, minBufferSize), IEC61937_FRAME_SIZE)
@@ -150,195 +147,312 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     return new TrueHdMatAudioOutput(iecOutput, trueHdConfig.sampleRate);
   }
 
+  public static final short TYPE_TRUEHD = 0x16;
+  private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
+  private static final byte[] IEC_61937_FOOTER = new byte[8];
+
+  private static final int MAJOR_SYNC = 0xF8726FBA;
+  private static final int RESTART_SYNC_WORD_0 = 0x31EA;
+  private static final ByteBuffer EMPTY_ACCESS_UNIT = ByteBuffer.allocateDirect(0);
+
+  private final AudioOutput passthroughOutput;
+  private final int bytesPerTick;
+  private final short frameTicks;
+  private final int clockFreqNum;
+  private final int clockFreqDenom;
+
+  private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
+
+  private ByteBuffer accessUnitBuffer = EMPTY_ACCESS_UNIT;
+  int auOffset = 0;
+  long lastPtsUs = C.TIME_UNSET;
+
+  boolean clockValid = false;
+  short clock;
+  short lastDts;
+  long debugPos = 0;
+  // Number of bytes written to the MAT for this access unit.  May not be flushed.
+  int accessUnitBytes = 0;
+  int padding = 0;
+
   /**
    * Creates an instance.
    *
-   * @param iecOutput An {@link AudioTrackAudioOutput} wrapping an 8 channel {@link
+   * @param audioOutput An {@link AudioTrackAudioOutput} wrapping an 8 channel {@link
    *     AudioFormat#ENCODING_IEC61937} {@link AudioTrack}, configured as 8 channel 16-bit PCM.
-   * @param trueHdSampleRate The sample rate of the TrueHD stream.
+   * @param frequency The sample rate of the TrueHD stream.
    */
-  public TrueHdMatAudioOutput(AudioTrackAudioOutput iecOutput, int trueHdSampleRate) {
-    super(iecOutput);
-    this.iecOutput = iecOutput;
-    this.trueHdSampleRate = trueHdSampleRate;
-    iecSampleRate = getIecSampleRate(trueHdSampleRate);
-    packer = new TrueHdMatPacker();
-    accessUnitData = new byte[0];
-  }
-
-  @Override
-  public void play() {
-    maybeCompletePendingStop();
-    super.play();
-  }
-
-  @Override
-  public boolean write(ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs)
-      throws WriteException {
-    if (!inputBufferPacked) {
-      boolean isTimeKnown =
-          presentationTimeUs != C.TIME_UNSET && presentationTimeUs != C.TIME_END_OF_SOURCE;
-      packAccessUnits(buffer, isTimeKnown ? presentationTimeUs : C.TIME_UNSET);
-      inputBufferPacked = true;
+  public TrueHdMatAudioOutput(AudioOutput audioOutput, int frequency) {
+    super(audioOutput);
+    passthroughOutput = audioOutput;
+    final int bytesPerSecond;
+    if (frequency % 48000 == 0) {
+      clockFreqNum = 1;
+      clockFreqDenom = 1200;
+      bytesPerSecond = 192_000 * 8 * 2;
+    } else if (frequency % 44100 == 0) {
+      clockFreqNum = 10;
+      clockFreqDenom = 11025;
+      bytesPerSecond = 176_400 * 8 * 2;
+    } else {
+      throw new IllegalArgumentException("Unsupported frequency: " + frequency);
     }
-    if (!writePendingMatFrames()) {
-      // The input stays unconsumed until all MAT frames packed from it have been written.
+    frameTicks = (short) (frequency * clockFreqNum / clockFreqDenom);
+    bytesPerTick = bytesPerSecond / frequency;
+  }
+
+  private boolean writeMatPacket() throws WriteException {
+    if (matPacket.hasRemaining()) {
+      return true;
+    }
+    if (passthroughOutput.write(matPacket.getByteBuffer(), 1, matPacket.getPtsUs())) {
+      matPacket.clear();
+      return true;
+    } else {
       return false;
     }
-    buffer.position(buffer.limit());
-    inputBufferPacked = false;
+  }
+
+  /**
+   * @return true if we have buffer space.  false means the MAT Packet is full and write failed
+   */
+  private boolean writePending() throws WriteException {
+    if (!writeMatPacket()) {
+      return false;
+    }
+    while (padding > 0) {
+      padding -= matPacket.pad(padding);
+      if (!writeMatPacket()) {
+        return false;
+      }
+    }
+    while (accessUnitBuffer.hasRemaining()) {
+      accessUnitBytes += matPacket.append(accessUnitBuffer);
+      if (!writeMatPacket()) {
+        return false;
+      }
+    }
     return true;
   }
 
   @Override
   public void flush() {
-    packer.reset();
-    pendingMatFrame = null;
-    inputBufferPacked = false;
-    stopPending = false;
-    super.flush();
-  }
-
-  @Override
-  public void stop() {
-    // Complete the partial MAT frame, so that all written audio is played out. The sink only
-    // reports the end of the stream once the position has caught up with all written frames.
-    packer.finish();
-    stopPending = true;
-    maybeCompletePendingStop();
-  }
-
-  @Override
-  public void release() {
-    packer.reset();
-    pendingMatFrame = null;
-    super.release();
-  }
-
-  @Override
-  public int getSampleRate() {
-    return trueHdSampleRate;
-  }
-
-  @Override
-  public long getBufferSizeInFrames() {
-    return Util.scaleLargeValue(
-        super.getBufferSizeInFrames(), trueHdSampleRate, iecSampleRate, RoundingMode.DOWN);
-  }
-
-  @Override
-  public long getPositionUs() {
-    // The sink polls the position while waiting for the end of the stream, so use it to write out
-    // what remains after stop().
-    maybeCompletePendingStop();
-    return super.getPositionUs();
-  }
-
-  @Override
-  public boolean isStalled() {
-    maybeCompletePendingStop();
-    return super.isStalled();
-  }
-
-  @Override
-  public boolean isOffloadedPlayback() {
-    return false;
-  }
-
-  @Override
-  public void setOffloadDelayPadding(int delayInFrames, int paddingInFrames) {
-    // Not supported.
-  }
-
-  @Override
-  public void setOffloadEndOfStream() {
-    // Not supported.
-  }
-
-  private void packAccessUnits(ByteBuffer buffer, long bufferTimeUs) {
-    int position = buffer.position();
-    int limit = buffer.limit();
-    int accessUnitIndex = 0;
-    while (limit - position >= 4) {
-      // The first 16 bits are a 4 bit check nibble and the 12 bit access unit length in 16-bit
-      // words.
-      int accessUnitSize =
-          (((buffer.get(position) & 0x0F) << 8) | (buffer.get(position + 1) & 0xFF)) * 2;
-      if (accessUnitSize < 4 || accessUnitSize > limit - position) {
-        Log.w(TAG, "Dropping invalid TrueHD access unit of size " + accessUnitSize);
-        return;
-      }
-      if (accessUnitData.length < accessUnitSize) {
-        accessUnitData = new byte[accessUnitSize];
-      }
-      ByteBuffer accessUnit = buffer.duplicate();
-      accessUnit.position(position);
-      accessUnit.get(accessUnitData, 0, accessUnitSize);
-      long accessUnitTimeUs =
-          bufferTimeUs == C.TIME_UNSET
-              ? C.TIME_UNSET
-              : bufferTimeUs + getAccessUnitsDurationUs(accessUnitIndex);
-      packer.packTrueHd(accessUnitData, 0, accessUnitSize, accessUnitTimeUs);
-      position += accessUnitSize;
-      accessUnitIndex++;
-    }
-  }
-
-  private long getAccessUnitsDurationUs(int accessUnitCount) {
-    // Every access unit is 1/1200 s for 48 kHz based streams and 1/1102.5 s for 44.1 kHz based
-    // ones, i.e. 40 samples at the base rate.
-    int baseSampleRate = trueHdSampleRate % 44100 == 0 ? 44100 : 48000;
-    return Util.sampleCountToDurationUs(40L * accessUnitCount, baseSampleRate);
-  }
-
-  /** Writes queued MAT frames to the IEC 61937 output, returning whether all were written. */
-  private boolean writePendingMatFrames() throws WriteException {
-    while (true) {
-      if (pendingMatFrame == null) {
-        pendingMatFrame = packer.pollOutputFrame();
-        if (pendingMatFrame == null) {
-          return true;
+    try {
+      if (accessUnitBuffer.hasRemaining()) {
+        if (!writePending()) {
+          return;
         }
       }
-      // An unknown frame time only happens without input timestamps. When tunneling, fall back to
-      // reusing the last written time.
-      long frameTimeUs =
-          pendingMatFrame.timeUs == C.TIME_UNSET ? C.TIME_END_OF_SOURCE : pendingMatFrame.timeUs;
-      if (!iecOutput.write(pendingMatFrame.data, /* encodedAccessUnitCount= */ 1, frameTimeUs)) {
-        return false;
-      }
-      pendingMatFrame = null;
-    }
-  }
-
-  private void maybeCompletePendingStop() {
-    if (!stopPending) {
-      return;
-    }
-    try {
-      if (!writePendingMatFrames()) {
-        return;
-      }
+      padding = matPacket.remaining();
+      writePending();
     } catch (WriteException e) {
-      Log.w(TAG, "Failed to write final MAT frames", e);
-      packer.reset();
-      pendingMatFrame = null;
+      Log.w(TAG, "Failed to flush MatPacket");
     }
-    stopPending = false;
-    super.stop();
+    passthroughOutput.flush();
   }
 
-  private static android.media.AudioAttributes getTunnelingAudioAttributes() {
-    return new android.media.AudioAttributes.Builder()
-        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
-        .setFlags(android.media.AudioAttributes.FLAG_HW_AV_SYNC)
-        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-        .build();
+  @Override
+  public boolean write(ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs) throws WriteException {
+    if (!writePending()) {
+      return false;
+    }
+    // Process the buffer
+    if (buffer.remaining() < 8) {
+      return false;
+    }
+    int pos = buffer.position();
+    int len = (buffer.getShort(pos) & 0xfff) * 2;
+    if (buffer.remaining() < len) {
+      return false;
+    }
+    buffer.position(pos + len);
+    this.debugPos += len;
+    accessUnitBuffer = slice(buffer, pos, len);
+    long mtsPtsUs = presentationTimeUs;
+    if (presentationTimeUs == lastPtsUs) {
+      auOffset++;
+      if (presentationTimeUs != C.TIME_UNSET) {
+        mtsPtsUs = presentationTimeUs + C.MICROS_PER_SECOND * auOffset * clockFreqNum / clockFreqDenom;
+      }
+    } else {
+      lastPtsUs = presentationTimeUs;
+      auOffset = 0;
+    }
+    matPacket.setPtsUs(mtsPtsUs);
+    short timingInfo = accessUnitBuffer.getShort(2);
+    int syncInfo = accessUnitBuffer.getInt(4);
+    if (syncInfo == MAJOR_SYNC) {
+      int syncClockInt = parseMajorSync(accessUnitBuffer);
+      if (syncClockInt > 0) {
+        if (clockValid) {
+          short drift = (short)((short)syncClockInt - clock);
+          if (drift != 0) {
+            short queueDecodeTicks = (short)(clock - lastDts);
+            // Manually calculate the padding.
+            padding = queueDecodeTicks * bytesPerTick - accessUnitBytes;
+            accessUnitBytes = 0;
+            Log.i(TAG, "Branch: drift=" + drift + " advance=" + queueDecodeTicks + " padding=" + padding);
+
+            //System.out.println("Branch: pos=" + this.debugPos + " drift=" + drift + " advance=" + queueDecodeTicks + " padding=" + padding);
+          }
+        }
+        clock = (short)syncClockInt;
+        if (!clockValid) {
+          clockValid = true;
+          lastDts = timingInfo; // Creates a zero padding scenario for first access unit
+        }
+      }
+    }
+    if (!clockValid) {
+      // We haven't hit a valid MAJOR_SYNC, so just exit
+      accessUnitBuffer = EMPTY_ACCESS_UNIT;
+      return !buffer.hasRemaining();
+    }
+    if (accessUnitBytes > 0) {
+      short decoderAdvance = (short)(timingInfo - lastDts);
+      if (decoderAdvance < 0) {
+        padding = 0;
+        Log.w(TAG, "timingInfo time went backwards! advance=" + decoderAdvance);
+      } else {
+        int auPadding = decoderAdvance * bytesPerTick - accessUnitBytes;
+        if (auPadding < 0) {
+          Log.w(TAG,"Warning: negative padding=" + auPadding);
+        }
+        padding += auPadding;
+      }
+      accessUnitBytes = 0;
+    }
+    clock += frameTicks;
+    lastDts = timingInfo;
+
+    return writePending() && !buffer.hasRemaining();
   }
 
-  private static int getIecSampleRate(int trueHdSampleRate) {
-    // MAT frames are always 61440 bytes and carry 24 access units, so the IEC 61937 rate depends
-    // on the base rate of the stream.
-    return trueHdSampleRate % 44100 == 0 ? 176_400 : 192_000;
+  /**
+   * Return the PTS of the first frame of the {@code accessUnit}
+   * @return the PTS in MAT clock units or -1 if it could not be determined
+   */
+  private static int parseMajorSync(ByteBuffer accessUnit) {
+    BitStream bitStream = new BitStream(accessUnit);
+    // check_nibble (4), access_unit_length (12), input_timing (16)
+    // major_sync_info()
+    //  format_sync (32), format_info (32), signature (16), flags (16), reserved (16), variable_rate (1),
+    //  peak_data_rate (15)
+    bitStream.skipBits(4 + 12 + 16 + 32 + 32 + 16 + 16 + 16 + 1 + 15);
+    int substreams = bitStream.readBits(4);
+    //  reserved (2), extended_substream_info (2), substream_info (8)
+    // channel_meaning()
+    //  reserved (6), 2ch_control_enabled (1), 6ch_control_enabled (1), 8ch_control_enabled (1),
+    //  reserved (1), drc_start_up_gain (7), 2ch_dialogue_norm (6), 2ch_mix_level (6),
+    //  6ch_dialogue_norm (5), 6ch_mix_level (6), 6ch_source_format (5), 8ch_dialogue_norm (5),
+    //  8ch_mix_level (6), 8ch_source_format (6), reserved (1)
+    bitStream.skipBits(2 + 2 + 8 + 6 + 1 + 1 + 1 + 1 + 7 + 6 + 6 + 5 + 6 + 5 + 5 + 6 + 6 + 1);
+    int extraChannelMeaningPresent = bitStream.readBits(1);
+    if (extraChannelMeaningPresent == 1) {
+      int extraChannelMeaningLength = bitStream.readBits(4);
+      bitStream.skipBits((extraChannelMeaningLength + 1)*2*8 - 4);
+    }
+    //  major_sync_info_CRC (16)
+    bitStream.skipBits(16);
+    // substream_directory
+    for (int ss = 0;ss < substreams;ss++) {
+      int extraSubstreamWord = bitStream.readBits(1);
+      // restart_nonexistent (1), crc_present (1), reserved (1), substream_end_ptr(12)
+      bitStream.skipBits(1 + 1 + 1 + 12);
+      if (extraSubstreamWord == 1) {
+        bitStream.skipBits(16);
+      }
+    }
+    // start -> substream_start[0] -> substream_segment -> block
+    int blockHeaderExists = bitStream.readBits(1);
+    if (blockHeaderExists == 1) {
+      int restartHeaderExist = bitStream.readBits(1);
+      if (restartHeaderExist == 1) {
+        // restart_header()
+        int syncWord = bitStream.readBits(14);
+        if (syncWord != RESTART_SYNC_WORD_0) {
+          // Sanity check
+          Log.w(TAG, "Invalid Restart Sync!");
+          return -1;
+        }
+        return bitStream.readBits(16);
+      }
+    }
+    return -1;
+  }
+  public static ByteBuffer slice(ByteBuffer byteBuffer, int start, int len) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      return byteBuffer.slice(start, len);
+    } else {
+      int inLimit = byteBuffer.limit();
+      try {
+        byteBuffer.limit(byteBuffer.position() + len);
+        return byteBuffer.slice();
+      } finally {
+        byteBuffer.limit(inLimit);
+      }
+    }
+  }
+
+  public static class BitStream {
+    private final ByteBuffer buffer;
+    private final int startBytePosition;
+    private final int totalBits;
+    private int bitOffset;
+
+    public BitStream(ByteBuffer buffer) {
+      this.buffer = buffer;
+      this.startBytePosition = buffer.position();
+      this.totalBits = buffer.remaining() * 8;
+      this.bitOffset = 0;
+    }
+
+    /**
+     * Reads up to 32 bits as an unsigned integer (MSB-first).
+     */
+    public int readBits(int numBits) {
+      if (numBits < 0 || numBits > 32) {
+        throw new IllegalArgumentException("numBits must be between 0 and 32");
+      }
+      if (numBits == 0) {
+        return 0;
+      }
+      if (bitOffset + numBits > totalBits) {
+        throw new IndexOutOfBoundsException("Not enough bits remaining in buffer");
+      }
+
+      int result = 0;
+      int remaining = numBits;
+
+      while (remaining > 0) {
+        int byteIndex = startBytePosition + (bitOffset >>> 3);
+        int bitInByte = bitOffset & 7; // 0 = MSB, 7 = LSB
+        int bitsAvailableInByte = 8 - bitInByte;
+        int bitsToRead = Math.min(remaining, bitsAvailableInByte);
+
+        // Extract the target bits from the current byte
+        int shift = bitsAvailableInByte - bitsToRead;
+        int mask = (1 << bitsToRead) - 1;
+        int extracted = (buffer.get(byteIndex) >>> shift) & mask;
+
+        result = (result << bitsToRead) | extracted;
+
+        bitOffset += bitsToRead;
+        remaining -= bitsToRead;
+      }
+
+      return result;
+    }
+
+    /**
+     * Skips forward (or backward if negative) by the specified number of bits.
+     */
+    public void skipBits(int numBits) {
+      int newOffset = bitOffset + numBits;
+      if (newOffset < 0 || newOffset > totalBits) {
+        throw new IndexOutOfBoundsException("Skip out of bounds: " + newOffset);
+      }
+      bitOffset = newOffset;
+    }
   }
 }

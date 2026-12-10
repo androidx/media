@@ -28,6 +28,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Objects;
 
@@ -39,13 +40,15 @@ import java.util.Objects;
  * <p>Tunneled playback is passed on to the {@link TrueHdMatAudioOutput}.
  */
 @UnstableApi
-public final class TrueHdMatAudioOutputProvider extends ForwardingAudioOutputProvider {
-
+public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputProvider {
   // Default IEC 61937 track buffer size, 12 MAT frames (240 ms for 48 kHz based streams).
   private static final int DEFAULT_BUFFER_SIZE = 12 * TrueHdMatPacker.MAT_FRAME_SIZE;
   // This is a hack necessary because I don't have access to the FormatConfig in getOutputConfig()
   // This is overridden with the correct value in TrueHdMatAudioOutput
   static final int CHANNEL_MASK_IEC61937 = -1;
+
+  private static final short SYNC_WORD_1 = (short) 0xF872;
+  private static final short SYNC_WORD_2 = 0x4E1F;
 
   @Nullable private final AudioManager audioManager;
   private Clock clock;
@@ -56,7 +59,7 @@ public final class TrueHdMatAudioOutputProvider extends ForwardingAudioOutputPro
    *
    * @param context The {@link Context}.
    */
-  public TrueHdMatAudioOutputProvider(Context context) {
+  public PassthroughAudioOutputProvider(Context context) {
     this(context, new AudioTrackAudioOutputProvider.Builder(context).build());
   }
 
@@ -66,7 +69,7 @@ public final class TrueHdMatAudioOutputProvider extends ForwardingAudioOutputPro
    * @param context The {@link Context}.
    * @param audioOutputProvider The {@link AudioOutputProvider} for formats other than TrueHD.
    */
-  public TrueHdMatAudioOutputProvider(Context context, AudioOutputProvider audioOutputProvider) {
+  public PassthroughAudioOutputProvider(Context context, AudioOutputProvider audioOutputProvider) {
     super(audioOutputProvider);
     audioManager =
         (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
@@ -157,6 +160,18 @@ public final class TrueHdMatAudioOutputProvider extends ForwardingAudioOutputPro
       }
     }
     return false;
+  }
+  public static byte[] getIec61937Header(short type, short payloadLen) {
+    byte[] buffer = new byte[8];
+    ByteBuffer byteBuffer = ByteBuffer.wrap(buffer);
+    byteBuffer.putShort(SYNC_WORD_1);
+    byteBuffer.putShort(SYNC_WORD_2);
+    byteBuffer.putShort(type);
+    byteBuffer.putShort(payloadLen);
+    return buffer;
+  }
+  public static int getIecSampleRate(int sampleRate) {
+    return sampleRate % 44100 == 0 ? 176_400 : 192_000;
   }
 
   private static boolean isTrueHd(Format format) {
