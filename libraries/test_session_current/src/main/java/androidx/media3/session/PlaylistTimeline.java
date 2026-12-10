@@ -140,7 +140,8 @@ public class PlaylistTimeline extends Timeline {
         Util.msToUs(DEFAULT_DURATION_MS),
         /* positionInWindowUs= */ -WINDOW_POSITION_IN_PERIOD_US,
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 

@@ -7,6 +7,10 @@
         `UriUtil.resolve()`, so relative references with colons that do not
         start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
         longer misclassified as absolute URIs.
+    *   Cap uncompressed output in `Util.inflate()` and `Util.maybeInflate()` to
+        10 MiB to avoid excessive memory allocation on oversized zlib streams,
+        and add a `Util.inflate()` overload accepting a custom maximum output
+        size.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -35,6 +39,9 @@
         playing period.
     *   Avoid disabling unaffected renderers on track reselections during
         per-stream read-ahead when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
+        enabled.
+    *   Limit per-stream early reading-period advancement to 3 seconds before
+        the next period when `Flags.FLAG_PER_STREAM_MEDIA_PROGRESSION` is
         enabled.
     *   Fix an `IllegalArgumentException` in `ConcatenatingMediaSource2` when a
         non-first source with a non-zero first-period offset (for example, a
@@ -109,17 +116,29 @@
         ([#3613](https://github.com/androidx/media/issues/3613)).
     *   Matroska: Recognize `DX50`, `XVID`, and `FMP4` FourCCs as MPEG-4 Visual
         ([#3591](https://github.com/androidx/media/pull/3591)).
+    *   Matroska: Add support for zlib-compressed subtitle tracks
+        ([#2361](https://github.com/androidx/media/issues/2361)).
     *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
         complete audio frame at end of input so trailing metadata (such as
         APEv2 tags) does not inflate reported duration or seek ranges
         ([#3571](https://github.com/androidx/media/issues/3571)).
 *   Inspector:
+    *   Fix `MediaExtractorCompat` to throw `IllegalStateException` when a
+        method is called after `release()`, matching the platform
+        `MediaExtractor`.
     *   Fix `MediaExtractorCompat` to close the `MediaDataSource` passed to
         `setDataSource(MediaDataSource)` on `release()` or when setting the data
         source fails, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.readSampleData()` to throw
+        `IllegalArgumentException` and leave the position and limit of the
+        buffer unchanged when the buffer is too small for the sample, matching
+        the platform `MediaExtractor`.
     *   Fix `MediaExtractorCompat.getCachedDuration()` to return `-1` (and
         `hasCacheReachedEndOfStream()` to return `true`) for non-network data
         sources, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to expose
+        `MediaFormat.KEY_LANGUAGE` as a 3-letter ISO 639-2/T language code
+        instead of a BCP 47 tag, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
@@ -180,10 +199,12 @@
         skipped.
 *   Image:
 *   DataSource:
-    *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory` and
-        `HttpEngineDataSource.Factory` so consecutive `GET` or `HEAD` requests
-        on the same `DataSource` instance reuse a previously resolved redirected
-        URI, clearing the cached URI on failure so subsequent retries use the
+    *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory`,
+        `HttpEngineDataSource.Factory`, `CronetDataSource.Factory`, and
+        `OkHttpDataSource.Factory` (and the `reuseRedirectedUri` parameter to
+        `KtorDataSource.Factory`) so consecutive `GET` or `HEAD` requests on the
+        same `DataSource` instance reuse a previously resolved redirected URI,
+        clearing the cached URI on failure so subsequent retries use the
         original URI.
     *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
         `FileDescriptorDataSource`, fixing data corruption when multiple
@@ -197,6 +218,9 @@
     *   Handle invalid `MediaDataSource.readAt()` return values and negative or
         changing `MediaDataSource.getSize()` values in `MediaDataSourceAdapter`,
         matching the platform `MediaExtractor`.
+    *   Limit the error response body read into
+        `HttpDataSource.InvalidResponseCodeException.responseBody` in
+        `HttpDataSource` implementations to 64 KiB.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -228,6 +252,9 @@
         preserve `Timeline.Window.tag` on timeline refreshes or prevent content
         progress from being reported to the IMA SDK before the stream loads.
 *   Session:
+    *   Fix a `RemoteServiceException` crash when `MediaSessionService` receives
+        multiple `startForegroundService()` intents in quick succession and
+        rejects creating a session in `onGetSession()`.
 *   UI:
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
         require compile SDK 37.1 or later, due to a dependency on the
@@ -247,6 +274,10 @@
     *   Fix overlapping text cues with unset or line-number positioning in the
         subtitles of the `Player` composable in `media3-ui-compose-material3`
         ([#2237](https://github.com/androidx/media/issues/2237)).
+    *   Update the subtitles of the `Player` composable in
+        `media3-ui-compose-material3` when the user changes the system caption
+        style or font scale, using the new `CaptioningState` and
+        `rememberCaptioningState()` in `media3-ui-compose`.
     *   Add `thumb` and `track` parameters to `ProgressSlider`. The defaults,
         `ProgressSliderDefaults.Thumb` and `ProgressSliderDefaults.Track`, show
         the seek position above the thumb while seeking and the buffered
@@ -288,6 +319,10 @@
         ([#3538](https://github.com/androidx/media/pull/3538)).
 *   Smooth Streaming extension:
 *   RTSP extension:
+    *   Fix an off-by-one error in RTP sequence number wrap-around handling that
+        dropped packet `0` after `65535` and could corrupt fragmented H.265
+        units across wrap-around
+        ([#3621](https://github.com/androidx/media/issues/3621)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
@@ -304,6 +339,8 @@
         automatically deferring session startup if `Cast` initialization is
         still in progress.
 *   Test Utilities:
+    *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
+        HTTP-specific contract tests for `HttpDataSource` implementations.
 *   Demo app:
 *   Remove deprecated symbols:
     *   Remove `AnalyticsListener.onLoadingChanged(EventTime, boolean)`. Use

@@ -61,8 +61,10 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /** Default {@link RenderersFactory} implementation. */
@@ -601,7 +603,10 @@ public class DefaultRenderersFactory implements RenderersFactory {
    *
    * @param context The {@link Context} associated with the player.
    * @param extensionRendererMode The extension renderer mode.
-   * @param mediaCodecSelector A decoder selector.
+   * @param mediaCodecSelector A decoder selector. When {@link Flags#FLAG_UNIFIED_DECODER_RENDERER}
+   *     is enabled, available extension decoders from {@link
+   *     MediaCodecUtil#getExtensionDecoderInfos} are combined with this selector only when
+   *     instantiating the default renderer.
    * @param enableDecoderFallback Whether to enable fallback to lower-priority decoders if decoder
    *     initialization fails. This may result in using a decoder that is slower/less efficient than
    *     the primary decoder.
@@ -623,7 +628,7 @@ public class DefaultRenderersFactory implements RenderersFactory {
         new MediaCodecAudioRenderer(
             context,
             getCodecAdapterFactory(),
-            mediaCodecSelector,
+            resolveMediaCodecSelector(mediaCodecSelector, extensionRendererMode),
             enableDecoderFallback,
             eventHandler,
             eventListener,
@@ -663,21 +668,45 @@ public class DefaultRenderersFactory implements RenderersFactory {
     }
 
     try {
-      // LINT.IfChange
-      Class<?> clazz = Class.forName("androidx.media3.decoder.opus.LibopusAudioRenderer");
-      // Full class names used for media3 constructor args so the LINT rule triggers if any of them
-      // move.
-      @SuppressWarnings("UnnecessarilyFullyQualified")
-      Constructor<?> constructor =
-          clazz.getConstructor(
-              Handler.class,
-              androidx.media3.exoplayer.audio.AudioRendererEventListener.class,
-              androidx.media3.exoplayer.audio.AudioSink.class);
-      // LINT.ThenChange(../../../../../../proguard-rules.txt)
-      Renderer renderer =
-          (Renderer) constructor.newInstance(eventHandler, eventListener, audioSink);
-      out.add(extensionRendererIndex++, renderer);
-      Log.i(TAG, "Loaded LibopusAudioRenderer.");
+      boolean unifiedDecoderRenderer = Flags.isEnabled(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+      boolean shouldInstantiateOpusRenderer = !unifiedDecoderRenderer;
+      if (unifiedDecoderRenderer) {
+        // LINT.IfChange(libopus_audio_renderer)
+        Class<?> opusLibraryClass = Class.forName("androidx.media3.decoder.opus.OpusLibrary");
+        Method supportsCustomCryptoTypeMethod =
+            opusLibraryClass.getMethod("supportsCustomCryptoType");
+        // LINT.ThenChange(
+        // ../../../../../../proguard-rules.txt,
+        // ../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/OpusLibrary.java:supports_custom_crypto_type)
+        // supportsCustomCryptoType() is a static method, so passing a null receiver is safe.
+        @SuppressWarnings("nullness:argument")
+        boolean supportsCustomCryptoType =
+            Objects.equals(supportsCustomCryptoTypeMethod.invoke(/* obj= */ null), true);
+        shouldInstantiateOpusRenderer = supportsCustomCryptoType;
+      }
+      if (shouldInstantiateOpusRenderer) {
+        // LINT.IfChange
+        Class<?> clazz = Class.forName("androidx.media3.decoder.opus.LibopusAudioRenderer");
+        // Full class names used for media3 constructor args so the LINT rule triggers if any of
+        // them move.
+        @SuppressWarnings("UnnecessarilyFullyQualified")
+        Constructor<?> constructor =
+            clazz.getConstructor(
+                Handler.class,
+                androidx.media3.exoplayer.audio.AudioRendererEventListener.class,
+                androidx.media3.exoplayer.audio.AudioSink.class);
+        // LINT.ThenChange(../../../../../../proguard-rules.txt)
+        Renderer renderer =
+            (Renderer) constructor.newInstance(eventHandler, eventListener, audioSink);
+        if (unifiedDecoderRenderer && extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) {
+          // Append after MediaCodecAudioRenderer so clear Opus still uses the unified pipeline
+          // first, and LibopusAudioRenderer only handles custom CryptoType fallback.
+          out.add(renderer);
+        } else {
+          out.add(extensionRendererIndex++, renderer);
+        }
+        Log.i(TAG, "Loaded LibopusAudioRenderer.");
+      }
     } catch (ClassNotFoundException e) {
       // Expected if the app was built without the extension.
     } catch (Exception e) {

@@ -22,6 +22,7 @@ import static androidx.media3.effect.DefaultGlFrameProcessor.BT2020_LINEAR;
 import static androidx.media3.effect.DefaultGlFrameProcessor.BT709_LINEAR;
 import static androidx.media3.effect.DefaultGlFrameProcessor.BT709_SRGB;
 import static androidx.media3.effect.DefaultGlFrameProcessor.KEY_TARGET_LOG2_HDR_HEADROOM;
+import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static org.junit.Assert.assertThrows;
@@ -30,6 +31,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.GlTextureInfo;
+import androidx.media3.effect.GlFrameProcessorTestUtil.FakeGlObjectsProvider;
 import androidx.media3.effect.GlFrameProcessorTestUtil.FakeGlTextureFrameConsumer;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -66,7 +68,9 @@ public final class HagcGlTextureFrameProcessorTest {
     downstreamConsumer = new FakeGlTextureFrameConsumer(/* frameWriter= */ null);
     processor =
         new HagcGlTextureFrameProcessor(
-            /* glExecutor= */ runnable -> {},
+            getApplicationContext(),
+            new FakeGlObjectsProvider(),
+            /* glExecutor= */ unused -> {},
             /* errorConsumerExecutor= */ directExecutor(),
             /* errorConsumer= */ e -> {
               throw new AssertionError(e);
@@ -77,6 +81,19 @@ public final class HagcGlTextureFrameProcessorTest {
   @After
   public void tearDown() throws Exception {
     processor.close();
+  }
+
+  @Test
+  public void constructor_withDirectGlExecutor_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new HagcGlTextureFrameProcessor(
+                getApplicationContext(),
+                new FakeGlObjectsProvider(),
+                /* glExecutor= */ directExecutor(),
+                /* errorConsumerExecutor= */ directExecutor(),
+                /* errorConsumer= */ unused -> {}));
   }
 
   @Test

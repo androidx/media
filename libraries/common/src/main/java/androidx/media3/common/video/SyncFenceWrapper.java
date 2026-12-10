@@ -17,21 +17,32 @@ package androidx.media3.common.video;
 
 import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.hardware.SyncFence;
+import android.opengl.EGL14;
+import android.opengl.EGL15;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSync;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.GlUtil;
+import com.google.common.collect.ImmutableList;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.jspecify.annotations.Nullable;
 
 /**
- * A wrapper for {@link SyncFence} or a native {@code EGLSyncKHR} that exists on all API levels.
+ * A wrapper for {@link SyncFence} or an EGL-backed fence ({@link EGLSync} on API 33+ or {@code
+ * EGLSyncKHR} below API 33) that exists on all API levels.
  *
- * <p>Wait methods ({@link #await}, {@link #awaitMs}, {@link #awaitForever}, {@link
- * #awaitEglSyncOrCpuMs}) and {@link #close()} must not be called concurrently from different
+ * <p>Operations ({@link #asSyncFence}, {@link #await}, {@link #awaitMs}, {@link #awaitForever},
+ * {@link #awaitEglSyncOrCpuMs}) and {@link #close()} must not be called concurrently from different
  * threads.
  */
 @ExperimentalApi // TODO: b/498176910 Remove once SyncFenceWrapper is production ready.
@@ -60,14 +71,45 @@ public abstract class SyncFenceWrapper {
   public static SyncFenceWrapper of(
       long eglDisplayHandle, long eglSyncHandle, HardwareBufferNativeHelpers nativeHelpers) {
     checkArgument(eglDisplayHandle != 0 && eglSyncHandle != 0);
-    return new EglSyncImpl(eglDisplayHandle, eglSyncHandle, nativeHelpers);
+    return new EglSyncKhrImpl(eglDisplayHandle, eglSyncHandle, nativeHelpers);
   }
 
   /**
-   * Returns the wrapped {@link SyncFence}.
+   * Returns {@code count} {@link SyncFenceWrapper} instances sharing ownership of {@code eglSync}.
    *
-   * @throws IllegalStateException if called on API level &lt; 33 or not backed by a {@link
-   *     SyncFence}.
+   * <p>The {@code eglSync} must have been created with {@link EGLExt#EGL_SYNC_NATIVE_FENCE_ANDROID}
+   * on {@code eglDisplay} and flushed into the GL command stream. The underlying {@link EGLSync} is
+   * destroyed once all {@code count} wrappers have been {@linkplain #close() closed}.
+   *
+   * @param eglDisplay The {@link EGLDisplay} that owns {@code eglSync}.
+   * @param eglSync The {@link EGLSync} to share ownership of.
+   * @param count The number of wrappers to create.
+   */
+  @RequiresApi(33)
+  @RestrictTo(LIBRARY_GROUP)
+  public static ImmutableList<SyncFenceWrapper> of(
+      EGLDisplay eglDisplay, EGLSync eglSync, int count) {
+    checkArgument(count > 0);
+    checkArgument(
+        !Objects.equals(eglDisplay, EGL14.EGL_NO_DISPLAY)
+            && !Objects.equals(eglSync, EGL15.EGL_NO_SYNC));
+    AtomicInteger remainingReferences = new AtomicInteger(count);
+    ImmutableList.Builder<SyncFenceWrapper> wrappers = ImmutableList.builderWithExpectedSize(count);
+    for (int i = 0; i < count; i++) {
+      wrappers.add(new EglNativeFenceImpl(eglDisplay, eglSync, remainingReferences));
+    }
+    return wrappers.build();
+  }
+
+  /**
+   * Returns a {@link SyncFence} representing this fence.
+   *
+   * <p>The returned {@link SyncFence} is owned by this wrapper and will be closed when {@link
+   * #close()} is called.
+   *
+   * @throws IllegalStateException if called below API 33, if not backed by a native sync fence, if
+   *     called after {@link #close()} on an EGL-backed fence ({@link EGLSync} or {@code
+   *     EGLSyncKHR}), or if native fence extraction fails.
    */
   @RequiresApi(33)
   public abstract SyncFence asSyncFence();
@@ -96,7 +138,7 @@ public abstract class SyncFenceWrapper {
    *
    * <p>GPU-side waiting requires an {@code EGLSyncKHR}-backed fence, a current {@code EGLContext}
    * bound to the same {@code EGLDisplay} that created the fence, and {@code EGL_KHR_wait_sync}
-   * support. {@link SyncFence}-backed instances on API 33+ always fall back to {@link
+   * support. API 33+ {@link SyncFence} and {@link EGLSync}-backed instances fall back to {@link
    * #awaitMs(long)}.
    *
    * <p>Callers that read or write the associated buffer on the CPU (for example, CPU-copying
@@ -113,10 +155,16 @@ public abstract class SyncFenceWrapper {
   }
 
   /**
-   * Closes the fence.
+   * Closes the fence and releases its underlying resources.
    *
-   * <p>Must not be called concurrently with {@link #await}, {@link #awaitMs}, {@link
-   * #awaitForever}, or {@link #awaitEglSyncOrCpuMs}.
+   * <p>Every wrapper must be closed even after {@link #asSyncFence()} has been called (and even if
+   * the returned {@link SyncFence} was passed to an API such as {@code Image.setFence} that
+   * duplicates its own fd). Closing releases both any {@link SyncFence} owned by this wrapper and
+   * this wrapper's reference to any underlying EGL-backed fence ({@link EGLSync} on API 33+ or
+   * {@code EGLSyncKHR} below API 33).
+   *
+   * <p>Must not be called concurrently with {@link #asSyncFence}, {@link #await}, {@link #awaitMs},
+   * {@link #awaitForever}, or {@link #awaitEglSyncOrCpuMs}.
    */
   public abstract void close();
 
@@ -155,14 +203,107 @@ public abstract class SyncFenceWrapper {
     }
   }
 
-  private static final class EglSyncImpl extends SyncFenceWrapper {
+  /**
+   * API 33+ {@link SyncFenceWrapper} backed by an EGL 1.5 {@link EGLSync} created with {@link
+   * EGLExt#EGL_SYNC_NATIVE_FENCE_ANDROID}.
+   *
+   * <p>Lazily extracts and caches a native {@link SyncFence} via {@link
+   * EGLExt#eglDupNativeFenceFDANDROID} on {@link #asSyncFence()}. Because {@link #of(EGLDisplay,
+   * EGLSync, int)} shares one {@link EGLSync} across {@code count} wrappers, every wrapper must
+   * call {@link #close()} to close its cached {@link SyncFence} (if extracted) and decrement the
+   * shared reference count so {@link EGL15#eglDestroySync} runs once all wrappers have closed.
+   *
+   * <p>Uses {@link EGLSync} (an EGL 1.5 construct required by {@link
+   * EGLExt#eglDupNativeFenceFDANDROID}) rather than {@link EglSyncKhrImpl}'s JNI {@code EGLSyncKHR}
+   * path used below API 33.
+   */
+  @RequiresApi(33)
+  private static final class EglNativeFenceImpl extends SyncFenceWrapper {
+
+    private final EGLDisplay eglDisplay;
+    private final EGLSync eglSync;
+    private final AtomicInteger remainingReferences;
+    private final AtomicBoolean isClosed;
+    private @Nullable SyncFence syncFence;
+
+    private EglNativeFenceImpl(
+        EGLDisplay eglDisplay, EGLSync eglSync, AtomicInteger remainingReferences) {
+      this.eglDisplay = eglDisplay;
+      this.eglSync = eglSync;
+      this.remainingReferences = remainingReferences;
+      this.isClosed = new AtomicBoolean();
+    }
+
+    @Override
+    public SyncFence asSyncFence() {
+      checkState(!isClosed.get());
+      if (syncFence != null) {
+        return syncFence;
+      }
+      SyncFence nativeFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
+      if (!nativeFence.isValid()) {
+        int eglError = EGL14.eglGetError();
+        nativeFence.close();
+        throw new IllegalStateException(
+            "eglDupNativeFenceFDANDROID produced an invalid SyncFence: 0x"
+                + Integer.toHexString(eglError));
+      }
+      syncFence = nativeFence;
+      return nativeFence;
+    }
+
+    @Override
+    public boolean await(Duration timeout) {
+      return awaitEglSync(timeout.isNegative() ? EGL15.EGL_FOREVER : timeout.toNanos());
+    }
+
+    @Override
+    public boolean awaitMs(long timeoutMs) {
+      return awaitEglSync(timeoutMs < 0 ? EGL15.EGL_FOREVER : MILLISECONDS.toNanos(timeoutMs));
+    }
+
+    @Override
+    public void awaitForever() {
+      boolean unused = awaitEglSync(/* timeoutNs= */ EGL15.EGL_FOREVER);
+    }
+
+    @Override
+    public void close() {
+      if (!isClosed.compareAndSet(false, true)) {
+        return;
+      }
+      @Nullable SyncFence extractedFence = syncFence;
+      syncFence = null;
+      if (extractedFence != null) {
+        extractedFence.close();
+      }
+      if (remainingReferences.decrementAndGet() == 0) {
+        if (!EGL15.eglDestroySync(eglDisplay, eglSync)) {
+          int unusedError = EGL14.eglGetError();
+        }
+      }
+    }
+
+    private boolean awaitEglSync(long timeoutNs) {
+      if (isClosed.get()) {
+        return true;
+      }
+      int status = EGL15.eglClientWaitSync(eglDisplay, eglSync, /* flags= */ 0, timeoutNs);
+      if (status != EGL15.EGL_CONDITION_SATISFIED && status != EGL15.EGL_TIMEOUT_EXPIRED) {
+        int unusedError = EGL14.eglGetError();
+      }
+      return status == EGL15.EGL_CONDITION_SATISFIED;
+    }
+  }
+
+  private static final class EglSyncKhrImpl extends SyncFenceWrapper {
 
     private final long eglDisplayHandle;
     private final long eglSyncHandle;
     private final HardwareBufferNativeHelpers nativeHelpers;
     private final AtomicBoolean isClosed;
 
-    private EglSyncImpl(
+    private EglSyncKhrImpl(
         long eglDisplayHandle, long eglSyncHandle, HardwareBufferNativeHelpers nativeHelpers) {
       this.eglDisplayHandle = eglDisplayHandle;
       this.eglSyncHandle = eglSyncHandle;

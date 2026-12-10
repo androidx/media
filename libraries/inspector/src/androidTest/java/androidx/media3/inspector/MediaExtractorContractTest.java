@@ -439,6 +439,19 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void getLogSessionId_afterRelease_returnsSetSessionId() {
+    MediaMetricsManager mediaMetricsManager = context.getSystemService(MediaMetricsManager.class);
+    PlaybackSession playbackSession = mediaMetricsManager.createPlaybackSession();
+    LogSessionId logSessionId = playbackSession.getSessionId();
+    mediaExtractorProxy.setLogSessionId(logSessionId);
+
+    mediaExtractorProxy.release();
+
+    assertThat(mediaExtractorProxy.getLogSessionId()).isEqualTo(logSessionId);
+  }
+
+  @Test
   @SdkSuppress(minSdkVersion = 30)
   public void getDrmInitData_forPsshV0EncryptedFile_returnsCorrectWidevineSchemeData()
       throws IOException {
@@ -534,6 +547,95 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void readSampleData_withTooSmallBuffer_throwsAndLeavesBufferUnchanged() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(0);
+    int firstVideoSampleSize = 36_692;
+    ByteBuffer smallBuffer = ByteBuffer.allocate(16);
+    smallBuffer.position(3);
+    smallBuffer.limit(9);
+    ByteBuffer exactBuffer = ByteBuffer.allocate(firstVideoSampleSize);
+    exactBuffer.position(3);
+    exactBuffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(smallBuffer, /* offset= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(smallBuffer, /* offset= */ 16));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(exactBuffer, /* offset= */ 10));
+
+    assertThat(smallBuffer.position()).isEqualTo(3);
+    assertThat(smallBuffer.limit()).isEqualTo(9);
+    assertThat(exactBuffer.position()).isEqualTo(3);
+    assertThat(exactBuffer.limit()).isEqualTo(9);
+    assertThat(mediaExtractorProxy.readSampleData(exactBuffer, /* offset= */ 0))
+        .isEqualTo(firstVideoSampleSize);
+  }
+
+  @Test
+  public void readSampleData_withInvalidOffset_throwsAndLeavesBufferUnchanged() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(0);
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ 17));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ -1));
+
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
+  public void readSampleData_invalidOffsetWithNoTrack_throws() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ 17));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ -1));
+
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
+  public void readSampleData_offsetAtCapacityWithNoTrack_returnsMinusOne() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    buffer.position(3);
+    buffer.limit(9);
+
+    int sampleSize = mediaExtractorProxy.readSampleData(buffer, /* offset= */ 16);
+
+    assertThat(sampleSize).isEqualTo(-1);
+    assertThat(buffer.position()).isEqualTo(3);
+    assertThat(buffer.limit()).isEqualTo(9);
+  }
+
+  @Test
   public void readSampleData_withOffsetBeyondBufferLimit_ignoresBufferPositionAndLimit()
       throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
@@ -585,6 +687,22 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
+  @SdkSuppress(minSdkVersion = 26)
+  public void getTrackFormat_forMp4Tracks_returnsIso6392Language() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/sample_shorter_audio.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("eng");
+    assertThat(audioFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("und");
+  }
+
+  @Test
   public void trackMethods_withInvalidTrackIndex_throwIllegalArgumentException()
       throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
@@ -600,6 +718,108 @@ public class MediaExtractorContractTest {
     assertThrows(IllegalArgumentException.class, () -> mediaExtractorProxy.getTrackFormat(-1));
     assertThrows(
         IllegalArgumentException.class, () -> mediaExtractorProxy.getTrackFormat(trackCount));
+  }
+
+  @Test
+  public void setDataSource_afterRelease_throwsIllegalStateException() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+    String path = file.getAbsolutePath();
+    Uri uri = Uri.fromFile(file);
+    long length = file.length();
+    ByteArrayMediaDataSource mediaDataSource = new ByteArrayMediaDataSource(new byte[0]);
+
+    mediaExtractorProxy.release();
+
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.setDataSource(path));
+    assertThrows(
+        IllegalStateException.class,
+        () -> mediaExtractorProxy.setDataSource(path, /* headers= */ null));
+    assertThrows(
+        IllegalStateException.class,
+        () -> mediaExtractorProxy.setDataSource(context, uri, /* headers= */ null));
+    assertThrows(
+        IllegalStateException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      FileDescriptor fileDescriptor = inputStream.getFD();
+      assertThrows(
+          IllegalStateException.class, () -> mediaExtractorProxy.setDataSource(fileDescriptor));
+      assertThrows(
+          IllegalStateException.class,
+          () -> mediaExtractorProxy.setDataSource(fileDescriptor, /* offset= */ 0, length));
+    }
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.setDataSource(afd));
+    }
+  }
+
+  @Test
+  public void methods_afterRelease_throwIllegalStateException() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(0);
+    ByteBuffer buffer = ByteBuffer.allocate(16);
+    MediaCodec.CryptoInfo cryptoInfo = new MediaCodec.CryptoInfo();
+
+    mediaExtractorProxy.release();
+
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getTrackCount());
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getTrackFormat(0));
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.selectTrack(0));
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.unselectTrack(0));
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            mediaExtractorProxy.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC));
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.advance());
+    assertThrows(
+        IllegalStateException.class,
+        () -> mediaExtractorProxy.readSampleData(buffer, /* offset= */ 0));
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getSampleTrackIndex());
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getSampleTime());
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getSampleFlags());
+    assertThrows(
+        IllegalStateException.class, () -> mediaExtractorProxy.getSampleCryptoInfo(cryptoInfo));
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getPsshInfo());
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getCachedDuration());
+    assertThrows(
+        IllegalStateException.class, () -> mediaExtractorProxy.hasCacheReachedEndOfStream());
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
+  public void getMetrics_afterRelease_throwsIllegalStateException() {
+    mediaExtractorProxy.release();
+
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getMetrics());
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28)
+  public void getSampleSize_afterRelease_throwsIllegalStateException() {
+    mediaExtractorProxy.release();
+
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getSampleSize());
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 30)
+  public void getDrmInitData_afterRelease_throwsIllegalStateException() {
+    mediaExtractorProxy.release();
+
+    assertThrows(IllegalStateException.class, () -> mediaExtractorProxy.getDrmInitData());
+  }
+
+  @Test
+  public void getTrackCount_afterFailedSetDataSource_returnsZero() {
+    ByteArrayMediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(new byte[] {1, 2, 3, 4});
+
+    // A failed setDataSource() doesn't release the instance.
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(0);
   }
 
   @Test

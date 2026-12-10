@@ -199,6 +199,20 @@ public final class MatroskaExtractorAssertsTest {
   }
 
   @Test
+  // Bitmap encoding produces different hashes on earlier Robolectric SDKs.
+  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
+  // >= 32.
+  @Config(minSdk = 26, maxSdk = 31)
+  public void mkvSample_withPgsSubtitles() throws Exception {
+    ExtractorAsserts.assertBehavior(
+        getExtractorFactory(subtitlesParsedDuringExtraction),
+        "media/mkv/sample_with_pgs_subtitles.mkv",
+        getAssertionConfigWithPrefix(
+            "media/mkv/sample_with_pgs_subtitles.mkv", subtitlesParsedDuringExtraction),
+        simulationConfig);
+  }
+
+  @Test
   public void mkvSample_withVorbisAudio() throws Exception {
     ExtractorAsserts.assertBehavior(
         getExtractorFactory(subtitlesParsedDuringExtraction),

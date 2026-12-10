@@ -420,6 +420,24 @@ class MotionPhotoStateTransitionTest {
     }
 
   @Test
+  fun player_swappedWhileRangeEmpty_doesNotPrepareNextPlayerOnConfigChangeBeforeBind() =
+    runComposeUiTest {
+      val firstPlayer = createSeekableFakePlayer(durationMs = 1_000L)
+      val secondPlayer = FakePlayer(bufferingDelayMs = 0)
+      val state =
+        setContentWithMotionPhotoState(
+          player = firstPlayer,
+          initialConfig = MotionPhotoConfig.PLAY_TO_PHOTO.copy(photoFrameTimestampMs = 0L),
+        )
+      assertThat(state.visualState.isPhotoVisible).isTrue()
+
+      state.player = secondPlayer
+      state.config = MotionPhotoConfig.DEFAULT
+
+      assertThat(secondPlayer.playbackState).isEqualTo(Player.STATE_IDLE)
+    }
+
+  @Test
   fun rememberMotionPhotoState_whenMediaItemChangesDuringDeferredPlay_doesNotUnpauseNewMediaItem() =
     runComposeUiTest {
       val player = FakePlayer(bufferingDelayMs = 0)

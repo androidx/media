@@ -16,6 +16,7 @@
 package androidx.media3.datasource.okhttp;
 
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.datasource.HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES;
 import static androidx.media3.datasource.HttpUtil.buildRangeRequestHeader;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.min;
@@ -32,6 +33,7 @@ import androidx.media3.datasource.DataSourceException;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpUtil;
+import androidx.media3.datasource.RedirectedUriCache;
 import androidx.media3.datasource.TransferListener;
 import com.google.common.base.Predicate;
 import com.google.common.io.ByteStreams;
@@ -81,6 +83,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     private @Nullable TransferListener transferListener;
     private @Nullable CacheControl cacheControl;
     private @Nullable Predicate<String> contentTypePredicate;
+    private boolean reuseRedirectedUri;
 
     /**
      * Creates an instance.
@@ -167,12 +170,67 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
       return this;
     }
 
+    /**
+     * Sets whether each {@link OkHttpDataSource} instance created by this factory should remember
+     * the resolved redirected {@link Uri} from a successful {@code GET} or {@code HEAD} request and
+     * reuse it on immediately following {@link OkHttpDataSource#open(DataSpec)} calls for the same
+     * original {@link Uri}.
+     *
+     * <p>This avoids repeating redirect hops on consecutive requests for the same resource (for
+     * example, range requests or seeks within a media item), which can otherwise add latency or
+     * resolve to a different target resource mid-playback (such as with dynamic ad insertion or
+     * session-based redirects).
+     *
+     * <ul>
+     *   <li>State is scoped strictly to each {@link OkHttpDataSource} instance (not shared across
+     *       instances created by this factory), and is cleared when opening a different original
+     *       {@link Uri} with {@code GET} or {@code HEAD}.
+     *   <li>Only applies to {@link DataSpec#HTTP_METHOD_GET} and {@link DataSpec#HTTP_METHOD_HEAD}
+     *       requests; requests using other HTTP methods neither reuse, clear, nor update the cached
+     *       redirected {@link Uri}.
+     *   <li>Cross-origin redirects are not cached or reused when the request includes sensitive
+     *       headers ({@code Authorization}, {@code Proxy-Authorization}, {@code Cookie}, or {@code
+     *       Host}), so requests use normal redirect handling on the original {@link Uri}.
+     *   <li>If opening the reused redirected {@link Uri} fails (unless interrupted), the cached
+     *       redirect is cleared and the failure is thrown so subsequent retries use the original
+     *       {@link Uri}.
+     *   <li>If a non-interruption failure occurs while reading, the cached redirect is cleared if
+     *       no bytes have been read yet, whereas read failures after bytes have been read preserve
+     *       it.
+     *   <li>Reusing the final {@link Uri} directly bypasses intermediate redirect servers, so
+     *       per-request CDN steering, redirect-time token refreshes, or {@code Set-Cookie} headers
+     *       on intermediate redirects will not run until the cached redirect is cleared (for
+     *       example, on failure or when opening a different original {@link Uri}).
+     *   <li>Do not share a factory with this enabled across adaptive HLS/DASH manifest requests
+     *       (for example, via {@code DefaultMediaSourceFactory}), because those components reuse a
+     *       {@link DataSource} for periodic playlist reloads and may rely on temporary redirects
+     *       for CDN steering or failover.
+     * </ul>
+     *
+     * <p>The default is {@code false}.
+     *
+     * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
+     *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
+     * @return This factory.
+     */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Factory setReuseRedirectedUri(boolean reuseRedirectedUri) {
+      this.reuseRedirectedUri = reuseRedirectedUri;
+      return this;
+    }
+
     @UnstableApi
     @Override
     public OkHttpDataSource createDataSource() {
       OkHttpDataSource dataSource =
           new OkHttpDataSource(
-              callFactory, userAgent, cacheControl, defaultRequestProperties, contentTypePredicate);
+              callFactory,
+              userAgent,
+              cacheControl,
+              defaultRequestProperties,
+              contentTypePredicate,
+              reuseRedirectedUri);
       if (transferListener != null) {
         dataSource.addTransferListener(transferListener);
       }
@@ -187,6 +245,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
   private final @Nullable CacheControl cacheControl;
   private final @Nullable RequestProperties defaultRequestProperties;
   private final @Nullable Predicate<String> contentTypePredicate;
+  private final RedirectedUriCache redirectedUriCache;
 
   private @Nullable DataSpec dataSpec;
   private @Nullable Response response;
@@ -200,13 +259,15 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
       @Nullable String userAgent,
       @Nullable CacheControl cacheControl,
       @Nullable RequestProperties defaultRequestProperties,
-      @Nullable Predicate<String> contentTypePredicate) {
+      @Nullable Predicate<String> contentTypePredicate,
+      boolean reuseRedirectedUri) {
     super(/* isNetwork= */ true);
     this.callFactory = checkNotNull(callFactory);
     this.userAgent = userAgent;
     this.cacheControl = cacheControl;
     this.defaultRequestProperties = defaultRequestProperties;
     this.contentTypePredicate = contentTypePredicate;
+    this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
     this.requestProperties = new RequestProperties();
   }
 
@@ -258,12 +319,23 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
   @UnstableApi
   @Override
   public long open(DataSpec dataSpec) throws HttpDataSourceException {
+    try {
+      return openInternal(dataSpec);
+    } catch (HttpDataSourceException e) {
+      redirectedUriCache.onOpenFailure(e);
+      throw e;
+    }
+  }
+
+  private long openInternal(DataSpec dataSpec) throws HttpDataSourceException {
     this.dataSpec = dataSpec;
     bytesRead = 0;
     bytesToRead = 0;
     transferInitializing(dataSpec);
 
-    Request request = makeRequest(dataSpec);
+    Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
+    Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    Request request = makeRequest(dataSpec, requestUri, requestHeaders);
     Response response;
     ResponseBody responseBody;
     Call call = callFactory.newCall(request);
@@ -285,20 +357,24 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
         long documentSize =
             HttpUtil.getDocumentSize(response.headers().get(HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
+          redirectedUriCache.onOpenSuccess(dataSpec, response.request().url().toString());
           connectionEstablished = true;
           transferStarted(dataSpec);
           return dataSpec.length != C.LENGTH_UNSET ? dataSpec.length : 0;
         }
       }
 
+      Map<String, List<String>> headers = response.headers().toMultimap();
       byte[] errorResponseBody;
       try {
-        errorResponseBody = ByteStreams.toByteArray(checkNotNull(responseByteStream));
+        errorResponseBody =
+            ByteStreams.toByteArray(
+                ByteStreams.limit(checkNotNull(responseByteStream), MAX_ERROR_RESPONSE_BODY_BYTES));
       } catch (IOException e) {
         errorResponseBody = Util.EMPTY_BYTE_ARRAY;
+      } finally {
+        closeConnectionQuietly();
       }
-      Map<String, List<String>> headers = response.headers().toMultimap();
-      closeConnectionQuietly();
       @Nullable IOException cause =
           responseCode == 416
               ? new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
@@ -341,6 +417,8 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
       throw e;
     }
 
+    redirectedUriCache.onOpenSuccess(dataSpec, response.request().url().toString());
+
     return bytesToRead;
   }
 
@@ -350,6 +428,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     try {
       return readInternal(buffer, offset, length);
     } catch (IOException e) {
+      redirectedUriCache.onReadFailure(/* hasReadBytes= */ bytesRead > 0, e);
       throw HttpDataSourceException.createForIOException(
           e, castNonNull(dataSpec), HttpDataSourceException.TYPE_READ);
     }
@@ -363,16 +442,28 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
       transferEnded();
       closeConnectionQuietly();
     }
+    redirectedUriCache.onClose();
     response = null;
     dataSpec = null;
   }
 
+  private Map<String, String> buildRequestHeaders(DataSpec dataSpec) {
+    Map<String, String> headers = new HashMap<>();
+    if (defaultRequestProperties != null) {
+      headers.putAll(defaultRequestProperties.getSnapshot());
+    }
+    headers.putAll(requestProperties.getSnapshot());
+    headers.putAll(dataSpec.httpRequestHeaders);
+    return headers;
+  }
+
   /** Establishes a connection. */
-  private Request makeRequest(DataSpec dataSpec) throws HttpDataSourceException {
+  private Request makeRequest(DataSpec dataSpec, Uri requestUri, Map<String, String> headers)
+      throws HttpDataSourceException {
     long position = dataSpec.position;
     long length = dataSpec.length;
 
-    @Nullable HttpUrl url = HttpUrl.parse(dataSpec.uri.toString());
+    @Nullable HttpUrl url = HttpUrl.parse(requestUri.toString());
     if (url == null) {
       throw new HttpDataSourceException(
           "Malformed URL",
@@ -385,14 +476,6 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     if (cacheControl != null) {
       builder.cacheControl(cacheControl);
     }
-
-    Map<String, String> headers = new HashMap<>();
-    if (defaultRequestProperties != null) {
-      headers.putAll(defaultRequestProperties.getSnapshot());
-    }
-
-    headers.putAll(requestProperties.getSnapshot());
-    headers.putAll(dataSpec.httpRequestHeaders);
 
     for (Map.Entry<String, String> header : headers.entrySet()) {
       builder.header(header.getKey(), header.getValue());
@@ -491,6 +574,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
         throw (HttpDataSourceException) e;
       } else {
         throw new HttpDataSourceException(
+            e,
             dataSpec,
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             HttpDataSourceException.TYPE_OPEN);

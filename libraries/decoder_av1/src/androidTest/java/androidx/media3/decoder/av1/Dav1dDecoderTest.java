@@ -30,7 +30,7 @@ import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.decoder.Decoder;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.VideoDecoderOutputBuffer;
-import androidx.media3.exoplayer.video.PlaceholderSurface;
+import androidx.media3.exoplayer.video.PlaceholderSurfaceInterface;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.FakeExtractorOutput;
@@ -89,6 +89,7 @@ public final class Dav1dDecoderTest {
   private static FakeTrackOutput hdr10BitVideoTrack;
 
   private @Nullable Dav1dDecoder decoder;
+  private @Nullable PlaceholderSurfaceInterface placeholderSurface;
   private @Nullable Surface surface;
   private @Nullable SurfaceTexture surfaceTexture;
 
@@ -114,14 +115,21 @@ public final class Dav1dDecoderTest {
       }
     } finally {
       try {
-        if (surface != null) {
-          surface.release();
-          surface = null;
+        if (placeholderSurface != null) {
+          placeholderSurface.release();
+          placeholderSurface = null;
         }
       } finally {
-        if (surfaceTexture != null) {
-          surfaceTexture.release();
-          surfaceTexture = null;
+        try {
+          if (surface != null) {
+            surface.release();
+            surface = null;
+          }
+        } finally {
+          if (surfaceTexture != null) {
+            surfaceTexture.release();
+            surfaceTexture = null;
+          }
         }
       }
     }
@@ -320,7 +328,8 @@ public final class Dav1dDecoderTest {
   }
 
   /**
-   * Tests end-to-end stream decoding and surface presentation on a {@link PlaceholderSurface}.
+   * Tests end-to-end stream decoding and surface presentation on a {@link
+   * PlaceholderSurfaceInterface}.
    *
    * <p>Ensures that all frames in an AV1 stream cycle through allocation, decode, surface render,
    * and release repeatedly without buffer pool starvation, deadlocks, or leaks.
@@ -330,12 +339,15 @@ public final class Dav1dDecoderTest {
   public void decodeEntireStream_surfaceYuvOutputMode_rendersAndReleasesEveryFrame()
       throws Exception {
     // Given a self-consuming placeholder surface and a surface-mode decoder.
-    surface = PlaceholderSurface.newInstance(ApplicationProvider.getApplicationContext(), false);
+    placeholderSurface =
+        PlaceholderSurfaceInterface.newInstance(
+            ApplicationProvider.getApplicationContext(), /* secure= */ false);
     decoder.setOutputMode(C.VIDEO_OUTPUT_MODE_SURFACE_YUV);
 
     // When decoding the whole stream, rendering and releasing every output buffer so that each
     // of the NUM_OUTPUT_BUFFERS buffers is recycled multiple times.
-    int renderedFrameCount = feedAndDrainEntireStream(decoder, sdr8BitVideoTrack, surface);
+    int renderedFrameCount =
+        feedAndDrainEntireStream(decoder, sdr8BitVideoTrack, placeholderSurface.getSurface());
 
     // Then every emitted frame was rendered without native errors or double frees.
     assertThat(renderedFrameCount).isEqualTo(sdr8BitVideoTrack.getSampleCount());

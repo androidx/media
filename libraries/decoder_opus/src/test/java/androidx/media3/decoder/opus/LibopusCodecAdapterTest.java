@@ -31,9 +31,11 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.decoder.Decoder;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.SimpleDecoderOutputBuffer;
+import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory;
 import androidx.media3.exoplayer.mediacodec.ExtensionCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
@@ -434,6 +436,19 @@ public final class LibopusCodecAdapterTest {
     OpusDecoderException cause = assertCreateAdapterThrowsOpusDecoderException(configuration);
 
     assertThat(cause).hasMessageThat().contains("Failed to load decoder native libraries");
+  }
+
+  @Test
+  public void createAdapter_withLibopusCodecInfoWhenLibraryNotAvailable_throwsIOException() {
+    OpusLibrary.setAvailableForTesting(false);
+    MediaCodecAdapter.Configuration configuration = createConfiguration(new MediaFormat());
+    DefaultMediaCodecAdapterFactory factory =
+        new DefaultMediaCodecAdapterFactory(ApplicationProvider.getApplicationContext());
+
+    IOException thrown =
+        assertThrows(IOException.class, () -> factory.createAdapter(configuration));
+
+    assertThat(thrown).hasCauseThat().isInstanceOf(OpusDecoderException.class);
   }
 
   @Test

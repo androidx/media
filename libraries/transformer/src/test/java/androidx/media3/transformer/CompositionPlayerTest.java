@@ -138,6 +138,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -3472,6 +3473,155 @@ public class CompositionPlayerTest {
   }
 
   @Test
+  public void release_withInFlightHardwareBuffer_closesFrameProcessorBeforeReleasingBuffer()
+      throws Exception {
+    AtomicReference<HardwareBufferFrame> inFlightFrame = new AtomicReference<>();
+    AtomicReference<Looper> frameProcessorCloseLooper = new AtomicReference<>();
+    AtomicBoolean frameProcessorCloseCalled = new AtomicBoolean();
+    AtomicBoolean isBufferClosedBeforeFrameProcessorClose = new AtomicBoolean();
+    AtomicBoolean isFrameReleasedBeforeFrameProcessorClose = new AtomicBoolean();
+    FrameProcessor.Factory frameProcessorFactory =
+        (output, listenerExecutor, listener) ->
+            new FrameProcessor() {
+              @Override
+              public boolean queue(List<AsyncFrame> frames) {
+                if (inFlightFrame.get() == null) {
+                  inFlightFrame.set((HardwareBufferFrame) frames.get(0).frame);
+                }
+                // Intentionally do not invoke listener.onFrameProcessed so the frame stays
+                // in-flight until release.
+                return true;
+              }
+
+              @Override
+              public void signalEndOfStream() {}
+
+              @Override
+              public void close() {
+                frameProcessorCloseCalled.set(true);
+                frameProcessorCloseLooper.set(Looper.myLooper());
+                HardwareBufferFrame frame = checkNotNull(inFlightFrame.get());
+                // Check the underlying Android HardwareBuffer directly. Its close() is posted
+                // asynchronously onto playbackLooper when SequenceFrameReader.releaseFrame() runs.
+                isBufferClosedBeforeFrameProcessorClose.set(frame.getHardwareBuffer().isClosed());
+                try {
+                  // Check the Media3 Frame wrapper synchronously. buildUpon() throws
+                  // IllegalStateException immediately once CompositionVideoPacketReleaseControl
+                  // releases the frame handle, even if the posted HardwareBuffer.close() has not
+                  // yet run on playbackLooper.
+                  Object unused = frame.buildUpon();
+                } catch (IllegalStateException e) {
+                  isFrameReleasedBeforeFrameProcessorClose.set(true);
+                }
+              }
+            };
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    player.setComposition(
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build());
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    HardwareBufferFrame frame = checkNotNull(inFlightFrame.get());
+    HardwareBuffer hardwareBuffer = frame.getHardwareBuffer();
+    assertThat(hardwareBuffer.isClosed()).isFalse();
+
+    Looper playbackLooper = player.getPlaybackLooper();
+    Thread playbackThread = playbackLooper.getThread();
+    player.release();
+    playbackThread.join(TEST_TIMEOUT_MS);
+
+    assertThat(playbackThread.isAlive()).isFalse();
+    assertThat(frameProcessorCloseCalled.get()).isTrue();
+    assertThat(frameProcessorCloseLooper.get()).isEqualTo(playbackLooper);
+    assertThat(isBufferClosedBeforeFrameProcessorClose.get()).isFalse();
+    assertThat(isFrameReleasedBeforeFrameProcessorClose.get()).isFalse();
+    assertThat(hardwareBuffer.isClosed()).isTrue();
+  }
+
+  @Test
+  public void release_audioAndFrameProcessorThrowDuringRelease_accumulatesErrorsAndClosesBuffer()
+      throws Exception {
+    Log.Logger logger = mock(Log.Logger.class);
+    Log.setLogger(logger);
+    try {
+      AudioSink audioSink =
+          new ForwardingAudioSink(new DefaultAudioSink.Builder(getApplicationContext()).build()) {
+            @Override
+            public void release() {
+              throw new RuntimeException("AudioSink release error");
+            }
+          };
+      AtomicReference<HardwareBufferFrame> inFlightFrame = new AtomicReference<>();
+      AtomicBoolean frameProcessorCloseCalled = new AtomicBoolean();
+      FrameProcessor.Factory frameProcessorFactory =
+          (output, listenerExecutor, listener) ->
+              new FrameProcessor() {
+                @Override
+                public boolean queue(List<AsyncFrame> frames) {
+                  if (inFlightFrame.get() == null) {
+                    inFlightFrame.set((HardwareBufferFrame) frames.get(0).frame);
+                  }
+                  return true;
+                }
+
+                @Override
+                public void signalEndOfStream() {}
+
+                @Override
+                public void close() {
+                  frameProcessorCloseCalled.set(true);
+                  throw new RuntimeException("FrameProcessor close error");
+                }
+              };
+      player =
+          createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory)
+              .setAudioSink(audioSink)
+              .build();
+      player.setComposition(
+          new Composition.Builder(
+                  EditedMediaItemSequence.withAudioAndVideoFrom(
+                      ImmutableList.of(
+                          new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                              .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                              .build())))
+              .build());
+      player.prepare();
+      advance(player).untilState(STATE_READY);
+
+      HardwareBuffer hardwareBuffer = checkNotNull(inFlightFrame.get()).getHardwareBuffer();
+      assertThat(hardwareBuffer.isClosed()).isFalse();
+
+      Thread playbackThread = player.getPlaybackLooper().getThread();
+      player.release();
+      playbackThread.join(TEST_TIMEOUT_MS);
+
+      assertThat(frameProcessorCloseCalled.get()).isTrue();
+      assertThat(hardwareBuffer.isClosed()).isTrue();
+      ArgumentCaptor<Throwable> throwableCaptor = ArgumentCaptor.forClass(Throwable.class);
+      verify(logger)
+          .e(
+              eq("CompPlayerInternal"),
+              eq("error while releasing the player"),
+              throwableCaptor.capture());
+      Throwable loggedThrowable = throwableCaptor.getValue();
+      assertThat(loggedThrowable).isInstanceOf(RuntimeException.class);
+      assertThat(loggedThrowable).hasMessageThat().contains("AudioSink release error");
+      assertThat(loggedThrowable.getSuppressed()).hasLength(1);
+      assertThat(loggedThrowable.getSuppressed()[0])
+          .hasMessageThat()
+          .contains("FrameProcessor close error");
+    } finally {
+      Log.setLogger(Log.Logger.DEFAULT);
+    }
+  }
+
+  @Test
   public void playback_withAggregationFpsLowerThanIntrinsic_downsamplesFrames() throws Exception {
     Composition composition =
         TestUtil.buildComposition(ImmutableList.of(ImmutableList.of(MP4_SIMPLE_ASSET)), FPS_10);
@@ -4418,7 +4568,7 @@ public class CompositionPlayerTest {
 
     @Override
     public void close() {
-      // close() is currently called on the application thread (TODO: b/498547782).
+      verifyThread();
       closeCalls.incrementAndGet();
     }
 

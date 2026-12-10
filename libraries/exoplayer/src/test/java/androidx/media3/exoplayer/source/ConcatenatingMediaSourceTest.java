@@ -20,6 +20,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 
+import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -37,6 +38,7 @@ import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.MediaSourceTestRunner;
 import androidx.media3.test.utils.TimelineAsserts;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -650,17 +652,16 @@ public final class ConcatenatingMediaSourceTest {
     // Create concatenated media source with ad child source.
     Timeline timelineContentOnly =
         new FakeTimeline(
-            new TimelineWindowDefinition(2, 111, true, false, 10 * C.MICROS_PER_SECOND));
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(111).build());
+    AdPlaybackState adPlaybackState =
+        FakeTimeline.createAdPlaybackState(/* adsPerAdGroup= */ 1, /* adGroupTimesUs=... */ 0);
     Timeline timelineWithAds =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                2,
-                222,
-                true,
-                false,
-                10 * C.MICROS_PER_SECOND,
-                FakeTimeline.createAdPlaybackState(
-                    /* adsPerAdGroup= */ 1, /* adGroupTimesUs=... */ 0)));
+            new TimelineWindowDefinition.Builder()
+                .setPeriodCount(2)
+                .setUid(222)
+                .setAdPlaybackStates(ImmutableList.of(adPlaybackState, adPlaybackState))
+                .build());
     FakeMediaSource mediaSourceContentOnly = new FakeMediaSource(timelineContentOnly);
     FakeMediaSource mediaSourceWithAds = new FakeMediaSource(timelineWithAds);
     mediaSource.addMediaSource(mediaSourceContentOnly);
@@ -1100,7 +1101,11 @@ public final class ConcatenatingMediaSourceTest {
   }
 
   private static FakeTimeline createFakeTimeline(int index) {
-    return new FakeTimeline(new TimelineWindowDefinition(index + 1, (index + 1) * 111));
+    return new FakeTimeline(
+        new TimelineWindowDefinition.Builder()
+            .setPeriodCount(index + 1)
+            .setUid((index + 1) * 111)
+            .build());
   }
 
   private static final class TimelineGrabber implements Runnable {

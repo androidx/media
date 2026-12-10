@@ -57,11 +57,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.checkerframework.checker.nullness.qual.PolyNull;
 import org.jspecify.annotations.Nullable;
 
 /** Writes out various types of boxes as per MP4 (ISO/IEC 14496-12) standards. */
@@ -162,7 +160,7 @@ import org.jspecify.annotations.Nullable;
                 .setInitializationData(ImmutableList.of(checkNotNull(track.parsedCsd)))
                 .build();
       }
-      String languageCode = bcp47LanguageTagToIso3(format.language);
+      String languageCode = Util.bcp47LanguageTagToIso3(format.language);
 
       // Generate the sample durations to calculate the total duration for tkhd, elst and mvhd
       // boxes.
@@ -1500,17 +1498,6 @@ import org.jspecify.annotations.Nullable;
     contents.flip();
     byte[] typeBytes = Ints.toByteArray(referenceType);
     return BoxUtils.wrapIntoBox(typeBytes, contents);
-  }
-
-  /** Returns an ISO 639-2/T (ISO3) language code for the IETF BCP 47 language tag. */
-  private static @PolyNull String bcp47LanguageTagToIso3(@PolyNull String languageTag) {
-    if (languageTag == null) {
-      return null;
-    }
-
-    Locale locale = Locale.forLanguageTag(languageTag);
-
-    return locale.getISO3Language().isEmpty() ? languageTag : locale.getISO3Language();
   }
 
   /** Converts video units to microseconds, using the provided timebase. */

@@ -424,7 +424,11 @@ public interface HttpDataSource extends DataSource {
     /** An unmodifiable map of the response header fields and values. */
     @UnstableApi public final Map<String, List<String>> headerFields;
 
-    /** The response body. */
+    /**
+     * The response body.
+     *
+     * <p>Implementations may truncate large error response bodies.
+     */
     public final byte[] responseBody;
 
     @UnstableApi

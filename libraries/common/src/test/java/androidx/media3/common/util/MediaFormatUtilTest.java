@@ -15,6 +15,7 @@
  */
 package androidx.media3.common.util;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
@@ -195,7 +196,7 @@ public class MediaFormatUtilTest {
             MediaFormat.KEY_IS_FORCED_SUBTITLE,
             MediaFormat.KEY_IS_AUTOSELECT,
             MediaFormat.KEY_ROTATION);
-    if (Util.SDK_INT >= 29) {
+    if (SDK_INT >= 29) {
       assertThat(mediaFormat.getKeys()).containsExactlyElementsIn(expectedKeys);
     } else {
       // MediaFormat.getKeys() is not available on SDK < 29.

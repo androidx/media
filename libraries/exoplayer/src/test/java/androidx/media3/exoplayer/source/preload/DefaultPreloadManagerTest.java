@@ -283,7 +283,7 @@ public class DefaultPreloadManagerTest {
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -366,7 +366,7 @@ public class DefaultPreloadManagerTest {
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -445,7 +445,7 @@ public class DefaultPreloadManagerTest {
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -494,7 +494,7 @@ public class DefaultPreloadManagerTest {
     FakeMediaSourceFactory fakeMediaSourceFactory = new FakeMediaSourceFactory();
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(fakeMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -549,7 +549,7 @@ public class DefaultPreloadManagerTest {
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -641,7 +641,7 @@ public class DefaultPreloadManagerTest {
         };
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -681,7 +681,7 @@ public class DefaultPreloadManagerTest {
             .setContinueLoadingCheckIntervalBytes(SMALL_LOADING_CHECK_INTERVAL_BYTES);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .setLoadControl(loadControl)
@@ -747,7 +747,7 @@ public class DefaultPreloadManagerTest {
         });
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -935,7 +935,7 @@ public class DefaultPreloadManagerTest {
             new DefaultDataSource.Factory(ApplicationProvider.getApplicationContext()));
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -984,7 +984,7 @@ public class DefaultPreloadManagerTest {
     FakeMediaSourceFactory fakeMediaSourceFactory = new FakeMediaSourceFactory();
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(fakeMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1099,7 +1099,7 @@ public class DefaultPreloadManagerTest {
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .setLoadControl(loadControl)
@@ -1190,7 +1190,7 @@ public class DefaultPreloadManagerTest {
         });
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1266,7 +1266,7 @@ public class DefaultPreloadManagerTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1432,7 +1432,7 @@ public class DefaultPreloadManagerTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1491,7 +1491,7 @@ public class DefaultPreloadManagerTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1566,7 +1566,7 @@ public class DefaultPreloadManagerTest {
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1658,7 +1658,7 @@ public class DefaultPreloadManagerTest {
         };
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();
@@ -1727,7 +1727,7 @@ public class DefaultPreloadManagerTest {
         };
     preloadManager =
         new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
-            .setMediaSourceFactory(mockMediaSourceFactory)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(mockMediaSourceFactory))
             .setRenderersFactory(renderersFactory)
             .setPreloadLooper(preloadThread.getLooper())
             .build();

@@ -1022,13 +1022,9 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     waitingForFrameAfterSeek = false;
     pendingSeekPositionMs = C.TIME_UNSET;
     removeSurfaceCallbacks();
-    // TODO: b/518679527 - Move close calls of frameAggregator and frameProcessor to the
-    // playback thread.
+    // TODO(b/518679527): Move close call of frameAggregator to the playback thread.
     if (frameAggregator != null) {
       frameAggregator.close();
-    }
-    if (frameProcessor != null) {
-      frameProcessor.close();
     }
     if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.close();
@@ -1149,12 +1145,18 @@ public final class CompositionPlayer extends SimpleBasePlayer {
 
   /** Sets the {@link VideoFrameMetadataListener}. */
   public void setVideoFrameMetadataListener(VideoFrameMetadataListener videoFrameMetadataListener) {
+    @Nullable VideoFrameMetadataListener previousVideoFrameMetadataListener =
+        this.videoFrameMetadataListener;
     this.videoFrameMetadataListener = videoFrameMetadataListener;
     if (playerHolders.isEmpty()) {
       return;
     }
     if (frameProcessor == null) {
-      playerHolders.get(0).player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+      ExoPlayer player = playerHolders.get(0).player;
+      if (previousVideoFrameMetadataListener != null) {
+        player.removeVideoFrameMetadataListener(previousVideoFrameMetadataListener);
+      }
+      player.addVideoFrameMetadataListener(videoFrameMetadataListener);
     }
   }
 
@@ -1512,7 +1514,8 @@ public final class CompositionPlayer extends SimpleBasePlayer {
               playbackVideoGraphWrapper,
               internalListener,
               compositionInternalListenerHandler,
-              videoPacketReleaseControl);
+              videoPacketReleaseControl,
+              frameProcessor);
       setVolumeInternal(volume);
       compositionPlayerInternalPrepared = true;
     }
@@ -1588,7 +1591,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
           createPrimarySequenceMediaSource(sequence, mediaSourceFactory, shouldGenerateBlankFrames),
           startPositionMs);
       if (videoFrameMetadataListener != null && frameProcessor == null) {
-        player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+        player.addVideoFrameMetadataListener(videoFrameMetadataListener);
       }
     } else {
       player.setMediaSource(

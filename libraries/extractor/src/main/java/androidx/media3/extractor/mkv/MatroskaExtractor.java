@@ -87,6 +87,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.zip.Inflater;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
@@ -266,6 +267,10 @@ public class MatroskaExtractor implements Extractor {
   private static final int ID_CONTENT_COMPRESSION = 0x5034;
   private static final int ID_CONTENT_COMPRESSION_ALGORITHM = 0x4254;
   private static final int ID_CONTENT_COMPRESSION_SETTINGS = 0x4255;
+  private static final int CONTENT_COMPRESSION_ZLIB = 0;
+  private static final int CONTENT_COMPRESSION_HEADER_STRIPPING = 3;
+  private static final int MAX_INFLATED_SUBTITLE_SIZE = 1024 * 1024;
+  private static final int MAX_COMPRESSED_SUBTITLE_SIZE = MAX_INFLATED_SUBTITLE_SIZE * 2;
   private static final int ID_CONTENT_ENCRYPTION = 0x5035;
   private static final int ID_CONTENT_ENCRYPTION_ALGORITHM = 0x47E1;
   private static final int ID_CONTENT_ENCRYPTION_KEY_ID = 0x47E2;
@@ -475,6 +480,8 @@ public class MatroskaExtractor implements Extractor {
   private final ParsableByteArray seekEntryIdBytes;
   private final ParsableByteArray sampleStrippedBytes;
   private final ParsableByteArray subtitleSample;
+  private final ParsableByteArray inflatedSubtitleSample;
+  private @Nullable Inflater subtitleInflater;
   private final ParsableByteArray encryptionInitializationVector;
   private final ParsableByteArray encryptionSubsampleData;
   private final ParsableByteArray supplementalData;
@@ -610,6 +617,7 @@ public class MatroskaExtractor implements Extractor {
     nalLength = new ParsableByteArray(4);
     sampleStrippedBytes = new ParsableByteArray();
     subtitleSample = new ParsableByteArray();
+    inflatedSubtitleSample = new ParsableByteArray();
     encryptionInitializationVector = new ParsableByteArray(ENCRYPTION_IV_SIZE);
     encryptionSubsampleData = new ParsableByteArray();
     supplementalData = new ParsableByteArray();
@@ -663,7 +671,10 @@ public class MatroskaExtractor implements Extractor {
 
   @Override
   public final void release() {
-    // Do nothing
+    if (subtitleInflater != null) {
+      subtitleInflater.end();
+      subtitleInflater = null;
+    }
   }
 
   @Override
@@ -893,6 +904,9 @@ public class MatroskaExtractor implements Extractor {
       case ID_CONTENT_ENCODING:
         // TODO: check and fail if more than one content encoding is present.
         break;
+      case ID_CONTENT_COMPRESSION:
+        getCurrentTrack(id).contentCompressionAlgorithm = CONTENT_COMPRESSION_ZLIB;
+        break;
       case ID_CONTENT_ENCRYPTION:
         getCurrentTrack(id).hasContentEncryption = true;
         break;
@@ -1037,9 +1051,15 @@ public class MatroskaExtractor implements Extractor {
         // Commit sample metadata.
         int sampleOffset = 0;
         for (int i = 0; i < blockSampleCount; i++) {
-          sampleOffset += blockSampleSizes[i];
+          if (blockSampleSizes[i] != C.LENGTH_UNSET) {
+            sampleOffset += blockSampleSizes[i];
+          }
         }
         for (int i = 0; i < blockSampleCount; i++) {
+          int sampleSize = blockSampleSizes[i];
+          if (sampleSize == C.LENGTH_UNSET) {
+            continue;
+          }
           long sampleTimeUs = blockTimeUs + (i * track.defaultSampleDurationNs) / 1000;
           int sampleFlags = blockFlags;
           if (i == 0 && !blockHasReferenceBlock) {
@@ -1047,7 +1067,6 @@ public class MatroskaExtractor implements Extractor {
             // keyframe.
             sampleFlags |= C.BUFFER_FLAG_KEY_FRAME;
           }
-          int sampleSize = blockSampleSizes[i];
           sampleOffset -= sampleSize; // The offset is to the end of the sample.
           commitSampleToOutput(track, sampleTimeUs, sampleFlags, sampleSize, sampleOffset);
         }
@@ -1068,7 +1087,9 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_CONTENT_ENCODINGS:
         assertInTrackEntry(id);
-        if (currentTrack.hasContentEncryption && currentTrack.sampleStrippedBytes != null) {
+        if (currentTrack.hasContentEncryption
+            && (currentTrack.sampleStrippedBytes != null
+                || currentTrack.contentCompressionAlgorithm != C.INDEX_UNSET)) {
           throw ParserException.createForMalformedContainer(
               "Combining encryption and compression is not supported", /* cause= */ null);
         }
@@ -1078,12 +1099,15 @@ public class MatroskaExtractor implements Extractor {
         if (currentTrack.codecId == null) {
           throw ParserException.createForMalformedContainer(
               "CodecId is missing in TrackEntry element", /* cause= */ null);
-        } else {
-          if (isCodecSupported(currentTrack.codecId)) {
-            currentTrack.initializeFormat(currentTrack.number);
-            currentTrack.output = extractorOutput.track(currentTrack.number, currentTrack.type);
-            tracks.put(currentTrack.number, currentTrack);
+        } else if (isCodecSupported(currentTrack.codecId)) {
+          currentTrack.initializeFormat(currentTrack.number);
+          if (currentTrack.contentCompressionAlgorithm == CONTENT_COMPRESSION_ZLIB
+              && !MimeTypes.isText(checkNotNull(currentTrack.format).sampleMimeType)) {
+            throw ParserException.createForUnsupportedContainerFeature(
+                "zlib compression is only supported for subtitle tracks");
           }
+          currentTrack.output = extractorOutput.track(currentTrack.number, currentTrack.type);
+          tracks.put(currentTrack.number, currentTrack);
         }
         this.currentTrack = null;
         break;
@@ -1292,11 +1316,11 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_CONTENT_COMPRESSION_ALGORITHM:
-        // This extractor only supports header stripping.
-        if (value != 3) {
+        if (value != CONTENT_COMPRESSION_ZLIB && value != CONTENT_COMPRESSION_HEADER_STRIPPING) {
           throw ParserException.createForMalformedContainer(
               "ContentCompAlgo " + value + " not supported", /* cause= */ null);
         }
+        getCurrentTrack(id).contentCompressionAlgorithm = (int) value;
         break;
       case ID_CONTENT_ENCRYPTION_ALGORITHM:
         // Only the value 5 (AES) is allowed according to the WebM specification.
@@ -1553,7 +1577,7 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_CONTENT_COMPRESSION_SETTINGS:
         assertInTrackEntry(id);
-        // This extractor only supports header stripping, so the payload is the stripped bytes.
+        // For header stripping, the payload is the stripped bytes.
         currentTrack.sampleStrippedBytes = new byte[contentSize];
         input.readFully(currentTrack.sampleStrippedBytes, 0, contentSize);
         break;
@@ -1688,9 +1712,11 @@ public class MatroskaExtractor implements Extractor {
             int sampleSize =
                 writeSampleData(
                     input, track, blockSampleSizes[blockSampleIndex], /* isBlockGroup= */ false);
-            long sampleTimeUs =
-                blockTimeUs + (blockSampleIndex * track.defaultSampleDurationNs) / 1000;
-            commitSampleToOutput(track, sampleTimeUs, blockFlags, sampleSize, /* offset= */ 0);
+            if (sampleSize != C.LENGTH_UNSET) {
+              long sampleTimeUs =
+                  blockTimeUs + (blockSampleIndex * track.defaultSampleDurationNs) / 1000;
+              commitSampleToOutput(track, sampleTimeUs, blockFlags, sampleSize, /* offset= */ 0);
+            }
             blockSampleIndex++;
           }
           blockState = BLOCK_STATE_START;
@@ -1799,16 +1825,14 @@ public class MatroskaExtractor implements Extractor {
       track.trueHdSampleRechunker.sampleMetadata(
           track.output, timeUs, flags, size, offset, track.cryptoData);
     } else {
-      if (CODEC_ID_SUBRIP.equals(track.codecId)
-          || CODEC_ID_ASS.equals(track.codecId)
-          || CODEC_ID_SSA.equals(track.codecId)
-          || CODEC_ID_VTT.equals(track.codecId)) {
+      String codecId = checkNotNull(track.codecId);
+      if (getSubtitleSamplePrefix(codecId) != null) {
         if (blockSampleCount > 1) {
           Log.w(TAG, "Skipping subtitle sample in laced block.");
         } else if (blockDurationUs == C.TIME_UNSET) {
           Log.w(TAG, "Skipping subtitle sample with no duration.");
         } else {
-          setSubtitleEndTime(track.codecId, blockDurationUs, subtitleSample.getData());
+          setSubtitleEndTime(codecId, blockDurationUs, subtitleSample.getData());
           // The Matroska spec doesn't clearly define whether subtitle samples are null-terminated
           // or the sample should instead be sized precisely. We truncate the sample at a null-byte
           // to gracefully handle null-terminated strings followed by garbage bytes.
@@ -1865,20 +1889,35 @@ public class MatroskaExtractor implements Extractor {
    * @param track The track to output the sample to.
    * @param size The size of the sample data on the input side.
    * @param isBlockGroup Whether the samples are from a BlockGroup.
-   * @return The final size of the written sample.
+   * @return The final size of the written sample, or {@link C#LENGTH_UNSET} if the sample was
+   *     skipped.
    * @throws IOException If an error occurs reading from the input.
    */
   @RequiresNonNull("#2.output")
   private int writeSampleData(ExtractorInput input, Track track, int size, boolean isBlockGroup)
       throws IOException {
-    if (CODEC_ID_SUBRIP.equals(track.codecId)) {
-      writeSubtitleSampleData(input, SUBRIP_PREFIX, size);
+    byte @Nullable [] subtitlePrefix = getSubtitleSamplePrefix(track.codecId);
+    if (track.contentCompressionAlgorithm == CONTENT_COMPRESSION_ZLIB) {
+      if (!readZlibSubtitleSample(input, size)) {
+        Log.w(TAG, "Skipping malformed or oversized zlib subtitle sample.");
+        resetWriteSampleData();
+        return C.LENGTH_UNSET;
+      }
+      int inflatedSize = inflatedSubtitleSample.limit();
+      if (subtitlePrefix == null) {
+        // Bitmap subtitle codecs (PGS, VobSub, DVB) don't need a timecode prefix and can be
+        // emitted directly.
+        track.output.sampleData(inflatedSubtitleSample, inflatedSize);
+        sampleBytesWritten = inflatedSize;
+      } else {
+        prepareSubtitleSample(subtitlePrefix, inflatedSize);
+        inflatedSubtitleSample.readBytes(
+            subtitleSample.getData(), subtitlePrefix.length, inflatedSize);
+      }
       return finishWriteSampleData();
-    } else if (CODEC_ID_ASS.equals(track.codecId) || CODEC_ID_SSA.equals(track.codecId)) {
-      writeSubtitleSampleData(input, SSA_PREFIX, size);
-      return finishWriteSampleData();
-    } else if (CODEC_ID_VTT.equals(track.codecId)) {
-      writeSubtitleSampleData(input, VTT_PREFIX, size);
+    }
+    if (subtitlePrefix != null) {
+      writeSubtitleSampleData(input, subtitlePrefix, size);
       return finishWriteSampleData();
     }
 
@@ -2093,19 +2132,36 @@ public class MatroskaExtractor implements Extractor {
 
   private void writeSubtitleSampleData(ExtractorInput input, byte[] samplePrefix, int size)
       throws IOException {
+    prepareSubtitleSample(samplePrefix, size);
+    input.readFully(subtitleSample.getData(), samplePrefix.length, size);
+  }
+
+  private void prepareSubtitleSample(byte[] samplePrefix, int size) {
     int sizeWithPrefix = samplePrefix.length + size;
     if (subtitleSample.capacity() < sizeWithPrefix) {
-      // Initialize subripSample to contain the required prefix and have space to hold a subtitle
+      // Initialize subtitleSample to contain the required prefix and have space to hold a subtitle
       // twice as long as this one.
       subtitleSample.reset(Arrays.copyOf(samplePrefix, sizeWithPrefix + size));
     } else {
       System.arraycopy(samplePrefix, 0, subtitleSample.getData(), 0, samplePrefix.length);
+      subtitleSample.setPosition(0);
     }
-    input.readFully(subtitleSample.getData(), samplePrefix.length, size);
-    subtitleSample.setPosition(0);
+    // Defer writing the data to the track output until the subtitle duration is known.
     subtitleSample.setLimit(sizeWithPrefix);
-    // Defer writing the data to the track output. We need to modify the sample data by setting
-    // the correct end timecode, which we might not have yet.
+  }
+
+  private boolean readZlibSubtitleSample(ExtractorInput input, int size) throws IOException {
+    if (size > MAX_COMPRESSED_SUBTITLE_SIZE) {
+      input.skipFully(size);
+      return false;
+    }
+    scratch.reset(size);
+    input.readFully(scratch.getData(), /* offset= */ 0, size);
+    if (subtitleInflater == null) {
+      subtitleInflater = new Inflater();
+    }
+    return Util.inflate(
+        scratch, inflatedSubtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
   }
 
   /**
@@ -2248,6 +2304,23 @@ public class MatroskaExtractor implements Extractor {
           "Can't scale timecode prior to timecodeScale being set.", /* cause= */ null);
     }
     return Util.scaleLargeTimestamp(unscaledTimecode, timecodeScale, 1000);
+  }
+
+  private static byte @Nullable [] getSubtitleSamplePrefix(@Nullable String codecId) {
+    if (codecId == null) {
+      return null;
+    }
+    switch (codecId) {
+      case CODEC_ID_SUBRIP:
+        return SUBRIP_PREFIX;
+      case CODEC_ID_ASS:
+      case CODEC_ID_SSA:
+        return SSA_PREFIX;
+      case CODEC_ID_VTT:
+        return VTT_PREFIX;
+      default:
+        return null;
+    }
   }
 
   private static boolean isCodecSupported(String codecId) {
@@ -2436,6 +2509,7 @@ public class MatroskaExtractor implements Extractor {
     public int defaultSampleDurationNs;
     public int maxBlockAdditionId;
     private int blockAddIdType;
+    private int contentCompressionAlgorithm = C.INDEX_UNSET;
     public boolean hasContentEncryption;
     public byte @MonotonicNonNull [] sampleStrippedBytes;
     public TrackOutput.@MonotonicNonNull CryptoData cryptoData;

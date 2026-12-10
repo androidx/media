@@ -52,7 +52,7 @@ public final class FakeVideoRendererTest {
     player.setVideoSurface(surface);
     VideoFrameMetadataListener mockVideoFrameMetadataListener =
         mock(VideoFrameMetadataListener.class);
-    player.setVideoFrameMetadataListener(mockVideoFrameMetadataListener);
+    player.addVideoFrameMetadataListener(mockVideoFrameMetadataListener);
 
     player.setMediaSource(
         new FakeMediaSource.Builder()

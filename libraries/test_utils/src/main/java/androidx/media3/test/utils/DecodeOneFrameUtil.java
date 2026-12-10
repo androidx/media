@@ -95,7 +95,7 @@ public final class DecodeOneFrameUtil {
     postOrRun(
         new Handler(exoPlayer.getApplicationLooper()),
         () ->
-            exoPlayer.setVideoFrameMetadataListener(
+            exoPlayer.addVideoFrameMetadataListener(
                 (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
                     listener.onFrameDecoded(checkNotNull(mediaFormat))));
     Handler handler = new Handler(exoPlayer.getApplicationLooper());

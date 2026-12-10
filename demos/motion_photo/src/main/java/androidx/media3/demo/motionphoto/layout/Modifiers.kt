@@ -19,12 +19,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
 
 internal fun Modifier.noRippleClickable(
+  enabled: Boolean = true,
   onClickLabel: String? = null,
   onClick: () -> Unit,
 ): Modifier =
   clickable(
     interactionSource = null,
     indication = null,
+    enabled = enabled,
     onClickLabel = onClickLabel,
     onClick = onClick,
   )

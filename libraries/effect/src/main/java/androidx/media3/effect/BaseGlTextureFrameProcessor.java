@@ -122,6 +122,9 @@ import org.jspecify.annotations.Nullable;
       GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
       throws VideoFrameProcessingException {
     checkArgument(!listenerExecutor.equals(directExecutor()));
+    if (isClosed) {
+      return false;
+    }
     @Nullable GlTextureFrameConsumer downstreamConsumer = this.downstreamConsumer;
     checkState(downstreamConsumer != null);
     int frameDiscontinuityNumber =
@@ -178,6 +181,9 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public final void close() throws VideoFrameProcessingException {
+    if (isClosed) {
+      return;
+    }
     // TODO: b/575451990 - Guard post-close calls and late callbacks.
     isClosed = true;
     clearPendingWakeupListener();
@@ -186,6 +192,11 @@ import org.jspecify.annotations.Nullable;
     } finally {
       onClose();
     }
+  }
+
+  /** Returns whether {@link #close()} has been called. */
+  protected final boolean isClosed() {
+    return isClosed;
   }
 
   /**
@@ -252,6 +263,10 @@ import org.jspecify.annotations.Nullable;
 
   /**
    * Attempts to queue {@code frame} for processing.
+   *
+   * <p>When returning {@link #ACCEPTED}, the subclass takes ownership of {@code frame} and is
+   * responsible for releasing it. When returning {@link #TRY_AGAIN_LATER}, {@link #PASSTHROUGH}, or
+   * throwing an exception, the subclass must not release {@code frame}.
    *
    * <p>Implementations must not call {@link #maybeInvokePendingWakeupListener()} synchronously
    * during this method.

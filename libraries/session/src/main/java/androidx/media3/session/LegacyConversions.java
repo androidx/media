@@ -474,7 +474,8 @@ import org.jspecify.annotations.Nullable;
         /* durationUs= */ C.TIME_UNSET,
         /* positionInWindowUs= */ 0,
         /* adPlaybackState= */ AdPlaybackState.NONE,
-        /* isPlaceholder= */ true);
+        /* isPlaceholder= */ true,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 
@@ -1718,7 +1719,7 @@ import org.jspecify.annotations.Nullable;
       return null;
     }
     CommandButton.@Nullable Builder commandButton =
-        new CommandButton.Builder()
+        new CommandButton.Builder(CommandButton.ICON_UNDEFINED)
             .setSessionCommand(new SessionCommand(commandAction, Bundle.EMPTY));
     String label =
         browseActionBundle.getString(

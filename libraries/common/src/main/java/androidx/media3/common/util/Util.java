@@ -18,6 +18,7 @@ package androidx.media3.common.util;
 import static android.app.Service.STOP_FOREGROUND_DETACH;
 import static android.app.Service.STOP_FOREGROUND_REMOVE;
 import static android.content.Context.UI_MODE_SERVICE;
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_INVERSE;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_METADATA;
@@ -92,7 +93,10 @@ import android.view.SurfaceView;
 import android.view.WindowManager;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.C.ContentType;
@@ -220,6 +224,9 @@ public final class Util {
   private static final String ISM_DASH_FORMAT_EXTENSION = "format=mpd-time-csf";
 
   private static final int ZLIB_INFLATE_HEADER = 0x78;
+
+  @VisibleForTesting /* package */
+  static final int MAX_INFLATE_OUTPUT_SIZE_BYTES = 10 * 1024 * 1024;
 
   private static final String ANDROID_ASSET_PATH_PREFIX = "/android_asset/";
 
@@ -1135,6 +1142,37 @@ public final class Util {
       normalizedTag = maybeReplaceLegacyLanguageTags(normalizedTag);
     }
     return normalizedTag;
+  }
+
+  /**
+   * Returns a 3-letter ISO 639-2/T language code for the given normalized IETF BCP 47 {@code
+   * languageTag}, or {@code languageTag} unchanged if no 3-letter code is available (for example,
+   * {@code "und"} or an unrecognized tag).
+   *
+   * <p>Callers should pass a tag already normalized with {@link #normalizeLanguageCode(String)}
+   * (such as {@link Format#language}); 3-letter primary language subtags are returned lowercased
+   * unchanged without ISO 639-2/B remapping. When a 3-letter code is available, subtags such as
+   * script or region (for example, {@code "zh-Hans-CN"}) are dropped, while extended language
+   * subtags (for example, {@code "ms-ind"}) resolve to their 3-letter individual language code.
+   *
+   * @param languageTag A normalized BCP 47 language tag, or {@code null}.
+   * @return The 3-letter ISO 639-2/T (or ISO 639-3 extlang) code, {@code languageTag} if no
+   *     3-letter code is available, or {@code null} if {@code languageTag} is {@code null}.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static @PolyNull String bcp47LanguageTagToIso3(@PolyNull String languageTag) {
+    if (languageTag == null) {
+      return null;
+    }
+    try {
+      String iso3Language = Locale.forLanguageTag(languageTag).getISO3Language();
+      if (!iso3Language.isEmpty()) {
+        return iso3Language;
+      }
+    } catch (MissingResourceException e) {
+      // Ignore and fall back to the original language tag.
+    }
+    return languageTag;
   }
 
   /**
@@ -3738,64 +3776,112 @@ public final class Util {
   }
 
   /**
-   * Uncompresses the data in {@code input}.
+   * Uncompresses the data in {@code input}, capped at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
-   * @param inflater If not null, used to uncompressed the input. Otherwise a new {@link Inflater}
-   *     is created.
-   * @return Whether the input is uncompressed successfully.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean inflate(
       ParsableByteArray input, ParsableByteArray output, @Nullable Inflater inflater) {
+    return inflate(input, output, inflater, MAX_INFLATE_OUTPUT_SIZE_BYTES);
+  }
+
+  /**
+   * Uncompresses the data in {@code input}, capped at {@code maxOutputSizeBytes}.
+   *
+   * @param input Wraps the compressed input data.
+   * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @param maxOutputSizeBytes The maximum allowed uncompressed output size, in bytes. Must be at
+   *     least 0 and less than {@link Integer#MAX_VALUE}.
+   * @return Whether the input is uncompressed successfully within {@code maxOutputSizeBytes}.
+   * @throws IllegalArgumentException If {@code maxOutputSizeBytes} is negative or {@link
+   *     Integer#MAX_VALUE}.
+   */
+  @UnstableApi
+  public static boolean inflate(
+      ParsableByteArray input,
+      ParsableByteArray output,
+      @Nullable Inflater inflater,
+      @IntRange(from = 0, to = Integer.MAX_VALUE - 1) int maxOutputSizeBytes) {
+    checkArgument(maxOutputSizeBytes >= 0 && maxOutputSizeBytes < Integer.MAX_VALUE);
     if (input.bytesLeft() == 0) {
       return false;
     }
+    int maxBufferCapacity = maxOutputSizeBytes + 1;
     if (output.capacity() < input.bytesLeft()) {
-      output.ensureCapacity(2 * input.bytesLeft());
+      output.ensureCapacity((int) min(input.bytesLeft() * 2L, maxBufferCapacity));
     }
+    boolean createdInflater = inflater == null;
     if (inflater == null) {
       inflater = new Inflater();
     }
-    inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
+    boolean inflated = false;
     try {
+      inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
       int outputSize = 0;
       while (true) {
-        outputSize +=
-            inflater.inflate(output.getData(), outputSize, output.capacity() - outputSize);
+        int availableSpace = min(output.capacity(), maxBufferCapacity) - outputSize;
+        int inflatedBytes = inflater.inflate(output.getData(), outputSize, availableSpace);
+        outputSize += inflatedBytes;
+        if (outputSize > maxOutputSizeBytes) {
+          return false;
+        }
         if (inflater.finished()) {
+          output.setPosition(0);
           output.setLimit(outputSize);
+          inflated = true;
           return true;
         }
-        if (inflater.needsDictionary() || inflater.needsInput()) {
+        if (inflater.needsDictionary() || inflater.needsInput() || inflatedBytes == 0) {
           return false;
         }
         if (outputSize == output.capacity()) {
-          output.ensureCapacity(output.capacity() * 2);
+          output.ensureCapacity((int) min(output.capacity() * 2L, maxBufferCapacity));
         }
       }
     } catch (DataFormatException e) {
       return false;
     } finally {
-      inflater.reset();
+      if (!inflated) {
+        output.reset(EMPTY_BYTE_ARRAY);
+      }
+      if (createdInflater) {
+        inflater.end();
+      } else {
+        inflater.reset();
+      }
     }
   }
 
   /**
-   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}.
+   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}, capped
+   * at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
    * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
    *     created.
-   * @return Whether the input is uncompressed successfully.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean maybeInflate(

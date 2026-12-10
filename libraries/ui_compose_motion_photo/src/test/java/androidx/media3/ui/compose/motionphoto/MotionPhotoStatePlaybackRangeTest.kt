@@ -2480,6 +2480,70 @@ class MotionPhotoStatePlaybackRangeTest {
       runOnIdle { assertThat(player.currentPosition).isEqualTo(0L) }
     }
 
+  @Test
+  fun config_whenRangeStaysEmptyAfterMotionPlayed_doesNotSeekAgain() = runComposeUiTest {
+    val player = createSeekableFakePlayer(tracks = createTestTracks(selectedVideoTrackIndex = 0))
+    val state = setContentWithPlayingMotionPhotoState(player)
+    player.setPosition(400L)
+    state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO)
+    waitForIdle()
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(transitionDurationMs = 0L)
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  @Test
+  fun config_whenRangeEmptiesWhileShowingPhotoAfterMotionPlayed_doesNotSeek() = runComposeUiTest {
+    val player = createSeekableFakePlayer(tracks = createTestTracks(selectedVideoTrackIndex = 0))
+    val state = setContentWithPlayingMotionPhotoState(player)
+    state.showStillPhoto()
+    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO)
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  @Test
+  fun config_whenRangeEmptiesBeforeFirstFrame_doesNotSeek() = runComposeUiTest {
+    val player =
+      createSeekableFakePlayer(
+        tracks = createTestTracks(selectedVideoTrackIndex = 0),
+        bufferingDelayMs = 10_000L,
+      )
+    val state = setContentWithMotionPhotoState(player, initialShowMotion = true)
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO)
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  @Test
+  fun rememberMotionPhotoState_withoutGetCurrentMediaItemCommand_setsMediaItemOnce() =
+    runComposeUiTest {
+      val fakePlayer = FakePlayer(bufferingDelayMs = 0)
+      fakePlayer.removeCommands(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+      var setMediaItemCalls = 0
+      val player =
+        object : ForwardingPlayer(fakePlayer) {
+          override fun setMediaItem(mediaItem: MediaItem) {
+            setMediaItemCalls++
+            super.setMediaItem(mediaItem)
+          }
+        }
+
+      setContentWithMotionPhotoState(player)
+
+      assertThat(setMediaItemCalls).isEqualTo(1)
+    }
+
   /**
    * Returns a list that records the clipping end position whenever [player]'s current media item
    * changes.

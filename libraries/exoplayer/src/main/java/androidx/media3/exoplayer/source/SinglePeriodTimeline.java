@@ -332,7 +332,8 @@ public final class SinglePeriodTimeline extends Timeline {
         periodDurationUs,
         /* positionInWindowUs= */ -windowPositionInPeriodUs,
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
   }
 
   @Override

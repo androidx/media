@@ -15,12 +15,16 @@
  */
 package androidx.media3.datasource.ktor
 
+import android.net.Uri
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.ConditionVariable
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.test.utils.TestUtil
 import com.google.common.net.HttpHeaders
 import com.google.common.truth.Truth.assertThat
 import com.google.testing.junit.testparameterinjector.TestParameter
@@ -34,19 +38,27 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.statement.HttpResponse
+import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
+import okio.Buffer
 import okio.BufferedSink
 import org.junit.After
 import org.junit.Assert.assertThrows
@@ -149,6 +161,40 @@ class KtorDataSourceTest(
 
     assertThat(exception.responseCode).isEqualTo(404)
     assertThat(exception.responseBody).isEqualTo("failure msg".toByteArray(StandardCharsets.UTF_8))
+  }
+
+  @Test
+  fun open_invalidResponseCodeWithBodyAtLimit_preservesFullBody() {
+    val body = TestUtil.buildTestData(/* length= */ 64 * 1024)
+    httpClient = HttpClient(httpClientEngineFactory)
+    mockWebServer.enqueue(MockResponse.Builder().code(500).body(Buffer().write(body)).build())
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+
+    val exception =
+      assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+        dataSource.open(dataSpec)
+      }
+
+    assertThat(exception.responseCode).isEqualTo(500)
+    assertThat(exception.responseBody).isEqualTo(body)
+  }
+
+  @Test
+  fun open_invalidResponseCodeWithBodyOverLimit_truncatesToLimit() {
+    val body = TestUtil.buildTestData(/* length= */ 65 * 1024)
+    httpClient = HttpClient(httpClientEngineFactory)
+    mockWebServer.enqueue(MockResponse.Builder().code(500).body(Buffer().write(body)).build())
+    dataSource = KtorDataSource.Factory(httpClient).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build()
+
+    val exception =
+      assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+        dataSource.open(dataSpec)
+      }
+
+    assertThat(exception.responseCode).isEqualTo(500)
+    assertThat(exception.responseBody).isEqualTo(body.copyOf(64 * 1024))
   }
 
   @Test
@@ -487,6 +533,254 @@ class KtorDataSourceTest(
     assertThat(exception.reason)
       .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
   }
+
+  @Test
+  fun open_reuseRedirectFailsContentType_clearsCacheAndThrows() {
+    val staleUrl = mockWebServer.url("/stale").toString()
+    val freshUrl = mockWebServer.url("/fresh").toString()
+    enqueueRedirect(targetUrl = staleUrl)
+    mockWebServer.enqueue(
+      MockResponse.Builder().setHeader(HttpHeaders.CONTENT_TYPE, "audio/mpeg").body("init").build()
+    )
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .setHeader(HttpHeaders.CONTENT_TYPE, "text/html")
+        .body("expired")
+        .build()
+    )
+    enqueueRedirect(targetUrl = freshUrl)
+    mockWebServer.enqueue(
+      MockResponse.Builder().setHeader(HttpHeaders.CONTENT_TYPE, "audio/mpeg").body("fresh").build()
+    )
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .setHeader(HttpHeaders.CONTENT_TYPE, "audio/mpeg")
+        .body("cached")
+        .build()
+    )
+    httpClient = HttpClient(httpClientEngineFactory)
+    dataSource =
+      KtorDataSource.Factory(
+          httpClient,
+          contentTypePredicate = { type -> type.startsWith("audio/") },
+          reuseRedirectedUri = true,
+        )
+        .createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build()
+
+    openIgnoringLength(dataSpec)
+    dataSource.close()
+    val exceptionContentType =
+      assertThrows(HttpDataSource.InvalidContentTypeException::class.java) {
+        dataSource.open(dataSpec)
+      }
+    dataSource.close()
+    openIgnoringLength(dataSpec)
+    val afterContentTypeUri = dataSource.uri
+    val afterContentTypeBytes = DataSourceUtil.readToEnd(dataSource)
+    dataSource.close()
+    openIgnoringLength(dataSpec)
+    val cachedUri = dataSource.uri
+    val cachedBytes = DataSourceUtil.readToEnd(dataSource)
+    dataSource.close()
+
+    assertThat(exceptionContentType.contentType).isEqualTo("text/html")
+    assertThat(afterContentTypeUri).isEqualTo(Uri.parse(freshUrl))
+    assertThat(afterContentTypeBytes).isEqualTo(Util.getUtf8Bytes("fresh"))
+    assertThat(cachedUri).isEqualTo(Uri.parse(freshUrl))
+    assertThat(cachedBytes).isEqualTo(Util.getUtf8Bytes("cached"))
+    assertThat(mockWebServer.requestCount).isEqualTo(6)
+    assertThat(takeRequest().target).isEqualTo("/original")
+    assertThat(takeRequest().target).isEqualTo("/stale")
+    assertThat(takeRequest().target).isEqualTo("/stale")
+    assertThat(takeRequest().target).isEqualTo("/original")
+    assertThat(takeRequest().target).isEqualTo("/fresh")
+    assertThat(takeRequest().target).isEqualTo("/fresh")
+  }
+
+  @Test
+  fun open_reusedInterrupted_preservesCacheAndInterruptFlag() {
+    val redirectedUrl = mockWebServer.url("/redirected").toString()
+    val requestReceived = ConditionVariable()
+    val requestCount = AtomicInteger(0)
+    val requestedPaths = Collections.synchronizedList(mutableListOf<String>())
+    mockWebServer.dispatcher =
+      object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+          requestedPaths.add(request.target)
+          val index = requestCount.getAndIncrement()
+          if (index == 0) {
+            return MockResponse.Builder()
+              .code(302)
+              .setHeader(HttpHeaders.LOCATION, redirectedUrl)
+              .build()
+          } else if (index == 2) {
+            requestReceived.open()
+            return MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+          }
+          // Close and drain the initial response so API 24 HttpURLConnection does not pool and
+          // retry a closing socket.
+          return MockResponse.Builder()
+            .setHeader(HttpHeaders.CONNECTION, "close")
+            .body("ok")
+            .build()
+        }
+      }
+    httpClient = HttpClient(httpClientEngineFactory)
+    dataSource = KtorDataSource.Factory(httpClient, reuseRedirectedUri = true).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build()
+    val thrownException = AtomicReference<HttpDataSource.HttpDataSourceException>()
+    val threadWasInterrupted = AtomicBoolean()
+    val openThread = Thread {
+      try {
+        openIgnoringLength(dataSpec)
+      } catch (e: HttpDataSource.HttpDataSourceException) {
+        thrownException.set(e)
+        threadWasInterrupted.set(Thread.currentThread().isInterrupted)
+      }
+    }
+
+    openIgnoringLength(dataSpec)
+    DataSourceUtil.readToEnd(dataSource)
+    dataSource.close()
+    openThread.start()
+    val received = requestReceived.block(5_000)
+    openThread.interrupt()
+    openThread.join(5_000)
+    assertThat(received).isTrue()
+    assertThat(openThread.isAlive).isFalse()
+    assertThat(threadWasInterrupted.get()).isTrue()
+    dataSource.close()
+    openIgnoringLength(dataSpec)
+    dataSource.close()
+
+    assertThat(thrownException.get().reason)
+      .isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK)
+    assertThat(thrownException.get())
+      .hasCauseThat()
+      .isInstanceOf(InterruptedIOException::class.java)
+    assertThat(requestedPaths)
+      .containsExactly("/original", "/redirected", "/redirected", "/redirected")
+      .inOrder()
+  }
+
+  @Test
+  fun read_reusedInterruptedAtZeroBytes_preservesCacheAndInterruptFlag() {
+    val redirectedUrl = mockWebServer.url("/redirected").toString()
+    val responseBody = CompletableDeferred<String>()
+    enqueueRedirect(targetUrl = redirectedUrl)
+    mockWebServer.enqueue(
+      MockResponse.Builder().setHeader(HttpHeaders.CONNECTION, "close").body("initial").build()
+    )
+    mockWebServer.enqueue(
+      MockResponse.Builder()
+        .code(200)
+        .body(createDeferredResponseBody(contentLength = 100, responseBody))
+        .build()
+    )
+    mockWebServer.enqueue(MockResponse(body = "ok"))
+    httpClient = HttpClient(httpClientEngineFactory)
+    dataSource = KtorDataSource.Factory(httpClient, reuseRedirectedUri = true).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build()
+    val readingStarted = ConditionVariable()
+    val thrownException = AtomicReference<HttpDataSource.HttpDataSourceException>()
+    val threadWasInterrupted = AtomicBoolean()
+    val readThread = Thread {
+      readingStarted.open()
+      try {
+        val unused = dataSource.read(ByteArray(8), offset = 0, length = 8)
+      } catch (e: HttpDataSource.HttpDataSourceException) {
+        thrownException.set(e)
+        threadWasInterrupted.set(Thread.currentThread().isInterrupted)
+      }
+    }
+
+    try {
+      openIgnoringLength(dataSpec)
+      DataSourceUtil.readToEnd(dataSource)
+      dataSource.close()
+      openIgnoringLength(dataSpec)
+      readThread.start()
+      val started = readingStarted.block(5_000)
+      readThread.interrupt()
+      readThread.join(5_000)
+      assertThat(started).isTrue()
+      assertThat(readThread.isAlive).isFalse()
+      assertThat(threadWasInterrupted.get()).isTrue()
+      dataSource.close()
+      responseBody.cancel()
+      openIgnoringLength(dataSpec)
+      dataSource.close()
+    } finally {
+      responseBody.cancel()
+    }
+
+    assertThat(thrownException.get().type)
+      .isEqualTo(HttpDataSource.HttpDataSourceException.TYPE_READ)
+    assertThat(thrownException.get().reason)
+      .isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK)
+    assertThat(thrownException.get())
+      .hasCauseThat()
+      .isInstanceOf(InterruptedIOException::class.java)
+    assertThat(mockWebServer.requestCount).isEqualTo(4)
+    assertThat(takeRequest().target).isEqualTo("/original")
+    assertThat(takeRequest().target).isEqualTo("/redirected")
+    assertThat(takeRequest().target).isEqualTo("/redirected")
+    assertThat(takeRequest().target).isEqualTo("/redirected")
+  }
+
+  @Test
+  fun open_reusedTimeout_clearsCacheAndThrows() {
+    val staleUrl = mockWebServer.url("/stale").toString()
+    val freshUrl = mockWebServer.url("/fresh").toString()
+    enqueueRedirect(targetUrl = staleUrl)
+    mockWebServer.enqueue(MockResponse(body = "initial"))
+    mockWebServer.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+    enqueueRedirect(targetUrl = freshUrl)
+    mockWebServer.enqueue(MockResponse(body = "fresh"))
+    httpClient =
+      HttpClient(httpClientEngineFactory) { install(HttpTimeout) { socketTimeoutMillis = 500 } }
+    dataSource = KtorDataSource.Factory(httpClient, reuseRedirectedUri = true).createDataSource()
+    val dataSpec = DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build()
+
+    openIgnoringLength(dataSpec)
+    dataSource.close()
+    val exception =
+      assertThrows(HttpDataSource.HttpDataSourceException::class.java) { dataSource.open(dataSpec) }
+    dataSource.close()
+    openIgnoringLength(dataSpec)
+    val recoveredUri = dataSource.uri
+    val recoveredBytes = DataSourceUtil.readToEnd(dataSource)
+    dataSource.close()
+
+    assertThat(exception.type).isEqualTo(HttpDataSource.HttpDataSourceException.TYPE_OPEN)
+    assertThat(exception.reason)
+      .isAnyOf(
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+      )
+    assertThat(recoveredUri).isEqualTo(Uri.parse(freshUrl))
+    assertThat(recoveredBytes).isEqualTo(Util.getUtf8Bytes("fresh"))
+    assertThat(mockWebServer.requestCount).isEqualTo(5)
+    assertThat(takeRequest().target).isEqualTo("/original")
+    assertThat(takeRequest().target).isEqualTo("/stale")
+    assertThat(takeRequest().target).isEqualTo("/stale")
+    assertThat(takeRequest().target).isEqualTo("/original")
+    assertThat(takeRequest().target).isEqualTo("/fresh")
+  }
+
+  private fun openIgnoringLength(dataSpec: DataSpec, source: KtorDataSource = dataSource) {
+    val unused = source.open(dataSpec)
+  }
+
+  private fun enqueueRedirect(server: MockWebServer = mockWebServer, targetUrl: String) {
+    server.enqueue(
+      MockResponse.Builder().code(302).setHeader(HttpHeaders.LOCATION, targetUrl).build()
+    )
+  }
+
+  private fun takeRequest(server: MockWebServer = mockWebServer): RecordedRequest =
+    checkNotNull(server.takeRequest(10, TimeUnit.SECONDS)) { "No request received." }
 
   private fun createDeferredResponseBody(
     contentLength: Long,

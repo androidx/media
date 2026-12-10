@@ -22,6 +22,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -31,7 +32,7 @@ import org.junit.runner.RunWith;
 public class BitmapFactoryImageDecoderFactoryTest {
 
   private final BitmapFactoryImageDecoder.Factory imageDecoderFactory =
-      new BitmapFactoryImageDecoder.Factory();
+      new BitmapFactoryImageDecoder.Factory(ApplicationProvider.getApplicationContext());
 
   @Test
   public void supportsFormat_validFormat_returnsFormatSupported() throws Exception {

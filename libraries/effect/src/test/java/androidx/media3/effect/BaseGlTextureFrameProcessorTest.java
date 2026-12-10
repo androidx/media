@@ -717,6 +717,45 @@ public final class BaseGlTextureFrameProcessorTest {
     assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
   }
 
+  @Test
+  public void queue_afterClose_ignoresFrameAndWakeupListener() throws Exception {
+    processor.close();
+    AtomicInteger releaseCount = new AtomicInteger();
+    GlTextureFrame inputFrame = createFrame(/* metadata= */ ImmutableMap.of(), releaseCount);
+    AtomicBoolean wakeupCalled = new AtomicBoolean();
+
+    boolean queued =
+        processor.queue(
+            inputFrame, wakeupExecutor, /* wakeupListener= */ () -> wakeupCalled.set(true));
+    processor.maybeInvokePendingWakeupListener();
+
+    assertThat(queued).isFalse();
+    assertThat(processor.attemptedQueuedFrames).isEmpty();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(queuedWakeupTasks).isEmpty();
+    assertThat(wakeupCalled.get()).isFalse();
+    assertThat(releaseCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void close_whenCalledRepeatedly_ignoresSubsequentQueueAndEndOfStream() throws Exception {
+    AtomicInteger releaseCount = new AtomicInteger();
+    GlTextureFrame inputFrame = createFrame(/* metadata= */ ImmutableMap.of(), releaseCount);
+
+    processor.close();
+    processor.close();
+    boolean queuedAfterClose =
+        processor.queue(inputFrame, wakeupExecutor, /* wakeupListener= */ () -> {});
+    processor.signalEndOfStream();
+
+    assertThat(queuedAfterClose).isFalse();
+    assertThat(processor.onCloseCount).isEqualTo(1);
+    assertThat(processor.attemptedQueuedFrames).isEmpty();
+    assertThat(downstreamConsumer.framesReceived).isEqualTo(0);
+    assertThat(downstreamConsumer.signalEndOfStreamCalled).isFalse();
+    assertThat(releaseCount.get()).isEqualTo(0);
+  }
+
   private static GlTextureFrame createFrame(
       Map<String, Object> metadata, AtomicInteger releaseCount) {
     return new GlTextureFrame.Builder(

@@ -142,6 +142,7 @@ public final class Flags {
    *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
    *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
    *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
+   *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
    * </ul>
    */
   @Documented
@@ -177,6 +178,7 @@ public final class Flags {
         FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
         FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
         FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
+        FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
       })
   public @interface Flag {}
 
@@ -488,7 +490,17 @@ public final class Flags {
   @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
   public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 28;
+  /**
+   * Flag to release {@code DefaultAnalyticsCollector} event times once all listeners have been
+   * notified with {@code AnalyticsListener#onEvents}.
+   *
+   * <p>When enabled, {@code DefaultAnalyticsCollector} clears retained {@code EventTime} entries
+   * when no listener events are pending (and on release) and skips storing flagless events.
+   */
+  @ExperimentalApi // TODO(b/594693717): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES = 28;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 29;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -91,7 +91,8 @@ public class MultiplePeriodsPerWindowTimeline extends PlaylistTimeline {
             ? -WINDOW_POSITION_IN_PERIOD_US
             : periodIndexInWindow * Util.msToUs(defaultPeriodDurationMs),
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 

@@ -16,9 +16,9 @@
 
 package androidx.media3.demo.motionphoto.layout
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -107,31 +107,28 @@ internal fun MotionPhotoConfigControls(
 ) {
   var showCustomSheet by remember(motionPhotoState) { mutableStateOf(false) }
 
-  val chipColors =
-    FilterChipDefaults.filterChipColors(
-      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      labelColor = MaterialTheme.colorScheme.onSurface,
-      iconColor = MaterialTheme.colorScheme.onSurface,
-      selectedContainerColor = MaterialTheme.colorScheme.primary,
-      selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-      selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
-      selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimary,
-    )
+  val chipColors = motionPhotoChipColors()
+  val photoFrameTimestampMs = motionPhotoState.config.photoFrameTimestampMs
 
-  Row(
-    modifier = modifier.horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  FlowRow(
+    modifier = modifier,
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     for (preset in PRESETS) {
+      val presetConfig = preset.config.copy(photoFrameTimestampMs = photoFrameTimestampMs)
       FilterChip(
-        selected = motionPhotoState.config == preset.config,
-        onClick = { motionPhotoState.config = preset.config },
+        selected = motionPhotoState.config == presetConfig,
+        onClick = { motionPhotoState.config = presetConfig },
         label = { Text(preset.label) },
         colors = chipColors,
       )
     }
     FilterChip(
-      selected = PRESETS.none { it.config == motionPhotoState.config },
+      selected =
+        PRESETS.none {
+          it.config.copy(photoFrameTimestampMs = photoFrameTimestampMs) == motionPhotoState.config
+        },
       onClick = { showCustomSheet = true },
       label = { Text("Custom…") },
       trailingIcon = {
@@ -203,6 +200,18 @@ internal fun MotionPhotoConfigControls(
     }
   }
 }
+
+@Composable
+internal fun motionPhotoChipColors() =
+  FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    labelColor = MaterialTheme.colorScheme.onSurface,
+    iconColor = MaterialTheme.colorScheme.onSurface,
+    selectedContainerColor = MaterialTheme.colorScheme.primary,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimary,
+  )
 
 @Composable
 private fun BoundaryControl(

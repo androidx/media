@@ -437,7 +437,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       if (writeCompleteFence != null && SDK_INT >= 33) {
         try {
           image.setFence(writeCompleteFence.asSyncFence());
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
           listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
           releaseFrameResources(frame);
           return;

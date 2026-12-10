@@ -34,13 +34,33 @@ import androidx.media3.common.Tracks;
 import androidx.media3.test.utils.FakeMultiPeriodLiveTimeline;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 
 /** Tests for {@link PlayerControlView}. */
 @RunWith(AndroidJUnit4.class)
 public final class PlayerControlViewTest {
+
+  private final List<ActivityController<Activity>> activityControllers = new ArrayList<>();
+
+  @After
+  public void tearDown() {
+    PopupWindow popupWindow =
+        shadowOf((Application) ApplicationProvider.getApplicationContext()).getLatestPopupWindow();
+    if (popupWindow != null && popupWindow.isShowing()) {
+      popupWindow.dismiss();
+    }
+    for (ActivityController<Activity> activityController : activityControllers) {
+      activityController.destroy();
+    }
+    activityControllers.clear();
+    shadowOf(Looper.getMainLooper()).idle();
+  }
 
   @Test
   public void
@@ -113,7 +133,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void settingsButtonClick_withPadding_positionsSettingsWindowRelativeToAnchor() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -140,7 +160,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withUpdatedPadding_updatesSettingsWindowPosition() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -171,7 +191,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withUpdatedSize_updatesSettingsWindowPosition() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -201,7 +221,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withPaddingExceedingDimensions_clampsSettingsWindowSizeToZero() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 250, /* height= */ 250);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -220,6 +240,13 @@ public final class PlayerControlViewTest {
         shadowOf((Application) ApplicationProvider.getApplicationContext()).getLatestPopupWindow();
     assertThat(settingsWindow.getWidth()).isEqualTo(0);
     assertThat(settingsWindow.getHeight()).isEqualTo(0);
+  }
+
+  private Activity createActivity() {
+    ActivityController<Activity> activityController =
+        Robolectric.buildActivity(Activity.class).setup();
+    activityControllers.add(activityController);
+    return activityController.get();
   }
 
   private static PlayerControlView createPlayerControlViewInActivity(

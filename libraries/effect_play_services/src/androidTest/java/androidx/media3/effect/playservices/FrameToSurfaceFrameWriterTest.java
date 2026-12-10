@@ -15,6 +15,7 @@
  */
 package androidx.media3.effect.playservices;
 
+import static androidx.media3.test.utils.TestUtil.createSyncFence;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
@@ -27,6 +28,7 @@ import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
+import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import com.google.common.collect.ImmutableMap;
@@ -215,6 +217,43 @@ public final class FrameToSurfaceFrameWriterTest {
 
     frameWriter.queueInputFrame(asyncFrame.frame, /* writeCompleteFence= */ null);
 
+    assertThat(testListener.lastError.get()).isInstanceOf(VideoFrameProcessingException.class);
+  }
+
+  @Test
+  public void queueInputFrame_withFence_queuesImageAndClosesFence() throws Exception {
+    Format format = new Format.Builder().setWidth(WIDTH).setHeight(HEIGHT).build();
+    frameWriter.configure(format, Frame.USAGE_GPU_COLOR_OUTPUT);
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ Runnable::run, /* wakeupListener= */ () -> {});
+    assertThat(asyncFrame).isNotNull();
+    SyncFenceWrapper writeCompleteFence = createSyncFence();
+
+    frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+    // frameWriter duplicates the fence as a native fd and closes writeCompleteFence.
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
+    assertThat(testListener.lastError.get()).isNull();
+    try (Image outputImage = imageReader.acquireLatestImage()) {
+      assertThat(outputImage).isNotNull();
+    }
+  }
+
+  @Test
+  public void queueInputFrame_withFenceWhenClosed_reportsErrorAndClosesFence() throws Exception {
+    Format format = new Format.Builder().setWidth(WIDTH).setHeight(HEIGHT).build();
+    frameWriter.configure(format, Frame.USAGE_GPU_COLOR_OUTPUT);
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ Runnable::run, /* wakeupListener= */ () -> {});
+    assertThat(asyncFrame).isNotNull();
+    SyncFenceWrapper writeCompleteFence = createSyncFence();
+    frameWriter.close();
+
+    frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
     assertThat(testListener.lastError.get()).isInstanceOf(VideoFrameProcessingException.class);
   }
 

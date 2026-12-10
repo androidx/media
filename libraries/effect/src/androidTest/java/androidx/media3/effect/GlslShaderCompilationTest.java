@@ -138,6 +138,8 @@ public final class GlslShaderCompilationTest {
 
     // Standalone ES3 vertex and fragment shaders.
     compileGlProgram(
+        compiledResIds, R.raw.vertex_shader_transformation_es3, R.raw.fragment_shader_hagc_es3);
+    compileGlProgram(
         compiledResIds,
         R.raw.vertex_shader_transformation_es3,
         R.raw.fragment_shader_hdr_to_ultra_hdr_es3);

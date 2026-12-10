@@ -16,39 +16,25 @@
 package androidx.media3.common.text;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.provider.Settings;
 import android.view.accessibility.CaptioningManager;
+import android.view.accessibility.CaptioningManager.CaptionStyle;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.testing.EqualsTester;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Tests for {@link SubtitleStyle}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class SubtitleStyleTest {
 
-  // TODO(b/572878706): Use the ShadowCaptioningManager setters once Robolectric releases them.
-  // Hidden Settings.Secure keys that CaptioningManager reads the user's caption preferences from.
-  private static final String CAPTIONING_PRESET = "accessibility_captioning_preset";
-  private static final String CAPTIONING_FOREGROUND_COLOR =
-      "accessibility_captioning_foreground_color";
-  private static final String CAPTIONING_BACKGROUND_COLOR =
-      "accessibility_captioning_background_color";
-  private static final String CAPTIONING_WINDOW_COLOR = "accessibility_captioning_window_color";
-  private static final String CAPTIONING_EDGE_TYPE = "accessibility_captioning_edge_type";
-  private static final String CAPTIONING_EDGE_COLOR = "accessibility_captioning_edge_color";
-  private static final String CAPTIONING_TYPEFACE = "accessibility_captioning_typeface";
-
-  // The index of the yellow text on black background preset in CaptionStyle.PRESETS.
-  private static final int PRESET_YELLOW_ON_BLACK = 2;
-  private static final int PRESET_CUSTOM = -1;
   private static final int COLOR_UNSPECIFIED = 0x00FFFFFF;
-  private static final int EDGE_TYPE_UNSPECIFIED = -1;
 
   @Test
   public void defaultStyle_unmodified_hasExpectedValues() {
@@ -78,30 +64,17 @@ public final class SubtitleStyleTest {
   }
 
   @Test
-  public void fromCaptionStyle_withPreset_copiesPresetValues() {
-    Context context = ApplicationProvider.getApplicationContext();
-    CaptioningManager captioningManager = context.getSystemService(CaptioningManager.class);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_PRESET, PRESET_YELLOW_ON_BLACK);
-
-    SubtitleStyle style = SubtitleStyle.fromCaptionStyle(captioningManager.getUserStyle());
-
-    assertThat(style.foregroundColor).isEqualTo(Color.YELLOW);
-    assertThat(style.backgroundColor).isEqualTo(Color.BLACK);
-    assertThat(style.edgeType).isEqualTo(SubtitleStyle.EDGE_TYPE_NONE);
-  }
-
-  @Test
   public void fromCaptionStyle_withCustomValues_copiesAllSpecifiedFields() {
     Context context = ApplicationProvider.getApplicationContext();
     CaptioningManager captioningManager = context.getSystemService(CaptioningManager.class);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_PRESET, PRESET_CUSTOM);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_FOREGROUND_COLOR, Color.YELLOW);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_BACKGROUND_COLOR, Color.BLUE);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_WINDOW_COLOR, Color.RED);
-    Settings.Secure.putInt(
-        context.getContentResolver(), CAPTIONING_EDGE_TYPE, SubtitleStyle.EDGE_TYPE_OUTLINE);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_EDGE_COLOR, Color.GREEN);
-    Settings.Secure.putString(context.getContentResolver(), CAPTIONING_TYPEFACE, "monospace");
+    shadowOf(captioningManager)
+        .setUserStyle(
+            /* foregroundColor= */ Color.YELLOW,
+            /* backgroundColor= */ Color.BLUE,
+            /* edgeType= */ CaptionStyle.EDGE_TYPE_OUTLINE,
+            /* edgeColor= */ Color.GREEN,
+            /* windowColor= */ Color.RED,
+            /* typeface= */ "monospace");
 
     SubtitleStyle style = SubtitleStyle.fromCaptionStyle(captioningManager.getUserStyle());
 
@@ -114,19 +87,36 @@ public final class SubtitleStyleTest {
   }
 
   @Test
+  public void fromCaptionStyle_withEdgeType_mapsToSubtitleStyleEdgeType(
+      @TestParameter EdgeTypeCase testCase) {
+    Context context = ApplicationProvider.getApplicationContext();
+    CaptioningManager captioningManager = context.getSystemService(CaptioningManager.class);
+    shadowOf(captioningManager)
+        .setUserStyle(
+            /* foregroundColor= */ COLOR_UNSPECIFIED,
+            /* backgroundColor= */ COLOR_UNSPECIFIED,
+            /* edgeType= */ testCase.captionStyleEdgeType,
+            /* edgeColor= */ COLOR_UNSPECIFIED,
+            /* windowColor= */ COLOR_UNSPECIFIED,
+            /* typeface= */ null);
+
+    SubtitleStyle style = SubtitleStyle.fromCaptionStyle(captioningManager.getUserStyle());
+
+    assertThat(style.edgeType).isEqualTo(testCase.expectedSubtitleStyleEdgeType);
+  }
+
+  @Test
   public void fromCaptionStyle_withUnspecifiedValues_fallsBackToDefault() {
     Context context = ApplicationProvider.getApplicationContext();
     CaptioningManager captioningManager = context.getSystemService(CaptioningManager.class);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_PRESET, PRESET_CUSTOM);
-    Settings.Secure.putInt(
-        context.getContentResolver(), CAPTIONING_FOREGROUND_COLOR, COLOR_UNSPECIFIED);
-    Settings.Secure.putInt(
-        context.getContentResolver(), CAPTIONING_BACKGROUND_COLOR, COLOR_UNSPECIFIED);
-    Settings.Secure.putInt(
-        context.getContentResolver(), CAPTIONING_WINDOW_COLOR, COLOR_UNSPECIFIED);
-    Settings.Secure.putInt(
-        context.getContentResolver(), CAPTIONING_EDGE_TYPE, EDGE_TYPE_UNSPECIFIED);
-    Settings.Secure.putInt(context.getContentResolver(), CAPTIONING_EDGE_COLOR, COLOR_UNSPECIFIED);
+    shadowOf(captioningManager)
+        .setUserStyle(
+            /* foregroundColor= */ COLOR_UNSPECIFIED,
+            /* backgroundColor= */ COLOR_UNSPECIFIED,
+            /* edgeType= */ CaptionStyle.EDGE_TYPE_UNSPECIFIED,
+            /* edgeColor= */ COLOR_UNSPECIFIED,
+            /* windowColor= */ COLOR_UNSPECIFIED,
+            /* typeface= */ null);
 
     SubtitleStyle style = SubtitleStyle.fromCaptionStyle(captioningManager.getUserStyle());
 
@@ -156,5 +146,22 @@ public final class SubtitleStyleTest {
             new SubtitleStyle.Builder().setTypeface(Typeface.MONOSPACE).build(),
             new SubtitleStyle.Builder().setTypeface(Typeface.MONOSPACE).build())
         .testEquals();
+  }
+
+  private enum EdgeTypeCase {
+    NONE(CaptionStyle.EDGE_TYPE_NONE, SubtitleStyle.EDGE_TYPE_NONE),
+    OUTLINE(CaptionStyle.EDGE_TYPE_OUTLINE, SubtitleStyle.EDGE_TYPE_OUTLINE),
+    DROP_SHADOW(CaptionStyle.EDGE_TYPE_DROP_SHADOW, SubtitleStyle.EDGE_TYPE_DROP_SHADOW),
+    RAISED(CaptionStyle.EDGE_TYPE_RAISED, SubtitleStyle.EDGE_TYPE_RAISED),
+    DEPRESSED(CaptionStyle.EDGE_TYPE_DEPRESSED, SubtitleStyle.EDGE_TYPE_DEPRESSED);
+
+    final int captionStyleEdgeType;
+    final @SubtitleStyle.EdgeType int expectedSubtitleStyleEdgeType;
+
+    EdgeTypeCase(
+        int captionStyleEdgeType, @SubtitleStyle.EdgeType int expectedSubtitleStyleEdgeType) {
+      this.captionStyleEdgeType = captionStyleEdgeType;
+      this.expectedSubtitleStyleEdgeType = expectedSubtitleStyleEdgeType;
+    }
   }
 }

@@ -961,6 +961,41 @@ public class RtpH265ReaderTest {
                 .toArray());
   }
 
+  @Test
+  public void consume_fragmentedWrapAround_outputsSample() throws ParserException {
+    RtpPacket fuPacket1 =
+        createFragmentedPacket(
+            /* sequenceNumber= */ 65534,
+            FU_PACKET_RTP_TIMESTAMP,
+            /* marker= */ false,
+            FU_1_PACKET_1_FU_HEADER,
+            FU_1_PACKET_1_NALU_PAYLOAD);
+    RtpPacket fuPacket2 =
+        createFragmentedPacket(
+            /* sequenceNumber= */ 65535,
+            FU_PACKET_RTP_TIMESTAMP,
+            /* marker= */ false,
+            FU_1_PACKET_2_FU_HEADER,
+            FU_1_PACKET_2_NALU_PAYLOAD);
+    RtpPacket fuPacket3 =
+        createFragmentedPacket(
+            /* sequenceNumber= */ 0,
+            FU_PACKET_RTP_TIMESTAMP,
+            /* marker= */ true,
+            FU_1_PACKET_3_FU_HEADER,
+            FU_1_PACKET_3_NALU_PAYLOAD);
+    rtpH265Reader.createTracks(extractorOutput, /* trackId= */ 0);
+    rtpH265Reader.onReceivingFirstPacket(fuPacket1.timestamp, fuPacket1.sequenceNumber);
+
+    consume(rtpH265Reader, fuPacket1);
+    consume(rtpH265Reader, fuPacket2);
+    consume(rtpH265Reader, fuPacket3);
+
+    FakeTrackOutput trackOutput = extractorOutput.trackOutputs.get(0);
+    assertThat(trackOutput.getSampleCount()).isEqualTo(1);
+    assertThat(trackOutput.getSampleData(0)).isEqualTo(NALU_1_START_DELIMITED.toArray());
+  }
+
   private static RtpPacket createAggregationPacket(
       int sequenceNumber, long timeStamp, ImmutableByteArray... nalUnits) {
     return createAggregationPacket(sequenceNumber, timeStamp, /* marker= */ true, nalUnits);

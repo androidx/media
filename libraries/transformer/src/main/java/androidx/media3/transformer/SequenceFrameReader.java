@@ -16,7 +16,6 @@
 package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
-import static androidx.media3.transformer.CompositionFrameMetadata.asFrameMetadata;
 import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -449,7 +448,7 @@ import org.jspecify.annotations.Nullable;
     return ImmutableMap.<String, Object>builder()
         .put(Frame.KEY_PRESENTATION_TIME_US, presentationTimeUs)
         .put(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA, compositionFrameMetadata)
-        .putAll(asFrameMetadata(compositionFrameMetadata))
+        .putAll(CompositionFrameMetadata.asFrameMetadata(compositionFrameMetadata))
         .putAll(additionalMetadata)
         .buildOrThrow();
   }

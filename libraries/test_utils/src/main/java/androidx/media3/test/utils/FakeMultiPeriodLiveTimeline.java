@@ -198,7 +198,8 @@ public class FakeMultiPeriodLiveTimeline extends Timeline {
         /* durationUs= */ periodIndex < getPeriodCount() - 1 ? periodData.durationUs : C.TIME_UNSET,
         periodData.positionInWindowUs,
         periodData.adPlaybackState,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 

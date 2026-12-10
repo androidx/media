@@ -63,6 +63,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -75,6 +76,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.Inflater;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestParameterInjector;
@@ -320,8 +323,8 @@ public class UtilTest {
   public void inferContentTypeForExtension() {
     assertThat(Util.inferContentTypeForExtension("m3u8")).isEqualTo(C.CONTENT_TYPE_HLS);
     assertThat(Util.inferContentTypeForExtension("mpd")).isEqualTo(C.CONTENT_TYPE_DASH);
-    assertThat(Util.inferContentTypeForExtension("ism")).isEqualTo(C.TYPE_SS);
-    assertThat(Util.inferContentTypeForExtension("isml")).isEqualTo(C.TYPE_SS);
+    assertThat(Util.inferContentTypeForExtension("ism")).isEqualTo(C.CONTENT_TYPE_SS);
+    assertThat(Util.inferContentTypeForExtension("isml")).isEqualTo(C.CONTENT_TYPE_SS);
     assertThat(Util.inferContentTypeForExtension("mp4")).isEqualTo(C.CONTENT_TYPE_OTHER);
   }
 
@@ -1371,6 +1374,144 @@ public class UtilTest {
   }
 
   @Test
+  public void inflate_withDataAtMaxOutputSize_succeeds() {
+    int maxOutputSize = 4096;
+    byte[] testData = new byte[maxOutputSize];
+    testData[0] = 1;
+    testData[maxOutputSize - 1] = 2;
+    ParsableByteArray input = new ParsableByteArray(deflate(testData));
+    ParsableByteArray output = new ParsableByteArray(16);
+    output.setPosition(10);
+
+    boolean inflated = Util.inflate(input, output, /* inflater= */ null, maxOutputSize);
+
+    assertThat(inflated).isTrue();
+    assertThat(output.getPosition()).isEqualTo(0);
+    assertThat(output.limit()).isEqualTo(maxOutputSize);
+    assertThat(Arrays.copyOf(output.getData(), output.limit())).isEqualTo(testData);
+  }
+
+  @Test
+  public void inflate_withDataExceedingMaxOutputSize_returnsFalse(
+      @TestParameter({"0", "16384"}) int initialOutputCapacity) {
+    int maxOutputSize = 4096;
+    byte[] testData = new byte[maxOutputSize + 1];
+    ParsableByteArray input = new ParsableByteArray(deflate(testData));
+    ParsableByteArray output = new ParsableByteArray(initialOutputCapacity);
+
+    boolean inflated = Util.inflate(input, output, /* inflater= */ null, maxOutputSize);
+
+    assertThat(inflated).isFalse();
+    assertThat(output.capacity()).isEqualTo(0);
+  }
+
+  @Test
+  public void inflate_withDefaultLimitExceeded_returnsFalse() {
+    byte[] oversizedData = new byte[Util.MAX_INFLATE_OUTPUT_SIZE_BYTES + 1];
+    ParsableByteArray input = new ParsableByteArray(deflate(oversizedData));
+    ParsableByteArray output = new ParsableByteArray();
+
+    boolean inflated = Util.inflate(input, output, /* inflater= */ null);
+
+    assertThat(inflated).isFalse();
+    assertThat(output.capacity()).isEqualTo(0);
+  }
+
+  @Test
+  public void inflate_withTruncatedData_returnsFalseAndClearsOutput() {
+    byte[] compressed = deflate(buildTestData(128));
+    ParsableByteArray input = new ParsableByteArray(compressed, compressed.length - 2);
+    ParsableByteArray output = new ParsableByteArray(16);
+
+    boolean inflated =
+        Util.inflate(input, output, /* inflater= */ null, /* maxOutputSizeBytes= */ 4096);
+
+    assertThat(inflated).isFalse();
+    assertThat(output.capacity()).isEqualTo(0);
+  }
+
+  @Test
+  public void inflate_withCorruptData_returnsFalseAndClearsOutput() {
+    ParsableByteArray input = new ParsableByteArray(createByteArray(0x78, 0x9C, 0x06));
+    ParsableByteArray output = new ParsableByteArray(16);
+
+    boolean inflated =
+        Util.inflate(input, output, /* inflater= */ null, /* maxOutputSizeBytes= */ 4096);
+
+    assertThat(inflated).isFalse();
+    assertThat(output.capacity()).isEqualTo(0);
+  }
+
+  @Test
+  public void inflate_withPresetDictionary_returnsFalseAndClearsOutput() {
+    ParsableByteArray input =
+        new ParsableByteArray(deflate(buildTestData(128), new byte[] {1, 2, 3, 4}));
+    ParsableByteArray output = new ParsableByteArray(16);
+
+    boolean inflated =
+        Util.inflate(input, output, /* inflater= */ null, /* maxOutputSizeBytes= */ 4096);
+
+    assertThat(inflated).isFalse();
+    assertThat(output.capacity()).isEqualTo(0);
+  }
+
+  @Test
+  public void inflate_withSmallerWindow_succeeds() {
+    byte[] testData = buildTestData(128);
+    byte[] compressed = deflate(testData);
+    // Replace CINFO with a 512-byte zlib window (0x18) and recalculate FCHECK.
+    int compressionMethodAndInfo = 0x18;
+    int flags = compressed[1] & 0xE0;
+    compressed[0] = (byte) compressionMethodAndInfo;
+    compressed[1] = (byte) (flags + (31 - ((compressionMethodAndInfo << 8) | flags) % 31) % 31);
+    ParsableByteArray input = new ParsableByteArray(compressed);
+    ParsableByteArray output = new ParsableByteArray();
+
+    boolean inflated =
+        Util.inflate(input, output, /* inflater= */ null, /* maxOutputSizeBytes= */ 4096);
+
+    assertThat(inflated).isTrue();
+    assertThat(output.getPosition()).isEqualTo(0);
+    assertThat(output.limit()).isEqualTo(testData.length);
+    assertThat(Arrays.copyOf(output.getData(), output.limit())).isEqualTo(testData);
+  }
+
+  @Test
+  public void inflate_withInvalidMaxOutputSize_throwsIllegalArgumentException(
+      @TestParameter({"-1", "2147483647"}) int maxOutputSize) {
+    ParsableByteArray input = new ParsableByteArray(deflate(new byte[16]));
+    ParsableByteArray output = new ParsableByteArray();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Util.inflate(input, output, /* inflater= */ null, maxOutputSize));
+  }
+
+  @Test
+  public void inflate_withProvidedInflaterAfterOversizedFailure_resetsAndReusesInflater() {
+    int maxOutputSize = 4096;
+    byte[] validData = buildTestData(128);
+    ParsableByteArray oversizedInput = new ParsableByteArray(deflate(new byte[maxOutputSize + 1]));
+    ParsableByteArray validInput = new ParsableByteArray(deflate(validData));
+    ParsableByteArray output = new ParsableByteArray();
+    Inflater inflater = new Inflater();
+
+    boolean oversizedResult;
+    boolean validResult;
+    try {
+      oversizedResult = Util.inflate(oversizedInput, output, inflater, maxOutputSize);
+      validResult = Util.inflate(validInput, output, inflater, maxOutputSize);
+    } finally {
+      inflater.end();
+    }
+
+    assertThat(oversizedResult).isFalse();
+    assertThat(validResult).isTrue();
+    assertThat(output.limit()).isEqualTo(validData.length);
+    assertThat(Arrays.copyOf(output.getData(), output.limit())).isEqualTo(validData);
+  }
+
+  @Test
   public void normalizeLanguageCode_keepsUndefinedTagsUnchanged() {
     assertThat(Util.normalizeLanguageCode(null)).isNull();
     assertThat(Util.normalizeLanguageCode("")).isEmpty();
@@ -1490,18 +1631,66 @@ public class UtilTest {
   }
 
   @Test
-  public void tableExists_withExistingTable() {
-    SQLiteDatabase database = getInMemorySQLiteOpenHelper().getWritableDatabase();
-    database.execSQL("CREATE TABLE TestTable (ID INTEGER NOT NULL)");
+  public void bcp47LanguageTagToIso3_iso639Tags_returnsIso6392TCode() {
+    assertThat(Util.bcp47LanguageTagToIso3("en")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("de")).isEqualTo("deu");
+    assertThat(Util.bcp47LanguageTagToIso3("fr")).isEqualTo("fra");
+    assertThat(Util.bcp47LanguageTagToIso3("he")).isEqualTo("heb");
+    assertThat(Util.bcp47LanguageTagToIso3("iw")).isEqualTo("heb");
+    assertThat(Util.bcp47LanguageTagToIso3("id")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("in")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("yi")).isEqualTo("yid");
+    assertThat(Util.bcp47LanguageTagToIso3("ji")).isEqualTo("yid");
+    assertThat(Util.bcp47LanguageTagToIso3("eng")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("en-US")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("es-419")).isEqualTo("spa");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-Hans-CN")).isEqualTo("zho");
+  }
 
-    assertThat(Util.tableExists(database, "TestTable")).isTrue();
+  @Test
+  public void bcp47LanguageTagToIso3_macrolanguageTags_returnsIndividualIso3Code() {
+    assertThat(Util.bcp47LanguageTagToIso3("ms-ind")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("ms-ind-id")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("ar-arb")).isEqualTo("arb");
+    assertThat(Util.bcp47LanguageTagToIso3("no-nob")).isEqualTo("nob");
+    assertThat(Util.bcp47LanguageTagToIso3("no-nno")).isEqualTo("nno");
+    assertThat(Util.bcp47LanguageTagToIso3("ak-twi")).isEqualTo("twi");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-bos")).isEqualTo("bos");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-hrv")).isEqualTo("hrv");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-srp")).isEqualTo("srp");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-srp-latn")).isEqualTo("srp");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-cmn")).isEqualTo("cmn");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-hak")).isEqualTo("hak");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-nan")).isEqualTo("nan");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-hsn")).isEqualTo("hsn");
+  }
+
+  @Test
+  public void bcp47LanguageTagToIso3_unknownOrNullTag_preservesOriginalValue() {
+    assertThat(Util.bcp47LanguageTagToIso3(null)).isNull();
+    assertThat(Util.bcp47LanguageTagToIso3("")).isEmpty();
+    assertThat(Util.bcp47LanguageTagToIso3("und")).isEqualTo("und");
+    assertThat(Util.bcp47LanguageTagToIso3("und-US")).isEqualTo("und-US");
+    assertThat(Util.bcp47LanguageTagToIso3("qaa")).isEqualTo("qaa");
+    assertThat(Util.bcp47LanguageTagToIso3("xx")).isEqualTo("xx");
+    assertThat(Util.bcp47LanguageTagToIso3("unknown")).isEqualTo("unknown");
+    assertThat(Util.bcp47LanguageTagToIso3("doesnotexist")).isEqualTo("doesnotexist");
+  }
+
+  @Test
+  public void tableExists_withExistingTable() {
+    try (SQLiteDatabase database = getInMemorySQLiteOpenHelper().getWritableDatabase()) {
+      database.execSQL("CREATE TABLE TestTable (ID INTEGER NOT NULL)");
+
+      assertThat(Util.tableExists(database, "TestTable")).isTrue();
+    }
   }
 
   @Test
   public void tableExists_withNonExistingTable() {
-    SQLiteDatabase database = getInMemorySQLiteOpenHelper().getReadableDatabase();
-
-    assertThat(Util.tableExists(database, "table")).isFalse();
+    try (SQLiteDatabase database = getInMemorySQLiteOpenHelper().getReadableDatabase()) {
+      assertThat(Util.tableExists(database, "table")).isFalse();
+    }
   }
 
   @Test
@@ -2105,5 +2294,29 @@ public class UtilTest {
       @Override
       public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
     };
+  }
+
+  private static byte[] deflate(byte[] data) {
+    return deflate(data, /* dictionary= */ null);
+  }
+
+  private static byte[] deflate(byte[] data, byte @Nullable [] dictionary) {
+    Deflater deflater = new Deflater();
+    try {
+      if (dictionary != null) {
+        deflater.setDictionary(dictionary);
+      }
+      deflater.setInput(data);
+      deflater.finish();
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      byte[] buffer = new byte[4096];
+      while (!deflater.finished()) {
+        int bytes = deflater.deflate(buffer);
+        output.write(buffer, 0, bytes);
+      }
+      return output.toByteArray();
+    } finally {
+      deflater.end();
+    }
   }
 }

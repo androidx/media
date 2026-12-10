@@ -16,6 +16,7 @@
 package androidx.media3.datasource.cronet;
 
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.datasource.HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES;
 import static androidx.media3.datasource.HttpUtil.buildRangeRequestHeader;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -38,6 +39,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpUtil;
+import androidx.media3.datasource.RedirectedUriCache;
 import androidx.media3.datasource.TransferListener;
 import com.google.common.base.Ascii;
 import com.google.common.base.Predicate;
@@ -106,6 +108,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     private boolean resetTimeoutOnRedirects;
     private boolean handleSetCookieRequests;
     private boolean keepPostFor302Redirects;
+    private boolean reuseRedirectedUri;
 
     /**
      * Creates an instance.
@@ -306,6 +309,59 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     }
 
     /**
+     * Sets whether each {@link CronetDataSource} instance created by this factory should remember
+     * the resolved redirected {@link Uri} from a successful {@code GET} or {@code HEAD} request and
+     * reuse it on immediately following {@link CronetDataSource#open(DataSpec)} calls for the same
+     * original {@link Uri}.
+     *
+     * <p>This avoids repeating redirect hops on consecutive requests for the same resource (for
+     * example, range requests or seeks within a media item), which can otherwise add latency or
+     * resolve to a different target resource mid-playback (such as with dynamic ad insertion or
+     * session-based redirects).
+     *
+     * <ul>
+     *   <li>State is scoped strictly to each {@link CronetDataSource} instance (not shared across
+     *       instances created by this factory), and is cleared when opening a different original
+     *       {@link Uri} with {@code GET} or {@code HEAD}.
+     *   <li>Only applies to {@link DataSpec#HTTP_METHOD_GET} and {@link DataSpec#HTTP_METHOD_HEAD}
+     *       requests; requests using other HTTP methods neither reuse, clear, nor update the cached
+     *       redirected {@link Uri}.
+     *   <li>Cross-origin redirects are not cached or reused when the request includes sensitive
+     *       headers ({@code Authorization}, {@code Proxy-Authorization}, {@code Cookie}, or {@code
+     *       Host}), so requests use normal redirect handling on the original {@link Uri}.
+     *   <li>If opening the reused redirected {@link Uri} fails (unless interrupted), the cached
+     *       redirect is cleared and the failure is thrown so subsequent retries use the original
+     *       {@link Uri}.
+     *   <li>If a non-interruption failure occurs while reading, the cached redirect is cleared if
+     *       no bytes have been read yet, whereas read failures after bytes have been read preserve
+     *       it.
+     *   <li>Reusing the final {@link Uri} directly bypasses intermediate redirect servers, so
+     *       per-request CDN steering, redirect-time token refreshes, or {@code Set-Cookie} headers
+     *       on intermediate redirects will not run until the cached redirect is cleared (for
+     *       example, on failure or when opening a different original {@link Uri}).
+     *   <li>Do not share a factory with this enabled across adaptive HLS/DASH manifest requests
+     *       (for example, via {@code DefaultMediaSourceFactory}), because those components reuse a
+     *       {@link DataSource} for periodic playlist reloads and may rely on temporary redirects
+     *       for CDN steering or failover.
+     * </ul>
+     *
+     * <p>The default is {@code false}.
+     *
+     * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
+     *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
+     * @return This factory.
+     */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Factory setReuseRedirectedUri(boolean reuseRedirectedUri) {
+      this.reuseRedirectedUri = reuseRedirectedUri;
+      if (internalFallbackFactory != null) {
+        internalFallbackFactory.setReuseRedirectedUri(reuseRedirectedUri);
+      }
+      return this;
+    }
+
+    /**
      * Sets the {@link TransferListener} that will be used.
      *
      * <p>The default is {@code null}.
@@ -379,7 +435,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
               defaultRequestProperties,
               contentTypePredicate,
               keepPostFor302Redirects,
-              readBufferSize);
+              readBufferSize,
+              reuseRedirectedUri);
       if (transferListener != null) {
         dataSource.addTransferListener(transferListener);
       }
@@ -465,10 +522,14 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
   private final @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
+  private final RedirectedUriCache redirectedUriCache;
 
   // Accessed by the calling thread only.
   private boolean transferStarted;
   private long bytesRemaining;
+  private boolean hasReadSinceOpen;
+  private @Nullable Map<String, String> pendingOpenRequestHeaders;
+  private @Nullable DataSpec pendingOpenRequestDataSpec;
 
   // Written from the calling thread only. currentUrlRequest.start() calls ensure writes are visible
   // to reads made by the Cronet thread.
@@ -503,6 +564,56 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       @Nullable Predicate<String> contentTypePredicate,
       boolean keepPostFor302Redirects,
       int readBufferSize) {
+    this(
+        cronetEngine,
+        executor,
+        requestPriority,
+        connectTimeoutMs,
+        readTimeoutMs,
+        resetTimeoutOnRedirects,
+        handleSetCookieRequests,
+        userAgent,
+        defaultRequestProperties,
+        contentTypePredicate,
+        keepPostFor302Redirects,
+        readBufferSize,
+        /* reuseRedirectedUri= */ false);
+  }
+
+  /**
+   * Creates an instance.
+   *
+   * @param cronetEngine A {@link CronetEngine} to make the requests.
+   * @param executor The {@link Executor} that will handle responses.
+   * @param requestPriority The priority of requests, as a {@link UrlRequest.Builder} priority
+   *     constant.
+   * @param connectTimeoutMs The connect timeout, in milliseconds.
+   * @param readTimeoutMs The read timeout, in milliseconds.
+   * @param resetTimeoutOnRedirects Whether the connect timeout is reset when a redirect occurs.
+   * @param handleSetCookieRequests Whether {@code Set-Cookie} headers on redirects are forwarded.
+   * @param userAgent The user agent string, or {@code null} to use the default.
+   * @param defaultRequestProperties The default request properties, or {@code null}.
+   * @param contentTypePredicate An optional {@link Predicate} to filter content types.
+   * @param keepPostFor302Redirects Whether to keep POST method and body on HTTP 302 redirects.
+   * @param readBufferSize The read buffer size, in bytes.
+   * @param reuseRedirectedUri Whether to reuse resolved redirected URIs across consecutive {@code
+   *     GET}/{@code HEAD} requests for the same original URI.
+   */
+  @UnstableApi
+  protected CronetDataSource(
+      CronetEngine cronetEngine,
+      Executor executor,
+      int requestPriority,
+      int connectTimeoutMs,
+      int readTimeoutMs,
+      boolean resetTimeoutOnRedirects,
+      boolean handleSetCookieRequests,
+      @Nullable String userAgent,
+      @Nullable RequestProperties defaultRequestProperties,
+      @Nullable Predicate<String> contentTypePredicate,
+      boolean keepPostFor302Redirects,
+      int readBufferSize,
+      boolean reuseRedirectedUri) {
     super(/* isNetwork= */ true);
     this.cronetEngine = checkNotNull(cronetEngine);
     this.executor = checkNotNull(executor);
@@ -517,6 +628,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     this.keepPostFor302Redirects = keepPostFor302Redirects;
     clock = Clock.DEFAULT;
     this.readBufferSize = readBufferSize;
+    this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
     requestProperties = new RequestProperties();
     operation = new ConditionVariable();
   }
@@ -573,12 +685,33 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     checkNotNull(dataSpec);
     checkState(!transferStarted);
 
+    try {
+      return openInternal(dataSpec);
+    } catch (HttpDataSourceException e) {
+      redirectedUriCache.onOpenFailure(e);
+      throw e;
+    }
+  }
+
+  private long openInternal(DataSpec dataSpec) throws HttpDataSourceException {
     operation.close();
     resetConnectTimeout();
     currentDataSpec = dataSpec;
+    hasReadSinceOpen = false;
+    Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
+    Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    DataSpec requestDataSpec =
+        requestUri.equals(dataSpec.uri) ? dataSpec : dataSpec.withUri(requestUri);
     UrlRequest urlRequest;
     try {
-      createCurrentUrlRequestAndCallback(dataSpec);
+      pendingOpenRequestDataSpec = requestDataSpec;
+      pendingOpenRequestHeaders = requestHeaders;
+      try {
+        createCurrentUrlRequestAndCallback(requestDataSpec);
+      } finally {
+        pendingOpenRequestDataSpec = null;
+        pendingOpenRequestHeaders = null;
+      }
       urlRequest = currentUrlRequest;
     } catch (IOException e) {
       if (e instanceof HttpDataSourceException) {
@@ -633,6 +766,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
         long documentSize =
             HttpUtil.getDocumentSize(getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
+          redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+          bytesRemaining = 0;
           transferStarted = true;
           transferStarted(dataSpec);
           return dataSpec.length != C.LENGTH_UNSET ? dataSpec.length : 0;
@@ -641,7 +776,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
       byte[] responseBody;
       try {
-        responseBody = readResponseBody();
+        responseBody = readErrorResponseBody();
       } catch (IOException e) {
         responseBody = Util.EMPTY_BYTE_ARRAY;
       }
@@ -695,6 +830,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     transferStarted(dataSpec);
 
     skipFully(bytesToSkip, dataSpec);
+    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
     return bytesRemaining;
   }
 
@@ -715,7 +851,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       operation.close();
       readBuffer.clear();
 
-      readInternal(readBuffer, castNonNull(currentDataSpec));
+      try {
+        readInternal(readBuffer, castNonNull(currentDataSpec));
+      } catch (HttpDataSourceException e) {
+        redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+        throw e;
+      }
 
       if (finished) {
         bytesRemaining = 0;
@@ -741,6 +882,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
+    hasReadSinceOpen = true;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -791,6 +933,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
         if (bytesRemaining != C.LENGTH_UNSET) {
           bytesRemaining -= copyBytes;
         }
+        hasReadSinceOpen = true;
         bytesTransferred(copyBytes);
         return copyBytes;
       }
@@ -798,7 +941,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
     // Fill buffer with more data from Cronet.
     operation.close();
-    readInternal(buffer, castNonNull(currentDataSpec));
+    try {
+      readInternal(buffer, castNonNull(currentDataSpec));
+    } catch (HttpDataSourceException e) {
+      redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+      throw e;
+    }
 
     if (finished) {
       bytesRemaining = 0;
@@ -811,6 +959,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
+    hasReadSinceOpen = true;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -826,6 +975,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     responseInfo = null;
     exception = null;
     finished = false;
+    hasReadSinceOpen = false;
+    redirectedUriCache.onClose();
     if (transferStarted) {
       transferStarted = false;
       transferEnded();
@@ -866,6 +1017,16 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     currentUrlRequest = buildRequestBuilder(dataSpec).build();
   }
 
+  private Map<String, String> buildRequestHeaders(DataSpec dataSpec) {
+    Map<String, String> requestHeaders = new HashMap<>();
+    if (defaultRequestProperties != null) {
+      requestHeaders.putAll(defaultRequestProperties.getSnapshot());
+    }
+    requestHeaders.putAll(requestProperties.getSnapshot());
+    requestHeaders.putAll(dataSpec.httpRequestHeaders);
+    return requestHeaders;
+  }
+
   /**
    * Returns {@link UrlRequest.Builder} from dataSpec. Would not work if data source is not opened.
    */
@@ -880,12 +1041,10 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
             .allowDirectExecutor();
 
     // Set the headers.
-    Map<String, String> requestHeaders = new HashMap<>();
-    if (defaultRequestProperties != null) {
-      requestHeaders.putAll(defaultRequestProperties.getSnapshot());
-    }
-    requestHeaders.putAll(requestProperties.getSnapshot());
-    requestHeaders.putAll(dataSpec.httpRequestHeaders);
+    Map<String, String> requestHeaders =
+        dataSpec == pendingOpenRequestDataSpec && pendingOpenRequestHeaders != null
+            ? pendingOpenRequestHeaders
+            : buildRequestHeaders(dataSpec);
 
     for (Entry<String, String> headerEntry : requestHeaders.entrySet()) {
       String key = headerEntry.getKey();
@@ -996,26 +1155,45 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   }
 
   /**
-   * Reads the whole response body.
+   * Reads up to {@link HttpUtil#MAX_ERROR_RESPONSE_BODY_BYTES} bytes of the error response body.
    *
-   * @return The response body.
+   * @return The error response body, truncated to {@link HttpUtil#MAX_ERROR_RESPONSE_BODY_BYTES}
+   *     bytes if larger.
    * @throws IOException If an error occurs reading from the source.
    */
-  private byte[] readResponseBody() throws IOException {
+  private byte[] readErrorResponseBody() throws IOException {
     byte[] responseBody = Util.EMPTY_BYTE_ARRAY;
+    int totalBytesRead = 0;
     ByteBuffer readBuffer = getOrCreateReadBuffer();
-    while (!finished) {
+    while (!finished && totalBytesRead < MAX_ERROR_RESPONSE_BODY_BYTES) {
       operation.close();
       readBuffer.clear();
+      int remainingCapacity = MAX_ERROR_RESPONSE_BODY_BYTES - totalBytesRead;
+      if (readBuffer.remaining() > remainingCapacity) {
+        readBuffer.limit(remainingCapacity);
+      }
       readInternal(readBuffer, castNonNull(currentDataSpec));
       readBuffer.flip();
-      if (readBuffer.remaining() > 0) {
-        int existingResponseBodyEnd = responseBody.length;
-        responseBody = Arrays.copyOf(responseBody, responseBody.length + readBuffer.remaining());
-        readBuffer.get(responseBody, existingResponseBodyEnd, readBuffer.remaining());
+      int bytesRead = readBuffer.remaining();
+      if (bytesRead > 0) {
+        int newTotalBytesRead = totalBytesRead + bytesRead;
+        if (newTotalBytesRead > responseBody.length) {
+          int newCapacity =
+              Math.min(
+                  MAX_ERROR_RESPONSE_BODY_BYTES,
+                  Math.max(newTotalBytesRead, responseBody.length * 2));
+          responseBody = Arrays.copyOf(responseBody, newCapacity);
+        }
+        readBuffer.get(responseBody, totalBytesRead, bytesRead);
+        totalBytesRead = newTotalBytesRead;
       }
     }
-    return responseBody;
+    if (totalBytesRead == 0) {
+      return Util.EMPTY_BYTE_ARRAY;
+    }
+    return totalBytesRead == responseBody.length
+        ? responseBody
+        : Arrays.copyOf(responseBody, totalBytesRead);
   }
 
   /**

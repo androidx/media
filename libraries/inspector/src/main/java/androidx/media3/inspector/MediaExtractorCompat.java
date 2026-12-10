@@ -101,6 +101,8 @@ public final class MediaExtractorCompat {
 
   private final MediaExtractorCompatInternal delegate;
 
+  private boolean released;
+
   /**
    * Creates a new instance using a {@link DefaultExtractorsFactory} and a default {@link
    * DataSource.Factory} that supports local files and HTTP/HTTPS streams.
@@ -201,10 +203,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(Uri uri, long offset) throws IOException {
-    delegate.setDataSource(uri, offset);
+    getDelegate().setDataSource(uri, offset);
   }
 
   /**
@@ -218,10 +221,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(AssetFileDescriptor assetFileDescriptor) throws IOException {
-    delegate.setDataSource(assetFileDescriptor);
+    getDelegate().setDataSource(assetFileDescriptor);
   }
 
   /**
@@ -234,10 +238,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(FileDescriptor fileDescriptor) throws IOException {
-    delegate.setDataSource(fileDescriptor);
+    getDelegate().setDataSource(fileDescriptor);
   }
 
   /**
@@ -254,11 +259,12 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
-    delegate.setDataSource(fileDescriptor, offset, length);
+    getDelegate().setDataSource(fileDescriptor, offset, length);
   }
 
   /**
@@ -272,11 +278,12 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(Context context, Uri uri, @Nullable Map<String, String> headers)
       throws IOException {
-    delegate.setDataSource(context, uri, headers);
+    getDelegate().setDataSource(context, uri, headers);
   }
 
   /**
@@ -286,10 +293,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(String path) throws IOException {
-    delegate.setDataSource(path);
+    getDelegate().setDataSource(path);
   }
 
   /**
@@ -302,10 +310,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(String path, @Nullable Map<String, String> headers) throws IOException {
-    delegate.setDataSource(path, headers);
+    getDelegate().setDataSource(path, headers);
   }
 
   /**
@@ -318,10 +327,11 @@ public final class MediaExtractorCompat {
    * @throws IOException If an error occurs while extracting the media.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
+   * @throws IllegalStateException If this method is called twice on the same instance, or after
+   *     {@link #release()}.
    */
   public void setDataSource(MediaDataSource mediaDataSource) throws IOException {
-    delegate.setDataSource(mediaDataSource);
+    getDelegate().setDataSource(mediaDataSource);
   }
 
   /**
@@ -329,14 +339,21 @@ public final class MediaExtractorCompat {
    *
    * <p>Note: Make sure you call this when you're done to free up any resources instead of relying
    * on the garbage collector to do this for you at some point in the future.
+   *
+   * <p>After this method has been called, every other method except {@link #getLogSessionId()}
+   * throws {@link IllegalStateException}.
    */
   public void release() {
+    if (released) {
+      return;
+    }
+    released = true;
     delegate.release();
   }
 
   /** Returns the number of tracks found in the data source. */
   public int getTrackCount() {
-    return delegate.getTrackCount();
+    return getDelegate().getTrackCount();
   }
 
   /**
@@ -347,7 +364,7 @@ public final class MediaExtractorCompat {
    * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
    */
   public MediaFormat getTrackFormat(int trackIndex) {
-    return delegate.getTrackFormat(trackIndex);
+    return getDelegate().getTrackFormat(trackIndex);
   }
 
   /**
@@ -363,7 +380,7 @@ public final class MediaExtractorCompat {
    * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
    */
   public void selectTrack(int trackIndex) {
-    delegate.selectTrack(trackIndex);
+    getDelegate().selectTrack(trackIndex);
   }
 
   /**
@@ -376,7 +393,7 @@ public final class MediaExtractorCompat {
    * @throws IllegalArgumentException If {@code trackIndex} is not a valid track index.
    */
   public void unselectTrack(int trackIndex) {
-    delegate.unselectTrack(trackIndex);
+    getDelegate().unselectTrack(trackIndex);
   }
 
   /**
@@ -388,7 +405,7 @@ public final class MediaExtractorCompat {
    * @throws IllegalArgumentException If {@code mode} is not a valid {@link SeekMode}.
    */
   public void seekTo(long timeUs, @SeekMode int mode) {
-    delegate.seekTo(timeUs, mode);
+    getDelegate().seekTo(timeUs, mode);
   }
 
   /**
@@ -400,7 +417,7 @@ public final class MediaExtractorCompat {
    * in an unexpected end of stream being signaled.
    */
   public boolean advance() {
-    return delegate.advance();
+    return getDelegate().advance();
   }
 
   /**
@@ -413,9 +430,12 @@ public final class MediaExtractorCompat {
    * @param buffer the destination byte buffer.
    * @param offset The offset into the byte buffer at which to write.
    * @return the sample size, or -1 if no more samples are available.
+   * @throws IllegalArgumentException If {@code offset} is negative or greater than {@code
+   *     buffer.capacity()}, or if the sample doesn't fit into {@code buffer} starting at {@code
+   *     offset}. The position and limit of {@code buffer} are left unchanged in both cases.
    */
   public int readSampleData(ByteBuffer buffer, int offset) {
-    return delegate.readSampleData(buffer, offset);
+    return getDelegate().readSampleData(buffer, offset);
   }
 
   /**
@@ -423,12 +443,12 @@ public final class MediaExtractorCompat {
    * available.
    */
   public int getSampleTrackIndex() {
-    return delegate.getSampleTrackIndex();
+    return getDelegate().getSampleTrackIndex();
   }
 
   /** Returns the current sample's size in bytes, or -1 if no more samples are available. */
   public long getSampleSize() {
-    return delegate.getSampleSize();
+    return getDelegate().getSampleSize();
   }
 
   /**
@@ -436,12 +456,12 @@ public final class MediaExtractorCompat {
    * available.
    */
   public long getSampleTime() {
-    return delegate.getSampleTime();
+    return getDelegate().getSampleTime();
   }
 
   /** Returns the current sample's flags. */
   public int getSampleFlags() {
-    return delegate.getSampleFlags();
+    return getDelegate().getSampleFlags();
   }
 
   /**
@@ -452,13 +472,13 @@ public final class MediaExtractorCompat {
    * @return {@code true} if the sample is at least partially encrypted, {@code false} otherwise.
    */
   public boolean getSampleCryptoInfo(MediaCodec.CryptoInfo info) {
-    return delegate.getSampleCryptoInfo(info);
+    return getDelegate().getSampleCryptoInfo(info);
   }
 
   /** Sets the {@link LogSessionId} for MediaExtractorCompat. */
   @RequiresApi(31)
   public void setLogSessionId(LogSessionId logSessionId) {
-    delegate.setLogSessionId(logSessionId);
+    getDelegate().setLogSessionId(logSessionId);
   }
 
   /** Returns the {@link LogSessionId} for MediaExtractorCompat. */
@@ -474,7 +494,7 @@ public final class MediaExtractorCompat {
    *     is found.
    */
   public @Nullable DrmInitData getDrmInitData() {
-    return delegate.getDrmInitData();
+    return getDelegate().getDrmInitData();
   }
 
   /**
@@ -482,7 +502,7 @@ public final class MediaExtractorCompat {
    * or -1 if this information is unavailable or not applicable (i.e., no cache exists).
    */
   public long getCachedDuration() {
-    return delegate.getCachedDuration();
+    return getDelegate().getCachedDuration();
   }
 
   /**
@@ -492,7 +512,7 @@ public final class MediaExtractorCompat {
    * #getCachedDuration} indicates the presence of a cache (i.e., does not return -1).
    */
   public boolean hasCacheReachedEndOfStream() {
-    return delegate.hasCacheReachedEndOfStream();
+    return getDelegate().hasCacheReachedEndOfStream();
   }
 
   /**
@@ -503,7 +523,7 @@ public final class MediaExtractorCompat {
    */
   @RequiresApi(26)
   public PersistableBundle getMetrics() {
-    return delegate.getMetrics();
+    return getDelegate().getMetrics();
   }
 
   /**
@@ -514,12 +534,17 @@ public final class MediaExtractorCompat {
    *     PSSH data exists.
    */
   public @Nullable Map<UUID, byte[]> getPsshInfo() {
-    return delegate.getPsshInfo();
+    return getDelegate().getPsshInfo();
   }
 
   @VisibleForTesting(otherwise = NONE)
   public Allocator getAllocator() {
     return delegate.getAllocator();
+  }
+
+  private MediaExtractorCompatInternal getDelegate() {
+    checkState(!released);
+    return delegate;
   }
 
   /**
