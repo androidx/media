@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import android.graphics.Bitmap;
@@ -611,8 +612,8 @@ public final class SurfaceHolderFrameWriterAndroidTest {
 
     frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
 
-    // The writer owns the fence and closes it when it drops the stale frame.
-    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // frameWriter closes writeCompleteFence when dropping the stale frame (without duplicating it).
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
     // The dropped frame is never rendered, so the latch isn't counted down.
     assertThat(listener.renderedLatch.getCount()).isEqualTo(1);
   }
@@ -632,8 +633,8 @@ public final class SurfaceHolderFrameWriterAndroidTest {
 
     frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
 
-    // The image holds its own duplicate of the fence, so the writer closes the fence it was given.
-    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // frameWriter duplicates the fence as a native fd and closes writeCompleteFence.
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
   }
 
   @Test

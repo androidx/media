@@ -25,7 +25,6 @@ import static com.google.common.base.Preconditions.checkState;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.hardware.SyncFence;
 import android.opengl.EGL14;
 import android.opengl.EGL15;
 import android.opengl.EGLConfig;
@@ -540,8 +539,8 @@ public final class GlUtil {
    * @return A list of {@link SyncFenceWrapper} instances, or an empty list if native sync fences
    *     are unsupported or cannot be created on API &lt; 33. If an empty list is returned, {@code
    *     glFinish()} is called to ensure synchronization.
-   * @throws GlException If creating or duplicating the sync fence fails on API 33+, or if an OpenGL
-   *     error occurs when flushing or finishing commands.
+   * @throws GlException If creating the sync fence fails on API 33+, or if an OpenGL error occurs
+   *     when flushing or finishing commands.
    */
   public static ImmutableList<SyncFenceWrapper> createSyncFences(
       int count, HardwareBufferNativeHelpers nativeHelpers) throws GlException {
@@ -579,53 +578,21 @@ public final class GlUtil {
       checkGlError();
       return ImmutableList.of();
     }
-    ImmutableList.Builder<SyncFenceWrapper> fences = ImmutableList.builderWithExpectedSize(count);
-    @Nullable Throwable pendingException = null;
     try {
-      SyncFence syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-      checkEglException("eglDupNativeFenceFDANDROID failed");
-      if (!syncFence.isValid()) {
-        // Calling eglDupNativeFenceAndroid may produce an invalid fence the first time it
-        // is called. See b/18052459.
-        GLES20.glFlush();
-        syncFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-        checkEglException("eglDupNativeFenceFDANDROID failed after glFlush");
+      // Flush to submit the fence command to the GPU command queue so callers can wait on it
+      // (including from other threads) and so subsequent native fence duplication
+      // (eglDupNativeFenceFDANDROID) produces a valid SyncFence.
+      GLES20.glFlush();
+      checkGlError();
+    } catch (GlException e) {
+      if (!EGL15.eglDestroySync(eglDisplay, eglSync)) {
+        int eglError = EGL14.eglGetError();
+        e.addSuppressed(
+            new GlException("eglDestroySync failed: 0x" + Integer.toHexString(eglError)));
       }
-      if (!syncFence.isValid()) {
-        GLES20.glFinish();
-        checkGlError();
-        return ImmutableList.of();
-      }
-      fences.add(SyncFenceWrapper.of(syncFence));
-      for (int i = 0; i < count - 1; i++) {
-        SyncFence duplicatedFence = EGLExt.eglDupNativeFenceFDANDROID(eglDisplay, eglSync);
-        checkEglException("eglDupNativeFenceFDANDROID failed");
-        checkState(duplicatedFence.isValid());
-        fences.add(SyncFenceWrapper.of(duplicatedFence));
-      }
-      return fences.build();
-    } catch (Throwable t) {
-      pendingException = t;
-      for (SyncFenceWrapper fence : fences.build()) {
-        try {
-          fence.close();
-        } catch (Throwable closeException) {
-          pendingException.addSuppressed(closeException);
-        }
-      }
-      throw t;
-    } finally {
-      EGL15.eglDestroySync(eglDisplay, eglSync);
-      try {
-        checkEglException("eglDestroySync failed");
-      } catch (GlException e) {
-        if (pendingException != null) {
-          pendingException.addSuppressed(e);
-        } else {
-          throw e;
-        }
-      }
+      throw e;
     }
+    return SyncFenceWrapper.of(eglDisplay, eglSync, count);
   }
 
   private static ImmutableList<SyncFenceWrapper> createEglSyncKhrFences(
