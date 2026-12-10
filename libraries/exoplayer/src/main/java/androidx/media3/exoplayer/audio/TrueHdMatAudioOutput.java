@@ -30,6 +30,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput.CapabilityChangeListener;
+import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 
 /**
@@ -161,6 +162,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private final int clockFreqNum;
   private final int clockFreqDenom;
 
+  private final int frequency;
+
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
   private ByteBuffer accessUnitBuffer = EMPTY_ACCESS_UNIT;
@@ -185,6 +188,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   public TrueHdMatAudioOutput(AudioOutput audioOutput, int frequency) {
     super(audioOutput);
     passthroughOutput = audioOutput;
+    this.frequency = frequency;
     final int bytesPerSecond;
     if (frequency % 48000 == 0) {
       clockFreqNum = 1;
@@ -329,6 +333,24 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     lastDts = timingInfo;
 
     return writePending() && !buffer.hasRemaining();
+  }
+
+  @Override
+  public void release() {
+    matPacket.clear();
+    super.release();
+  }
+
+  @Override
+  public int getSampleRate() {
+    return frequency;
+  }
+
+  @Override
+  public long getBufferSizeInFrames() {
+    return Util.scaleLargeValue(
+        super.getBufferSizeInFrames(), frequency,
+        PassthroughAudioOutputProvider.getIecSampleRate(frequency), RoundingMode.DOWN);
   }
 
   /**
