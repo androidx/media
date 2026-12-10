@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -204,35 +205,56 @@ internal constructor(
         positionState = PositionState.InProgress
         _player = value
         isMotionUnavailable = false
-        isPlaybackRangeEmpty = false
+        hasReconciledEmptyRange = false
         hasRenderedFirstFrame = false
         isAwaitingStartSeekReady = false
         videoDurationUs = C.TIME_UNSET
         photoPresentationTimestampUs = C.TIME_UNSET
         hasKnownTracks = false
+        areTracksKnownOrUnavailable = false
         hasWarnedAboutPhotoFrameFallback = false
         appliedRange = null
       }
     }
 
   private var isMotionUnavailable by mutableStateOf(false)
-  private var isPlaybackRangeEmpty by mutableStateOf(false)
   private var hasRenderedFirstFrame by mutableStateOf(false)
   private var isAwaitingStartSeekReady by mutableStateOf(false)
   private var motionTarget by
     mutableStateOf(if (initialShowMotion) MotionTarget.MOTION else MotionTarget.PHOTO_FORCED)
-  private var videoDurationUs: Long = C.TIME_UNSET
-  private var photoPresentationTimestampUs: Long = C.TIME_UNSET
+  private var videoDurationUs by mutableLongStateOf(C.TIME_UNSET)
+  private var photoPresentationTimestampUs by mutableLongStateOf(C.TIME_UNSET)
+  /**
+   * Whether tracks have been observed for the current media item.
+   *
+   * Kept separate from [areTracksKnownOrUnavailable] because this flag stays `true` across
+   * buffering, whereas [Player.COMMAND_GET_TRACKS] can become available mid-buffering before tracks
+   * are actually loaded.
+   */
   private var hasKnownTracks = false
+  private var areTracksKnownOrUnavailable by mutableStateOf(false)
   private var hasWarnedAboutPhotoFrameFallback = false
   private var appliedRange: ResolvedPlaybackRange.NonEmpty? = null
+
+  /** The playback range for the current config and video, derived from them. */
+  private val resolvedRange: ResolvedPlaybackRange by derivedStateOf {
+    resolvePlaybackRange(
+      config = _config,
+      videoDurationUs = videoDurationUs,
+      photoPresentationTimestampUs = photoPresentationTimestampUs,
+      areTracksKnownOrUnavailable = areTracksKnownOrUnavailable,
+    )
+  }
+
+  /** Whether [resolvedRange] was [ResolvedPlaybackRange.Empty] on the last [reconcile] pass. */
+  private var hasReconciledEmptyRange = false
 
   private val isPhotoTarget: Boolean
     get() = motionTarget != MotionTarget.MOTION
 
   /** Whether the still photo hides motion, so seeking is not visible. */
   private val isMotionHidden: Boolean
-    get() = isPhotoTarget || isPlaybackRangeEmpty || !hasRenderedFirstFrame
+    get() = isPhotoTarget || resolvedRange is ResolvedPlaybackRange.Empty || !hasRenderedFirstFrame
 
   private val showMotion: Boolean
     get() = !isPhotoTarget && player?.playbackState != Player.STATE_IDLE
@@ -318,13 +340,15 @@ internal constructor(
         return
       }
       val previousConfig = _config
+      // Read before assigning: the new config can change whether the range is empty.
+      val wasMotionHidden = isMotionHidden
       _config = value
       if (_config.resumeVideoFromPreviousPosition) {
         val state = positionState
         if (state is PositionState.Stale && state.rewindPolicy == RewindPolicy.UNLESS_RESUMING) {
           positionState = PositionState.InProgress
         }
-      } else if (previousConfig.resumeVideoFromPreviousPosition && isMotionHidden) {
+      } else if (previousConfig.resumeVideoFromPreviousPosition && wasMotionHidden) {
         requestRewind(RewindPolicy.UNLESS_RESUMING)
       }
       // Play-once finishes on the still photo, so changing non-looping options (e.g., boundaries
@@ -358,7 +382,7 @@ internal constructor(
         isPhotoTarget ||
           player == null ||
           isMotionUnavailable ||
-          isPlaybackRangeEmpty ||
+          resolvedRange is ResolvedPlaybackRange.Empty ||
           !hasRenderedFirstFrame ||
           isAwaitingStartSeekReady,
       transitionDurationMs = _config.transitionDurationMs,
@@ -488,8 +512,18 @@ internal constructor(
    * 5. `playWhenReady`
    */
   private fun reconcile(currentPlayer: Player, preparePolicy: PreparePolicy = PreparePolicy.NONE) {
-    val wasPlaybackRangeEmpty = isPlaybackRangeEmpty
-    var resolvedRange = resolveAndUpdatePlaybackRange(currentPlayer)
+    // Ensure the player is prepared when the range transitions from empty to non-empty.
+    val effectivePreparePolicy =
+      if (
+        hasReconciledEmptyRange &&
+          resolvedRange is ResolvedPlaybackRange.NonEmpty &&
+          preparePolicy == PreparePolicy.NONE
+      ) {
+        PreparePolicy.REQUIRE_NO_ERROR
+      } else {
+        preparePolicy
+      }
+    reconcileRangeTransition(currentPlayer)
 
     // (1) repeatMode
     val repeatMode = if (_config.isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -504,16 +538,6 @@ internal constructor(
     val didUpdateMediaItem = syncMediaItem(currentPlayer, resolvedRange)
 
     // (3) prepare
-    val effectivePreparePolicy =
-      if (
-        wasPlaybackRangeEmpty &&
-          resolvedRange is ResolvedPlaybackRange.NonEmpty &&
-          preparePolicy == PreparePolicy.NONE
-      ) {
-        PreparePolicy.REQUIRE_NO_ERROR
-      } else {
-        preparePolicy
-      }
     if (effectivePreparePolicy != PreparePolicy.NONE) {
       val allowPrepareOnError =
         when (effectivePreparePolicy) {
@@ -528,10 +552,11 @@ internal constructor(
     // Refresh in case setMediaItem() or prepare() synchronously updated tracks or timeline before
     // position reconciliation runs.
     if (didUpdateMediaItem || effectivePreparePolicy != PreparePolicy.NONE) {
-      val didMetadataChange = updateMotionPhotoMetadata(currentPlayer)
-      val didDurationChange = updateVideoDuration(currentPlayer)
-      if (didMetadataChange || didDurationChange) {
-        resolvedRange = resolveAndUpdatePlaybackRange(currentPlayer)
+      val rangeBeforeRefresh = resolvedRange
+      updateMotionPhotoMetadata(currentPlayer)
+      updateVideoDuration(currentPlayer)
+      if (resolvedRange != rangeBeforeRefresh) {
+        reconcileRangeTransition(currentPlayer)
         syncMediaItem(currentPlayer, resolvedRange)
       }
     }
@@ -543,17 +568,9 @@ internal constructor(
     syncPlayWhenReady(currentPlayer)
   }
 
-  private fun resolveAndUpdatePlaybackRange(currentPlayer: Player): ResolvedPlaybackRange {
-    val areTracksKnownOrUnavailable =
-      hasKnownTracks || !currentPlayer.isCommandAvailable(Player.COMMAND_GET_TRACKS)
-    val resolvedRange =
-      resolvePlaybackRange(
-        config = _config,
-        videoDurationUs = videoDurationUs,
-        photoPresentationTimestampUs = photoPresentationTimestampUs,
-        areTracksKnownOrUnavailable = areTracksKnownOrUnavailable,
-      )
-    if (resolvedRange.didFallbackToEndOfVideo && !hasWarnedAboutPhotoFrameFallback) {
+  private fun reconcileRangeTransition(currentPlayer: Player) {
+    val range = resolvedRange
+    if (range.didFallbackToEndOfVideo && !hasWarnedAboutPhotoFrameFallback) {
       hasWarnedAboutPhotoFrameFallback = true
       Log.w(
         TAG,
@@ -561,25 +578,25 @@ internal constructor(
           " the still photo as the last frame of the video.",
       )
     }
-    val wasPlaybackRangeEmpty = isPlaybackRangeEmpty
-    if (resolvedRange is ResolvedPlaybackRange.Empty) {
-      if (!isMotionHidden && !_config.resumeVideoFromPreviousPosition) {
-        requestRewind(RewindPolicy.UNLESS_RESUMING)
+    when (range) {
+      is ResolvedPlaybackRange.Empty -> {
+        // Playback may have moved past the start, so rewind before showing motion again.
+        if (!hasReconciledEmptyRange && !isPhotoTarget && hasRenderedFirstFrame) {
+          requestRewind(RewindPolicy.UNLESS_RESUMING)
+        }
       }
-      isPlaybackRangeEmpty = true
-    } else {
-      isPlaybackRangeEmpty = false
-      if (
-        wasPlaybackRangeEmpty &&
-          !isPhotoTarget &&
-          currentPlayer.playbackState == Player.STATE_IDLE &&
-          !_config.resumeVideoFromPreviousPosition &&
-          positionState is PositionState.InProgress
-      ) {
-        requestRewind(RewindPolicy.UNLESS_RESUMING)
+      is ResolvedPlaybackRange.NonEmpty -> {
+        if (
+          hasReconciledEmptyRange &&
+            !isPhotoTarget &&
+            currentPlayer.playbackState == Player.STATE_IDLE &&
+            positionState is PositionState.InProgress
+        ) {
+          requestRewind(RewindPolicy.UNLESS_RESUMING)
+        }
       }
     }
-    return resolvedRange
+    hasReconciledEmptyRange = range is ResolvedPlaybackRange.Empty
   }
 
   private fun updateMotionAvailability(currentPlayer: Player) {
@@ -594,20 +611,14 @@ internal constructor(
     }
   }
 
-  @CanIgnoreReturnValue
-  private fun updateMotionPhotoMetadata(
-    currentPlayer: Player,
-    isTracksChanged: Boolean = false,
-  ): Boolean {
-    val previousPhotoPresentationTimestampUs = photoPresentationTimestampUs
-    val hadKnownTracks = hasKnownTracks
+  private fun updateMotionPhotoMetadata(currentPlayer: Player, isTracksChanged: Boolean = false) {
+    val canGetTracks = currentPlayer.isCommandAvailable(Player.COMMAND_GET_TRACKS)
     if (getMatchingMediaItemFromPlayer(currentPlayer) == null) {
       photoPresentationTimestampUs = C.TIME_UNSET
       hasKnownTracks = false
-      return photoPresentationTimestampUs != previousPhotoPresentationTimestampUs ||
-        hasKnownTracks != hadKnownTracks
+      areTracksKnownOrUnavailable = !canGetTracks
+      return
     }
-    val canGetTracks = currentPlayer.isCommandAvailable(Player.COMMAND_GET_TRACKS)
     val hasTracks = canGetTracks && !currentPlayer.currentTracks.isEmpty
     if ((currentPlayer.playbackState == Player.STATE_IDLE || isTracksChanged) && !hasTracks) {
       hasKnownTracks = false
@@ -619,10 +630,9 @@ internal constructor(
         currentPlayer.playbackState == Player.STATE_READY ||
         currentPlayer.playbackState == Player.STATE_ENDED ||
         hasTracks
+    areTracksKnownOrUnavailable = hasKnownTracks || !canGetTracks
     photoPresentationTimestampUs =
       if (canGetTracks) findPhotoPresentationTimestampUs(currentPlayer) else C.TIME_UNSET
-    return photoPresentationTimestampUs != previousPhotoPresentationTimestampUs ||
-      hasKnownTracks != hadKnownTracks
   }
 
   private fun findPhotoPresentationTimestampUs(currentPlayer: Player): Long {
@@ -752,9 +762,7 @@ internal constructor(
           }
           is PositionState.AtStart -> {
             if (
-              (!hasKnownTracks &&
-                _config.photoFrameTimestampMs == C.TIME_UNSET &&
-                currentPlayer.isCommandAvailable(Player.COMMAND_GET_TRACKS)) ||
+              (!areTracksKnownOrUnavailable && _config.photoFrameTimestampMs == C.TIME_UNSET) ||
                 (currentPlayer.playbackState == Player.STATE_IDLE && state.appliedOffsetMs == 0L) ||
                 (!isPhotoTarget &&
                   hasRenderedFirstFrame &&
@@ -790,7 +798,7 @@ internal constructor(
       cancelDeferredPlay()
       return
     }
-    if (isPhotoTarget || isPlaybackRangeEmpty) {
+    if (isPhotoTarget || resolvedRange is ResolvedPlaybackRange.Empty) {
       cancelDeferredPlay()
       currentPlayer.playWhenReady = false
       return
@@ -861,7 +869,7 @@ internal constructor(
     isPhotoTarget &&
       hasRenderedFirstFrame &&
       !isMotionUnavailable &&
-      !isPlaybackRangeEmpty &&
+      resolvedRange is ResolvedPlaybackRange.NonEmpty &&
       _config.transitionDurationMs > 0L
 
   /**
@@ -995,27 +1003,24 @@ internal constructor(
 
   /**
    * Updates [videoDurationUs] from [currentPlayer] if the duration of the whole video is known (or
-   * resets it to [C.TIME_UNSET] otherwise), and returns whether [videoDurationUs] changed.
+   * resets it to [C.TIME_UNSET] otherwise).
    *
    * [Timeline.Period.getOriginalDurationMs] is used rather than [Player.getDuration] because
    * [Player.getDuration] only reports the clipped window length when the item is clipped.
    */
-  @CanIgnoreReturnValue
-  private fun updateVideoDuration(currentPlayer: Player): Boolean {
-    val previousVideoDurationUs = videoDurationUs
+  private fun updateVideoDuration(currentPlayer: Player) {
     if (getMatchingMediaItemFromPlayer(currentPlayer) == null) {
       videoDurationUs = C.TIME_UNSET
-      return videoDurationUs != previousVideoDurationUs
+      return
     }
     val timeline = currentPlayer.currentTimeline
     val window = timeline.getWindow(currentPlayer.currentMediaItemIndex, Timeline.Window())
     val period = timeline.getPeriod(window.firstPeriodIndex, Timeline.Period())
     val durationMs = period.originalDurationMs
     if (period.isPlaceholder && durationMs == C.TIME_UNSET) {
-      return false
+      return
     }
     videoDurationUs = if (durationMs != C.TIME_UNSET) Util.msToUs(durationMs) else C.TIME_UNSET
-    return videoDurationUs != previousVideoDurationUs
   }
 
   /**
