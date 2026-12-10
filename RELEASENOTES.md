@@ -240,6 +240,9 @@
         preserve `Timeline.Window.tag` on timeline refreshes or prevent content
         progress from being reported to the IMA SDK before the stream loads.
 *   Session:
+    *   Fix a `RemoteServiceException` crash when `MediaSessionService` receives
+        multiple `startForegroundService()` intents in quick succession and
+        rejects creating a session in `onGetSession()`.
 *   UI:
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
         require compile SDK 37.1 or later, due to a dependency on the
