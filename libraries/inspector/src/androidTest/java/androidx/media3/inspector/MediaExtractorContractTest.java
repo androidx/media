@@ -674,6 +674,22 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
+  @SdkSuppress(minSdkVersion = 26)
+  public void getTrackFormat_forMp4Tracks_returnsIso6392Language() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/sample_shorter_audio.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("eng");
+    assertThat(audioFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("und");
+  }
+
+  @Test
   public void trackMethods_withInvalidTrackIndex_throwIllegalArgumentException()
       throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {

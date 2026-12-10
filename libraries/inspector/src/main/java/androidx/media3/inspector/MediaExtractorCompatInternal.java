@@ -1068,6 +1068,12 @@ import org.jspecify.annotations.Nullable;
       if (frameRate > 0) {
         mediaFormatResult.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
       }
+      if (format.language != null) {
+        // MediaExtractor reports 3-letter ISO 639-2/T language codes, whereas Format normalizes
+        // languages to BCP 47 tags (often 2-letter ISO 639-1 codes).
+        mediaFormatResult.setString(
+            MediaFormat.KEY_LANGUAGE, Util.bcp47LanguageTagToIso3(format.language));
+      }
       if (compatibilityTrackMimeType != null) {
         if (SDK_INT >= 29) {
           mediaFormatResult.removeKey(MediaFormat.KEY_CODECS_STRING);

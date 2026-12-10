@@ -18,6 +18,7 @@ package androidx.media3.common.util;
 import static android.app.Service.STOP_FOREGROUND_DETACH;
 import static android.app.Service.STOP_FOREGROUND_REMOVE;
 import static android.content.Context.UI_MODE_SERVICE;
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_INVERSE;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_METADATA;
@@ -94,6 +95,7 @@ import androidx.annotation.DrawableRes;
 import androidx.annotation.FloatRange;
 import androidx.annotation.IntRange;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -1140,6 +1142,37 @@ public final class Util {
       normalizedTag = maybeReplaceLegacyLanguageTags(normalizedTag);
     }
     return normalizedTag;
+  }
+
+  /**
+   * Returns a 3-letter ISO 639-2/T language code for the given normalized IETF BCP 47 {@code
+   * languageTag}, or {@code languageTag} unchanged if no 3-letter code is available (for example,
+   * {@code "und"} or an unrecognized tag).
+   *
+   * <p>Callers should pass a tag already normalized with {@link #normalizeLanguageCode(String)}
+   * (such as {@link Format#language}); 3-letter primary language subtags are returned lowercased
+   * unchanged without ISO 639-2/B remapping. When a 3-letter code is available, subtags such as
+   * script or region (for example, {@code "zh-Hans-CN"}) are dropped, while extended language
+   * subtags (for example, {@code "ms-ind"}) resolve to their 3-letter individual language code.
+   *
+   * @param languageTag A normalized BCP 47 language tag, or {@code null}.
+   * @return The 3-letter ISO 639-2/T (or ISO 639-3 extlang) code, {@code languageTag} if no
+   *     3-letter code is available, or {@code null} if {@code languageTag} is {@code null}.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static @PolyNull String bcp47LanguageTagToIso3(@PolyNull String languageTag) {
+    if (languageTag == null) {
+      return null;
+    }
+    try {
+      String iso3Language = Locale.forLanguageTag(languageTag).getISO3Language();
+      if (!iso3Language.isEmpty()) {
+        return iso3Language;
+      }
+    } catch (MissingResourceException e) {
+      // Ignore and fall back to the original language tag.
+    }
+    return languageTag;
   }
 
   /**

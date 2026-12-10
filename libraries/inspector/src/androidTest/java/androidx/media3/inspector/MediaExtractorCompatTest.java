@@ -71,6 +71,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.base.Function;
 import com.google.common.io.Files;
 import com.google.common.primitives.Bytes;
+import com.google.common.truth.Expect;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -96,6 +97,7 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class MediaExtractorCompatTest {
 
+  @Rule public final Expect expect = Expect.create();
   @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   /**
@@ -1550,6 +1552,64 @@ public class MediaExtractorCompatTest {
     MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
 
     assertThat(mediaFormat.containsKey(MediaFormat.KEY_FRAME_RATE)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_withLanguage_returnsIso6392TCode() throws IOException {
+    String[][] inputAndExpectedLanguages = {
+      {"eng", "eng"},
+      {"ger", "deu"},
+      {"heb", "heb"},
+      {"yid", "yid"},
+      {"en-US", "eng"},
+      {"ind", "ind"},
+      {"sr-Latn", "srp"},
+      {"cmn", "cmn"},
+      {"und", "und"},
+      {"xx", "xx"},
+      {"unknown", "unknown"},
+      {"", ""},
+    };
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      for (int i = 0; i < inputAndExpectedLanguages.length; i++) {
+        TrackOutput output = extractorOutput.track(/* id= */ i, C.TRACK_TYPE_AUDIO);
+        output.format(
+            PLACEHOLDER_FORMAT_AUDIO
+                .buildUpon()
+                .setLanguage(inputAndExpectedLanguages[i][0])
+                .build());
+      }
+      extractorOutput.endTracks();
+      return Extractor.RESULT_CONTINUE;
+    });
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat[] trackFormats = new MediaFormat[inputAndExpectedLanguages.length];
+    for (int i = 0; i < trackFormats.length; i++) {
+      trackFormats[i] = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ i);
+    }
+
+    for (int i = 0; i < inputAndExpectedLanguages.length; i++) {
+      expect
+          .withMessage("language=%s", inputAndExpectedLanguages[i][0])
+          .that(trackFormats[i].getString(MediaFormat.KEY_LANGUAGE))
+          .isEqualTo(inputAndExpectedLanguages[i][1]);
+    }
+  }
+
+  @Test
+  public void getTrackFormat_unsetLanguage_omitsLanguageKey() throws IOException {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_AUDIO);
+      output.format(PLACEHOLDER_FORMAT_AUDIO);
+      extractorOutput.endTracks();
+      return Extractor.RESULT_CONTINUE;
+    });
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LANGUAGE)).isFalse();
   }
 
   @Test

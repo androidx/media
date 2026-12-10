@@ -1631,6 +1631,53 @@ public class UtilTest {
   }
 
   @Test
+  public void bcp47LanguageTagToIso3_iso639Tags_returnsIso6392TCode() {
+    assertThat(Util.bcp47LanguageTagToIso3("en")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("de")).isEqualTo("deu");
+    assertThat(Util.bcp47LanguageTagToIso3("fr")).isEqualTo("fra");
+    assertThat(Util.bcp47LanguageTagToIso3("he")).isEqualTo("heb");
+    assertThat(Util.bcp47LanguageTagToIso3("iw")).isEqualTo("heb");
+    assertThat(Util.bcp47LanguageTagToIso3("id")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("in")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("yi")).isEqualTo("yid");
+    assertThat(Util.bcp47LanguageTagToIso3("ji")).isEqualTo("yid");
+    assertThat(Util.bcp47LanguageTagToIso3("eng")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("en-US")).isEqualTo("eng");
+    assertThat(Util.bcp47LanguageTagToIso3("es-419")).isEqualTo("spa");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-Hans-CN")).isEqualTo("zho");
+  }
+
+  @Test
+  public void bcp47LanguageTagToIso3_macrolanguageTags_returnsIndividualIso3Code() {
+    assertThat(Util.bcp47LanguageTagToIso3("ms-ind")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("ms-ind-id")).isEqualTo("ind");
+    assertThat(Util.bcp47LanguageTagToIso3("ar-arb")).isEqualTo("arb");
+    assertThat(Util.bcp47LanguageTagToIso3("no-nob")).isEqualTo("nob");
+    assertThat(Util.bcp47LanguageTagToIso3("no-nno")).isEqualTo("nno");
+    assertThat(Util.bcp47LanguageTagToIso3("ak-twi")).isEqualTo("twi");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-bos")).isEqualTo("bos");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-hrv")).isEqualTo("hrv");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-srp")).isEqualTo("srp");
+    assertThat(Util.bcp47LanguageTagToIso3("hbs-srp-latn")).isEqualTo("srp");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-cmn")).isEqualTo("cmn");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-hak")).isEqualTo("hak");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-nan")).isEqualTo("nan");
+    assertThat(Util.bcp47LanguageTagToIso3("zh-hsn")).isEqualTo("hsn");
+  }
+
+  @Test
+  public void bcp47LanguageTagToIso3_unknownOrNullTag_preservesOriginalValue() {
+    assertThat(Util.bcp47LanguageTagToIso3(null)).isNull();
+    assertThat(Util.bcp47LanguageTagToIso3("")).isEmpty();
+    assertThat(Util.bcp47LanguageTagToIso3("und")).isEqualTo("und");
+    assertThat(Util.bcp47LanguageTagToIso3("und-US")).isEqualTo("und-US");
+    assertThat(Util.bcp47LanguageTagToIso3("qaa")).isEqualTo("qaa");
+    assertThat(Util.bcp47LanguageTagToIso3("xx")).isEqualTo("xx");
+    assertThat(Util.bcp47LanguageTagToIso3("unknown")).isEqualTo("unknown");
+    assertThat(Util.bcp47LanguageTagToIso3("doesnotexist")).isEqualTo("doesnotexist");
+  }
+
+  @Test
   public void tableExists_withExistingTable() {
     try (SQLiteDatabase database = getInMemorySQLiteOpenHelper().getWritableDatabase()) {
       database.execSQL("CREATE TABLE TestTable (ID INTEGER NOT NULL)");
