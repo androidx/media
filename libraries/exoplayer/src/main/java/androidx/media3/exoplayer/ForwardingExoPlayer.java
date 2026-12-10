@@ -568,6 +568,12 @@ public class ForwardingExoPlayer extends ForwardingPlayer implements ExoPlayer {
     player.setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh);
   }
 
+  /** Calls {@link ExoPlayer#setEnforceAdPlaybackOnSeek(boolean)} on the delegate. */
+  @Override
+  public void setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+    player.setEnforceAdPlaybackOnSeek(enforceAdPlaybackOnSeek);
+  }
+
   /** Calls {@link ExoPlayer#getPauseAtEndOfMediaItems()} on the delegate and returns the result. */
   @Override
   public boolean getPauseAtEndOfMediaItems() {
