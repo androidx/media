@@ -342,6 +342,9 @@
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
     *   AV1: Fix missing frames at the end of stream and improve multi-threaded
         decoding throughput in `Libdav1dVideoRenderer` when `maxFrameDelay > 1`.
+    *   AV1: Fix rendering failures in `Libdav1dVideoRenderer` after a
+        `SurfaceView` recreates its underlying native surface, and stop
+        retaining a native reference to the `Surface` between rendered frames.
 *   MIDI extension:
     *   Move Sonivox wavetable data from `assets/` to `res/raw/` so that Android
         resource shrinking strips the wavetable resource when MIDI playback is
