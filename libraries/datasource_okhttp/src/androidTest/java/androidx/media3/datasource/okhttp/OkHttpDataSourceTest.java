@@ -31,10 +31,8 @@ import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import androidx.test.filters.SdkSuppress;
 import com.google.common.net.HttpHeaders;
 import java.io.InterruptedIOException;
-import java.net.CookieManager;
 import java.net.SocketTimeoutException;
 import java.net.UnknownServiceException;
 import java.nio.charset.StandardCharsets;
@@ -46,8 +44,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
 import okhttp3.Headers;
-import okhttp3.JavaNetCookieJar;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
@@ -241,7 +241,6 @@ public class OkHttpDataSourceTest {
   }
 
   @Test
-  @SdkSuppress(minSdkVersion = 25) // Cookies aren't persisted on API <= 24: b/502906567
   public void cookiejarConfigured_cookiesPersistedBetweenRequests() throws Exception {
     mockWebServer.enqueue(
         new MockResponse().setHeader(HttpHeaders.SET_COOKIE, "cookie-name=cookie-val"));
@@ -250,9 +249,7 @@ public class OkHttpDataSourceTest {
     DataSpec dataSpec = new DataSpec.Builder().setUri(mockWebServer.url("foo").toString()).build();
     OkHttpDataSource dataSource =
         new OkHttpDataSource.Factory(
-                new OkHttpClient.Builder()
-                    .cookieJar(new JavaNetCookieJar(new CookieManager()))
-                    .build())
+                new OkHttpClient.Builder().cookieJar(new InMemoryCookieJar()).build())
             .createDataSource();
     dataSource.open(dataSpec);
     dataSource.close();
@@ -268,7 +265,6 @@ public class OkHttpDataSourceTest {
   }
 
   @Test
-  @SdkSuppress(minSdkVersion = 25) // Cookies aren't persisted on API <= 24: b/502906567
   public void cookiejarConfigured_cookiesForwardedOnRedirect() throws Exception {
     try (MockWebServer redirectWebServer = new MockWebServer()) {
       redirectWebServer.enqueue(
@@ -282,9 +278,7 @@ public class OkHttpDataSourceTest {
           new DataSpec.Builder().setUri(redirectWebServer.url("foo").toString()).build();
       OkHttpDataSource dataSource =
           new OkHttpDataSource.Factory(
-                  new OkHttpClient.Builder()
-                      .cookieJar(new JavaNetCookieJar(new CookieManager()))
-                      .build())
+                  new OkHttpClient.Builder().cookieJar(new InMemoryCookieJar()).build())
               .createDataSource();
       dataSource.open(dataSpec);
 
@@ -457,5 +451,33 @@ public class OkHttpDataSourceTest {
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
+  }
+
+  /**
+   * In-memory {@link CookieJar} used instead of {@code JavaNetCookieJar} because API 24's {@code
+   * CookieManager} drops host-only cookies for dotless {@code localhost} under {@code
+   * CookiePolicy.ACCEPT_ORIGINAL_SERVER}.
+   */
+  private static final class InMemoryCookieJar implements CookieJar {
+
+    private final Map<String, Cookie> cookies = new HashMap<>();
+
+    @Override
+    public void saveFromResponse(HttpUrl url, List<Cookie> cookies) {
+      for (Cookie cookie : cookies) {
+        this.cookies.put(cookie.name(), cookie);
+      }
+    }
+
+    @Override
+    public List<Cookie> loadForRequest(HttpUrl url) {
+      List<Cookie> matchingCookies = new ArrayList<>();
+      for (Cookie cookie : cookies.values()) {
+        if (cookie.matches(url)) {
+          matchingCookies.add(cookie);
+        }
+      }
+      return matchingCookies;
+    }
   }
 }
