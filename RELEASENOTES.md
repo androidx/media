@@ -406,6 +406,14 @@
         `SinglePeriodTimeline(long, boolean, boolean, boolean, Object, Object)`.
         Use `SinglePeriodTimeline(long, boolean, boolean, boolean, Object,
         MediaItem)` instead.
+    *   Remove `SinglePeriodTimeline(long, long, long, long, boolean, boolean,
+        boolean, Object, Object)`. Use `SinglePeriodTimeline(long, long, long,
+        long, boolean, boolean, boolean, Object, MediaItem)` instead.
+    *   Remove `SinglePeriodTimeline(long, long, long, long, long, long, long,
+        boolean, boolean, boolean, Object, Object)`. Use
+        `SinglePeriodTimeline(long, long, long, long, long, long, long, boolean,
+        boolean, boolean, Object, MediaItem, MediaItem.LiveConfiguration)`
+        instead.
     *   Remove `Timeline.getPeriodPosition(Window, Period, int, long)`. Use
         `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,

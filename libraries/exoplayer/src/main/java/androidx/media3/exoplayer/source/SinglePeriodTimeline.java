@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.source;
 import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import android.net.Uri;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -31,8 +30,6 @@ import org.jspecify.annotations.Nullable;
 public final class SinglePeriodTimeline extends Timeline {
 
   private static final Object UID = new Object();
-  private static final MediaItem MEDIA_ITEM =
-      new MediaItem.Builder().setMediaId("SinglePeriodTimeline").setUri(Uri.EMPTY).build();
 
   private final long presentationStartTimeMs;
   private final long windowStartTimeMs;
@@ -79,38 +76,6 @@ public final class SinglePeriodTimeline extends Timeline {
   }
 
   /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, long, long, long, boolean, boolean, boolean,
-   *     Object, MediaItem)} instead.
-   */
-  // Provide backwards compatibility.
-  @SuppressWarnings("deprecation")
-  @Deprecated
-  public SinglePeriodTimeline(
-      long periodDurationUs,
-      long windowDurationUs,
-      long windowPositionInPeriodUs,
-      long windowDefaultStartPositionUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        /* presentationStartTimeMs= */ C.TIME_UNSET,
-        /* windowStartTimeMs= */ C.TIME_UNSET,
-        /* elapsedRealtimeEpochOffsetMs= */ C.TIME_UNSET,
-        periodDurationUs,
-        windowDurationUs,
-        windowPositionInPeriodUs,
-        windowDefaultStartPositionUs,
-        isSeekable,
-        isDynamic,
-        isLive,
-        manifest,
-        tag);
-  }
-
-  /**
    * Creates a timeline with one period, and a window of known duration starting at a specified
    * position in the period.
    *
@@ -151,40 +116,6 @@ public final class SinglePeriodTimeline extends Timeline {
         manifest,
         mediaItem,
         useLiveConfiguration ? mediaItem.liveConfiguration : null);
-  }
-
-  /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, long, long, long, long, long, long, boolean,
-   *     boolean, boolean, Object, MediaItem, MediaItem.LiveConfiguration)} instead.
-   */
-  @Deprecated
-  public SinglePeriodTimeline(
-      long presentationStartTimeMs,
-      long windowStartTimeMs,
-      long elapsedRealtimeEpochOffsetMs,
-      long periodDurationUs,
-      long windowDurationUs,
-      long windowPositionInPeriodUs,
-      long windowDefaultStartPositionUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        presentationStartTimeMs,
-        windowStartTimeMs,
-        elapsedRealtimeEpochOffsetMs,
-        periodDurationUs,
-        windowDurationUs,
-        windowPositionInPeriodUs,
-        windowDefaultStartPositionUs,
-        isSeekable,
-        isDynamic,
-        /* suppressPositionProjection= */ false,
-        manifest,
-        MEDIA_ITEM.buildUpon().setTag(tag).build(),
-        isLive ? MEDIA_ITEM.liveConfiguration : null);
   }
 
   /**
