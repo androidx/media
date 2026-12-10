@@ -24,4 +24,6 @@
     <item quantity="one">%d item</item>
     <item quantity="other">%d items</item>
   </plurals>
+  <string name="pick_custom_photo_frame">Pick custom photo frame</string>
+  <string name="change_custom_photo_frame">Change custom photo frame</string>
 </resources>
