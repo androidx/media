@@ -1777,13 +1777,10 @@ public class MatroskaExtractor implements Extractor {
     } else {
       String codecId = checkNotNull(track.codecId);
       if (TEXT_SUBTITLE_CODECS.contains(codecId)) {
-        boolean webmWebVtt = isWebmWebVtt(codecId);
         if (blockSampleCount > 1) {
           Log.w(TAG, "Skipping subtitle sample in laced block.");
         } else if (blockDurationUs == C.TIME_UNSET) {
           Log.w(TAG, "Skipping subtitle sample with no duration.");
-        } else if (webmWebVtt && !formatWebmWebVttSample(blockDurationUs)) {
-          Log.w(TAG, "Skipping malformed WebM WebVTT sample.");
         } else {
           // The Matroska spec doesn't clearly define whether subtitle samples are null-terminated
           // or the sample should instead be sized precisely. We truncate the sample at a null-byte
@@ -1794,19 +1791,21 @@ public class MatroskaExtractor implements Extractor {
               break;
             }
           }
-          if (!webmWebVtt) {
-            // The display time is passed separately as timeUs to TrackOutput#sampleMetadata, so
-            // format the header with start timecode 0 and end timecode blockDurationUs.
-            ParsableByteArray subtitleHeader = formatSubtitleHeader(codecId, blockDurationUs);
-            int headerSize = subtitleHeader.bytesLeft();
-            track.output.sampleData(subtitleHeader, headerSize);
-            size += headerSize;
+          // The display time is passed separately as timeUs to TrackOutput#sampleMetadata, so
+          // format the header with start timecode 0 and end timecode blockDurationUs.
+          @Nullable ParsableByteArray subtitleHeader =
+              formatSubtitleHeader(codecId, blockDurationUs, subtitleSample);
+          if (subtitleHeader == null) {
+            Log.w(TAG, "Skipping malformed subtitle sample.");
+            return;
           }
           // Note: If we ever want to support DRM protected subtitles then we'll need to output the
           // appropriate encryption data here.
+          int headerSize = subtitleHeader.bytesLeft();
           int payloadSize = subtitleSample.bytesLeft();
+          track.output.sampleData(subtitleHeader, headerSize);
           track.output.sampleData(subtitleSample, payloadSize);
-          size += payloadSize;
+          size += headerSize + payloadSize;
         }
       }
 
@@ -2104,43 +2103,24 @@ public class MatroskaExtractor implements Extractor {
     return Util.inflate(scratch, subtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
   }
 
-  /** Reconstructs a WebVTT cue from the identifier, settings and text in a WebM Block. */
-  private boolean formatWebmWebVttSample(long durationUs) {
-    @Nullable String identifier = subtitleSample.readLine();
-    @Nullable String settings = subtitleSample.readLine();
-    if (identifier == null || settings == null) {
-      return false;
-    }
-    byte settingsTerminator = subtitleSample.getData()[subtitleSample.getPosition() - 1];
-    if (settingsTerminator != '\n' && settingsTerminator != '\r') {
-      return false;
-    }
-    StringBuilder cue = new StringBuilder("WEBVTT\n\n");
-    if (!identifier.isEmpty()) {
-      cue.append(identifier).append('\n');
-    }
-    cue.append("00:00:00.000 --> ")
-        .append(
-            formatSubtitleTimecode(
-                durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR));
-    if (!settings.isEmpty()) {
-      cue.append(' ').append(settings);
-    }
-    cue.append('\n').append(subtitleSample.readString(subtitleSample.bytesLeft()));
-    subtitleSample.reset(Util.getUtf8Bytes(cue.toString()));
-    return true;
-  }
-
   /**
    * Formats the subtitle sample header for {@code codecId} with a start timecode of zero and an end
    * timecode of {@code durationUs}.
    *
+   * <p>For WebM WebVTT codecs ({@link #CODEC_ID_WEBM_VTT_SUBTITLES} and {@link
+   * #CODEC_ID_WEBM_VTT_CAPTIONS}), this method consumes the leading identifier and settings lines
+   * from {@code subtitleSample}, leaving its position at the start of the cue payload. For all
+   * other codecs, {@code subtitleSample} is not modified.
+   *
    * @param codecId The subtitle codec; must be in {@link #TEXT_SUBTITLE_CODECS}.
    * @param durationUs The duration of the sample, in microseconds.
-   * @return A {@link ParsableByteArray} containing the UTF-8 encoded subtitle header.
+   * @param subtitleSample Buffer containing the raw block payload.
+   * @return A {@link ParsableByteArray} containing the UTF-8 encoded subtitle header, or {@code
+   *     null} if the sample was malformed.
    */
-  private static ParsableByteArray formatSubtitleHeader(String codecId, long durationUs) {
-    String header;
+  private static @Nullable ParsableByteArray formatSubtitleHeader(
+      String codecId, long durationUs, ParsableByteArray subtitleSample) {
+    @Nullable String header;
     switch (codecId) {
       case CODEC_ID_SUBRIP:
         header =
@@ -2158,16 +2138,50 @@ public class MatroskaExtractor implements Extractor {
                 + ",";
         break;
       case CODEC_ID_VTT:
-        header =
-            "WEBVTT\n\n00:00:00.000 --> "
-                + formatSubtitleTimecode(
-                    durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR)
-                + "\n";
+        header = formatVttHeader(durationUs, /* identifier= */ "", /* settings= */ "");
+        break;
+      case CODEC_ID_WEBM_VTT_SUBTITLES:
+      case CODEC_ID_WEBM_VTT_CAPTIONS:
+        header = formatWebmVttHeader(durationUs, subtitleSample);
         break;
       default:
         throw new IllegalArgumentException();
     }
-    return new ParsableByteArray(Util.getUtf8Bytes(header));
+    return header != null ? new ParsableByteArray(Util.getUtf8Bytes(header)) : null;
+  }
+
+  private static @Nullable String formatWebmVttHeader(
+      long durationUs, ParsableByteArray subtitleSample) {
+    @Nullable String identifier = subtitleSample.readLine();
+    @Nullable String settings = subtitleSample.readLine();
+    if (identifier == null || settings == null || identifier.contains("-->")) {
+      return null;
+    }
+    // ParsableByteArray.readLine() returns a non-null string when a non-empty line reaches EOF
+    // without a trailing line terminator. Verify that the last consumed byte is a line terminator
+    // ('\n' for \n or \r\n, or '\r' for bare \r) so a 2-line block missing the payload delimiter is
+    // rejected.
+    byte settingsTerminator = subtitleSample.getData()[subtitleSample.getPosition() - 1];
+    if (settingsTerminator != '\n' && settingsTerminator != '\r') {
+      return null;
+    }
+    return formatVttHeader(durationUs, identifier, settings);
+  }
+
+  private static String formatVttHeader(long durationUs, String identifier, String settings) {
+    StringBuilder cueHeader = new StringBuilder("WEBVTT\n\n");
+    if (!identifier.isEmpty()) {
+      cueHeader.append(identifier).append('\n');
+    }
+    cueHeader
+        .append("00:00:00.000 --> ")
+        .append(
+            formatSubtitleTimecode(
+                durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR));
+    if (!settings.isEmpty()) {
+      cueHeader.append(' ').append(settings);
+    }
+    return cueHeader.append('\n').toString();
   }
 
   /** Formats {@code timeUs} using {@code timecodeFormat}. */
@@ -2263,10 +2277,6 @@ public class MatroskaExtractor implements Extractor {
     return Util.scaleLargeTimestamp(unscaledTimecode, timecodeScale, 1000);
   }
 
-  private static boolean isWebmWebVtt(String codecId) {
-    return CODEC_ID_WEBM_VTT_SUBTITLES.equals(codecId)
-        || CODEC_ID_WEBM_VTT_CAPTIONS.equals(codecId);
-  }
   private static boolean isCodecSupported(String codecId) {
     switch (codecId) {
       case CODEC_ID_VP8:
@@ -2522,6 +2532,7 @@ public class MatroskaExtractor implements Extractor {
       String mimeType;
       int maxInputSize = Format.NO_VALUE;
       @C.PcmEncoding int pcmEncoding = Format.NO_VALUE;
+      @C.RoleFlags int roleFlags = 0;
       @Nullable List<byte[]> initializationData = null;
       @Nullable String codecs = null;
       @C.ColorSpace int bitstreamColorSpace = Format.NO_VALUE;
@@ -2741,9 +2752,15 @@ public class MatroskaExtractor implements Extractor {
           initializationData = ImmutableList.of(SSA_DIALOGUE_FORMAT, getCodecPrivate(codecId));
           break;
         case CODEC_ID_VTT:
+          mimeType = MimeTypes.TEXT_VTT;
+          break;
         case CODEC_ID_WEBM_VTT_SUBTITLES:
+          mimeType = MimeTypes.TEXT_VTT;
+          roleFlags = C.ROLE_FLAG_SUBTITLE;
+          break;
         case CODEC_ID_WEBM_VTT_CAPTIONS:
           mimeType = MimeTypes.TEXT_VTT;
+          roleFlags = C.ROLE_FLAG_CAPTION;
           break;
         case CODEC_ID_VOBSUB:
           mimeType = MimeTypes.APPLICATION_VOBSUB;
@@ -2884,7 +2901,7 @@ public class MatroskaExtractor implements Extractor {
               .setMaxInputSize(maxInputSize)
               .setLanguage(language)
               .setSelectionFlags(selectionFlags)
-              .setRoleFlags(CODEC_ID_WEBM_VTT_CAPTIONS.equals(codecId) ? C.ROLE_FLAG_CAPTION : 0)
+              .setRoleFlags(roleFlags)
               .setInitializationData(initializationData)
               .setCodecs(codecs)
               .setDrmInitData(drmInitData)
