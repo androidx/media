@@ -307,7 +307,6 @@ import org.jspecify.annotations.Nullable;
  */
 @UnstableApi
 public class PlayerControlView extends FrameLayout {
-  // TODO: b/422411856 - Add tests for PlayerControlView.
 
   static {
     MediaLibraryInfo.registerModule("media3.ui");
