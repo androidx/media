@@ -24,6 +24,7 @@ import android.media.AudioManager;
 import android.os.Looper;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 
 /**
@@ -36,11 +37,14 @@ import androidx.media3.common.util.UnstableApi;
 @UnstableApi
 public final class AudioBecomingNoisyManager {
 
+  private static final String TAG = "AudioBecomingNoisyMgr";
+
   private final Context context;
   private final AudioBecomingNoisyReceiver receiver;
   private final HandlerWrapper backgroundHandler;
 
   private boolean isEnabled;
+  private boolean isReceiverRegistered;
 
   /** Listener for becoming noisy events. */
   public interface Listener {
@@ -77,19 +81,34 @@ public final class AudioBecomingNoisyManager {
    *
    * @param enabled True if the listener should be notified when audio is becoming noisy.
    */
-  @SuppressLint("UnprotectedReceiver") // Protected system broadcasts must not specify protection.
   public void setEnabled(boolean enabled) {
     if (enabled == isEnabled) {
       return;
     }
+    isEnabled = enabled;
+    backgroundHandler.post(() -> updateReceiverRegistration(enabled));
+  }
+
+  @SuppressLint("UnprotectedReceiver") // Protected system broadcasts must not specify protection.
+  private void updateReceiverRegistration(boolean enabled) {
+    if (enabled == isReceiverRegistered) {
+      return;
+    }
     if (enabled) {
-      backgroundHandler.post(() ->
-          context.registerReceiver(
-              receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)));
-      isEnabled = true;
+      try {
+        context.registerReceiver(
+            receiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        isReceiverRegistered = true;
+      } catch (RuntimeException e) {
+        Log.w(TAG, "Error registering becoming noisy receiver", e);
+      }
     } else {
-      backgroundHandler.post(() -> context.unregisterReceiver(receiver));
-      isEnabled = false;
+      try {
+        context.unregisterReceiver(receiver);
+      } catch (RuntimeException e) {
+        Log.w(TAG, "Error unregistering becoming noisy receiver", e);
+      }
+      isReceiverRegistered = false;
     }
   }
 
