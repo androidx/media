@@ -670,6 +670,108 @@ public final class BoxParserTest {
     assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
   }
 
+  @Test
+  public void parseStbl_coarseMovieTimescaleWithinOneUnit_appliesGaplessInfo() throws Exception {
+    // Edit ends 48 ticks (1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(10);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_coarseMovieTimescalePastOneUnit_skipsGaplessInfo() throws Exception {
+    // Edit ends 49 ticks (> 1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_025,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(9);
+  }
+
+  @Test
+  public void parseStbl_finerMovieTimescaleWithinTwoTicks_appliesGaplessInfo() throws Exception {
+    // Edit ends 2 ticks past the track (1 movie unit is 0 ticks).
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 90_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 3_844);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 3, 3, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(3);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_unsetAudioSampleRate_skipsGaplessInfo() throws Exception {
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(48_000)
+            .setMovieTimescale(1_000)
+            .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_IAMF).build())
+            .setEditListDurations(ImmutableLongArray.of(4_000))
+            .setEditListMediaTimes(ImmutableLongArray.of(96_000))
+            .build();
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 48_000);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(4);
+  }
+
+  @Test
+  public void parseStbl_zeroMovieTimescaleAndZeroEditDuration_skipsGaplessInfo() throws Exception {
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 0,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 0);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(6);
+  }
+
   private static Track createAudioTrack(
       String sampleMimeType,
       int timescale,

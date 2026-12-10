@@ -95,6 +95,10 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   MP4: Fix gapless audio playback for tracks whose `elst` edit list
+        duration rounds slightly past the track duration due to a coarser `mvhd`
+        movie timescale (for example, 1000 Hz), which previously caused leading
+        audio samples to be dropped instead of trimmed via `encoderDelay`.
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
         auxiliary tracks (`Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS`).
     *   MP3: Add `Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION` to
