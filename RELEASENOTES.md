@@ -269,6 +269,12 @@
     *   Fix a `RemoteServiceException` crash when `MediaSessionService` receives
         multiple `startForegroundService()` intents in quick succession and
         rejects creating a session in `onGetSession()`.
+    *   Stop sending `BrowserRoot.EXTRA_RECENT`, `BrowserRoot.EXTRA_OFFLINE` and
+        `BrowserRoot.EXTRA_SUGGESTED` root hints set to `false` when a
+        `MediaBrowser` connects to a legacy `MediaBrowserServiceCompat`, as some
+        legacy services only check for the presence of these keys. Similarly,
+        remove these keys from `LibraryParams.extras` if they are `false` when a
+        legacy `MediaBrowserCompat` connects to a `MediaLibraryService`.
 *   UI:
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
         require compile SDK 37.1 or later, due to a dependency on the
