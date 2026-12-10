@@ -167,6 +167,7 @@ public class MatPacket {
         firstPayload.clear();
         secondPayload.clear();
         roPacket.clear();
+        ptsUs = C.TIME_UNSET;
     }
 
     /**

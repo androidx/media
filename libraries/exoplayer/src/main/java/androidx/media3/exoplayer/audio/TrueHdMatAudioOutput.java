@@ -205,8 +205,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     if (matPacket.hasRemaining()) {
       return true;
     }
+    long ptsUs = matPacket.getPtsUs();
+    Log.d("Dustin", "Write MatPacket ptsUs=" + ptsUs);
     if (passthroughOutput.write(matPacket.getByteBuffer(), 1, matPacket.getPtsUs())) {
       matPacket.clear();
+      // TODO: Do this correctly
+      matPacket.setPtsUs(ptsUs + 20_000);
       return true;
     } else {
       return false;
@@ -261,24 +265,23 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       return false;
     }
     int pos = buffer.position();
-    int len = (buffer.getShort(pos) & 0xfff) * 2;
+    int len = (((buffer.get(pos) & 0x0F) << 8) | (buffer.get(pos + 1) & 0xFF)) * 2;
     if (buffer.remaining() < len) {
       return false;
     }
-    buffer.position(pos + len);
     this.debugPos += len;
     accessUnitBuffer = slice(buffer, pos, len);
-    long mtsPtsUs = presentationTimeUs;
+    buffer.position(pos + len);
     if (presentationTimeUs == lastPtsUs) {
       auOffset++;
-      if (presentationTimeUs != C.TIME_UNSET) {
-        mtsPtsUs = presentationTimeUs + C.MICROS_PER_SECOND * auOffset * clockFreqNum / clockFreqDenom;
-      }
     } else {
       lastPtsUs = presentationTimeUs;
       auOffset = 0;
+      if (matPacket.getPtsUs() == C.TIME_UNSET) {
+        // TODO: Handle sync
+        matPacket.setPtsUs(presentationTimeUs);
+      }
     }
-    matPacket.setPtsUs(mtsPtsUs);
     short timingInfo = accessUnitBuffer.getShort(2);
     int syncInfo = accessUnitBuffer.getInt(4);
     if (syncInfo == MAJOR_SYNC) {
