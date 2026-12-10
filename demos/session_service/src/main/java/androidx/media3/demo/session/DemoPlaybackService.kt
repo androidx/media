@@ -43,18 +43,22 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSession.ControllerInfo
+import com.google.common.util.concurrent.Futures
 import com.google.protobuf.ByteString
 import java.io.InputStream
 import java.io.OutputStream
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 open class DemoPlaybackService : MediaLibraryService() {
 
   private lateinit var mediaLibrarySession: MediaLibrarySession
+  private var storeCurrentMediaItemJob: Job? = null
 
   private val turnShuffleOnButton by
     lazy @OptIn(UnstableApi::class) {
@@ -199,35 +203,60 @@ open class DemoPlaybackService : MediaLibraryService() {
 
   @OptIn(UnstableApi::class) // BitmapLoader
   private fun storeCurrentMediaItem() {
-    val mediaID = mediaLibrarySession.player.currentMediaItem?.mediaId
-    if (mediaID == null) {
-      return
-    }
+    val mediaID = mediaLibrarySession.player.currentMediaItem?.mediaId ?: return
     val artworkUri = mediaLibrarySession.player.currentMediaItem?.mediaMetadata?.artworkUri
     val positionMs = mediaLibrarySession.player.currentPosition
     val durationMs = mediaLibrarySession.player.duration
-    CoroutineScope(Dispatchers.IO).launch {
-      PreferenceDataStore.get(this@DemoPlaybackService).updateData { preferences ->
+    storeCurrentMediaItemJob?.cancel()
+    storeCurrentMediaItemJob = lifecycleScope.launch {
+      val dataStore = PreferenceDataStore.get(this@DemoPlaybackService)
+      val artworkUriString = artworkUri?.toString() ?: ""
+      val currentArtworkUri = dataStore.data.first().artworkOriginalUri
+      val artworkChanged = artworkUriString != currentArtworkUri
+      val updatedArtworkData: ByteString? =
+        if (!artworkChanged) {
+          null
+        } else if (artworkUri == null) {
+          ByteString.EMPTY
+        } else {
+          try {
+            val bitmap =
+              Futures.nonCancellationPropagating(
+                  mediaLibrarySession.bitmapLoader.loadBitmap(artworkUri)
+                )
+                .await()
+            withContext(Dispatchers.Default) {
+              val outputStream = ByteString.newOutput()
+              val format =
+                if (Build.VERSION.SDK_INT >= 30) {
+                  Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                  Bitmap.CompressFormat.JPEG
+                }
+              if (bitmap.compress(format, /* quality= */ 80, outputStream)) {
+                outputStream.toByteString()
+              } else {
+                null
+              }
+            }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (_: Exception) {
+            // Bitmap loading failed. Do nothing.
+            null
+          }
+        }
+      dataStore.updateData { preferences ->
         val builder =
           preferences
             .toBuilder()
             .setMediaId(mediaID)
             .setPositionMs(positionMs)
             .setDurationMs(durationMs)
-        val artworkUriString = artworkUri?.toString() ?: ""
-        if (artworkUriString != preferences.artworkOriginalUri) {
+        if (artworkChanged) {
           builder.setArtworkOriginalUri(artworkUriString)
-          if (artworkUri == null) {
-            builder.setArtworkData(ByteString.EMPTY)
-          } else {
-            try {
-              val bitmap = mediaLibrarySession.bitmapLoader.loadBitmap(artworkUri).await()
-              val outputStream = ByteString.newOutput()
-              bitmap.compress(Bitmap.CompressFormat.PNG, /* quality= */ 90, outputStream)
-              builder.setArtworkData(outputStream.toByteString())
-            } catch (_: Exception) {
-              // Bitmap loading failed. Do nothing.
-            }
+          if (updatedArtworkData != null) {
+            builder.setArtworkData(updatedArtworkData)
           }
         }
         builder.build()
