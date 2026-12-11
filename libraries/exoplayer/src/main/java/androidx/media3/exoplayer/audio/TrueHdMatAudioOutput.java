@@ -288,7 +288,23 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       buffer.position(pos + len);
       accessUnitBuffer = processAccessUnit(byteBuffer);
     }
-    return !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining();
+    // Because I had sliced accessUnitBuffer from buffer, I can't release buffer until
+    // accessUnitBuffer is flushed.  I was returning:
+    // !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining()
+    // but Exo was ignoring the false when !buffer.hasRemaining().  IMHO that is a bug.
+    // Regardless, this is the safer approach.
+    if (accessUnitBuffer.hasRemaining() && accessUnitBuffer != work) {
+      int remaining = accessUnitBuffer.remaining();
+      if (work.capacity() < remaining) {
+        work = ByteBuffer.allocateDirect(remaining);
+      } else {
+        work.clear();
+      }
+      work.put(accessUnitBuffer);
+      work.flip();
+      accessUnitBuffer = work;
+    }
+    return !buffer.hasRemaining();
   }
 
   private ByteBuffer processAccessUnit(ByteBuffer byteBuffer) {

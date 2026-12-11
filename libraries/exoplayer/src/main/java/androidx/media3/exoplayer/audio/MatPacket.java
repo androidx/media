@@ -32,8 +32,10 @@ public class MatPacket {
 
     private final ByteBuffer roPacket;
 
-    // Includes the passed header and the MAT header;
+    // MAT_START_CODE and header bytes;
     private final int headerSize;
+    // MAT_END_CODE and footer bytes;
+    private final int footerSize;
 
     // First MAT payload buffer (LE)
     private final ShortBuffer firstPayload;
@@ -56,6 +58,8 @@ public class MatPacket {
     }
 
     public MatPacket(byte[] header, byte[] footer) {
+        headerSize = header.length + MAT_START_CODE.length;
+        footerSize = footer.length + MAT_END_CODE.length;
         ByteBuffer packet = ByteBuffer.allocateDirect(MAT_PACKET_SIZE + header.length + footer.length);
         packet.order(ByteOrder.LITTLE_ENDIAN);
         ShortBuffer shortPacket = packet.asShortBuffer();
@@ -65,7 +69,6 @@ public class MatPacket {
 
         shortPacket.put(ByteBuffer.wrap(header).asShortBuffer());
         shortPacket.put(ByteBuffer.wrap(MAT_START_CODE).asShortBuffer());
-        headerSize = header.length + MAT_START_CODE.length;
         firstPayload = slice(shortPacket, shortPacket.position(), PAYLOAD_SHORTS);
         shortPacket.position(shortPacket.position() + PAYLOAD_SHORTS);
         shortPacket.put(ByteBuffer.wrap(MAT_MIDDLE_CODE).asShortBuffer());
@@ -144,7 +147,7 @@ public class MatPacket {
         if (shortBuffer.hasRemaining() && secondPayload.hasRemaining()) {
             bytes += append(shortBuffer, secondPayload);
             if (!secondPayload.hasRemaining()) {
-                bytes += MAT_END_CODE.length;
+                bytes += footerSize;
             }
         }
         return bytes;

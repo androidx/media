@@ -37,7 +37,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.RenderersFactory;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
-import androidx.media3.exoplayer.audio.TrueHdMatAudioOutputProvider;
+import androidx.media3.exoplayer.audio.PassthroughAudioOutputProvider;
 import androidx.media3.exoplayer.offline.DownloadManager;
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper;
 import java.io.File;
@@ -99,7 +99,7 @@ public final class DemoUtil {
         return new DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-            .setAudioOutputProvider(new TrueHdMatAudioOutputProvider(context))
+            .setAudioOutputProvider(new PassthroughAudioOutputProvider(context))
             .build();
       }
     }.setExtensionRendererMode(extensionRendererMode);
