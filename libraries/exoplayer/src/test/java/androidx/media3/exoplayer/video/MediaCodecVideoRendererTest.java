@@ -79,6 +79,7 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.OnInputFrameProcessedListener;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.SurfaceInfo;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.VideoCompositorSettings;
@@ -106,6 +107,7 @@ import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter;
@@ -134,6 +136,7 @@ import com.google.common.primitives.Bytes;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -143,6 +146,7 @@ import java.util.List;
 import java.util.PriorityQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
@@ -199,6 +203,12 @@ public class MediaCodecVideoRendererTest {
           .build();
 
   private static final TrackGroup TRACK_GROUP_H264 = new TrackGroup(VIDEO_H264);
+
+  private static final String FAILING_DECODER_NAME = "test.decoder.fails-after-initializing";
+  private static final String OTHER_DECODER_NAME = "test.decoder.other";
+
+  /** The value of the hidden {@code MediaCodec.CodecException.ACTION_RECOVERABLE}. */
+  private static final int CODEC_EXCEPTION_ACTION_RECOVERABLE = 2;
 
   private static final MediaCodecInfo H264_PROFILE8_LEVEL4_HW_MEDIA_CODEC_INFO =
       MediaCodecInfo.newInstance(
@@ -1999,6 +2009,161 @@ public class MediaCodecVideoRendererTest {
     assertThat(decoderCounters.droppedBufferCount).isEqualTo(2);
     assertThat(decoderCounters.maxConsecutiveDroppedBufferCount).isEqualTo(2);
     assertThat(decoderCounters.droppedToKeyframeCount).isEqualTo(0);
+  }
+
+  @Test
+  public void render_decoderFailsAfterInitializingWithFallbackEnabled_recoversWithOtherDecoder()
+      throws Exception {
+    AtomicInteger failingDecoderProcessCallCount = new AtomicInteger();
+    AtomicInteger otherDecoderProcessCallCount = new AtomicInteger();
+    addDecoderFailingOnSecondBuffer(
+        FAILING_DECODER_NAME,
+        failingDecoderProcessCallCount,
+        createCodecException(/* errorCode= */ 0, /* actionCode= */ 0));
+    addDecoder(OTHER_DECODER_NAME, otherDecoderProcessCallCount);
+    mediaCodecVideoRenderer =
+        createRendererWithDecoderFallback(FAILING_DECODER_NAME, OTHER_DECODER_NAME);
+    enableAndStartRenderer(VIDEO_H264, createKeyFrameSampleStream(VIDEO_H264));
+
+    // Render enough times for the failing decoder to be selected, hit the simulated failure on
+    // its second sample, and for the renderer to select and start feeding the other decoder.
+    // Reaching end-of-stream is not needed to verify the recovery, so this stops well short of it.
+    for (int i = 0; i < 20; i++) {
+      renderAndIdle(/* positionUs= */ i * 10_000L);
+    }
+
+    // Confirms the failing decoder was actually used and hit the simulated failure, and that the
+    // renderer recovered by selecting the other decoder and continuing to feed it, instead of the
+    // failure propagating as a fatal ExoPlaybackException (which would have caused this test to
+    // fail with an uncaught exception from render()).
+    assertThat(failingDecoderProcessCallCount.get()).isAtLeast(2);
+    assertThat(otherDecoderProcessCallCount.get()).isAtLeast(1);
+  }
+
+  @Test
+  public void render_decoderFailsAfterInitializingWithoutOtherDecoder_throwsDecodingFailed()
+      throws Exception {
+    addDecoderFailingOnSecondBuffer(
+        FAILING_DECODER_NAME,
+        new AtomicInteger(),
+        createCodecException(/* errorCode= */ 0, /* actionCode= */ 0));
+    mediaCodecVideoRenderer = createRendererWithDecoderFallback(FAILING_DECODER_NAME);
+    enableAndStartRenderer(VIDEO_H264, createKeyFrameSampleStream(VIDEO_H264));
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> {
+              for (int i = 0; i < 20; i++) {
+                renderAndIdle(/* positionUs= */ i * 10_000L);
+              }
+            });
+
+    // The decoding failure itself is reported, rather than a failure to find another decoder.
+    assertThat(exception.errorCode).isEqualTo(PlaybackException.ERROR_CODE_DECODING_FAILED);
+    assertThat(exception).hasCauseThat().isInstanceOf(MediaCodecDecoderException.class);
+    MediaCodecDecoderException decoderException =
+        (MediaCodecDecoderException) checkNotNull(exception.getCause());
+    assertThat(checkNotNull(decoderException.codecInfo).name).isEqualTo(FAILING_DECODER_NAME);
+  }
+
+  @Test
+  public void render_decoderResourcesReclaimedWithFallbackEnabled_throwsResourcesReclaimed()
+      throws Exception {
+    AtomicInteger otherDecoderProcessCallCount = new AtomicInteger();
+    addDecoderFailingOnSecondBuffer(
+        FAILING_DECODER_NAME,
+        new AtomicInteger(),
+        createCodecException(MediaCodec.CodecException.ERROR_RECLAIMED, /* actionCode= */ 0));
+    addDecoder(OTHER_DECODER_NAME, otherDecoderProcessCallCount);
+    mediaCodecVideoRenderer =
+        createRendererWithDecoderFallback(FAILING_DECODER_NAME, OTHER_DECODER_NAME);
+    enableAndStartRenderer(VIDEO_H264, createKeyFrameSampleStream(VIDEO_H264));
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> {
+              for (int i = 0; i < 20; i++) {
+                renderAndIdle(/* positionUs= */ i * 10_000L);
+              }
+            });
+
+    // Reclaimed resources say nothing about the decoder, so it must not be replaced.
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED);
+    assertThat(otherDecoderProcessCallCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void render_decoderFailsRecoverablyWithFallbackEnabled_throwsWithoutFallingBack()
+      throws Exception {
+    AtomicInteger otherDecoderProcessCallCount = new AtomicInteger();
+    addDecoderFailingOnSecondBuffer(
+        FAILING_DECODER_NAME,
+        new AtomicInteger(),
+        createCodecException(/* errorCode= */ 0, CODEC_EXCEPTION_ACTION_RECOVERABLE));
+    addDecoder(OTHER_DECODER_NAME, otherDecoderProcessCallCount);
+    mediaCodecVideoRenderer =
+        createRendererWithDecoderFallback(FAILING_DECODER_NAME, OTHER_DECODER_NAME);
+    enableAndStartRenderer(VIDEO_H264, createKeyFrameSampleStream(VIDEO_H264));
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> {
+              for (int i = 0; i < 20; i++) {
+                renderAndIdle(/* positionUs= */ i * 10_000L);
+              }
+            });
+
+    // A recoverable error is reported so that it can be retried with the same decoder.
+    assertThat(exception.errorCode).isEqualTo(PlaybackException.ERROR_CODE_DECODING_FAILED);
+    assertThat(otherDecoderProcessCallCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void render_decoderFailedInPreviousStreamWithFallbackEnabled_isUsedAgainForNextStream()
+      throws Exception {
+    AtomicInteger failingDecoderProcessCallCount = new AtomicInteger();
+    AtomicInteger otherDecoderProcessCallCount = new AtomicInteger();
+    addDecoderFailingOnSecondBuffer(
+        FAILING_DECODER_NAME,
+        failingDecoderProcessCallCount,
+        createCodecException(/* errorCode= */ 0, /* actionCode= */ 0));
+    addDecoder(OTHER_DECODER_NAME, otherDecoderProcessCallCount);
+    mediaCodecVideoRenderer =
+        createRendererWithDecoderFallback(FAILING_DECODER_NAME, OTHER_DECODER_NAME);
+    enableAndStartRenderer(VIDEO_H264, createKeyFrameSampleStream(VIDEO_H264));
+
+    // Render until all samples of the first stream are read. The failing decoder fails on its
+    // second sample, so the rest of the stream is decoded by the other decoder.
+    long positionUs = 0;
+    while (!mediaCodecVideoRenderer.hasReadStreamToEnd()) {
+      renderAndIdle(positionUs);
+      positionUs += 10_000;
+    }
+    int failingDecoderProcessCallCountInFirstStream = failingDecoderProcessCallCount.get();
+    assertThat(otherDecoderProcessCallCount.get()).isAtLeast(1);
+
+    // Replace the stream with one that has a different MIME type, so the codec is reinitialized.
+    Format nextStreamFormat =
+        VIDEO_H264.buildUpon().setSampleMimeType(MimeTypes.VIDEO_H265).build();
+    mediaCodecVideoRenderer.replaceStream(
+        new Format[] {nextStreamFormat},
+        createKeyFrameSampleStream(nextStreamFormat),
+        /* startPositionUs= */ 400_000,
+        /* offsetUs= */ 400_000,
+        new MediaSource.MediaPeriodId(new Object()));
+    mediaCodecVideoRenderer.setCurrentStreamFinal();
+    while (!mediaCodecVideoRenderer.isEnded()) {
+      renderAndIdle(positionUs);
+      positionUs += 10_000;
+    }
+
+    // The failure in the first stream does not exclude the decoder from the next stream.
+    assertThat(failingDecoderProcessCallCount.get())
+        .isGreaterThan(failingDecoderProcessCallCountInFirstStream);
   }
 
   // TODO: b/390604981 - Run the test on older SDK levels to ensure it uses a MediaCodec shadow
@@ -7358,6 +7523,134 @@ public class MediaCodecVideoRendererTest {
         .isEqualTo(containerPayload);
     // The in-band HAGC metadata OBU is still rewritten as an unknown metadata OBU.
     assertThat(buffer.data.get(2)).isEqualTo((byte) 0x1F);
+  }
+
+  /**
+   * Constructs a real {@link MediaCodec.CodecException} via reflection, since its constructor is
+   * not public. This matches what a real device raises when a decoder fails at runtime; a plain
+   * {@link IllegalStateException} thrown from application code is not recognized the same way.
+   */
+  private static MediaCodec.CodecException createCodecException(int errorCode, int actionCode) {
+    try {
+      Constructor<MediaCodec.CodecException> constructor =
+          MediaCodec.CodecException.class.getDeclaredConstructor(
+              Integer.TYPE, Integer.TYPE, String.class);
+      constructor.setAccessible(true);
+      return constructor.newInstance(
+          errorCode, actionCode, /* detailMessage= */ "Simulated decoder failure");
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  /** Registers a decoder that counts the buffers it processes. */
+  private static void addDecoder(String name, AtomicInteger processCallCount) {
+    ShadowMediaCodec.addDecoder(
+        name,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 2_000_000,
+            /* outputBufferSize= */ 2_000_000,
+            /* codec= */ (in, out) -> processCallCount.incrementAndGet()));
+  }
+
+  /**
+   * Registers a decoder that counts the buffers it processes, and that throws the given exception
+   * for the second one. It therefore fails after initializing and decoding successfully.
+   */
+  private static void addDecoderFailingOnSecondBuffer(
+      String name, AtomicInteger processCallCount, MediaCodec.CodecException exception) {
+    ShadowMediaCodec.addDecoder(
+        name,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 2_000_000,
+            /* outputBufferSize= */ 2_000_000,
+            /* codec= */ (in, out) -> {
+              if (processCallCount.incrementAndGet() == 2) {
+                throw exception;
+              }
+            }));
+  }
+
+  /**
+   * Creates a renderer with decoder fallback enabled, for which the decoders with the given names
+   * are available in priority order.
+   */
+  private MediaCodecVideoRenderer createRendererWithDecoderFallback(String... decoderNames) {
+    MediaCodecSelector decoderSelector =
+        (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+          ImmutableList.Builder<MediaCodecInfo> decoderInfos = ImmutableList.builder();
+          for (String decoderName : decoderNames) {
+            decoderInfos.add(
+                MediaCodecInfo.newInstance(
+                    /* name= */ decoderName,
+                    /* mimeType= */ mimeType,
+                    /* codecMimeType= */ mimeType,
+                    /* capabilities= */ null,
+                    /* hardwareAccelerated= */ false,
+                    /* softwareOnly= */ true,
+                    /* vendor= */ false,
+                    /* forceDisableAdaptive= */ false,
+                    /* forceSecure= */ requiresSecureDecoder));
+          }
+          return decoderInfos.build();
+        };
+    return new MediaCodecVideoRenderer(
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(codecAdapterFactory)
+            .setMediaCodecSelector(decoderSelector)
+            .setAllowedJoiningTimeMs(0)
+            .setEnableDecoderFallback(true)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)) {
+      @Override
+      protected @Capabilities int supportsFormat(
+          MediaCodecSelector mediaCodecSelector, Format format) {
+        return RendererCapabilities.create(C.FORMAT_HANDLED);
+      }
+    };
+  }
+
+  /** Creates a stream of ten key frames in the given format. */
+  private static FakeSampleStream createKeyFrameSampleStream(Format format) {
+    List<FakeSampleStream.FakeSampleStreamItem> samples = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      samples.add(oneByteSample(/* timeUs= */ i * 33_333L, C.BUFFER_FLAG_KEY_FRAME));
+    }
+    samples.add(END_OF_STREAM_ITEM);
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* initialFormat= */ format,
+            samples);
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    return fakeSampleStream;
+  }
+
+  private void enableAndStartRenderer(Format format, FakeSampleStream fakeSampleStream)
+      throws Exception {
+    mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {format},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    mediaCodecVideoRenderer.start();
+  }
+
+  private void renderAndIdle(long positionUs) throws ExoPlaybackException {
+    mediaCodecVideoRenderer.render(positionUs, msToUs(SystemClock.elapsedRealtime()));
+    codecAdapterFactory.idleQueueingAndCallbackThreads();
+    ShadowLooper.idleMainLooper();
   }
 
   private static MediaCodecInfo createMediaCodecInfo(String mimeType) {
