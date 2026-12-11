@@ -143,6 +143,7 @@ public final class AudioBecomingNoisyManagerTest {
     manager.setEnabled(false);
     manager.setEnabled(true);
     manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
     manager.setEnabled(false);
     manager.setEnabled(false);
     shadowOf(backgroundThread.getLooper()).idle();
@@ -276,6 +277,132 @@ public final class AudioBecomingNoisyManagerTest {
 
     assertThat(context.activeReceivers).hasSize(1);
     assertThat(context.unregisterAttemptCount.get()).isEqualTo(1);
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_toggledBeforeEventHandled_ignoresStaleBroadcast() {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    // Queue broadcast delivery (which posts callListenerIfEnabled to the end of main looper)
+    // followed immediately by disabling and re-enabling before callListenerIfEnabled executes.
+    context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    new Handler(Looper.getMainLooper())
+        .post(() -> {
+          manager.setEnabled(false);
+          manager.setEnabled(true);
+        });
+    ShadowLooper.idleMainLooper();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_disabledWhileBackgroundBlocked_ignoresBroadcast() throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+
+    manager.setEnabled(false);
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_reenabledBeforeDisabledBroadcastHandled_ignoresStaleBroadcast()
+      throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+    manager.setEnabled(false);
+
+    // Queue broadcast delivery while disabled (which posts callListenerIfEnabled to the end of
+    // main looper) followed immediately by re-enabling before callListenerIfEnabled executes.
+    context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    new Handler(Looper.getMainLooper()).post(() -> manager.setEnabled(true));
+    ShadowLooper.idleMainLooper();
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void setEnabled_enabledThenDisabledWhileBlocked_skipsRegistration() throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+
+    manager.setEnabled(true);
+    manager.setEnabled(false);
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(context.registerAttemptCount.get()).isEqualTo(0);
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(0);
+    assertThat(context.activeReceivers).isEmpty();
+  }
+
+  @Test
+  public void setEnabled_toggleBurstWhenRegisterThrows_attemptsRegistrationOnce() throws Exception {
+    context.throwOnRegister = true;
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+
+    manager.setEnabled(true);
+    manager.setEnabled(false);
+    manager.setEnabled(true);
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(context.registerAttemptCount.get()).isEqualTo(1);
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void setEnabled_reenabledBeforeTimeout_cancelsPendingUnregister() throws Exception {
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context, backgroundThread.getLooper(), Looper.getMainLooper(), listener, Clock.DEFAULT);
+    manager.setEnabled(true);
+    shadowOf(backgroundThread.getLooper()).idle();
+    ShadowLooper.idleMainLooper();
+    ConditionVariable unblockBackgroundThread = blockLooper(backgroundThread.getLooper());
+
+    manager.setEnabled(false);
+    manager.setEnabled(true);
+    Duration nextMainLooperTaskTime = shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime();
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+    ShadowLooper.idleMainLooper();
+    unblockBackgroundThread.open();
+    shadowOf(backgroundThread.getLooper()).idle();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+
+    assertThat(nextMainLooperTaskTime).isEqualTo(Duration.ZERO);
+    assertThat(context.registerAttemptCount.get()).isEqualTo(1);
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(0);
+    assertThat(context.activeReceivers).hasSize(1);
     verify(listener).onAudioBecomingNoisy();
   }
 

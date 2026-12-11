@@ -28,6 +28,7 @@ import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Utility class to detect when audio is becoming noisy.
@@ -46,8 +47,10 @@ public final class AudioBecomingNoisyManager {
   private final AudioBecomingNoisyManagerInternal managerInternal;
   private final HandlerWrapper backgroundHandler;
   private final HandlerWrapper mainHandler;
+  private final HandlerWrapper eventHandler;
 
   private boolean isEnabled;
+  private @Nullable AtomicBoolean pendingEmergencyUnregister;
 
   /** Listener for becoming noisy events. */
   public interface Listener {
@@ -70,9 +73,8 @@ public final class AudioBecomingNoisyManager {
       Looper eventLooper,
       Listener listener,
       Clock clock) {
-    AudioBecomingNoisyReceiver receiver =
-        new AudioBecomingNoisyReceiver(
-            clock.createHandler(eventLooper, /* callback= */ null), listener);
+    this.eventHandler = clock.createHandler(eventLooper, /* callback= */ null);
+    AudioBecomingNoisyReceiver receiver = new AudioBecomingNoisyReceiver(listener);
     this.managerInternal =
         new AudioBecomingNoisyManagerInternal(context.getApplicationContext(), receiver);
     this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
@@ -91,12 +93,20 @@ public final class AudioBecomingNoisyManager {
       return;
     }
     isEnabled = enabled;
+    backgroundHandler.removeCallbacksAndMessages(/* token= */ null);
+    eventHandler.removeCallbacksAndMessages(/* token= */ null);
     if (enabled) {
+      if (pendingEmergencyUnregister != null) {
+        pendingEmergencyUnregister.set(false);
+        pendingEmergencyUnregister = null;
+        mainHandler.removeCallbacksAndMessages(/* token= */ null);
+      }
       backgroundHandler.post(() -> managerInternal.updateReceiverRegistration(/* enabled= */ true));
     } else {
       // When unregistering, add an emergency safeguard on the main thread in case the background
       // handler thread is unresponsive.
       AtomicBoolean emergencyUnregisterNeeded = new AtomicBoolean(true);
+      pendingEmergencyUnregister = emergencyUnregisterNeeded;
       Runnable emergencyUnregisterRunnable =
           () -> managerInternal.forceUnregisterReceiver(emergencyUnregisterNeeded);
       mainHandler.postDelayed(
@@ -166,10 +176,8 @@ public final class AudioBecomingNoisyManager {
 
   private final class AudioBecomingNoisyReceiver extends BroadcastReceiver {
     private final Listener listener;
-    private final HandlerWrapper eventHandler;
 
-    private AudioBecomingNoisyReceiver(HandlerWrapper eventHandler, Listener listener) {
-      this.eventHandler = eventHandler;
+    private AudioBecomingNoisyReceiver(Listener listener) {
       this.listener = listener;
     }
 
