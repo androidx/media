@@ -24,8 +24,11 @@ import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
 import static androidx.media3.transformer.SequenceFrameReader.CAPACITY;
 import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.round;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -38,6 +41,7 @@ import android.graphics.Gainmap;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.Surface;
 import androidx.media3.common.C;
@@ -55,6 +59,7 @@ import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.ImagePlanesFrame;
 import androidx.media3.effect.HardwareBufferJniWrapper;
+import androidx.media3.test.utils.FakeHardwareBufferJniWrapper;
 import androidx.media3.transformer.SequenceFrameReader.InputSurface;
 import androidx.media3.transformer.SequenceFrameReader.RendererWakeupListener;
 import androidx.media3.transformer.TestUtil.FakeImageReaderAdapter;
@@ -64,9 +69,11 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -271,6 +278,337 @@ public class SequenceFrameReaderTest {
 
     assertThat(onWakeupCalled.get()).isFalse();
     assertThat(inputSurface.canAcceptFrame()).isTrue();
+  }
+
+  @Test
+  public void releaseFrame_afterRelease_doesNotCallRendererWakeupListener() {
+    AtomicBoolean onWakeupCalled = new AtomicBoolean();
+    sequenceFrameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    sequenceFrameReader.addRendererWakeupListener(() -> onWakeupCalled.set(true));
+
+    sequenceFrameReader.release();
+    for (AsyncFrame asyncFrame : receivedFrames) {
+      releaseIfNeeded(asyncFrame.frame, /* releaseFence= */ null);
+    }
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(onWakeupCalled.get()).isFalse();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void release_withPendingBitmapsAndQueuedEos_stopsAllOutput() {
+    // Queue more bitmap frames than CAPACITY so output blocks with pending frames still queued.
+    TimestampIterator bitmapTimestamps = createTimestampIterator(CAPACITY + 1);
+    sequenceFrameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        bitmapTimestamps,
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    sequenceFrameReader.queueEndOfStream();
+    assertThat(bitmapTimestamps.hasNext()).isTrue();
+    ImmutableList<AsyncFrame> framesBeforeRelease = ImmutableList.copyOf(receivedFrames);
+    receivedFrames.clear();
+
+    sequenceFrameReader.release();
+    shadowOf(handlerThread.getLooper()).idle();
+    assertThat(receivedFrames).isEmpty();
+
+    for (AsyncFrame asyncFrame : framesBeforeRelease) {
+      releaseIfNeeded(asyncFrame.frame, /* releaseFence= */ null);
+    }
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).isEmpty();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void outputBitmap_afterRelease_doesNotOutputFrames() {
+    sequenceFrameReader.release();
+
+    sequenceFrameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(1),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).isEmpty();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void queueEndOfStream_afterRelease_doesNotOutputEosFrame() {
+    sequenceFrameReader.release();
+
+    sequenceFrameReader.queueEndOfStream();
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).isEmpty();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void createInputSurface_afterRelease_throwsIllegalStateException() {
+    sequenceFrameReader.release();
+
+    assertThrows(IllegalStateException.class, () -> sequenceFrameReader.createInputSurface());
+  }
+
+  @Test
+  public void canAcceptFrame_afterRelease_returnsFalse() {
+    sequenceFrameReader.release();
+
+    assertThat(inputSurface.canAcceptFrame()).isFalse();
+  }
+
+  @Test
+  public void canAcceptFrame_afterInputSurfaceRelease_returnsFalse() {
+    inputSurface.release();
+
+    assertThat(inputSurface.canAcceptFrame()).isFalse();
+  }
+
+  @Test
+  public void queueFrame_afterRelease_doesNotNotifyImageReader() {
+    AtomicBoolean notifyFrameQueuedCalled = new AtomicBoolean();
+    FakeImageReaderAdapter delegate = new FakeImageReaderAdapter();
+    SequenceFrameReader frameReader =
+        createFrameReader((width, height, format, maxImages, usage) ->
+            new ImageReaderAdapter() {
+              @Override
+              public @Nullable ImageAdapter acquireNextImage() {
+                return delegate.acquireNextImage();
+              }
+
+              @Override
+              public Surface getSurface() {
+                return delegate.getSurface();
+              }
+
+              @Override
+              public void setOnImageAvailableListener(
+                  Consumer<ImageReaderAdapter> listener, Handler handler) {
+                delegate.setOnImageAvailableListener(listener, handler);
+              }
+
+              @Override
+              public void notifyFrameQueued(long presentationTimeUs) {
+                notifyFrameQueuedCalled.set(true);
+                delegate.notifyFrameQueued(presentationTimeUs);
+              }
+
+              @Override
+              public void close() {
+                delegate.close();
+              }
+            });
+    InputSurface surface = frameReader.createInputSurface();
+    frameReader.release();
+
+    surface.queueFrame(
+        /* presentationTimeUs= */ 0,
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0,
+        new Format.Builder().build(),
+        /* additionalMetadata= */ ImmutableMap.of());
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(notifyFrameQueuedCalled.get()).isFalse();
+    assertThat(receivedFrames).isEmpty();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void release_duringFrameConsumerAccept_stopsRemainingOutput() {
+    AtomicReference<SequenceFrameReader> frameReaderRef = new AtomicReference<>();
+    SequenceFrameReader frameReader =
+        createFrameReaderBuilder(new FakeImageReaderAdapterFactory())
+            .setHardwareBufferJniWrapper(new FakeHardwareBufferJniWrapper())
+            .setFrameConsumer(asyncFrame -> {
+              receivedFrames.add(asyncFrame);
+              checkNotNull(frameReaderRef.get()).release();
+            })
+            .build();
+    frameReaderRef.set(frameReader);
+
+    frameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY + 1),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    frameReader.queueEndOfStream();
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).hasSize(1);
+    assertThat(sequenceFrameReaderException.get()).isNull();
+    releaseIfNeeded(receivedFrames.get(0).frame, /* releaseFence= */ null);
+  }
+
+  @Test
+  public void release_duringEosAccept_stopsRemainingEos() {
+    AtomicReference<SequenceFrameReader> frameReaderRef = new AtomicReference<>();
+    SequenceFrameReader frameReader =
+        createFrameReaderBuilder(new FakeImageReaderAdapterFactory())
+            .setHardwareBufferJniWrapper(new FakeHardwareBufferJniWrapper())
+            .setFrameConsumer(asyncFrame -> {
+              receivedFrames.add(asyncFrame);
+              if (asyncFrame == END_OF_STREAM_ASYNC_FRAME) {
+                checkNotNull(frameReaderRef.get()).release();
+              }
+            })
+            .build();
+    frameReaderRef.set(frameReader);
+    frameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY + 1),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    frameReader.queueEndOfStream();
+    frameReader.queueEndOfStream();
+    ImmutableList<AsyncFrame> framesBeforeEos = ImmutableList.copyOf(receivedFrames);
+    receivedFrames.clear();
+
+    for (AsyncFrame asyncFrame : framesBeforeEos) {
+      releaseIfNeeded(asyncFrame.frame, /* releaseFence= */ null);
+    }
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).hasSize(2);
+    assertThat(receivedFrames.get(1)).isEqualTo(END_OF_STREAM_ASYNC_FRAME);
+    assertThat(sequenceFrameReaderException.get()).isNull();
+    releaseIfNeeded(receivedFrames.get(0).frame, /* releaseFence= */ null);
+  }
+
+  @Test
+  public void flush_duringFrameConsumerAccept_stopsRemainingOutput() {
+    AtomicReference<SequenceFrameReader> frameReaderRef = new AtomicReference<>();
+    SequenceFrameReader frameReader =
+        createFrameReaderBuilder(new FakeImageReaderAdapterFactory())
+            .setHardwareBufferJniWrapper(new FakeHardwareBufferJniWrapper())
+            .setFrameConsumer(asyncFrame -> {
+              receivedFrames.add(asyncFrame);
+              checkNotNull(frameReaderRef.get()).flush();
+            })
+            .build();
+    frameReaderRef.set(frameReader);
+
+    frameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(receivedFrames).hasSize(1);
+    assertThat(sequenceFrameReaderException.get()).isNull();
+    releaseIfNeeded(receivedFrames.get(0).frame, /* releaseFence= */ null);
+    frameReader.release();
+  }
+
+  @Test
+  public void release_duringRendererWakeup_stopsSubsequentWakeupListeners() {
+    AtomicBoolean secondListenerCalled = new AtomicBoolean();
+    sequenceFrameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    sequenceFrameReader.addRendererWakeupListener(() -> sequenceFrameReader.release());
+    sequenceFrameReader.addRendererWakeupListener(() -> secondListenerCalled.set(true));
+
+    releaseIfNeeded(receivedFrames.get(0).frame, /* releaseFence= */ null);
+    shadowOf(handlerThread.getLooper()).idle();
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(secondListenerCalled.get()).isFalse();
+    assertThat(sequenceFrameReaderException.get()).isNull();
+  }
+
+  @Test
+  public void release_concurrentWithRendererWakeup_waitsForWakeup() throws Exception {
+    CountDownLatch wakeupStarted = new CountDownLatch(1);
+    CountDownLatch allowWakeupToFinish = new CountDownLatch(1);
+    CountDownLatch releaseStarted = new CountDownLatch(1);
+    CountDownLatch releaseFinished = new CountDownLatch(1);
+    AtomicBoolean wakeupFinished = new AtomicBoolean();
+    AtomicBoolean wakeupFinishedBeforeReleaseReturned = new AtomicBoolean();
+    AtomicReference<Throwable> threadError = new AtomicReference<>();
+    sequenceFrameReader.outputBitmap(
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+        /* timestampIterator= */ createTimestampIterator(CAPACITY),
+        /* sequenceOffsetUs= */ 0,
+        /* indexOfItem= */ 0);
+    sequenceFrameReader.addRendererWakeupListener(() -> {
+      wakeupStarted.countDown();
+      try {
+        if (!allowWakeupToFinish.await(5, SECONDS)) {
+          threadError.compareAndSet(null, new AssertionError("Timed out waiting to finish wakeup"));
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        threadError.compareAndSet(null, e);
+      }
+      wakeupFinished.set(true);
+    });
+    releaseIfNeeded(receivedFrames.get(0).frame, /* releaseFence= */ null);
+
+    Thread idleThread =
+        new Thread(
+            () -> {
+              try {
+                shadowOf(handlerThread.getLooper()).idle();
+              } catch (Throwable t) {
+                threadError.compareAndSet(null, t);
+                wakeupStarted.countDown();
+              }
+            },
+            "IdleHandlerThread");
+    Thread releaseThread =
+        new Thread(
+            () -> {
+              try {
+                releaseStarted.countDown();
+                sequenceFrameReader.release();
+                wakeupFinishedBeforeReleaseReturned.set(wakeupFinished.get());
+              } catch (Throwable t) {
+                threadError.compareAndSet(null, t);
+              } finally {
+                releaseFinished.countDown();
+              }
+            },
+            "ReleaseSequenceFrameReaderThread");
+    try {
+      idleThread.start();
+      assertThat(wakeupStarted.await(5, SECONDS)).isTrue();
+      releaseThread.start();
+      assertThat(releaseStarted.await(5, SECONDS)).isTrue();
+      assertThat(releaseFinished.await(/* timeout= */ 100, MILLISECONDS)).isFalse();
+    } finally {
+      allowWakeupToFinish.countDown();
+    }
+    idleThread.join(5_000);
+    releaseThread.join(5_000);
+    shadowOf(Util.getCurrentOrMainLooper()).idle();
+
+    assertThat(idleThread.isAlive()).isFalse();
+    assertThat(releaseThread.isAlive()).isFalse();
+    assertThat(threadError.get()).isNull();
+    assertThat(wakeupFinishedBeforeReleaseReturned.get()).isTrue();
+    assertThat(sequenceFrameReaderException.get()).isNull();
   }
 
   @Test
