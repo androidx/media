@@ -64,6 +64,9 @@
         could read into the next media item before pausing when a media item
         ends with a period shorter than the renderer read-ahead distance
         ([#3583](https://github.com/androidx/media/issues/3583)).
+    *   Add `SphericalGLSurfaceView.setFieldOfView()` so apps can zoom in and out
+        when displaying 360° video
+        ([#3545](https://github.com/androidx/media/issues/3545)).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
