@@ -337,6 +337,10 @@
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
         ([#3538](https://github.com/androidx/media/pull/3538)).
+    *   Exclude incomplete low-latency segment loads from bandwidth estimation
+        when using `SegmentTimeline` or `SegmentList` with a positive
+        `availabilityTimeOffset`
+        ([#3556](https://github.com/androidx/media/issues/3556)).
 *   Smooth Streaming extension:
 *   RTSP extension:
     *   Fix an off-by-one error in RTP sequence number wrap-around handling that

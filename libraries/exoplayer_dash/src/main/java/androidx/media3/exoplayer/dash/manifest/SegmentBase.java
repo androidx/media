@@ -19,7 +19,6 @@ import static androidx.media3.exoplayer.dash.DashSegmentIndex.INDEX_UNBOUNDED;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
-import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -141,7 +140,7 @@ public abstract class SegmentBase {
      * <p>Segments will be available once their end time &le; currentRealTime +
      * availabilityTimeOffset.
      */
-    @VisibleForTesting /* package */ final long availabilityTimeOffsetUs;
+    /* package */ final long availabilityTimeOffsetUs;
 
     /**
      * @param initialization A {@link RangedUri} corresponding to initialization data, if such data
@@ -224,7 +223,8 @@ public abstract class SegmentBase {
         return (duration * C.MICROS_PER_SECOND) / timescale;
       } else {
         long segmentCount = getSegmentCount(periodDurationUs);
-        return segmentCount != INDEX_UNBOUNDED
+        return periodDurationUs != C.TIME_UNSET
+                && segmentCount != INDEX_UNBOUNDED
                 && sequenceNumber == (getFirstSegmentNum() + segmentCount - 1)
             ? (periodDurationUs - getSegmentTimeUs(sequenceNumber))
             : ((duration * C.MICROS_PER_SECOND) / timescale);
