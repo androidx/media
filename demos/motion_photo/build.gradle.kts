@@ -36,6 +36,8 @@ android {
 
 dependencies {
   implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.lifecycle.common)
+  implementation(libs.androidx.lifecycle.runtime)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.viewmodel)
   implementation(libs.androidx.navigation.compose)

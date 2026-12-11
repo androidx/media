@@ -19,6 +19,7 @@
   <string name="back">Back</string>
   <string name="play_motion">Play motion</string>
   <string name="pause_motion">Pause motion</string>
+  <string name="replay_grid_motion">Replay motion previews</string>
   <string name="pick_photos">Pick photos</string>
   <plurals name="grid_item_count">
     <item quantity="one">%d item</item>
