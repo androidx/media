@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput.CapabilityChangeListener;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * An {@link AudioOutput} that passes Dolby TrueHD through as IEC 61937 MAT bursts, using an {@link
@@ -155,20 +156,20 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private static final int MAJOR_SYNC = 0xF8726FBA;
   private static final int RESTART_SYNC_WORD_0 = 0x31EA;
   private static final ByteBuffer EMPTY_ACCESS_UNIT = ByteBuffer.allocateDirect(0);
+  private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private final AudioOutput passthroughOutput;
   private final int bytesPerTick;
   private final short frameTicks;
-  private final int clockFreqNum;
-  private final int clockFreqDenom;
-
   private final int frequency;
+  private final long matUs;
 
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
   private ByteBuffer accessUnitBuffer = EMPTY_ACCESS_UNIT;
+  private ByteBuffer work = EMPTY_ACCESS_UNIT;
+
   int auOffset = 0;
-  long lastPtsUs = C.TIME_UNSET;
 
   boolean clockValid = false;
   short clock;
@@ -187,9 +188,10 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    */
   public TrueHdMatAudioOutput(AudioOutput audioOutput, int frequency) {
     super(audioOutput);
-    passthroughOutput = audioOutput;
+    this.passthroughOutput = audioOutput;
     this.frequency = frequency;
     final int bytesPerSecond;
+    int clockFreqNum, clockFreqDenom;
     if (frequency % 48000 == 0) {
       clockFreqNum = 1;
       clockFreqDenom = 1200;
@@ -203,18 +205,21 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     frameTicks = (short) (frequency * clockFreqNum / clockFreqDenom);
     bytesPerTick = bytesPerSecond / frequency;
+    matUs = C.MICROS_PER_SECOND / (bytesPerSecond / matPacket.size());
   }
 
-  private boolean writeMatPacket() throws WriteException {
+  /**
+   * Ensure we have some buffer capacity, writing the {@link MatPacket} if necessary.
+   * @return false if the {@link MatPacket} is full and can't currently be written
+   */
+  private boolean ensureMatCapacity() throws WriteException {
     if (matPacket.hasRemaining()) {
       return true;
     }
     long ptsUs = matPacket.getPtsUs();
-    Log.d("Dustin", "Write MatPacket ptsUs=" + ptsUs);
     if (passthroughOutput.write(matPacket.getByteBuffer(), 1, matPacket.getPtsUs())) {
       matPacket.clear();
-      // TODO: Do this correctly
-      matPacket.setPtsUs(ptsUs + 20_000);
+      matPacket.setPtsUs(ptsUs + matUs);
       return true;
     } else {
       return false;
@@ -222,21 +227,22 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   }
 
   /**
-   * @return true if we have buffer space.  false means the MAT Packet is full and write failed
+   * @return true if we can accept more data (we have buffer space).
+   *   false if buffer is full because {@link #passthroughOutput}.write() failed.
    */
   private boolean writePending() throws WriteException {
-    if (!writeMatPacket()) {
+    if (!ensureMatCapacity()) {
       return false;
     }
     while (padding > 0) {
       padding -= matPacket.pad(padding);
-      if (!writeMatPacket()) {
+      if (!ensureMatCapacity()) {
         return false;
       }
     }
     while (accessUnitBuffer.hasRemaining()) {
       accessUnitBytes += matPacket.append(accessUnitBuffer);
-      if (!writeMatPacket()) {
+      if (!ensureMatCapacity()) {
         return false;
       }
     }
@@ -261,59 +267,57 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   @Override
   public boolean write(ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs) throws WriteException {
-    if (!writePending()) {
-      return false;
+    if (matPacket.getPtsUs() == C.TIME_UNSET) {
+      matPacket.setPtsUs(presentationTimeUs);
     }
-    // Process the buffer
-    if (buffer.remaining() < 8) {
-      return false;
-    }
-    int pos = buffer.position();
-    int len = (((buffer.get(pos) & 0x0F) << 8) | (buffer.get(pos + 1) & 0xFF)) * 2;
-    if (buffer.remaining() < len) {
-      return false;
-    }
-    this.debugPos += len;
-    accessUnitBuffer = slice(buffer, pos, len);
-    buffer.position(pos + len);
-    if (presentationTimeUs == lastPtsUs) {
-      auOffset++;
-    } else {
-      lastPtsUs = presentationTimeUs;
-      auOffset = 0;
-      if (matPacket.getPtsUs() == C.TIME_UNSET) {
-        // TODO: Handle sync
-        matPacket.setPtsUs(presentationTimeUs);
+    while (writePending() && buffer.hasRemaining()) {
+      if (buffer.remaining() < 8) {
+        //Log.w(TAG, "Invalid Access Unit");
+        return true;
       }
-    }
-    short timingInfo = accessUnitBuffer.getShort(2);
-    int syncInfo = accessUnitBuffer.getInt(4);
-    if (syncInfo == MAJOR_SYNC) {
-      int syncClockInt = parseMajorSync(accessUnitBuffer);
-      if (syncClockInt > 0) {
-        if (clockValid) {
-          short drift = (short)((short)syncClockInt - clock);
-          if (drift != 0) {
-            short queueDecodeTicks = (short)(clock - lastDts);
-            // Manually calculate the padding.
-            padding = queueDecodeTicks * bytesPerTick - accessUnitBytes;
-            accessUnitBytes = 0;
-            Log.i(TAG, "Branch: drift=" + drift + " advance=" + queueDecodeTicks + " padding=" + padding);
+      int pos = buffer.position();
+      // buffer is nativeOrder per JavaDoc
+      int len = ((LITTLE_ENDIAN ? Short.reverseBytes(buffer.getShort(pos)) : buffer.getShort(pos)) & 0xfff) * 2;
 
-            //System.out.println("Branch: pos=" + this.debugPos + " drift=" + drift + " advance=" + queueDecodeTicks + " padding=" + padding);
+      if (buffer.remaining() < len) {
+        //Log.w(TAG, "Invalid Access Unit");
+        return true;
+      }
+      ByteBuffer byteBuffer = slice(buffer, pos, len);
+      this.debugPos += len;
+      buffer.position(pos + len);
+      accessUnitBuffer = processAccessUnit(byteBuffer);
+    }
+    return !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining();
+  }
+
+  private ByteBuffer processAccessUnit(ByteBuffer byteBuffer) {
+    short timingInfo = byteBuffer.getShort(2);
+    int syncInfo = byteBuffer.getInt(4);
+    if (syncInfo == MAJOR_SYNC) {
+      int syncClockInt = parseMajorSync(byteBuffer);
+      if (syncClockInt > 0) {
+        short syncClock = (short)syncClockInt;
+        if (clockValid) {
+          short jump = (short)(syncClock - clock);
+          if (jump != 0) {
+            // Handle difference in decoder lead ticks after clock jump
+            short priorLead = (short)(clock - lastDts);
+            short currentLead = (short)(syncClock - timingInfo);
+            short newLead = (short)(priorLead - currentLead);
+            // Manually set the lastDts so padding is calculated correctly based on the new lead
+            lastDts = (short)(timingInfo - newLead);
+            Log.i(TAG, "Branch: drift=" + jump + " newLead=" + newLead + " priorLead=" + priorLead);
           }
-        }
-        clock = (short)syncClockInt;
-        if (!clockValid) {
+        } else {
           clockValid = true;
           lastDts = timingInfo; // Creates a zero padding scenario for first access unit
         }
+        clock = syncClock;
       }
     }
     if (!clockValid) {
-      // We haven't hit a valid MAJOR_SYNC, so just exit
-      accessUnitBuffer = EMPTY_ACCESS_UNIT;
-      return !buffer.hasRemaining();
+      return EMPTY_ACCESS_UNIT;
     }
     if (accessUnitBytes > 0) {
       short decoderAdvance = (short)(timingInfo - lastDts);
@@ -331,8 +335,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     clock += frameTicks;
     lastDts = timingInfo;
-
-    return writePending() && !buffer.hasRemaining();
+    return byteBuffer;
   }
 
   @Override

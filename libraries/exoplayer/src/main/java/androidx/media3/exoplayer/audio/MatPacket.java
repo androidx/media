@@ -170,6 +170,10 @@ public class MatPacket {
         ptsUs = C.TIME_UNSET;
     }
 
+    public int size() {
+        return roPacket.capacity();
+    }
+
     /**
      * Highly optimized append for ShortBuffers.  Java handles the Endian conversion, so we don't have to.
      * @param source limit() must be capacity()
