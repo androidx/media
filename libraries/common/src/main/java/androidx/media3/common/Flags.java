@@ -144,6 +144,7 @@ public final class Flags {
    *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
    *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
    *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
+   *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
    * </ul>
    */
   @Documented
@@ -181,6 +182,7 @@ public final class Flags {
         FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
         FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
         FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
+        FLAG_MATCH_DASH_PERIODS_BY_ID,
       })
   public @interface Flag {}
 
@@ -513,7 +515,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/595571484): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION = 29;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 30;
+  /**
+   * Flag to match periods across DASH manifest updates by unique period ID in {@code
+   * DashMediaSource}.
+   *
+   * <p>When enabled, {@code DashMediaSource} matches periods across manifest refreshes using unique
+   * non-empty period IDs (falling back to period start times when IDs are absent, duplicated, or
+   * inconsistent across overlapping periods) and treats dynamic manifests that prepend previously
+   * evicted periods as stale. When disabled, periods are matched strictly by period start time.
+   */
+  @ExperimentalApi // TODO(b/592638435): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_MATCH_DASH_PERIODS_BY_ID = 30;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 31;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

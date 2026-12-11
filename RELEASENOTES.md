@@ -341,6 +341,9 @@
         when using `SegmentTimeline` or `SegmentList` with a positive
         `availabilityTimeOffset`
         ([#3556](https://github.com/androidx/media/issues/3556)).
+    *   Fix period matching across dynamic manifest updates when periods share
+        or shift start times, such as in multi-period SSAI streams
+        ([#3550](https://github.com/androidx/media/issues/3550)).
 *   Smooth Streaming extension:
 *   RTSP extension:
     *   Fix an off-by-one error in RTP sequence number wrap-around handling that

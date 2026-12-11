@@ -22,6 +22,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.base.Strings.nullToEmpty;
+import static java.lang.Math.abs;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
@@ -34,6 +36,7 @@ import android.util.SparseArray;
 import androidx.annotation.GuardedBy;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
@@ -767,18 +770,30 @@ public final class DashMediaSource extends BaseMediaSource {
     DashManifest newManifest = loadable.getResult();
 
     int oldPeriodCount = manifest == null ? 0 : manifest.getPeriodCount();
+    boolean matchPeriodsById = Flags.isEnabled(Flags.FLAG_MATCH_DASH_PERIODS_BY_ID);
+    int matchingOldIndex =
+        matchPeriodsById && manifest != null
+            ? findMatchingIndexForFirstPeriod(newManifest, manifest)
+            : C.INDEX_UNSET;
     int removedPeriodCount = 0;
-    long newFirstPeriodStartTimeMs = newManifest.getPeriod(0).startMs;
-    while (removedPeriodCount < oldPeriodCount
-        && manifest.getPeriod(removedPeriodCount).startMs < newFirstPeriodStartTimeMs) {
-      removedPeriodCount++;
+    if (matchingOldIndex != C.INDEX_UNSET) {
+      removedPeriodCount = matchingOldIndex;
+    } else {
+      long newFirstPeriodStartTimeMs = newManifest.getPeriod(0).startMs;
+      while (removedPeriodCount < oldPeriodCount
+          && manifest.getPeriod(removedPeriodCount).startMs < newFirstPeriodStartTimeMs) {
+        removedPeriodCount++;
+      }
     }
 
     if (newManifest.dynamic) {
       boolean isManifestStale = false;
-      if (oldPeriodCount - removedPeriodCount > newManifest.getPeriodCount()) {
+      if (oldPeriodCount - removedPeriodCount > newManifest.getPeriodCount()
+          || (matchPeriodsById
+              && manifest != null
+              && hasPrependedPeriods(manifest, newManifest, matchingOldIndex))) {
         // After discarding old periods, we should never have more periods than listed in the new
-        // manifest. That would mean that a previously announced period is no longer advertised. If
+        // manifest, nor should previously evicted periods reappear before the first period. If
         // this condition occurs, assume that we are hitting a manifest server that is out of sync
         // and behind.
         Log.w(TAG, "Loaded out of sync manifest");
@@ -1650,6 +1665,94 @@ public final class DashMediaSource extends BaseMediaSource {
       }
     }
     return C.TIME_UNSET;
+  }
+
+  private static boolean hasPrependedPeriods(
+      DashManifest oldManifest, DashManifest newManifest, int matchingOldIndex) {
+    if (matchingOldIndex == 0) {
+      return false;
+    }
+    int matchingNewIndex = findMatchingIndexForFirstPeriod(oldManifest, newManifest);
+    if (matchingNewIndex <= 0) {
+      return false;
+    }
+    if (matchingOldIndex == C.INDEX_UNSET) {
+      return true;
+    }
+    // Both forward and reverse alignments matched (cyclic ID reuse, e.g. a reused slate ID at the
+    // end of the manifest). Prefer the alignment with more overlapping periods, breaking ties by
+    // closer start time to distinguish a genuine forward eviction from a stale behind manifest.
+    int reverseOverlapCount =
+        min(oldManifest.getPeriodCount(), newManifest.getPeriodCount() - matchingNewIndex);
+    int forwardOverlapCount =
+        min(newManifest.getPeriodCount(), oldManifest.getPeriodCount() - matchingOldIndex);
+    if (reverseOverlapCount != forwardOverlapCount) {
+      return reverseOverlapCount > forwardOverlapCount;
+    }
+    return abs(oldManifest.getPeriod(0).startMs - newManifest.getPeriod(matchingNewIndex).startMs)
+        < abs(newManifest.getPeriod(0).startMs - oldManifest.getPeriod(matchingOldIndex).startMs);
+  }
+
+  /**
+   * Returns the index in {@code targetManifest} matching {@code sourceManifest}'s first period by
+   * unique non-empty {@link Period#id}, or {@link C#INDEX_UNSET} if no consistent match exists.
+   */
+  private static int findMatchingIndexForFirstPeriod(
+      DashManifest sourceManifest, DashManifest targetManifest) {
+    if (sourceManifest.getPeriodCount() == 0 || targetManifest.getPeriodCount() == 0) {
+      return C.INDEX_UNSET;
+    }
+    String firstPeriodId = nullToEmpty(sourceManifest.getPeriod(0).id);
+    if (firstPeriodId.isEmpty() || findUniquePeriodIndex(sourceManifest, firstPeriodId) != 0) {
+      return C.INDEX_UNSET;
+    }
+    int matchingIndex = findUniquePeriodIndex(targetManifest, firstPeriodId);
+    if (matchingIndex == C.INDEX_UNSET) {
+      return C.INDEX_UNSET;
+    }
+    // If all overlapping source periods start strictly before target[0] while target[matchingIndex]
+    // starts strictly after target[0], the matched ID is a later reuse across disjoint windows
+    // (such as a single-period rollover or behind manifest matching a reused tail ID), not an
+    // overlap. Requiring strict `<` preserves equal/overlapping SSAI starts with minor jitter.
+    long targetFirstPeriodStartMs = targetManifest.getPeriod(0).startMs;
+    boolean isPrecedingReusedIdMatch =
+        matchingIndex > 0
+            && targetFirstPeriodStartMs < targetManifest.getPeriod(matchingIndex).startMs;
+    int overlapCount =
+        min(sourceManifest.getPeriodCount(), targetManifest.getPeriodCount() - matchingIndex);
+    for (int i = 0; i < overlapCount; i++) {
+      if (i > 0
+          && !nullToEmpty(sourceManifest.getPeriod(i).id)
+              .equals(nullToEmpty(targetManifest.getPeriod(matchingIndex + i).id))) {
+        return C.INDEX_UNSET;
+      }
+      long sourceStartMs = sourceManifest.getPeriod(i).startMs;
+      long targetStartMs = targetManifest.getPeriod(matchingIndex + i).startMs;
+      long sourceDurationMs = sourceManifest.getPeriodDurationMs(i);
+      long targetDurationMs = targetManifest.getPeriodDurationMs(matchingIndex + i);
+      // Reject reused IDs whose known positive-duration intervals do not overlap.
+      if ((sourceDurationMs > 0 && sourceStartMs + sourceDurationMs <= targetStartMs)
+          || (targetDurationMs > 0 && targetStartMs + targetDurationMs <= sourceStartMs)) {
+        return C.INDEX_UNSET;
+      }
+      if (sourceStartMs >= targetFirstPeriodStartMs) {
+        isPrecedingReusedIdMatch = false;
+      }
+    }
+    return isPrecedingReusedIdMatch ? C.INDEX_UNSET : matchingIndex;
+  }
+
+  private static int findUniquePeriodIndex(DashManifest manifest, String periodId) {
+    int matchingIndex = C.INDEX_UNSET;
+    for (int i = 0; i < manifest.getPeriodCount(); i++) {
+      if (periodId.equals(manifest.getPeriod(i).id)) {
+        if (matchingIndex != C.INDEX_UNSET) {
+          return C.INDEX_UNSET;
+        }
+        matchingIndex = i;
+      }
+    }
+    return matchingIndex;
   }
 
   private static boolean hasVideoOrAudioAdaptationSets(Period period) {

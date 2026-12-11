@@ -19,7 +19,9 @@ import static androidx.media3.common.util.Util.createHandlerForCurrentLooper;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static java.lang.Math.min;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -31,6 +33,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.net.Uri;
 import android.os.Looper;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaItem.LiveConfiguration;
 import androidx.media3.common.ParserException;
@@ -47,14 +50,20 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest;
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
+import androidx.media3.exoplayer.source.SampleStream;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.exoplayer.trackselection.FixedTrackSelection;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.upstream.ParsingLoadable;
 import androidx.media3.exoplayer.util.ReleasableExecutor;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -70,14 +79,18 @@ import okhttp3.HttpUrl;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okio.Buffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit test for {@link DashMediaSource}. */
 @RunWith(AndroidJUnit4.class)
 public final class DashMediaSourceTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private MockWebServer mockWebServer;
   private int enqueueCounter;
@@ -1419,6 +1432,876 @@ public final class DashMediaSourceTest {
     assertThat(actionExhausted).isEqualTo(Loader.DONT_RETRY_FATAL);
     verify(mockListener)
         .onLoadError(anyInt(), any(), any(), any(), any(IOException.class), eq(true));
+  }
+
+  @Test
+  public void prepare_evictsEqualStartPeriods_matchesByUniquePeriodId() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("next");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(3));
+  }
+
+  @Test
+  public void prepare_evictsOverlappingPeriod_updatesActivePeriod() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S", /* includeAudio= */ false),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S", /* includeAudio= */ false),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S", /* includeAudio= */ true),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S", /* includeAudio= */ true));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S", /* includeAudio= */ true),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S", /* includeAudio= */ true),
+            buildPeriodXml(/* id= */ "appended", /* start= */ "PT30S", /* includeAudio= */ false));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+    List<Timeline> capturedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> capturedTimelines.add(timeline);
+    @Nullable MediaPeriod contentPeriod = null;
+    @Nullable MediaPeriod nextPeriod = null;
+
+    try {
+      mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+      waitForTimelineCountOrSourceError(mediaSource, capturedTimelines, /* expectedCount= */ 1);
+      DefaultAllocator allocator =
+          new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE);
+      contentPeriod =
+          mediaSource.createPeriod(
+              new MediaSource.MediaPeriodId(capturedTimelines.get(0).getUidOfPeriod(2)),
+              allocator,
+              /* startPositionUs= */ 0L);
+      prepareMediaPeriod(contentPeriod);
+      SampleStream[] contentStreams = selectTrackGroup(contentPeriod, /* groupIndex= */ 1);
+      nextPeriod =
+          mediaSource.createPeriod(
+              new MediaSource.MediaPeriodId(capturedTimelines.get(0).getUidOfPeriod(3)),
+              allocator,
+              /* startPositionUs= */ 0L);
+      prepareMediaPeriod(nextPeriod);
+      SampleStream[] nextStreams = selectTrackGroup(nextPeriod, /* groupIndex= */ 1);
+
+      waitForTimelineCountOrSourceError(mediaSource, capturedTimelines, /* expectedCount= */ 2);
+
+      Timeline initialTimeline = capturedTimelines.get(0);
+      Timeline updatedTimeline = capturedTimelines.get(1);
+      assertThat(contentStreams[0]).isNotNull();
+      assertThat(nextStreams[0]).isNotNull();
+      contentStreams[0].maybeThrowError();
+      nextStreams[0].maybeThrowError();
+      assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+      assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+      assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("next");
+      assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+      assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(3));
+    } finally {
+      if (nextPeriod != null) {
+        mediaSource.releasePeriod(nextPeriod);
+      }
+      if (contentPeriod != null) {
+        mediaSource.releasePeriod(contentPeriod);
+      }
+      mediaSource.releaseSource(caller);
+    }
+  }
+
+  @Test
+  public void prepare_firstPeriodStartShifts_matchesByUniquePeriodId() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10.033S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(3));
+  }
+
+  @Test
+  public void prepare_duplicateIdsInOldManifest_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "0", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "0", /* start= */ "PT5S"));
+    String updatedManifest = buildDynamicMpd(buildPeriodXml(/* id= */ "0", /* start= */ "PT10S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(1);
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 2);
+  }
+
+  @Test
+  public void prepare_duplicateIdsInNewManifest_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "dup", /* start= */ "PT5S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "dup", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "dup", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 2);
+  }
+
+  @Test
+  public void prepare_nullFirstPeriodId_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ null, /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ null, /* start= */ "PT15S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_missingFirstPeriodId_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "a", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "b", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "c", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "d", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+  }
+
+  @Test
+  public void prepare_emptyFirstPeriodId_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "", /* start= */ "PT5S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "later", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 2);
+  }
+
+  @Test
+  public void prepare_mismatchedOverlappingPeriodId_fallsBackToStartTime() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT5S"),
+            buildPeriodXml(/* id= */ "oldNext", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "newNext", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_missingAdvertisedPeriod_throwsStaleException() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+    List<Timeline> capturedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> capturedTimelines.add(timeline);
+
+    try {
+      mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+
+      assertThrows(
+          DashManifestStaleException.class,
+          () ->
+              waitForTimelineCountOrSourceError(
+                  mediaSource, capturedTimelines, /* expectedCount= */ 2));
+      assertThat(capturedTimelines).hasSize(1);
+    } finally {
+      mediaSource.releaseSource(caller);
+    }
+  }
+
+  @Test
+  public void prepare_behindManifestWithEvictedPeriod_retriesUntilFresh() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String freshManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "appended", /* start= */ "PT30S"));
+    String behindManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(initialManifest, freshManifest, behindManifest, freshManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 3);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline freshTimeline = capturedTimelines.get(1);
+    Timeline recoveredTimeline = capturedTimelines.get(2);
+    assertThat(capturedTimelines).hasSize(3);
+    assertThat(recoveredTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(recoveredTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(getPeriodId(recoveredTimeline, /* periodIndex= */ 1)).isEqualTo("next");
+    assertThat(getPeriodId(recoveredTimeline, /* periodIndex= */ 2)).isEqualTo("appended");
+    assertThat(recoveredTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+    assertThat(recoveredTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(3));
+    assertThat(recoveredTimeline.getUidOfPeriod(2)).isEqualTo(freshTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_noEvictionAndFirstStartShifts_keepsPeriodUids() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10.033S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(0));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+  }
+
+  @Test
+  public void prepare_evictedPeriodIdReusedAtEnd_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 2)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_rolloverReusingOldFirstIdAtEnd_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 2);
+  }
+
+  @Test
+  public void prepare_unmatchedFirstAndReusedIdAtEnd_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ null, /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ null, /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"),
+            buildPeriodXml(/* id= */ null, /* start= */ "PT40S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(4);
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_rolloverReusingOldIdAtStart_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content1", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "next1", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "content2", /* start= */ "PT30S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT60S"),
+            buildPeriodXml(/* id= */ "content4", /* start= */ "PT70S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("slate");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("content4");
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 4);
+  }
+
+  @Test
+  public void prepare_behindManifestAfterTailPeriodIdReuse_retriesUntilFresh() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    String behindManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String freshManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"),
+            buildPeriodXml(/* id= */ "content2", /* start= */ "PT40S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(initialManifest, behindManifest, freshManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 2)).isEqualTo("content2");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_evictsEqualStartWithBackwardShift_matchesById() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(buildPeriodXml(/* id= */ "content", /* start= */ "PT9.967S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(1);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+  }
+
+  @Test
+  public void prepare_behindOverlappingAfterTailIdReuse_retriesUntilFresh() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    String behindManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String freshManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"),
+            buildPeriodXml(/* id= */ "content2", /* start= */ "PT40S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(initialManifest, behindManifest, freshManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 2)).isEqualTo("content2");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_twoPeriodBehindAfterTailIdReuse_retriesUntilFresh() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    String behindManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String freshManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"),
+            buildPeriodXml(/* id= */ "content2", /* start= */ "PT40S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(initialManifest, behindManifest, freshManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("slate");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("content2");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+  }
+
+  @Test
+  public void prepare_overlappingEvictionWithTailIdReuse_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.4S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT10.5S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10.4S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT10.5S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.5S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 2)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+    assertThat(updatedTimeline.getUidOfPeriod(1)).isEqualTo(initialTimeline.getUidOfPeriod(2));
+  }
+
+  @Test
+  public void prepare_twoPeriodEvictionWithTailIdReuse_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("content");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0)).isEqualTo(initialTimeline.getUidOfPeriod(1));
+  }
+
+  @Test
+  public void prepare_singlePeriodRolloverReusingOldId_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content1", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "content2", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(buildPeriodXml(/* id= */ "slate", /* start= */ "PT60S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(1);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 3);
+  }
+
+  @Test
+  public void prepare_rolloverToOverlappingReusingFirstId_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT20.2S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("ad");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 2);
+  }
+
+  @Test
+  public void prepare_singlePeriodRolloverReusingFirstId_updatesTimeline() throws Exception {
+    String initialManifest =
+        buildDynamicMpd(buildPeriodXml(/* id= */ "slate", /* start= */ "PT0S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT30S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline initialTimeline = capturedTimelines.get(0);
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(2);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("next");
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 1)).isEqualTo("slate");
+    assertThat(updatedTimeline.getUidOfPeriod(0))
+        .isEqualTo((int) initialTimeline.getUidOfPeriod(0) + 1);
+  }
+
+  @Test
+  public void prepare_idMatchingDisabled_matchesByStartTime() throws Exception {
+    Flags.disableFlag(Flags.FLAG_MATCH_DASH_PERIODS_BY_ID);
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "ad", /* start= */ "PT0S"),
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    String updatedManifest =
+        buildDynamicMpd(buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"));
+    DashMediaSource mediaSource =
+        createDynamicDashMediaSource(
+            new DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount= */ 0),
+            initialManifest,
+            updatedManifest);
+    List<Timeline> capturedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> capturedTimelines.add(timeline);
+
+    try {
+      mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+
+      assertThrows(
+          DashManifestStaleException.class,
+          () ->
+              waitForTimelineCountOrSourceError(
+                  mediaSource, capturedTimelines, /* expectedCount= */ 2));
+      assertThat(capturedTimelines).hasSize(1);
+    } finally {
+      mediaSource.releaseSource(caller);
+    }
+  }
+
+  @Test
+  public void prepare_idMatchingDisabled_acceptsPrependedPeriod() throws Exception {
+    Flags.disableFlag(Flags.FLAG_MATCH_DASH_PERIODS_BY_ID);
+    String initialManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    String updatedManifest =
+        buildDynamicMpd(
+            buildPeriodXml(/* id= */ "slate", /* start= */ "PT10.2S"),
+            buildPeriodXml(/* id= */ "content", /* start= */ "PT10S"),
+            buildPeriodXml(/* id= */ "next", /* start= */ "PT20S"));
+    DashMediaSource mediaSource = createDynamicDashMediaSource(initialManifest, updatedManifest);
+
+    List<Timeline> capturedTimelines =
+        prepareAndCaptureTimelines(mediaSource, /* expectedTimelineCount= */ 2);
+
+    Timeline updatedTimeline = capturedTimelines.get(1);
+    assertThat(capturedTimelines).hasSize(2);
+    assertThat(updatedTimeline.getPeriodCount()).isEqualTo(3);
+    assertThat(getPeriodId(updatedTimeline, /* periodIndex= */ 0)).isEqualTo("slate");
+  }
+
+  private static List<Timeline> prepareAndCaptureTimelines(
+      DashMediaSource mediaSource, int expectedTimelineCount) throws Exception {
+    List<Timeline> capturedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> capturedTimelines.add(timeline);
+    try {
+      mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+      waitForTimelineCountOrSourceError(mediaSource, capturedTimelines, expectedTimelineCount);
+    } finally {
+      mediaSource.releaseSource(caller);
+    }
+    return capturedTimelines;
+  }
+
+  private static @Nullable Object getPeriodId(Timeline timeline, int periodIndex) {
+    return timeline.getPeriod(periodIndex, new Timeline.Period(), /* setIds= */ true).id;
+  }
+
+  private static DashMediaSource createDynamicDashMediaSource(String... manifests) {
+    return createDynamicDashMediaSource(new DefaultLoadErrorHandlingPolicy(), manifests);
+  }
+
+  private static DashMediaSource createDynamicDashMediaSource(
+      LoadErrorHandlingPolicy loadErrorHandlingPolicy, String... manifests) {
+    AtomicInteger index = new AtomicInteger();
+    DataSource.Factory dataSourceFactory =
+        () ->
+            new ByteArrayDataSource(unusedUri ->
+                Util.getUtf8Bytes(manifests[min(index.getAndIncrement(), manifests.length - 1)]));
+    return new DashMediaSource.Factory(dataSourceFactory)
+        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        .setDownloadExecutor(() -> ReleasableExecutor.from(directExecutor(), e -> {}))
+        .createMediaSource(MediaItem.fromUri("https://example.com/manifest.mpd"));
+  }
+
+  private static void waitForTimelineCountOrSourceError(
+      DashMediaSource mediaSource, List<Timeline> timelines, int expectedCount) throws Exception {
+    runMainLooperUntil(
+        /* maxTimeDiffMs= */ 5000L,
+        () -> {
+          try {
+            mediaSource.maybeThrowSourceInfoRefreshError();
+            return timelines.size() >= expectedCount;
+          } catch (IOException e) {
+            return true;
+          }
+        });
+    mediaSource.maybeThrowSourceInfoRefreshError();
+  }
+
+  private static void prepareMediaPeriod(MediaPeriod mediaPeriod) {
+    mediaPeriod.prepare(
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod period) {}
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {}
+        },
+        /* positionUs= */ 0L);
+  }
+
+  private static SampleStream[] selectTrackGroup(MediaPeriod mediaPeriod, int groupIndex) {
+    ExoTrackSelection selection =
+        new FixedTrackSelection(mediaPeriod.getTrackGroups().get(groupIndex), /* track= */ 0);
+    SampleStream[] streams = new SampleStream[1];
+    long unused =
+        mediaPeriod.selectTracks(
+            new ExoTrackSelection[] {selection},
+            new boolean[1],
+            streams,
+            new boolean[1],
+            /* positionUs= */ 0L);
+    return streams;
+  }
+
+  private static String buildDynamicMpd(String... periodXmls) {
+    StringBuilder builder =
+        new StringBuilder()
+            .append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+            .append("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"dynamic\"")
+            .append(" minimumUpdatePeriod=\"PT1S\"")
+            .append(" availabilityStartTime=\"2020-01-01T00:00:00Z\"")
+            .append(" minBufferTime=\"PT1S\">\n")
+            .append("  <UTCTiming schemeIdUri=\"urn:mpeg:dash:utc:direct:2014\"")
+            .append(" value=\"2020-01-01T01:00:00Z\" />\n");
+    for (String periodXml : periodXmls) {
+      builder.append(periodXml).append('\n');
+    }
+    return builder.append("</MPD>").toString();
+  }
+
+  private static String buildPeriodXml(@Nullable String id, String start) {
+    return buildPeriodXml(id, start, /* includeAudio= */ false);
+  }
+
+  private static String buildPeriodXml(@Nullable String id, String start, boolean includeAudio) {
+    StringBuilder builder = new StringBuilder("<Period");
+    if (id != null) {
+      builder.append(" id=\"").append(id).append('"');
+    }
+    builder
+        .append(" start=\"")
+        .append(start)
+        .append("\">")
+        .append("<AdaptationSet mimeType=\"video/mp4\">")
+        .append("<Representation id=\"v0\" bandwidth=\"100000\" width=\"640\" height=\"360\">")
+        .append("<SegmentTemplate timescale=\"1\" startNumber=\"1\">")
+        .append("<SegmentTimeline><S t=\"0\" d=\"10\" /></SegmentTimeline>")
+        .append("</SegmentTemplate>")
+        .append("</Representation>")
+        .append("</AdaptationSet>");
+    if (includeAudio) {
+      builder
+          .append("<AdaptationSet mimeType=\"audio/mp4\">")
+          .append("<Representation id=\"a0\" bandwidth=\"64000\" audioSamplingRate=\"48000\">")
+          .append("<SegmentTemplate timescale=\"1\" startNumber=\"1\">")
+          .append("<SegmentTimeline><S t=\"0\" d=\"10\" /></SegmentTimeline>")
+          .append("</SegmentTemplate>")
+          .append("</Representation>")
+          .append("</AdaptationSet>");
+    }
+    return builder.append("</Period>").toString();
   }
 
   private static Window prepareAndWaitForTimelineRefresh(MediaSource mediaSource) throws Exception {
