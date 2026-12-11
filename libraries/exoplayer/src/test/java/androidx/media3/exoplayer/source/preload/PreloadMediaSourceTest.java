@@ -24,7 +24,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -42,12 +44,14 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Tracks;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.SystemClock;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.LoadControl;
+import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
@@ -74,6 +78,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.test.utils.FakeAudioRenderer;
+import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeMediaSourceFactory;
@@ -85,9 +90,12 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -96,6 +104,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -109,6 +118,13 @@ public final class PreloadMediaSourceTest {
   private static final int TARGET_PRELOAD_DURATION_US = 10000;
   private static final int LARGE_TARGET_BUFFER_BYTES_FOR_PRELOAD = Integer.MAX_VALUE;
   private static final int SMALL_TARGET_BUFFER_BYTES_FOR_PRELOAD = 1024;
+  private static final Format VIDEO_FORMAT =
+      new Format.Builder()
+          .setSampleMimeType(MimeTypes.VIDEO_H264)
+          .setAverageBitrate(800_000)
+          .setWidth(1280)
+          .setHeight(720)
+          .build();
 
   private LoadControl loadControl;
   private BandwidthMeter bandwidthMeter;
@@ -1247,6 +1263,633 @@ public final class PreloadMediaSourceTest {
   }
 
   @Test
+  public void stop_immediatelyAfterPreloadOnPreloadLooper_doesNotStartPreloading() {
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onTracksSelected(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void stop_immediatelyAfterPreloadFromAnotherThread_doesNotStartPreloading() {
+    HandlerThread preloadThread = new HandlerThread("preload");
+    preloadThread.start();
+    try {
+      shadowOf(preloadThread.getLooper()).pause();
+      preloadMediaSource =
+          createPreloadMediaSourceFactory(preloadThread.getLooper()).createMediaSource(mediaItem);
+
+      preloadMediaSource.preload(/* startPositionUs= */ 0L);
+      preloadMediaSource.stop();
+      shadowOf(preloadThread.getLooper()).unPause();
+      shadowOf(preloadThread.getLooper()).idle();
+
+      verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+      verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+      verify(mockPreloadControl, never()).onTracksSelected(eq(preloadMediaSource));
+    } finally {
+      releaseAndQuitPreloadThread(preloadThread);
+    }
+  }
+
+  @Test
+  public void clear_immediatelyAfterPreloadOnPreloadLooper_doesNotStartPreloading() {
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    preloadMediaSource.clear();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onTracksSelected(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void clear_immediatelyAfterPreloadFromAnotherThread_doesNotStartPreloading() {
+    HandlerThread preloadThread = new HandlerThread("preload");
+    preloadThread.start();
+    try {
+      shadowOf(preloadThread.getLooper()).pause();
+      preloadMediaSource =
+          createPreloadMediaSourceFactory(preloadThread.getLooper()).createMediaSource(mediaItem);
+
+      preloadMediaSource.preload(/* startPositionUs= */ 0L);
+      preloadMediaSource.clear();
+      shadowOf(preloadThread.getLooper()).unPause();
+      shadowOf(preloadThread.getLooper()).idle();
+
+      verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+      verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+      verify(mockPreloadControl, never()).onTracksSelected(eq(preloadMediaSource));
+    } finally {
+      releaseAndQuitPreloadThread(preloadThread);
+    }
+  }
+
+  @Test
+  public void preload_afterReleasePreloadMediaSource_doesNotStartPreloading() {
+    PreloadMediaSource source = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+    source.releasePreloadMediaSource();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    source.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(source));
+    verify(mockPreloadControl, never()).onTracksSelected(eq(source));
+  }
+
+  @Test
+  public void stop_duringLoading_suppressesCallbacksWithoutReleasingPeriod() {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ false);
+    RecordingFakeMediaSource fakeMediaSource = new RecordingFakeMediaSource();
+    preloadMediaSource =
+        createPreloadMediaSourceFactory(
+                new DefaultTrackSelector(ApplicationProvider.getApplicationContext()),
+                loadControl,
+                Util.getCurrentOrMainLooper())
+            .setClock(fakeClock)
+            .createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    clearInvocations(mockPreloadControl);
+    fakeMediaSource.streamError = new IOException("Stream error");
+
+    preloadMediaSource.stop();
+    checkNotNull(fakeMediaSource.capturedCallback.get())
+        .onContinueLoadingRequested(checkNotNull(fakeMediaSource.mediaPeriod.get()));
+    fakeClock.advanceTime(200);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(fakeMediaSource.periodReleased.get()).isFalse();
+    verify(mockPreloadControl, never())
+        .onContinueLoadingRequested(eq(preloadMediaSource), anyLong());
+    verify(mockPreloadControl, never()).onPreloadError(any(), eq(preloadMediaSource));
+  }
+
+  @Test
+  public void stop_onPreloadLooperWithQueuedPeriodCallback_suppressesCallbacks() {
+    RecordingFakeMediaSource fakeMediaSource = new RecordingFakeMediaSource();
+    preloadMediaSource =
+        createPreloadMediaSourceFactory(
+                new DefaultTrackSelector(ApplicationProvider.getApplicationContext()),
+                loadControl,
+                Util.getCurrentOrMainLooper())
+            .createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    clearInvocations(mockPreloadControl);
+    checkNotNull(fakeMediaSource.capturedCallback.get())
+        .onContinueLoadingRequested(checkNotNull(fakeMediaSource.mediaPeriod.get()));
+
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(fakeMediaSource.periodReleased.get()).isFalse();
+    verify(mockPreloadControl, never())
+        .onContinueLoadingRequested(eq(preloadMediaSource), anyLong());
+  }
+
+  @Test
+  public void preload_afterStopDuringPeriodPreparation_reusesPeriodAndResumesPreparation() {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ false);
+    DeferredPrepareFakeMediaSource fakeMediaSource = new DeferredPrepareFakeMediaSource();
+    preloadMediaSource =
+        createPreloadMediaSourceFactory().setClock(fakeClock).createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    fakeMediaSource.prepareError = new IOException("Prepare error");
+    fakeClock.advanceTime(200);
+    shadowOf(Looper.getMainLooper()).idle();
+    fakeMediaSource.prepareError = null;
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(fakeMediaSource.createPeriodCount.get()).isEqualTo(1);
+    assertThat(fakeMediaSource.periodReleased.get()).isFalse();
+    assertThat(fakeMediaSource.continueLoadingCalled.get()).isTrue();
+    verify(mockPreloadControl, times(2)).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onPreloadError(any(), eq(preloadMediaSource));
+  }
+
+  @Test
+  public void createPeriod_afterStopDuringPreparation_reusesAndResumesPeriod() {
+    DeferredPrepareFakeMediaSource fakeMediaSource = new DeferredPrepareFakeMediaSource();
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    AtomicReference<Timeline> playerTimelineRef = new AtomicReference<>();
+    AtomicBoolean playerPeriodPrepared = new AtomicBoolean();
+    MediaPeriod.Callback playerCallback =
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod mediaPeriod) {
+            playerPeriodPrepared.set(true);
+          }
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {
+            source.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+          }
+        };
+
+    preloadMediaSource.prepareSource(
+        (source, timeline) -> playerTimelineRef.set(timeline), PlayerId.UNSET, bandwidthMeter);
+    Pair<Object, Long> periodPosition =
+        checkNotNull(playerTimelineRef.get())
+            .getPeriodPositionUs(
+                new Timeline.Window(),
+                new Timeline.Period(),
+                /* windowIndex= */ 0,
+                /* windowPositionUs= */ 0L);
+    MediaPeriod playerMediaPeriod =
+        preloadMediaSource.createPeriod(
+            new MediaSource.MediaPeriodId(periodPosition.first),
+            loadControl.getAllocator(PlayerId.UNSET),
+            periodPosition.second);
+    playerMediaPeriod.prepare(playerCallback, periodPosition.second);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(fakeMediaSource.createPeriodCount.get()).isEqualTo(1);
+    assertThat(fakeMediaSource.periodReleased.get()).isFalse();
+    assertThat(playerPeriodPrepared.get()).isTrue();
+    verify(mockPreloadControl).onUsedByPlayer(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onTracksSelected(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onPreloadError(any(), eq(preloadMediaSource));
+  }
+
+  @Test
+  public void clear_fromAnotherThreadBehindInFlightStopPreloading_releasesPeriod() {
+    HandlerThread preloadThread = new HandlerThread("preload");
+    preloadThread.start();
+    try {
+      when(mockPreloadControl.onContinueLoadingRequested(any(), anyLong())).thenReturn(false);
+      RecordingFakeMediaSource fakeMediaSource = new RecordingFakeMediaSource();
+      preloadMediaSource =
+          createPreloadMediaSourceFactory(
+                  new DefaultTrackSelector(ApplicationProvider.getApplicationContext()),
+                  loadControl,
+                  preloadThread.getLooper())
+              .createMediaSource(fakeMediaSource);
+      preloadMediaSource.preload(/* startPositionUs= */ 0L);
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(preloadThread.getLooper()).pause();
+      checkNotNull(fakeMediaSource.capturedCallback.get())
+          .onContinueLoadingRequested(checkNotNull(fakeMediaSource.mediaPeriod.get()));
+
+      preloadMediaSource.clear();
+      shadowOf(preloadThread.getLooper()).unPause();
+      shadowOf(preloadThread.getLooper()).idle();
+
+      verify(mockPreloadControl).onContinueLoadingRequested(eq(preloadMediaSource), anyLong());
+      assertThat(fakeMediaSource.periodReleased.get()).isTrue();
+    } finally {
+      releaseAndQuitPreloadThread(preloadThread);
+    }
+  }
+
+  @Test
+  public void preload_differentPositionAfterStoppedPeriodError_replacesPeriod() {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ false);
+    AtomicInteger createPeriodCount = new AtomicInteger();
+    AtomicBoolean firstPeriodReleased = new AtomicBoolean();
+    AtomicBoolean throwErrorOnFirstPeriod = new AtomicBoolean();
+    IOException prepareException = new IOException("Prepare error on first period");
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource() {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            int periodIndex = createPeriodCount.incrementAndGet();
+            if (periodIndex == 1) {
+              return new FakeMediaPeriod(
+                  trackGroupArray,
+                  allocator,
+                  FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                  mediaSourceEventDispatcher,
+                  drmSessionManager,
+                  drmEventDispatcher,
+                  /* deferOnPrepared= */ true) {
+                @Override
+                public void maybeThrowPrepareError() throws IOException {
+                  if (throwErrorOnFirstPeriod.get()) {
+                    throw prepareException;
+                  }
+                }
+
+                @Override
+                public void release() {
+                  super.release();
+                  firstPeriodReleased.set(true);
+                }
+              };
+            }
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                mediaSourceEventDispatcher);
+          }
+        };
+    preloadMediaSource =
+        createPreloadMediaSourceFactory().setClock(fakeClock).createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    throwErrorOnFirstPeriod.set(true);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 1_000L);
+    fakeClock.advanceTime(200);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(createPeriodCount.get()).isEqualTo(2);
+    assertThat(firstPeriodReleased.get()).isTrue();
+    verify(mockPreloadControl, times(2)).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onPreloadError(any(), eq(preloadMediaSource));
+  }
+
+  @Test
+  public void prepareSource_whilePreloadQueued_cancelsQueuedPreload() {
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> {};
+    try {
+      preloadMediaSource.preload(/* startPositionUs= */ 0L);
+
+      preloadMediaSource.prepareSource(caller, PlayerId.UNSET, bandwidthMeter);
+      shadowOf(Looper.getMainLooper()).idle();
+
+      verify(mockPreloadControl, times(1)).onUsedByPlayer(eq(preloadMediaSource));
+      verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+      verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+    } finally {
+      preloadMediaSource.releaseSource(caller);
+    }
+  }
+
+  @Test
+  public void prepareAndReleaseSource_whilePreloadQueued_doesNotStartPreload() {
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> {};
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    preloadMediaSource.prepareSource(caller, PlayerId.UNSET, bandwidthMeter);
+    preloadMediaSource.releaseSource(caller);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(mockPreloadControl, times(1)).onUsedByPlayer(eq(preloadMediaSource));
+    verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void releasePreloadMediaSource_immediatelyAfterPreload_cancelsPreload() {
+    PreloadMediaSource source = createPreloadMediaSourceFactory().createMediaSource(mediaItem);
+
+    source.preload(/* startPositionUs= */ 0L);
+    source.releasePreloadMediaSource();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(loadControl, never()).onPrepared(PlayerId.PRELOAD);
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(source));
+    verify(mockPreloadControl, never()).onTracksSelected(eq(source));
+  }
+
+  @Test
+  public void stop_beforeSourceInfoRefreshed_suppressesOnSourcePrepared() {
+    FakeMediaSource fakeMediaSource = new FakeMediaSource(/* timeline= */ null);
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    fakeMediaSource.setNewSourceInfo(new FakeTimeline());
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(mockPreloadControl, never()).onSourcePrepared(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_afterStopBeforeSourceInfoRefreshed_notifiesOnSourcePrepared() {
+    FakeMediaSource fakeMediaSource = new FakeMediaSource(/* timeline= */ null);
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    fakeMediaSource.setNewSourceInfo(new FakeTimeline());
+    shadowOf(Looper.getMainLooper()).idle();
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(mockPreloadControl).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_afterStopDuringLoading_reusesPeriodAndCompletes() {
+    AtomicInteger createPeriodCount = new AtomicInteger();
+    AtomicBoolean allowContinueLoading = new AtomicBoolean(false);
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource() {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            createPeriodCount.incrementAndGet();
+            return super.createMediaPeriod(
+                id,
+                trackGroupArray,
+                allocator,
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                transferListener);
+          }
+        };
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(Parameters parameters) {
+            return allowContinueLoading.get();
+          }
+        };
+    preloadMediaSource =
+        createPreloadMediaSourceFactory(
+                new FakeTrackSelector(), customLoadControl, Util.getCurrentOrMainLooper())
+            .createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    allowContinueLoading.set(true);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(createPeriodCount.get()).isEqualTo(1);
+    verify(mockPreloadControl, times(2)).onTracksSelected(eq(preloadMediaSource));
+    verify(mockPreloadControl).onLoadedToTheEndOfSource(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_calledTwiceBeforeRunning_coalescesToLatestPosition() {
+    List<Long> createdStartPositionsUs = new ArrayList<>();
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource() {
+          @Override
+          public MediaPeriod createPeriod(
+              MediaPeriodId id, Allocator allocator, long startPositionUs) {
+            createdStartPositionsUs.add(startPositionUs);
+            return super.createPeriod(id, allocator, startPositionUs);
+          }
+        };
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(fakeMediaSource);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    preloadMediaSource.preload(/* startPositionUs= */ 1_000L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(createdStartPositionsUs)
+        .containsExactly(
+            FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                + 1_000L);
+    verify(mockPreloadControl, times(1)).onSourcePrepared(eq(preloadMediaSource));
+    verify(mockPreloadControl, times(1)).onTracksSelected(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_immediatelyAfterStopFromAnotherThread_startsPreloading() {
+    HandlerThread preloadThread = new HandlerThread("preload");
+    preloadThread.start();
+    try {
+      shadowOf(preloadThread.getLooper()).pause();
+      preloadMediaSource =
+          createPreloadMediaSourceFactory(preloadThread.getLooper()).createMediaSource(mediaItem);
+
+      preloadMediaSource.stop();
+      preloadMediaSource.preload(/* startPositionUs= */ 0L);
+      shadowOf(preloadThread.getLooper()).unPause();
+      shadowOf(preloadThread.getLooper()).idle();
+
+      verify(mockPreloadControl).onSourcePrepared(eq(preloadMediaSource));
+      verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
+    } finally {
+      releaseAndQuitPreloadThread(preloadThread);
+    }
+  }
+
+  @Test
+  public void onContinueLoadingRequested_queuedBeforeOnPrepared_selectsTracksFirst() {
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource() {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              public synchronized void prepare(Callback callback, long positionUs) {
+                callback.onContinueLoadingRequested(this);
+                super.prepare(callback, positionUs);
+              }
+            };
+          }
+        };
+    preloadMediaSource = createPreloadMediaSourceFactory().createMediaSource(fakeMediaSource);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    InOrder inOrder = inOrder(mockPreloadControl);
+    inOrder.verify(mockPreloadControl).onSourcePrepared(eq(preloadMediaSource));
+    inOrder.verify(mockPreloadControl).onTracksSelected(eq(preloadMediaSource));
+    inOrder.verify(mockPreloadControl).onLoadedToTheEndOfSource(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void onContinueLoadingRequested_twoQueuedWhileBlocked_callsUnableToContinueOnce() {
+    HandlerWrapper preloadHandler =
+        SystemClock.DEFAULT.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    AtomicBoolean allowContinueLoading = new AtomicBoolean(true);
+    AtomicInteger blockedContinueLoadingChecks = new AtomicInteger();
+    AtomicReference<MediaPeriod> wrappedPeriodRef = new AtomicReference<>();
+    AtomicReference<MediaPeriod.Callback> periodCallbackRef = new AtomicReference<>();
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource(new FakeTimeline(), VIDEO_FORMAT) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                /* trackDataFactory= */ (format, mediaPeriodId) -> ImmutableList.of(),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              public synchronized void prepare(Callback callback, long positionUs) {
+                wrappedPeriodRef.set(this);
+                periodCallbackRef.set(callback);
+                super.prepare(callback, positionUs);
+              }
+
+              @Override
+              public long getBufferedPositionUs() {
+                return FakeTimeline.TimelineWindowDefinition
+                    .DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+              }
+            };
+          }
+        };
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(Parameters parameters) {
+            if (!allowContinueLoading.get()) {
+              blockedContinueLoadingChecks.incrementAndGet();
+              return false;
+            }
+            return true;
+          }
+        };
+    preloadMediaSource =
+        createPreloadMediaSourceFactory(
+                new FakeTrackSelector(), customLoadControl, Looper.getMainLooper())
+            .createMediaSource(fakeMediaSource);
+    when(mockPreloadControl.onLoadingUnableToContinue(eq(preloadMediaSource)))
+        .thenAnswer(invocation -> {
+          preloadHandler.post(() -> allowContinueLoading.set(true));
+          return true;
+        });
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    allowContinueLoading.set(false);
+    MediaPeriod.Callback periodCallback = checkNotNull(periodCallbackRef.get());
+    MediaPeriod wrappedPeriod = checkNotNull(wrappedPeriodRef.get());
+
+    periodCallback.onContinueLoadingRequested(wrappedPeriod);
+    periodCallback.onContinueLoadingRequested(wrappedPeriod);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(blockedContinueLoadingChecks.get()).isEqualTo(2);
+    verify(mockPreloadControl, times(1)).onLoadingUnableToContinue(eq(preloadMediaSource));
+  }
+
+  @Test
+  public void preload_afterStopWhenLoadedToEnd_completesWithoutLoading() {
+    AtomicInteger continueLoadingCount =
+        preloadAfterStopWithBufferedPosition(
+            /* postStopBufferedPositionUs= */ C.TIME_END_OF_SOURCE);
+
+    assertThat(continueLoadingCount.get()).isEqualTo(1);
+    verify(mockPreloadControl).onLoadedToTheEndOfSource(eq(preloadMediaSource));
+    verify(mockPreloadControl, never()).onLoadingUnableToContinue(any());
+  }
+
+  @Test
+  public void preload_afterStopWhenTargetBuffered_completesWithoutLoading() {
+    long windowOffsetUs =
+        FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+    when(mockPreloadControl.onContinueLoadingRequested(any(), anyLong()))
+        .thenAnswer(invocation -> (long) invocation.getArgument(1) < TARGET_PRELOAD_DURATION_US);
+
+    AtomicInteger continueLoadingCount =
+        preloadAfterStopWithBufferedPosition(windowOffsetUs + TARGET_PRELOAD_DURATION_US);
+
+    assertThat(continueLoadingCount.get()).isEqualTo(1);
+    verify(mockPreloadControl)
+        .onContinueLoadingRequested(eq(preloadMediaSource), eq((long) TARGET_PRELOAD_DURATION_US));
+    verify(mockPreloadControl, never()).onLoadingUnableToContinue(any());
+    verify(mockPreloadControl, never()).onLoadedToTheEndOfSource(any());
+  }
+
+  @Test
   public void releaseSourceByAllExternalCallers_preloadNotCalledBefore_releaseInternalSource() {
     AtomicReference<MediaSource> internalSourceReference = new AtomicReference<>();
     MediaSource.Factory mockMediaSourceFactory = mock(MediaSource.Factory.class);
@@ -1483,6 +2126,98 @@ public final class PreloadMediaSourceTest {
     verify(internalSource, times(0)).releaseSource(any());
   }
 
+  private PreloadMediaSource.Factory createPreloadMediaSourceFactory() {
+    return createPreloadMediaSourceFactory(Util.getCurrentOrMainLooper());
+  }
+
+  private PreloadMediaSource.Factory createPreloadMediaSourceFactory(Looper preloadLooper) {
+    return createPreloadMediaSourceFactory(new FakeTrackSelector(), loadControl, preloadLooper);
+  }
+
+  private PreloadMediaSource.Factory createPreloadMediaSourceFactory(
+      TrackSelector trackSelector, LoadControl loadControl, Looper preloadLooper) {
+    trackSelector.init(unused -> {}, bandwidthMeter);
+    return new PreloadMediaSource.Factory(
+        new FakeMediaSourceFactory(),
+        mockPreloadControl,
+        trackSelector,
+        bandwidthMeter,
+        getRendererCapabilities(renderersFactory),
+        loadControl,
+        preloadLooper);
+  }
+
+  private void releaseAndQuitPreloadThread(HandlerThread preloadThread) {
+    shadowOf(preloadThread.getLooper()).unPause();
+    if (preloadMediaSource != null) {
+      preloadMediaSource.releasePreloadMediaSource();
+      shadowOf(preloadThread.getLooper()).idle();
+      preloadMediaSource = null;
+    }
+    preloadThread.quit();
+  }
+
+  private AtomicInteger preloadAfterStopWithBufferedPosition(long postStopBufferedPositionUs) {
+    AtomicLong bufferedPositionUs =
+        new AtomicLong(
+            FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US);
+    AtomicInteger continueLoadingCount = new AtomicInteger();
+    AtomicBoolean allowContinueLoading = new AtomicBoolean(true);
+    FakeMediaSource fakeMediaSource =
+        new FakeMediaSource(new FakeTimeline(), VIDEO_FORMAT) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                /* trackDataFactory= */ (format, mediaPeriodId) -> ImmutableList.of(),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              public long getBufferedPositionUs() {
+                return bufferedPositionUs.get();
+              }
+
+              @Override
+              public boolean continueLoading(LoadingInfo loadingInfo) {
+                continueLoadingCount.incrementAndGet();
+                return true;
+              }
+            };
+          }
+        };
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(Parameters parameters) {
+            return allowContinueLoading.get();
+          }
+        };
+    preloadMediaSource =
+        createPreloadMediaSourceFactory(
+                new FakeTrackSelector(), customLoadControl, Util.getCurrentOrMainLooper())
+            .createMediaSource(fakeMediaSource);
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    preloadMediaSource.stop();
+    shadowOf(Looper.getMainLooper()).idle();
+    bufferedPositionUs.set(postStopBufferedPositionUs);
+    allowContinueLoading.set(false);
+
+    preloadMediaSource.preload(/* startPositionUs= */ 0L);
+    shadowOf(Looper.getMainLooper()).idle();
+    return continueLoadingCount;
+  }
+
   private static RendererCapabilities[] getRendererCapabilities(RenderersFactory renderersFactory) {
     Renderer[] renderers =
         renderersFactory.createRenderers(
@@ -1496,5 +2231,128 @@ public final class PreloadMediaSourceTest {
       rendererCapabilities[i] = renderers[i].getCapabilities();
     }
     return rendererCapabilities;
+  }
+
+  private static final class RecordingFakeMediaSource extends FakeMediaSource {
+
+    public final AtomicBoolean periodReleased = new AtomicBoolean();
+    public final AtomicReference<MediaPeriod.@Nullable Callback> capturedCallback =
+        new AtomicReference<>();
+    public final AtomicReference<@Nullable FakeMediaPeriod> mediaPeriod = new AtomicReference<>();
+    public volatile @Nullable IOException streamError;
+
+    private RecordingFakeMediaSource() {
+      super(new FakeTimeline(), VIDEO_FORMAT);
+    }
+
+    @Override
+    protected MediaPeriod createMediaPeriod(
+        MediaPeriodId id,
+        TrackGroupArray trackGroupArray,
+        Allocator allocator,
+        MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+        DrmSessionManager drmSessionManager,
+        DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+        @Nullable TransferListener transferListener) {
+      FakeMediaPeriod fakeMediaPeriod =
+          new FakeMediaPeriod(
+              trackGroupArray,
+              allocator,
+              /* trackDataFactory= */ (format, mediaPeriodId) -> ImmutableList.of(),
+              mediaSourceEventDispatcher,
+              drmSessionManager,
+              drmEventDispatcher,
+              /* deferOnPrepared= */ false) {
+            @Override
+            public synchronized void prepare(Callback callback, long positionUs) {
+              capturedCallback.set(callback);
+              super.prepare(callback, positionUs);
+            }
+
+            @Override
+            protected FakeSampleStream createSampleStream(
+                Allocator allocator,
+                MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+                DrmSessionManager drmSessionManager,
+                DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                Format initialFormat,
+                List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+              return new FakeSampleStream(
+                  allocator,
+                  mediaSourceEventDispatcher,
+                  drmSessionManager,
+                  drmEventDispatcher,
+                  initialFormat,
+                  fakeSampleStreamItems) {
+                @Override
+                public void maybeThrowError() throws IOException {
+                  IOException error = streamError;
+                  if (error != null) {
+                    throw error;
+                  }
+                  super.maybeThrowError();
+                }
+              };
+            }
+
+            @Override
+            public void release() {
+              super.release();
+              periodReleased.set(true);
+            }
+          };
+      mediaPeriod.set(fakeMediaPeriod);
+      return fakeMediaPeriod;
+    }
+  }
+
+  private static final class DeferredPrepareFakeMediaSource extends FakeMediaSource {
+
+    public final AtomicInteger createPeriodCount = new AtomicInteger();
+    public final AtomicBoolean periodReleased = new AtomicBoolean();
+    public final AtomicBoolean continueLoadingCalled = new AtomicBoolean();
+    public volatile @Nullable IOException prepareError;
+
+    @Override
+    protected MediaPeriod createMediaPeriod(
+        MediaPeriodId id,
+        TrackGroupArray trackGroupArray,
+        Allocator allocator,
+        MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+        DrmSessionManager drmSessionManager,
+        DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+        @Nullable TransferListener transferListener) {
+      createPeriodCount.incrementAndGet();
+      return new FakeMediaPeriod(
+          trackGroupArray,
+          allocator,
+          FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+          mediaSourceEventDispatcher,
+          drmSessionManager,
+          drmEventDispatcher,
+          /* deferOnPrepared= */ true) {
+        @Override
+        public boolean continueLoading(LoadingInfo loadingInfo) {
+          continueLoadingCalled.set(true);
+          setPreparationComplete();
+          return true;
+        }
+
+        @Override
+        public void maybeThrowPrepareError() throws IOException {
+          IOException error = prepareError;
+          if (error != null) {
+            throw error;
+          }
+          super.maybeThrowPrepareError();
+        }
+
+        @Override
+        public void release() {
+          super.release();
+          periodReleased.set(true);
+        }
+      };
+    }
   }
 }

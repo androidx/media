@@ -744,6 +744,10 @@ public final class DefaultPreloadManager
         (PreloadMediaSourceHolder) mediaSourceHolder;
     PreloadMediaSource preloadMediaSource = preloadMediaSourceHolder.getMediaSource();
     maybeClearPreloadMediaSource(preloadMediaSource, targetPreloadStatus);
+    if (targetPreloadStatus.stage != PreloadStatus.STAGE_SPECIFIED_RANGE_CACHED
+        && preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
     if (targetPreloadStatus.equals(PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED)) {
       onSkipped(
           preloadMediaSource,
@@ -773,8 +777,28 @@ public final class DefaultPreloadManager
       // content on disk may still persist. All data will be removed only when this media is
       // removed from DefaultPreloadManager (unless setRemoveCachedContentOnSourceRelease(false)
       // is set).
-      preloadMediaSource.clear();
+      preloadMediaSource.clearAsync();
     }
+  }
+
+  @Override
+  /* package */ void stopMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    if (releaseCalled) {
+      return;
+    }
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    PreloadMediaSourceHolder preloadMediaSourceHolder =
+        (PreloadMediaSourceHolder) mediaSourceHolder;
+    if (preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
+    preloadMediaSourceHolder.getMediaSource().stop();
+  }
+
+  @Override
+  /* package */ void clearMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    ((PreloadMediaSourceHolder) mediaSourceHolder).getMediaSource().clearAsync();
   }
 
   @Override
@@ -951,15 +975,12 @@ public final class DefaultPreloadManager
 
     @Override
     public boolean onLoadingUnableToContinue(PreloadMediaSource mediaSource) {
-      @Nullable MediaSourceHolder sourceHolder = getMediaSourceHolderToClear();
-      if (sourceHolder != null) {
-        PreloadMediaSource lowestPriorityPreloadMediaSource =
-            (PreloadMediaSource) sourceHolder.getMediaSource();
-        lowestPriorityPreloadMediaSource.clear();
-        DefaultPreloadManager.this.onSourceCleared();
-        return true;
-      }
-      return false;
+      int minStageForLoading =
+          mediaSource.isLoadingAfterTracksSelected()
+              ? PreloadStatus.STAGE_TRACKS_SELECTED
+              : PreloadStatus.STAGE_SOURCE_PREPARED;
+      return clearMediaSourceHolderIfCurrentlyPreloading(
+          mediaSource, status -> status.stage > minStageForLoading);
     }
 
     private boolean continueOrCompletePreloading(

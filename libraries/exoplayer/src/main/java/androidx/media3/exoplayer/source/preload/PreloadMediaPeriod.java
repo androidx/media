@@ -38,6 +38,7 @@ import org.jspecify.annotations.Nullable;
 
   public boolean prepared;
   private boolean prepareInternalCalled;
+  private boolean continuedLoadingForCurrentTrackSelection;
   private @Nullable Callback callback;
   private @Nullable PreloadTrackSelectionHolder preloadTrackSelectionHolder;
 
@@ -51,13 +52,7 @@ import org.jspecify.annotations.Nullable;
   }
 
   public void preload(Callback callback, long positionUs) {
-    this.callback = callback;
-    if (prepared) {
-      callback.onPrepared(PreloadMediaPeriod.this);
-    }
-    if (!prepareInternalCalled) {
-      prepareInternal(positionUs);
-    }
+    prepare(callback, positionUs);
   }
 
   @Override
@@ -69,6 +64,8 @@ import org.jspecify.annotations.Nullable;
     }
     if (!prepareInternalCalled) {
       prepareInternal(positionUs);
+    } else {
+      callback.onContinueLoadingRequested(PreloadMediaPeriod.this);
     }
   }
 
@@ -112,8 +109,11 @@ import org.jspecify.annotations.Nullable;
       @Nullable SampleStream[] streams,
       boolean[] streamResetFlags,
       long positionUs) {
-    return selectTracksInternal(
-        selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs);
+    long trackSelectionPositionUs =
+        selectTracksInternal(
+            selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs);
+    continuedLoadingForCurrentTrackSelection = false;
+    return trackSelectionPositionUs;
   }
 
   private long selectTracksInternal(
@@ -138,6 +138,7 @@ import org.jspecify.annotations.Nullable;
         }
       }
       preloadTrackSelectionHolder = null;
+      continuedLoadingForCurrentTrackSelection = false;
       return mediaPeriod.selectTracks(
           selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs);
     }
@@ -146,6 +147,7 @@ import org.jspecify.annotations.Nullable;
     boolean[] preloadStreamResetFlags = holder.streamResetFlags;
     if (maybeUpdatePreloadTrackSelectionHolderForReselection(selections, holder)) {
       // Preload can only be partially reused. Select tracks again attempting to retain preloads.
+      continuedLoadingForCurrentTrackSelection = false;
       preloadStreamResetFlags = new boolean[preloadStreamResetFlags.length];
       trackSelectionPositionUs =
           mediaPeriod.selectTracks(
@@ -249,6 +251,10 @@ import org.jspecify.annotations.Nullable;
     return trackSelectionPositionUs;
   }
 
+  /* package */ boolean hasContinuedLoadingForCurrentTrackSelection() {
+    return continuedLoadingForCurrentTrackSelection;
+  }
+
   @Override
   public void discardBuffer(long positionUs, boolean toKeyframe) {
     mediaPeriod.discardBuffer(positionUs, toKeyframe);
@@ -291,7 +297,11 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public boolean continueLoading(LoadingInfo loadingInfo) {
-    return mediaPeriod.continueLoading(loadingInfo);
+    boolean continuedLoading = mediaPeriod.continueLoading(loadingInfo);
+    if (preloadTrackSelectionHolder != null) {
+      continuedLoadingForCurrentTrackSelection = true;
+    }
+    return continuedLoading;
   }
 
   @Override

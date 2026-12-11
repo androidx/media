@@ -15,12 +15,12 @@
  */
 package androidx.media3.exoplayer.source.preload;
 
-import static androidx.media3.common.util.Util.postOrRun;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.os.Looper;
+import android.os.Message;
 import android.util.Pair;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -253,6 +253,7 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   }
 
   private static final String TAG = "PreloadMediaSource";
+  private static final int MSG_PRELOAD = 1;
   private static final long CHECK_FOR_PRELOAD_ERROR_INTERVAL_MS = 100;
   private static final int CONTINUE_LOADING_RETRY_COUNT = 10;
   private static final long MAYBE_CONTINUE_LOADING_INTERVAL_MS = 100;
@@ -265,16 +266,22 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   private final Allocator allocator;
   private final HandlerWrapper preloadHandler;
   private final HandlerWrapper releaseHandler;
+  private final Object startPreloadLock;
+  private final Runnable onSourcePreparedRunnable;
+  private final Runnable checkForPreloadErrorRunnable;
   private boolean preloadCalled;
+  private boolean preloading;
   private boolean prepareChildSourceCalled;
   private boolean releasePreloadMediaSourceCalled;
   private long startPositionUs;
   private @Nullable Timeline timeline;
   private @Nullable Pair<PreloadMediaPeriod, MediaPeriodKey> preloadingMediaPeriodAndKey;
   private @Nullable Pair<PreloadMediaPeriod, MediaPeriodId> playingPreloadedMediaPeriodAndId;
+  private @Nullable PreloadMediaPeriodCallback currentPreloadMediaPeriodCallback;
   private boolean onSourcePreparedNotified;
   private boolean onUsedByPlayerNotified;
 
+  @SuppressWarnings("nullness:methodref.receiver.bound")
   private PreloadMediaSource(
       MediaSource mediaSource,
       PreloadControl preloadControl,
@@ -292,8 +299,11 @@ public final class PreloadMediaSource extends WrappingMediaSource {
     this.loadControl = loadControl;
     this.allocator = loadControl.getAllocator(PlayerId.PRELOAD);
 
-    preloadHandler = clock.createHandler(preloadLooper, /* callback= */ null);
+    preloadHandler = clock.createHandler(preloadLooper, this::handlePreloadMessage);
     releaseHandler = clock.createHandler(preloadLooper, /* callback= */ null);
+    startPreloadLock = new Object();
+    onSourcePreparedRunnable = this::handleSourcePrepared;
+    checkForPreloadErrorRunnable = this::checkForPreloadError;
     startPositionUs = C.TIME_UNSET;
   }
 
@@ -306,38 +316,121 @@ public final class PreloadMediaSource extends WrappingMediaSource {
    *     to indicate the default start position.
    */
   public void preload(long startPositionUs) {
-    preloadHandler.post(() -> {
-      onSourcePreparedNotified = false;
-      if (isUsedByPlayer()) {
-        onUsedByPlayer();
-      } else {
-        this.startPositionUs = startPositionUs;
-        setPlayerId(PlayerId.PRELOAD);
-        setBandwidthMeter(bandwidthMeter);
-        if (!preloadCalled) {
-          loadControl.onPrepared(PlayerId.PRELOAD);
-          preloadCalled = true;
-        }
-        prepareSourceInternal(bandwidthMeter.getTransferListener());
-        checkForPreloadError();
-      }
-    });
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+      preloadHandler.obtainMessage(MSG_PRELOAD, startPositionUs).sendToTarget();
+    }
   }
 
   /**
-   * Clears the preloading {@link PreloadMediaPeriod} in {@link PreloadMediaSource}.
+   * Cancels any queued {@link #preload(long)} requests, stops active preloading, and clears any
+   * preloading {@link PreloadMediaPeriod}.
    *
    * <p>Can be called from any thread.
    */
   public void clear() {
-    postOrRun(
-        preloadHandler,
-        () -> {
-          if (preloadingMediaPeriodAndKey != null) {
-            mediaSource.releasePeriod(preloadingMediaPeriodAndKey.first.mediaPeriod);
-            preloadingMediaPeriodAndKey = null;
-          }
-        });
+    if (Looper.myLooper() == preloadHandler.getLooper()) {
+      synchronized (startPreloadLock) {
+        preloadHandler.removeMessages(MSG_PRELOAD);
+      }
+      clearInternal();
+    } else {
+      clearAsync();
+    }
+  }
+
+  /**
+   * Cancels any queued {@link #preload(long)} requests and asynchronously stops active preloading
+   * and releases any preloading {@link PreloadMediaPeriod} on the preload thread.
+   *
+   * <p>Can be called from any thread, including while holding external locks, because clearing is
+   * always posted to the preload thread.
+   */
+  /* package */ void clearAsync() {
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+      preloadHandler.post(this::clearInternal);
+    }
+  }
+
+  /**
+   * Cancels any queued {@link #preload(long)} requests and stops active preloading while preserving
+   * any already-preloaded {@link PreloadMediaPeriod}.
+   *
+   * <p>Can be called from any thread.
+   */
+  /* package */ void stop() {
+    if (Looper.myLooper() == preloadHandler.getLooper()) {
+      synchronized (startPreloadLock) {
+        preloadHandler.removeMessages(MSG_PRELOAD);
+      }
+      stopInternal();
+    } else {
+      synchronized (startPreloadLock) {
+        preloadHandler.removeMessages(MSG_PRELOAD);
+        preloadHandler.post(this::stopInternal);
+      }
+    }
+  }
+
+  /**
+   * Returns whether preloading is currently in the post-track-selection loading stage. Must be
+   * called on the preload thread.
+   */
+  /* package */ boolean isLoadingAfterTracksSelected() {
+    checkState(Looper.myLooper() == preloadHandler.getLooper());
+    return currentPreloadMediaPeriodCallback != null
+        && currentPreloadMediaPeriodCallback.trackSelected;
+  }
+
+  private boolean handlePreloadMessage(Message message) {
+    if (message.what == MSG_PRELOAD) {
+      preloadInternal((Long) checkNotNull(message.obj));
+      return true;
+    }
+    return false;
+  }
+
+  // On-looper preload lifecycle methods.
+
+  private void preloadInternal(long startPositionUs) {
+    if (releasePreloadMediaSourceCalled) {
+      return;
+    }
+    onSourcePreparedNotified = false;
+    if (isUsedByPlayer()) {
+      onUsedByPlayer();
+    } else {
+      stopInternal();
+      preloading = true;
+      this.startPositionUs = startPositionUs;
+      setPlayerId(PlayerId.PRELOAD);
+      setBandwidthMeter(bandwidthMeter);
+      if (!preloadCalled) {
+        loadControl.onPrepared(PlayerId.PRELOAD);
+        preloadCalled = true;
+      }
+      prepareSourceInternal(bandwidthMeter.getTransferListener());
+      checkForPreloadError();
+    }
+  }
+
+  private void stopInternal() {
+    preloading = false;
+    preloadHandler.removeCallbacks(onSourcePreparedRunnable);
+    preloadHandler.removeCallbacks(checkForPreloadErrorRunnable);
+    if (currentPreloadMediaPeriodCallback != null) {
+      currentPreloadMediaPeriodCallback.cancelMaybeContinueLoading();
+      currentPreloadMediaPeriodCallback = null;
+    }
+  }
+
+  private void clearInternal() {
+    stopInternal();
+    if (preloadingMediaPeriodAndKey != null) {
+      mediaSource.releasePeriod(preloadingMediaPeriodAndKey.first.mediaPeriod);
+      preloadingMediaPeriodAndKey = null;
+    }
   }
 
   @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
@@ -370,32 +463,35 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   protected void onChildSourceInfoRefreshed(Timeline newTimeline) {
     this.timeline = newTimeline;
     refreshSourceInfo(newTimeline);
-    if (!preloadCalled) {
+    if (!preloading) {
       return;
     }
-    preloadHandler.post(() -> {
-      if (isUsedByPlayer() || onSourcePreparedNotified) {
-        return;
-      }
-      onSourcePreparedNotified = true;
-      if (!preloadControl.onSourcePrepared(this)) {
-        stopPreloading();
-        return;
-      }
-      Pair<Object, Long> periodPosition =
-          newTimeline.getPeriodPositionUs(
-              new Timeline.Window(),
-              new Timeline.Period(),
-              /* windowIndex= */ 0,
-              /* windowPositionUs= */ startPositionUs);
-      MediaPeriodId mediaPeriodId = new MediaPeriodId(periodPosition.first);
-      PreloadMediaPeriod mediaPeriod =
-          (PreloadMediaPeriod)
-              PreloadMediaSource.this.createPeriod(mediaPeriodId, allocator, periodPosition.second);
-      mediaPeriod.preload(
-          new PreloadMediaPeriodCallback(periodPosition.second),
-          /* positionUs= */ periodPosition.second);
-    });
+    preloadHandler.removeCallbacks(onSourcePreparedRunnable);
+    preloadHandler.post(onSourcePreparedRunnable);
+  }
+
+  private void handleSourcePrepared() {
+    if (!preloading || isUsedByPlayer() || onSourcePreparedNotified) {
+      return;
+    }
+    onSourcePreparedNotified = true;
+    if (!preloadControl.onSourcePrepared(this)) {
+      stopInternal();
+      return;
+    }
+    Pair<Object, Long> periodPosition =
+        checkNotNull(timeline)
+            .getPeriodPositionUs(
+                new Timeline.Window(),
+                new Timeline.Period(),
+                /* windowIndex= */ 0,
+                /* windowPositionUs= */ startPositionUs);
+    MediaPeriodId mediaPeriodId = new MediaPeriodId(periodPosition.first);
+    PreloadMediaPeriod mediaPeriod =
+        (PreloadMediaPeriod) createPeriod(mediaPeriodId, allocator, periodPosition.second);
+    PreloadMediaPeriodCallback callback = new PreloadMediaPeriodCallback(periodPosition.second);
+    currentPreloadMediaPeriodCallback = callback;
+    mediaPeriod.preload(callback, /* positionUs= */ periodPosition.second);
   }
 
   @Override
@@ -466,22 +562,24 @@ public final class PreloadMediaSource extends WrappingMediaSource {
    * <p>Can be called from any thread.
    */
   public void releasePreloadMediaSource() {
-    releaseHandler.post(() -> {
-      if (preloadCalled) {
-        loadControl.onReleased(PlayerId.PRELOAD);
-      }
-      releasePreloadMediaSourceCalled = true;
-      preloadCalled = false;
-      startPositionUs = C.TIME_UNSET;
-      onSourcePreparedNotified = false;
-      if (preloadingMediaPeriodAndKey != null) {
-        mediaSource.releasePeriod(preloadingMediaPeriodAndKey.first.mediaPeriod);
-        preloadingMediaPeriodAndKey = null;
-      }
-      releaseSourceInternal();
-      preloadHandler.removeCallbacksAndMessages(null);
-      releaseHandler.removeCallbacksAndMessages(null);
-    });
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+      releaseHandler.post(() -> {
+        if (preloadCalled) {
+          loadControl.onReleased(PlayerId.PRELOAD);
+        }
+        releasePreloadMediaSourceCalled = true;
+        preloadCalled = false;
+        clearInternal();
+        startPositionUs = C.TIME_UNSET;
+        onSourcePreparedNotified = false;
+        releaseSourceInternal();
+        synchronized (startPreloadLock) {
+          preloadHandler.removeCallbacksAndMessages(null);
+        }
+        releaseHandler.removeCallbacksAndMessages(null);
+      });
+    }
   }
 
   private boolean isUsedByPlayer() {
@@ -489,15 +587,21 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   }
 
   private void onUsedByPlayer() {
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+    }
     preloadControl.onUsedByPlayer(this);
-    stopPreloading();
+    stopInternal();
     onUsedByPlayerNotified = true;
   }
 
   private void checkForPreloadError() {
+    if (!preloading) {
+      return;
+    }
     try {
       maybeThrowSourceInfoRefreshError();
-      if (preloadingMediaPeriodAndKey != null) {
+      if (preloadingMediaPeriodAndKey != null && currentPreloadMediaPeriodCallback != null) {
         PreloadMediaPeriod preloadingMediaPeriod = preloadingMediaPeriodAndKey.first;
         if (!preloadingMediaPeriod.prepared) {
           preloadingMediaPeriod.maybeThrowPrepareError();
@@ -505,16 +609,13 @@ public final class PreloadMediaSource extends WrappingMediaSource {
           preloadingMediaPeriod.maybeThrowStreamError();
         }
       }
-      preloadHandler.postDelayed(this::checkForPreloadError, CHECK_FOR_PRELOAD_ERROR_INTERVAL_MS);
+      preloadHandler.removeCallbacks(checkForPreloadErrorRunnable);
+      preloadHandler.postDelayed(checkForPreloadErrorRunnable, CHECK_FOR_PRELOAD_ERROR_INTERVAL_MS);
     } catch (IOException e) {
       preloadControl.onPreloadError(
           new PreloadException(this.getMediaItem(), /* message= */ null, e), this);
-      stopPreloading();
+      stopInternal();
     }
-  }
-
-  private void stopPreloading() {
-    preloadHandler.removeCallbacksAndMessages(null);
   }
 
   private static boolean mediaPeriodIdEqualsWithoutWindowSequenceNumber(
@@ -534,7 +635,7 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   private class PreloadMediaPeriodCallback implements MediaPeriod.Callback {
 
     private final long periodStartPositionUs;
-    private boolean prepared;
+    private boolean trackSelected;
     private int continueLoadingRetryCountBeforeCallingPreloadControlAgain;
     private @Nullable Runnable maybeContinueLoadingRunnable;
     private boolean onLoadToTheEndOfSourceNotified;
@@ -544,11 +645,20 @@ public final class PreloadMediaSource extends WrappingMediaSource {
       continueLoadingRetryCountBeforeCallingPreloadControlAgain = C.LENGTH_UNSET;
     }
 
+    private void cancelMaybeContinueLoading() {
+      if (maybeContinueLoadingRunnable != null) {
+        preloadHandler.removeCallbacks(maybeContinueLoadingRunnable);
+        maybeContinueLoadingRunnable = null;
+      }
+    }
+
     @Override
     public void onPrepared(MediaPeriod mediaPeriod) {
-      prepared = true;
       preloadHandler.post(() -> {
-        if (preloadingMediaPeriodAndKey == null || isUsedByPlayer()) {
+        if (!preloading
+            || currentPreloadMediaPeriodCallback != this
+            || preloadingMediaPeriodAndKey == null
+            || isUsedByPlayer()) {
           return;
         }
         PreloadMediaPeriod preloadMediaPeriod = (PreloadMediaPeriod) mediaPeriod;
@@ -564,13 +674,14 @@ public final class PreloadMediaSource extends WrappingMediaSource {
           Log.e(TAG, "Failed to select tracks", e);
         }
         if (trackSelectorResult == null) {
-          stopPreloading();
+          stopInternal();
           return;
         }
         preloadMediaPeriod.selectTracksForPreloading(
             trackSelectorResult.selections, periodStartPositionUs);
+        trackSelected = true;
         if (!preloadControl.onTracksSelected(PreloadMediaSource.this)) {
-          stopPreloading();
+          stopInternal();
           return;
         }
         loadControl.onTracksSelected(
@@ -581,7 +692,10 @@ public final class PreloadMediaSource extends WrappingMediaSource {
                 mediaPeriod.getBufferedPositionUs()),
             trackGroups,
             trackSelectorResult.selections);
-        continueLoadingRetryCountBeforeCallingPreloadControlAgain = C.LENGTH_UNSET;
+        if (preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()
+            && maybeStopLoadingForBufferedPosition(preloadMediaPeriod)) {
+          return;
+        }
         maybeContinueLoading(preloadMediaPeriod, mediaPeriodId);
       });
     }
@@ -589,30 +703,46 @@ public final class PreloadMediaSource extends WrappingMediaSource {
     @Override
     public void onContinueLoadingRequested(MediaPeriod mediaPeriod) {
       preloadHandler.post(() -> {
-        if (preloadingMediaPeriodAndKey == null || isUsedByPlayer()) {
+        if (!preloading
+            || currentPreloadMediaPeriodCallback != this
+            || preloadingMediaPeriodAndKey == null
+            || isUsedByPlayer()) {
           return;
         }
         PreloadMediaPeriod preloadMediaPeriod = (PreloadMediaPeriod) mediaPeriod;
-        if (prepared) {
-          long bufferedPositionUs = mediaPeriod.getBufferedPositionUs();
-          if (bufferedPositionUs == C.TIME_END_OF_SOURCE) {
-            onLoadToTheEndOfSource();
-            return;
-          }
-          if (!preloadControl.onContinueLoadingRequested(
-              PreloadMediaSource.this, bufferedPositionUs - periodStartPositionUs)) {
-            stopPreloading();
-            return;
-          }
+        if (trackSelected && maybeStopLoadingForBufferedPosition(preloadMediaPeriod)) {
+          return;
         }
         MediaPeriodKey key = checkNotNull(preloadingMediaPeriodAndKey).second;
-        continueLoadingRetryCountBeforeCallingPreloadControlAgain = C.LENGTH_UNSET;
         maybeContinueLoading(preloadMediaPeriod, key.mediaPeriodId);
       });
     }
 
+    /**
+     * Stops loading if the period is loaded to the end of the source or the preload control doesn't
+     * want to continue loading for the current buffered position.
+     *
+     * @return Whether preloading was stopped.
+     */
+    private boolean maybeStopLoadingForBufferedPosition(MediaPeriod mediaPeriod) {
+      long bufferedPositionUs = mediaPeriod.getBufferedPositionUs();
+      if (bufferedPositionUs == C.TIME_END_OF_SOURCE) {
+        onLoadToTheEndOfSource();
+        return true;
+      }
+      if (!preloadControl.onContinueLoadingRequested(
+          PreloadMediaSource.this, bufferedPositionUs - periodStartPositionUs)) {
+        stopInternal();
+        return true;
+      }
+      return false;
+    }
+
     private void maybeContinueLoading(MediaPeriod mediaPeriod, MediaPeriodId mediaPeriodId) {
-      if (preloadingMediaPeriodAndKey == null || preloadingMediaPeriodAndKey.first != mediaPeriod) {
+      if (!preloading
+          || currentPreloadMediaPeriodCallback != this
+          || preloadingMediaPeriodAndKey == null
+          || preloadingMediaPeriodAndKey.first != mediaPeriod) {
         return;
       }
       if (maybeContinueLoadingRunnable != null) {
@@ -626,12 +756,12 @@ public final class PreloadMediaSource extends WrappingMediaSource {
               getPlayerId(),
               checkNotNull(timeline),
               mediaPeriodId,
-              prepared ? mediaPeriod.getBufferedPositionUs() : 0L);
+              trackSelected ? mediaPeriod.getBufferedPositionUs() : 0L);
       if (loadControl.shouldContinueLoading(parameters)) {
         continueLoadingRetryCountBeforeCallingPreloadControlAgain = C.LENGTH_UNSET;
         mediaPeriod.continueLoading(
             new LoadingInfo.Builder().setPlaybackPositionUs(periodStartPositionUs).build());
-        if (prepared && mediaPeriod.getBufferedPositionUs() == C.TIME_END_OF_SOURCE) {
+        if (trackSelected && mediaPeriod.getBufferedPositionUs() == C.TIME_END_OF_SOURCE) {
           onLoadToTheEndOfSource();
         }
         return;
@@ -656,6 +786,9 @@ public final class PreloadMediaSource extends WrappingMediaSource {
         // PreloadMediaSource. Then we will still keep retrying maybeContinueLoading just in case
         // some allocations become available by any other means.
         continueLoadingRetryCountBeforeCallingPreloadControlAgain = C.LENGTH_UNSET;
+      }
+      if (!preloading || currentPreloadMediaPeriodCallback != this) {
+        return;
       }
       maybeContinueLoadingRunnable = () -> maybeContinueLoading(mediaPeriod, mediaPeriodId);
       preloadHandler.postDelayed(maybeContinueLoadingRunnable, MAYBE_CONTINUE_LOADING_INTERVAL_MS);
@@ -684,7 +817,7 @@ public final class PreloadMediaSource extends WrappingMediaSource {
         preloadControl.onLoadedToTheEndOfSource(PreloadMediaSource.this);
         onLoadToTheEndOfSourceNotified = true;
       }
-      stopPreloading();
+      stopInternal();
     }
   }
 

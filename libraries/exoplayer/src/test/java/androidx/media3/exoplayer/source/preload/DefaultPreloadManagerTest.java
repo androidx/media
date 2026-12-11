@@ -41,7 +41,9 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Pair;
+import androidx.annotation.GuardedBy;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.ConditionVariable;
@@ -58,6 +60,7 @@ import androidx.media3.datasource.cache.SimpleCache;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.LoadControl;
+import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RenderersFactory;
 import androidx.media3.exoplayer.analytics.PlayerId;
@@ -69,12 +72,15 @@ import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.source.SampleStream;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager.SimpleRankingDataComparator;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
+import androidx.media3.test.utils.BindFlag;
 import androidx.media3.test.utils.FakeAudioRenderer;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeMediaPeriod;
@@ -84,14 +90,24 @@ import androidx.media3.test.utils.FakeRenderer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeVideoRenderer;
 import androidx.media3.test.utils.InMemoryDatabaseRule;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RunnableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
@@ -104,16 +120,23 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link DefaultPreloadManager}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class DefaultPreloadManagerTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
   @Rule public final InMemoryDatabaseRule cacheRule = InMemoryDatabaseRule.create();
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
+
+  @BindFlag(Flags.FLAG_STOP_PREEMPTED_PRELOADING)
+  @TestParameter
+  private boolean isStopPreemptedPreloadingEnabled;
 
   private static final int SMALL_LOADING_CHECK_INTERVAL_BYTES = 32;
   private static final int TARGET_BUFFER_BYTES_FOR_PRELOAD =
       DefaultLoadControl.DEFAULT_MIN_BUFFER_SIZE;
+  private static final String CACHED_ASSET_URI = "asset:///media/mp4/long_1080p_lowbitrate.mp4";
 
   private Context context;
 
@@ -124,14 +147,35 @@ public class DefaultPreloadManagerTest {
   private LoadControl loadControl;
   private RenderersFactory renderersFactory;
   private HandlerThread preloadThread;
-  private SimpleCache cache;
+  private Cache cache;
+  private Set<String> removedCacheKeys;
   private @Nullable DefaultPreloadManager preloadManager;
   private boolean expectCachedContentClearedOnTearDown;
 
   @Before
   public void setUp() throws Exception {
     expectCachedContentClearedOnTearDown = true;
-    cache = cacheRule.createSimpleCache();
+    SimpleCache simpleCache = cacheRule.createSimpleCache();
+    removedCacheKeys = Collections.synchronizedSet(new HashSet<>());
+    cache =
+        (Cache)
+            Proxy.newProxyInstance(
+                Cache.class.getClassLoader(),
+                new Class<?>[] {Cache.class},
+                (proxy, method, args) -> {
+                  try {
+                    Object result = method.invoke(simpleCache, args);
+                    if (method.getName().equals("removeResource")
+                        && args != null
+                        && args.length == 1
+                        && args[0] instanceof String) {
+                      removedCacheKeys.add((String) args[0]);
+                    }
+                    return result;
+                  } catch (InvocationTargetException e) {
+                    throw e.getTargetException();
+                  }
+                });
     context = ApplicationProvider.getApplicationContext();
     renderersFactory =
         (handler, videoListener, audioListener, textOutput, metadataOutput) ->
@@ -1112,7 +1156,10 @@ public class DefaultPreloadManagerTest {
         /* rankingDataList= */ ImmutableList.of(0, 1, 2, 3));
 
     shadowOf(preloadThread.getLooper()).idle();
-    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 4);
+    runMainLooperUntil(() -> {
+      shadowOf(preloadThread.getLooper()).idle();
+      return preloadManagerListener.onCompletedMediaItemRecords.size() == 4;
+    });
     assertThat(targetPreloadStatusControlCallStates).containsExactly(0, 1, 2, 3).inOrder();
     assertThat(preloadManagerListener.onCompletedMediaItemRecords)
         .containsExactly(mediaItem0, mediaItem1, mediaItem2, mediaItem3);
@@ -1126,13 +1173,18 @@ public class DefaultPreloadManagerTest {
     currentPlayingItemIndex.set(4);
     preloadManager.setCurrentPlayingIndex(4);
     shadowOf(preloadThread.getLooper()).idle();
-    while (shouldContinueLoadingCount.get() <= 3) {
-      int previousShouldContinueLoadingCount = shouldContinueLoadingCount.get();
-      runMainLooperUntil(
-          () -> shouldContinueLoadingCount.get() > previousShouldContinueLoadingCount);
+    for (int i = 0; i <= 3; i++) {
+      int expectedMinimumCount = i + 1;
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return shouldContinueLoadingCount.get() >= expectedMinimumCount;
+      });
       clock.advanceTime(1000);
     }
-    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 4);
+    runMainLooperUntil(() -> {
+      shadowOf(preloadThread.getLooper()).idle();
+      return preloadManagerListener.onCompletedMediaItemRecords.size() == 4;
+    });
 
     // The period of mediaItem0 got cleared once to make room for preloading higher priority item,
     // thus when it preloads again, there is no period to reuse, and a new period should be created.
@@ -1535,6 +1587,7 @@ public class DefaultPreloadManagerTest {
         /* rankingDataList= */ ImmutableList.of(0, 1, 2, 3));
     shadowOf(preloadThread.getLooper()).idle();
     shadowOf(Util.getCurrentOrMainLooper()).idle();
+    shadowOf(preloadThread.getLooper()).idle();
 
     // While mediaItem1 is being preloaded, call preloadManager.removeMediaItems().
     preloadManager.removeMediaItems(ImmutableList.of(mediaItem1, mediaItem2));
@@ -1610,6 +1663,7 @@ public class DefaultPreloadManagerTest {
         /* rankingDataList= */ ImmutableList.of(0, 1, 2, 3));
     shadowOf(preloadThread.getLooper()).idle();
     shadowOf(Util.getCurrentOrMainLooper()).idle();
+    shadowOf(preloadThread.getLooper()).idle();
     MediaSource mediaSource1ToRemove = checkNotNull(preloadManager.getMediaSource(mediaItem1));
     MediaSource mediaSource2ToRemove = checkNotNull(preloadManager.getMediaSource(mediaItem2));
 
@@ -1689,6 +1743,7 @@ public class DefaultPreloadManagerTest {
     preloadManager.invalidate();
     shadowOf(preloadThread.getLooper()).idle();
     shadowOf(Util.getCurrentOrMainLooper()).idle();
+    shadowOf(preloadThread.getLooper()).idle();
 
     preloadManager.reset();
     shadowOf(preloadThread.getLooper()).idle();
@@ -1758,6 +1813,7 @@ public class DefaultPreloadManagerTest {
     preloadManager.invalidate();
     shadowOf(preloadThread.getLooper()).idle();
     shadowOf(Util.getCurrentOrMainLooper()).idle();
+    shadowOf(preloadThread.getLooper()).idle();
 
     preloadManager.release();
     shadowOf(preloadThread.getLooper()).idle();
@@ -2088,6 +2144,1120 @@ public class DefaultPreloadManagerTest {
         .isEqualTo(expectedCachedBytes);
   }
 
+  @Test
+  public void setCurrentPlayingIndex_preCachingToNotPreloaded_stopsPreCaching() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(0);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (currentPlayingIndex.get() == 0 && rankingData == 1) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              if (abs(rankingData - currentPlayingIndex.get()) == 1) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem1 = createCachedMediaItem("mediaId1");
+    MediaItem mediaItem2 = createCachedMediaItem("mediaId2");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      shadowOf(Looper.getMainLooper()).idle();
+      long cachedBytesBeforeStop =
+          cache.getCachedBytes("mediaId1", /* position= */ 0, /* length= */ C.LENGTH_UNSET);
+      currentPlayingIndex.set(1);
+
+      preloadManager.setCurrentPlayingIndex(1);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return checkNotNull(cachingExecutor.getCapturedTask()).isCancelled()
+            && preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem2);
+      });
+      RunnableFuture<?> downloadTask = checkNotNull(cachingExecutor.getCapturedTask());
+      downloadTask.run();
+
+      assertThat(downloadTask.isCancelled()).isTrue();
+      assertThat(cachedBytesBeforeStop).isLessThan(getContentLength(CACHED_ASSET_URI));
+      assertThat(cache.getCachedBytes("mediaId1", /* position= */ 0, /* length= */ C.LENGTH_UNSET))
+          .isEqualTo(cachedBytesBeforeStop);
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem2);
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId1");
+    }
+  }
+
+  @Test
+  public void setCurrentPlayingIndex_preCachingToTracksSelected_preloads() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(0);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (abs(rankingData - currentPlayingIndex.get()) == 1) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              if (abs(rankingData - currentPlayingIndex.get()) == 2) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem2 = createCachedMediaItem("mediaId2");
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      shadowOf(Looper.getMainLooper()).idle();
+      long cachedBytesBeforeStop =
+          cache.getCachedBytes("mediaId2", /* position= */ 0, /* length= */ C.LENGTH_UNSET);
+      currentPlayingIndex.set(1);
+
+      preloadManager.setCurrentPlayingIndex(1);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return checkNotNull(cachingExecutor.getCapturedTask()).isCancelled()
+            && preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem2);
+      });
+      RunnableFuture<?> downloadTask = checkNotNull(cachingExecutor.getCapturedTask());
+      downloadTask.run();
+
+      assertThat(downloadTask.isCancelled()).isTrue();
+      assertThat(cachedBytesBeforeStop).isLessThan(getContentLength(CACHED_ASSET_URI));
+      assertThat(cache.getCachedBytes("mediaId2", /* position= */ 0, /* length= */ C.LENGTH_UNSET))
+          .isEqualTo(cachedBytesBeforeStop);
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem2);
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId2");
+    }
+  }
+
+  @Test
+  public void setCurrentPlayingIndex_preCachingPreemptedByHigher_stopsCaching() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(2);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              if (currentPlayingIndex.get() == 0 && rankingData == 0) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = createCachedMediaItem("mediaId0");
+    MediaItem mediaItem3 = createCachedMediaItem("mediaId3");
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(2);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      shadowOf(Looper.getMainLooper()).idle();
+      RunnableFuture<?> preCacheTaskBeforePreempt = checkNotNull(cachingExecutor.getCapturedTask());
+      long cachedBytesBeforePreempt =
+          cache.getCachedBytes("mediaId3", /* position= */ 0, /* length= */ C.LENGTH_UNSET);
+      shadowOf(preloadThread.getLooper()).pause();
+      currentPlayingIndex.set(0);
+
+      preloadManager.setCurrentPlayingIndex(0);
+      if (isStopPreemptedPreloadingEnabled) {
+        runMainLooperUntil(preCacheTaskBeforePreempt::isCancelled);
+      } else {
+        shadowOf(Looper.getMainLooper()).idle();
+      }
+      preCacheTaskBeforePreempt.run();
+
+      assertThat(preCacheTaskBeforePreempt.isCancelled())
+          .isEqualTo(isStopPreemptedPreloadingEnabled);
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).isEmpty();
+      assertThat(cachedBytesBeforePreempt).isLessThan(getContentLength(CACHED_ASSET_URI));
+      if (isStopPreemptedPreloadingEnabled) {
+        assertThat(
+                cache.getCachedBytes("mediaId3", /* position= */ 0, /* length= */ C.LENGTH_UNSET))
+            .isEqualTo(cachedBytesBeforePreempt);
+      } else {
+        assertThat(
+                cache.getCachedBytes("mediaId3", /* position= */ 0, /* length= */ C.LENGTH_UNSET))
+            .isEqualTo(getContentLength(CACHED_ASSET_URI));
+      }
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId3");
+    }
+  }
+
+  @Test
+  public void setCurrentPlayingIndex_preCachingPreempted_resumesCaching() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(2);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              if (currentPlayingIndex.get() == 0 && rankingData == 0) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = createCachedMediaItem("mediaId0");
+    MediaItem mediaItem3 = createCachedMediaItem("mediaId3");
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(2);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      RunnableFuture<?> preCacheTaskBeforePreempt = checkNotNull(cachingExecutor.getCapturedTask());
+      shadowOf(preloadThread.getLooper()).pause();
+      currentPlayingIndex.set(0);
+      preloadManager.setCurrentPlayingIndex(0);
+      if (isStopPreemptedPreloadingEnabled) {
+        runMainLooperUntil(preCacheTaskBeforePreempt::isCancelled);
+      } else {
+        shadowOf(Looper.getMainLooper()).idle();
+      }
+
+      shadowOf(preloadThread.getLooper()).unPause();
+      int expectedTaskCount = isStopPreemptedPreloadingEnabled ? 2 : 1;
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem0)
+            && cachingExecutor.getCapturedTaskCount() == expectedTaskCount;
+      });
+      checkNotNull(cachingExecutor.getCapturedTask()).run();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 2;
+      });
+
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords)
+          .containsExactly(mediaItem0, mediaItem3)
+          .inOrder();
+      assertThat(cache.getCachedBytes("mediaId3", /* position= */ 0, /* length= */ C.LENGTH_UNSET))
+          .isEqualTo(getContentLength(CACHED_ASSET_URI));
+      assertThat(cachingExecutor.getCapturedTaskCount()).isEqualTo(expectedTaskCount);
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId3");
+    }
+  }
+
+  @Test
+  public void setCurrentPlayingIndex_preloadingPreempted_stopsPreloading() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(2);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              if (currentPlayingIndex.get() == 0 && rankingData == 0) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    DeferredPrepareMediaSourceFactory fakeMediaSourceFactory =
+        new DeferredPrepareMediaSourceFactory();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = new MediaItem.Builder().setMediaId("mediaId0").build();
+    MediaItem mediaItem3 = new MediaItem.Builder().setMediaId("mediaId3").build();
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(2);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item3PeriodRef.get() != null;
+      });
+      currentPlayingIndex.set(0);
+
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item0PeriodRef.get() != null;
+      });
+      checkNotNull(fakeMediaSourceFactory.item3PeriodRef.get()).setPreparationComplete();
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(Looper.getMainLooper()).idle();
+
+      assertThat(fakeMediaSourceFactory.item3SelectTracksCalled.get())
+          .isEqualTo(!isStopPreemptedPreloadingEnabled);
+      assertThat(fakeMediaSourceFactory.releasedMediaIds).doesNotContain("mediaId3");
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).isEmpty();
+    } finally {
+      preloadManager.release();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void setCurrentPlayingIndex_preloadingPreempted_resumesPreloading() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(2);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              if (currentPlayingIndex.get() == 0 && rankingData == 0) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    DeferredPrepareMediaSourceFactory fakeMediaSourceFactory =
+        new DeferredPrepareMediaSourceFactory();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = new MediaItem.Builder().setMediaId("mediaId0").build();
+    MediaItem mediaItem3 = new MediaItem.Builder().setMediaId("mediaId3").build();
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(2);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item3PeriodRef.get() != null;
+      });
+      currentPlayingIndex.set(0);
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item0PeriodRef.get() != null;
+      });
+      checkNotNull(fakeMediaSourceFactory.item3PeriodRef.get()).setPreparationComplete();
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(Looper.getMainLooper()).idle();
+
+      checkNotNull(fakeMediaSourceFactory.item0PeriodRef.get()).setPreparationComplete();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 2;
+      });
+
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords)
+          .containsExactly(mediaItem0, mediaItem3)
+          .inOrder();
+      assertThat(fakeMediaSourceFactory.item3CreatePeriodCount.get()).isEqualTo(1);
+      assertThat(fakeMediaSourceFactory.item3SelectTracksCalled.get()).isTrue();
+      assertThat(fakeMediaSourceFactory.releasedMediaIds).doesNotContain("mediaId3");
+    } finally {
+      preloadManager.release();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void invalidate_samePreCachingItemAfterSkipped_keepsCaching() throws Exception {
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 1) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = createCachedMediaItem("mediaId0");
+    MediaItem mediaItem1 = createCachedMediaItem("mediaId1");
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      RunnableFuture<?> downloadTask = checkNotNull(cachingExecutor.getCapturedTask());
+
+      preloadManager.invalidate();
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(Looper.getMainLooper()).idle();
+      downloadTask.run();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem1);
+      });
+
+      assertThat(downloadTask.isCancelled()).isFalse();
+      assertThat(cachingExecutor.getCapturedTaskCount()).isEqualTo(1);
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem1);
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId1");
+    }
+  }
+
+  @Test
+  public void invalidate_nestedInStatusControl_stopsOuterPreemptedSource() throws Exception {
+    AtomicInteger currentPlayingIndex = new AtomicInteger(3);
+    AtomicBoolean triggerNestedInvalidate = new AtomicBoolean(false);
+    AtomicReference<@Nullable DefaultPreloadManager> preloadManagerRef = new AtomicReference<>();
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (triggerNestedInvalidate.get() && rankingData == 1) {
+                triggerNestedInvalidate.set(false);
+                currentPlayingIndex.set(0);
+                checkNotNull(preloadManagerRef.get()).setCurrentPlayingIndex(0);
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+              }
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              if (currentPlayingIndex.get() == 0 && rankingData == 0) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED;
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    DeferredPrepareMediaSourceFactory fakeMediaSourceFactory =
+        new DeferredPrepareMediaSourceFactory();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    preloadManagerRef.set(preloadManager);
+    MediaItem mediaItem0 = new MediaItem.Builder().setMediaId("mediaId0").build();
+    MediaItem mediaItem1 = new MediaItem.Builder().setMediaId("mediaId1").build();
+    MediaItem mediaItem3 = new MediaItem.Builder().setMediaId("mediaId3").build();
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(3);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item3PeriodRef.get() != null;
+      });
+      triggerNestedInvalidate.set(true);
+      currentPlayingIndex.set(1);
+
+      preloadManager.setCurrentPlayingIndex(1);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return fakeMediaSourceFactory.item0PeriodRef.get() != null;
+      });
+      checkNotNull(fakeMediaSourceFactory.item3PeriodRef.get()).setPreparationComplete();
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(Looper.getMainLooper()).idle();
+
+      assertThat(fakeMediaSourceFactory.item3SelectTracksCalled.get())
+          .isEqualTo(!isStopPreemptedPreloadingEnabled);
+      assertThat(fakeMediaSourceFactory.releasedMediaIds).doesNotContain("mediaId3");
+    } finally {
+      preloadManager.release();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void invalidate_nestedInStatusControlKeepsSource_keepsCaching() throws Exception {
+    AtomicBoolean triggerNestedInvalidate = new AtomicBoolean(false);
+    AtomicReference<@Nullable DefaultPreloadManager> preloadManagerRef = new AtomicReference<>();
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (triggerNestedInvalidate.get() && rankingData == 1) {
+                triggerNestedInvalidate.set(false);
+                checkNotNull(preloadManagerRef.get()).setCurrentPlayingIndex(3);
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+              }
+              if (rankingData == 3) {
+                return DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+                    /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET);
+              }
+              return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+            };
+    CapturingExecutor cachingExecutor = new CapturingExecutor();
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setCache(cache)
+            .setCachingExecutor(cachingExecutor)
+            .build();
+    preloadManagerRef.set(preloadManager);
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem1 = createCachedMediaItem("mediaId1");
+    MediaItem mediaItem3 = createCachedMediaItem("mediaId3");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(3);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return cachingExecutor.getCapturedTask() != null;
+      });
+      RunnableFuture<?> downloadTask = checkNotNull(cachingExecutor.getCapturedTask());
+      triggerNestedInvalidate.set(true);
+
+      preloadManager.setCurrentPlayingIndex(1);
+      shadowOf(preloadThread.getLooper()).idle();
+      shadowOf(Looper.getMainLooper()).idle();
+      downloadTask.run();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem3);
+      });
+
+      assertThat(downloadTask.isCancelled()).isFalse();
+      assertThat(cachingExecutor.getCapturedTaskCount()).isEqualTo(1);
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem3);
+    } finally {
+      releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId3");
+    }
+  }
+
+  @Test
+  public void invalidate_unableToContinueSwitchedToCaching_keepsLowest() throws Exception {
+    assertUnableToContinueAfterStageSwitchKeepsLowest(
+        DefaultPreloadManager.PreloadStatus.specifiedRangeCached(
+            /* startPositionMs= */ 0, /* durationMs= */ C.TIME_UNSET),
+        /* expectMediaItem1Cleared= */ true);
+  }
+
+  @Test
+  public void invalidate_unableToContinueSwitchedToPrepared_keepsLowest() throws Exception {
+    assertUnableToContinueAfterStageSwitchKeepsLowest(
+        DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_SOURCE_PREPARED,
+        /* expectMediaItem1Cleared= */ true);
+  }
+
+  @Test
+  public void invalidate_unableToContinueSwitchedToTracksSelected_keepsLowest() throws Exception {
+    assertUnableToContinueAfterStageSwitchKeepsLowest(
+        DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED,
+        /* expectMediaItem1Cleared= */ false);
+  }
+
+  private void assertUnableToContinueAfterStageSwitchKeepsLowest(
+      DefaultPreloadManager.PreloadStatus switchedTargetStatus, boolean expectMediaItem1Cleared)
+      throws Exception {
+    boolean isSwitchToCaching =
+        switchedTargetStatus.stage
+            == DefaultPreloadManager.PreloadStatus.STAGE_SPECIFIED_RANGE_CACHED;
+    AtomicBoolean preloadMediaItem1 = new AtomicBoolean(false);
+    AtomicBoolean switchedMediaItem1 = new AtomicBoolean(false);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 1) {
+                if (switchedMediaItem1.get()) {
+                  return switchedTargetStatus;
+                }
+                if (!preloadMediaItem1.get()) {
+                  return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+                }
+              }
+              return DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                  /* durationMs= */ 100L);
+            };
+    AtomicBoolean blockAllContinueLoading = new AtomicBoolean(false);
+    AtomicInteger blockedContinueLoadingCalls = new AtomicInteger();
+    AtomicInteger shouldContinueLoadingCallsAfterSwitch = new AtomicInteger();
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            if (switchedMediaItem1.get()) {
+              shouldContinueLoadingCallsAfterSwitch.incrementAndGet();
+            }
+            if (blockAllContinueLoading.get()) {
+              blockedContinueLoadingCalls.incrementAndGet();
+              return false;
+            }
+            return super.shouldContinueLoading(parameters);
+          }
+        };
+    FakeClock clock = new FakeClock(/* initialTimeMs= */ 0);
+    @Nullable CapturingExecutor cachingExecutor =
+        isSwitchToCaching ? new CapturingExecutor() : null;
+    List<String> releasedPreloadingPeriodMediaIds = Collections.synchronizedList(new ArrayList<>());
+    MediaSource.Factory fakeMediaSourceFactory =
+        createFakeMediaSourceFactory(releasedPreloadingPeriodMediaIds);
+    DefaultPreloadManager.Builder preloadManagerBuilder =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setLoadControl(customLoadControl)
+            .setClock(clock);
+    if (cachingExecutor != null) {
+      preloadManagerBuilder.setCache(cache).setCachingExecutor(cachingExecutor);
+    }
+    DefaultPreloadManager preloadManager = preloadManagerBuilder.build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem1 =
+        isSwitchToCaching ? createCachedMediaItem("mediaId1") : createSampleMediaItem("mediaId1");
+    MediaItem mediaItem2 =
+        isSwitchToCaching ? createCachedMediaItem("mediaId2") : createSampleMediaItem("mediaId2");
+    MediaItem mediaItem3 =
+        isSwitchToCaching ? createCachedMediaItem("mediaId3") : createSampleMediaItem("mediaId3");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 2;
+      });
+      preloadMediaItem1.set(true);
+      blockAllContinueLoading.set(true);
+      preloadManager.invalidate();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return releasedPreloadingPeriodMediaIds.contains("mediaId3");
+      });
+      exhaustContinueLoadingRetries(clock, blockedContinueLoadingCalls);
+      preloadManager.remove(mediaItem3);
+      shadowOf(Looper.getMainLooper()).idle();
+      shadowOf(preloadThread.getLooper()).idle();
+      releasedPreloadingPeriodMediaIds.clear();
+      preloadManagerListener.reset();
+      shadowOf(preloadThread.getLooper()).pause();
+      clock.advanceTime(100);
+      switchedMediaItem1.set(true);
+
+      preloadManager.invalidate();
+      shadowOf(preloadThread.getLooper()).unPause();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        boolean switchProcessed =
+            cachingExecutor != null
+                ? cachingExecutor.getCapturedTask() != null
+                : preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem1);
+        return switchProcessed
+            && (!expectMediaItem1Cleared || releasedPreloadingPeriodMediaIds.contains("mediaId1"));
+      });
+
+      assertThat(shouldContinueLoadingCallsAfterSwitch.get()).isGreaterThan(0);
+      if (expectMediaItem1Cleared) {
+        assertThat(releasedPreloadingPeriodMediaIds).containsExactly("mediaId1");
+      } else {
+        assertThat(releasedPreloadingPeriodMediaIds).isEmpty();
+      }
+    } finally {
+      shadowOf(preloadThread.getLooper()).unPause();
+      if (cachingExecutor != null) {
+        releasePreloadManagerAndWaitForCaching(preloadManager, cachingExecutor, "mediaId1");
+      } else {
+        preloadManager.release();
+        shadowOf(Looper.getMainLooper()).idle();
+        shadowOf(preloadThread.getLooper()).idle();
+      }
+    }
+  }
+
+  @Test
+  public void invalidate_unableToContinuePreparingTracksSelected_clearsLowest() throws Exception {
+    AtomicBoolean preloadMediaItem1 = new AtomicBoolean(false);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 1) {
+                return preloadMediaItem1.get()
+                    ? DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED
+                    : DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+              }
+              return DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                  /* durationMs= */ 100L);
+            };
+    AtomicBoolean blockContinueLoading = new AtomicBoolean(false);
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            if (blockContinueLoading.get()) {
+              return false;
+            }
+            return super.shouldContinueLoading(parameters);
+          }
+        };
+    FakeClock clock = new FakeClock(/* initialTimeMs= */ 0);
+    List<String> releasedPreloadingPeriodMediaIds = Collections.synchronizedList(new ArrayList<>());
+    MediaSource.Factory fakeMediaSourceFactory =
+        createMediaSourceFactory(mediaItem -> {
+          FakeTimeline.TimelineWindowDefinition timelineWindowDefinition =
+              new FakeTimeline.TimelineWindowDefinition.Builder().setMediaItem(mediaItem).build();
+          return new FakeMediaSource(new FakeTimeline(timelineWindowDefinition)) {
+            @Override
+            protected MediaPeriod createMediaPeriod(
+                MediaPeriodId id,
+                TrackGroupArray trackGroupArray,
+                Allocator allocator,
+                MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+                DrmSessionManager drmSessionManager,
+                DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                @Nullable TransferListener transferListener) {
+              if (!mediaItem.mediaId.equals("mediaId1")) {
+                return super.createMediaPeriod(
+                    id,
+                    trackGroupArray,
+                    allocator,
+                    mediaSourceEventDispatcher,
+                    drmSessionManager,
+                    drmEventDispatcher,
+                    transferListener);
+              }
+              return new FakeMediaPeriod(
+                  trackGroupArray,
+                  allocator,
+                  FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                  mediaSourceEventDispatcher,
+                  drmSessionManager,
+                  drmEventDispatcher,
+                  /* deferOnPrepared= */ true) {
+                @Override
+                public synchronized void prepare(Callback callback, long positionUs) {
+                  super.prepare(callback, positionUs);
+                  callback.onContinueLoadingRequested(this);
+                }
+
+                @Override
+                public boolean continueLoading(LoadingInfo loadingInfo) {
+                  setPreparationComplete();
+                  return true;
+                }
+              };
+            }
+
+            @Override
+            public void releasePeriod(MediaPeriod mediaPeriod) {
+              super.releasePeriod(mediaPeriod);
+              releasedPreloadingPeriodMediaIds.add(mediaItem.mediaId);
+              if (mediaItem.mediaId.equals("mediaId3")) {
+                blockContinueLoading.set(false);
+              }
+            }
+          };
+        });
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setLoadControl(customLoadControl)
+            .setClock(clock)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem1 = createSampleMediaItem("mediaId1");
+    MediaItem mediaItem2 = createSampleMediaItem("mediaId2");
+    MediaItem mediaItem3 = createSampleMediaItem("mediaId3");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 2;
+      });
+      preloadManagerListener.reset();
+      preloadMediaItem1.set(true);
+      blockContinueLoading.set(true);
+
+      preloadManager.invalidate();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return releasedPreloadingPeriodMediaIds.contains("mediaId3");
+      });
+      clock.advanceTime(100);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem1);
+      });
+
+      assertThat(releasedPreloadingPeriodMediaIds).containsExactly("mediaId3");
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).contains(mediaItem1);
+    } finally {
+      preloadManager.release();
+      shadowOf(Looper.getMainLooper()).idle();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void invalidate_reentrantRemoveInStatusControl_completesHigherPriority() throws Exception {
+    AtomicBoolean blockContinueLoading = new AtomicBoolean(true);
+    AtomicBoolean triggerReentrantRemove = new AtomicBoolean(false);
+    AtomicReference<@Nullable DefaultPreloadManager> preloadManagerRef = new AtomicReference<>();
+    MediaItem mediaItem0 = createSampleMediaItem("mediaId0");
+    MediaItem mediaItem1 = createSampleMediaItem("mediaId1");
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (triggerReentrantRemove.get() && rankingData == 0) {
+                triggerReentrantRemove.set(false);
+                checkNotNull(preloadManagerRef.get()).remove(mediaItem1);
+              }
+              return DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                  /* durationMs= */ 100L);
+            };
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            return !blockContinueLoading.get();
+          }
+        };
+    List<String> releasedPreloadingPeriodMediaIds = Collections.synchronizedList(new ArrayList<>());
+    MediaSource.Factory fakeMediaSourceFactory =
+        createFakeMediaSourceFactory(releasedPreloadingPeriodMediaIds);
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setLoadControl(customLoadControl)
+            .build();
+    preloadManagerRef.set(preloadManager);
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    try {
+      preloadManager.setCurrentPlayingIndex(1);
+      shadowOf(preloadThread.getLooper()).idle();
+      blockContinueLoading.set(false);
+      triggerReentrantRemove.set(true);
+
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem0);
+      });
+
+      assertThat(preloadManager.getSourceCount()).isEqualTo(1);
+      assertThat(preloadManager.getMediaSource(mediaItem1)).isNull();
+      assertThat(releasedPreloadingPeriodMediaIds).containsExactly("mediaId1");
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem0);
+    } finally {
+      preloadManager.release();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void invalidate_reentrantRemoveCurrentItem_completesNextItem() throws Exception {
+    AtomicBoolean triggerReentrantRemove = new AtomicBoolean(true);
+    AtomicReference<@Nullable DefaultPreloadManager> preloadManagerRef = new AtomicReference<>();
+    MediaItem mediaItem0 = createSampleMediaItem("mediaId0");
+    MediaItem mediaItem1 = createSampleMediaItem("mediaId1");
+    MediaItem mediaItem2 = createSampleMediaItem("mediaId2");
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (triggerReentrantRemove.get() && rankingData == 0) {
+                triggerReentrantRemove.set(false);
+                checkNotNull(preloadManagerRef.get()).remove(mediaItem0);
+              }
+              return DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                  /* durationMs= */ 100L);
+            };
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(
+                createMediaSourceFactorySupplier(new FakeMediaSourceFactory()))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    preloadManagerRef.set(preloadManager);
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    preloadManager.add(mediaItem0, /* rankingData= */ 0);
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem2);
+      });
+
+      assertThat(preloadManager.getSourceCount()).isEqualTo(2);
+      assertThat(preloadManager.getMediaSource(mediaItem0)).isNull();
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords)
+          .containsExactly(mediaItem1, mediaItem2)
+          .inOrder();
+    } finally {
+      preloadManager.release();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void remove_beforeUnableToContinue_clearsNextLowestItem() throws Exception {
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData ->
+                DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(/* durationMs= */ 100L);
+    AtomicBoolean blockNextContinueLoading = new AtomicBoolean(false);
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            if (blockNextContinueLoading.getAndSet(false)) {
+              return false;
+            }
+            return super.shouldContinueLoading(parameters);
+          }
+        };
+    FakeClock clock = new FakeClock(/* initialTimeMs= */ 0);
+    List<String> releasedPreloadingPeriodMediaIds = Collections.synchronizedList(new ArrayList<>());
+    MediaSource.Factory fakeMediaSourceFactory =
+        createFakeMediaSourceFactory(releasedPreloadingPeriodMediaIds);
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setLoadControl(customLoadControl)
+            .setClock(clock)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = createSampleMediaItem("mediaId0");
+    MediaItem mediaItem1 = createSampleMediaItem("mediaId1");
+    MediaItem mediaItem2 = createSampleMediaItem("mediaId2");
+    MediaItem mediaItem3 = createSampleMediaItem("mediaId3");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 3;
+      });
+      preloadManager.add(mediaItem0, /* rankingData= */ 0);
+      preloadManagerListener.reset();
+      blockNextContinueLoading.set(true);
+      shadowOf(preloadThread.getLooper()).pause();
+
+      preloadManager.invalidate();
+      boolean removed = preloadManager.remove(mediaItem3);
+      shadowOf(preloadThread.getLooper()).unPause();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return releasedPreloadingPeriodMediaIds.size() == 2;
+      });
+      ImmutableList<String> releasedBeforeRetry =
+          ImmutableList.copyOf(releasedPreloadingPeriodMediaIds);
+      ImmutableList<MediaItem> completedBeforeRetry =
+          ImmutableList.copyOf(preloadManagerListener.onCompletedMediaItemRecords);
+      clock.advanceTime(1000);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 3;
+      });
+
+      assertThat(removed).isTrue();
+      assertThat(completedBeforeRetry).isEmpty();
+      assertThat(releasedBeforeRetry).containsExactly("mediaId3", "mediaId2");
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords)
+          .containsExactly(mediaItem0, mediaItem1, mediaItem2)
+          .inOrder();
+    } finally {
+      shadowOf(preloadThread.getLooper()).unPause();
+      preloadManager.release();
+      shadowOf(Looper.getMainLooper()).idle();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
+  @Test
+  public void invalidate_queuedUnableToContinueFromStaleItem_doesNotClear() throws Exception {
+    AtomicBoolean preloadMediaItem1 = new AtomicBoolean(false);
+    TargetPreloadStatusControl<Integer, DefaultPreloadManager.PreloadStatus>
+        targetPreloadStatusControl =
+            rankingData -> {
+              if (rankingData == 1 && !preloadMediaItem1.get()) {
+                return DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED;
+              }
+              return DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
+                  /* durationMs= */ 100L);
+            };
+    AtomicBoolean blockAllContinueLoading = new AtomicBoolean(false);
+    AtomicBoolean blockNextContinueLoading = new AtomicBoolean(false);
+    AtomicInteger blockedContinueLoadingCalls = new AtomicInteger();
+    AtomicReference<@Nullable String> blockedMediaIdAfterInvalidate = new AtomicReference<>();
+    LoadControl customLoadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            if (blockAllContinueLoading.get()) {
+              blockedContinueLoadingCalls.incrementAndGet();
+              return false;
+            }
+            if (blockNextContinueLoading.getAndSet(false)) {
+              blockedContinueLoadingCalls.incrementAndGet();
+              blockedMediaIdAfterInvalidate.set(
+                  parameters.timeline.getWindow(/* windowIndex= */ 0, new Timeline.Window())
+                      .mediaItem
+                      .mediaId);
+              return false;
+            }
+            return super.shouldContinueLoading(parameters);
+          }
+        };
+    FakeClock clock = new FakeClock(/* initialTimeMs= */ 0);
+    List<String> releasedPreloadingPeriodMediaIds = Collections.synchronizedList(new ArrayList<>());
+    MediaSource.Factory fakeMediaSourceFactory =
+        createFakeMediaSourceFactory(releasedPreloadingPeriodMediaIds);
+    DefaultPreloadManager preloadManager =
+        new DefaultPreloadManager.Builder(context, targetPreloadStatusControl)
+            .setMediaSourceFactorySupplier(createMediaSourceFactorySupplier(fakeMediaSourceFactory))
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .setLoadControl(customLoadControl)
+            .setClock(clock)
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    MediaItem mediaItem0 = createSampleMediaItem("mediaId0");
+    MediaItem mediaItem1 = createSampleMediaItem("mediaId1");
+    MediaItem mediaItem2 = createSampleMediaItem("mediaId2");
+    MediaItem mediaItem3 = createSampleMediaItem("mediaId3");
+    preloadManager.add(mediaItem1, /* rankingData= */ 1);
+    preloadManager.add(mediaItem2, /* rankingData= */ 2);
+    preloadManager.add(mediaItem3, /* rankingData= */ 3);
+    try {
+      preloadManager.setCurrentPlayingIndex(0);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.size() == 2;
+      });
+      preloadMediaItem1.set(true);
+      blockAllContinueLoading.set(true);
+      preloadManager.invalidate();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return releasedPreloadingPeriodMediaIds.contains("mediaId3");
+      });
+      exhaustContinueLoadingRetries(clock, blockedContinueLoadingCalls);
+      preloadManager.remove(mediaItem3);
+      shadowOf(Looper.getMainLooper()).idle();
+      shadowOf(preloadThread.getLooper()).idle();
+      releasedPreloadingPeriodMediaIds.clear();
+      preloadManagerListener.reset();
+      shadowOf(preloadThread.getLooper()).pause();
+      clock.advanceTime(100);
+      blockAllContinueLoading.set(false);
+      blockNextContinueLoading.set(true);
+
+      preloadManager.add(mediaItem0, /* rankingData= */ 0);
+      preloadManager.invalidate();
+      shadowOf(preloadThread.getLooper()).unPause();
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return preloadManagerListener.onCompletedMediaItemRecords.contains(mediaItem0);
+      });
+
+      assertThat(blockedMediaIdAfterInvalidate.get()).isEqualTo("mediaId1");
+      assertThat(releasedPreloadingPeriodMediaIds).isEmpty();
+      assertThat(preloadManagerListener.onCompletedMediaItemRecords).contains(mediaItem0);
+    } finally {
+      shadowOf(preloadThread.getLooper()).unPause();
+      preloadManager.release();
+      shadowOf(Looper.getMainLooper()).idle();
+      shadowOf(preloadThread.getLooper()).idle();
+    }
+  }
+
   private void simulatePlayerPrepareSource(
       MediaSource mediaSource,
       long startPositionMs,
@@ -2210,6 +3380,171 @@ public class DefaultPreloadManagerTest {
     };
   }
 
+  private static MediaItem createSampleMediaItem(String mediaId) {
+    return new MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setUri(Uri.parse("asset:///media/mp4/sample.mp4"))
+        .build();
+  }
+
+  private static MediaItem createCachedMediaItem(String mediaId) {
+    return new MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setUri(Uri.parse(CACHED_ASSET_URI))
+        .setCustomCacheKey(mediaId)
+        .build();
+  }
+
+  private void releasePreloadManagerAndWaitForCaching(
+      DefaultPreloadManager preloadManager, CapturingExecutor cachingExecutor, String cachedMediaId)
+      throws Exception {
+    shadowOf(preloadThread.getLooper()).unPause();
+    preloadManager.reset();
+    runMainLooperUntil(cachingExecutor::areAllCapturedTasksDone);
+    if (cachingExecutor.getCapturedTaskCount() > 0) {
+      runMainLooperUntil(
+          () -> removedCacheKeys.contains(cachedMediaId) && cache.getKeys().isEmpty());
+    }
+    preloadManager.release();
+    shadowOf(Looper.getMainLooper()).idle();
+    shadowOf(preloadThread.getLooper()).idle();
+  }
+
+  private void exhaustContinueLoadingRetries(
+      FakeClock clock, AtomicInteger blockedContinueLoadingCalls) throws Exception {
+    for (int i = 0; i < 10; i++) {
+      int callsBefore = blockedContinueLoadingCalls.get();
+      clock.advanceTime(100);
+      runMainLooperUntil(() -> {
+        shadowOf(preloadThread.getLooper()).idle();
+        return blockedContinueLoadingCalls.get() > callsBefore;
+      });
+    }
+  }
+
+  private static MediaSource.Factory createMediaSourceFactory(
+      Function<MediaItem, MediaSource> createMediaSourceFunction) {
+    return new MediaSource.Factory() {
+      @Override
+      public MediaSource.Factory setDrmSessionManagerProvider(
+          DrmSessionManagerProvider drmSessionManagerProvider) {
+        return this;
+      }
+
+      @Override
+      public MediaSource.Factory setLoadErrorHandlingPolicy(
+          LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+        return this;
+      }
+
+      @Override
+      public @C.ContentType int[] getSupportedTypes() {
+        return new int[] {C.CONTENT_TYPE_OTHER};
+      }
+
+      @Override
+      public MediaSource createMediaSource(MediaItem mediaItem) {
+        return createMediaSourceFunction.apply(mediaItem);
+      }
+    };
+  }
+
+  private static final class DeferredPrepareMediaSourceFactory implements MediaSource.Factory {
+
+    public final AtomicReference<@Nullable FakeMediaPeriod> item0PeriodRef =
+        new AtomicReference<>();
+    public final AtomicReference<@Nullable FakeMediaPeriod> item3PeriodRef =
+        new AtomicReference<>();
+    public final AtomicInteger item3CreatePeriodCount = new AtomicInteger();
+    public final AtomicBoolean item3SelectTracksCalled = new AtomicBoolean();
+    public final List<String> releasedMediaIds = Collections.synchronizedList(new ArrayList<>());
+
+    @Override
+    public MediaSource.Factory setDrmSessionManagerProvider(
+        DrmSessionManagerProvider drmSessionManagerProvider) {
+      return this;
+    }
+
+    @Override
+    public MediaSource.Factory setLoadErrorHandlingPolicy(
+        LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+      return this;
+    }
+
+    @Override
+    public @C.ContentType int[] getSupportedTypes() {
+      return new int[] {C.CONTENT_TYPE_OTHER};
+    }
+
+    @Override
+    public MediaSource createMediaSource(MediaItem mediaItem) {
+      FakeTimeline.TimelineWindowDefinition timelineWindowDefinition =
+          new FakeTimeline.TimelineWindowDefinition.Builder().setMediaItem(mediaItem).build();
+      return new FakeMediaSource(new FakeTimeline(timelineWindowDefinition)) {
+        @Override
+        protected MediaPeriod createMediaPeriod(
+            MediaPeriodId id,
+            TrackGroupArray trackGroupArray,
+            Allocator allocator,
+            MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+            DrmSessionManager drmSessionManager,
+            DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+            @Nullable TransferListener transferListener) {
+          FakeMediaPeriod mediaPeriod =
+              new FakeMediaPeriod(
+                  trackGroupArray,
+                  allocator,
+                  FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+                  mediaSourceEventDispatcher,
+                  drmSessionManager,
+                  drmEventDispatcher,
+                  /* deferOnPrepared= */ true) {
+                @Override
+                public long selectTracks(
+                    @Nullable ExoTrackSelection[] selections,
+                    boolean[] mayRetainStreamFlags,
+                    @Nullable SampleStream[] streams,
+                    boolean[] streamResetFlags,
+                    long positionUs) {
+                  if (mediaItem.mediaId.equals("mediaId3")) {
+                    item3SelectTracksCalled.set(true);
+                  }
+                  return super.selectTracks(
+                      selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs);
+                }
+              };
+          if (mediaItem.mediaId.equals("mediaId0")) {
+            item0PeriodRef.set(mediaPeriod);
+          } else if (mediaItem.mediaId.equals("mediaId3")) {
+            item3CreatePeriodCount.incrementAndGet();
+            item3PeriodRef.set(mediaPeriod);
+          }
+          return mediaPeriod;
+        }
+
+        @Override
+        public void releasePeriod(MediaPeriod mediaPeriod) {
+          super.releasePeriod(mediaPeriod);
+          releasedMediaIds.add(mediaItem.mediaId);
+        }
+      };
+    }
+  }
+
+  private static MediaSource.Factory createFakeMediaSourceFactory(List<String> releasedMediaIds) {
+    return createMediaSourceFactory(mediaItem -> {
+      FakeTimeline.TimelineWindowDefinition timelineWindowDefinition =
+          new FakeTimeline.TimelineWindowDefinition.Builder().setMediaItem(mediaItem).build();
+      return new FakeMediaSource(new FakeTimeline(timelineWindowDefinition)) {
+        @Override
+        public void releasePeriod(MediaPeriod mediaPeriod) {
+          super.releasePeriod(mediaPeriod);
+          releasedMediaIds.add(mediaItem.mediaId);
+        }
+      };
+    });
+  }
+
   private static class TestPreloadManagerListener implements PreloadManagerListener {
 
     public final List<MediaItem> onCompletedMediaItemRecords;
@@ -2233,6 +3568,34 @@ public class DefaultPreloadManagerTest {
     public void reset() {
       onCompletedMediaItemRecords.clear();
       onErrorPreloadExceptionRecords.clear();
+    }
+  }
+
+  private static final class CapturingExecutor implements Executor {
+
+    @GuardedBy("this")
+    private final List<RunnableFuture<?>> capturedTasks = new ArrayList<>();
+
+    @Override
+    public synchronized void execute(Runnable command) {
+      capturedTasks.add((RunnableFuture<?>) command);
+    }
+
+    private synchronized @Nullable RunnableFuture<?> getCapturedTask() {
+      return capturedTasks.isEmpty() ? null : Iterables.getLast(capturedTasks);
+    }
+
+    private synchronized int getCapturedTaskCount() {
+      return capturedTasks.size();
+    }
+
+    private synchronized boolean areAllCapturedTasksDone() {
+      for (RunnableFuture<?> task : capturedTasks) {
+        if (!task.isDone()) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 }

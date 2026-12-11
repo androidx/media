@@ -64,6 +64,13 @@
         could read into the next media item before pausing when a media item
         ends with a period shorter than the renderer read-ahead distance
         ([#3583](https://github.com/androidx/media/issues/3583)).
+    *   Fix race conditions in `DefaultPreloadManager` and `PreloadMediaSource`
+        when stopping pre-caching, cancelling queued preloads across threads, or
+        handing off a still-preparing `MediaPeriod` to the player, and stop
+        active preloading or pre-caching when a media item is preempted by a
+        higher-priority item during `invalidate()` (guarded by
+        `Flags.FLAG_STOP_PREEMPTED_PRELOADING`, which is enabled in canary
+        mode).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

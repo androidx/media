@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.ListenerSet;
 import androidx.media3.common.util.UnstableApi;
@@ -82,6 +83,9 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
 
   @GuardedBy("lock")
   private @Nullable PreloadStatusT targetPreloadStatusOfCurrentPreloadingSource;
+
+  @GuardedBy("lock")
+  private int invalidateGeneration;
 
   // It's safe to use "this" because the invalidationListener of rankingDataComparator shouldn't be
   // triggered before exiting this (or subclass's) constructor.
@@ -202,21 +206,33 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    */
   public final void invalidate() {
     synchronized (lock) {
+      @Nullable MediaSourceHolder previousPreloadingHolder =
+          Flags.isEnabled(Flags.FLAG_STOP_PREEMPTED_PRELOADING)
+                  && targetPreloadStatusOfCurrentPreloadingSource != null
+              ? getCurrentlyPreloadingMediaSourceHolder()
+              : null;
       resetSourceHolderPriorityList();
       while (indexForSourceHolderToPreload < sourceHolderPriorityList.size()
           && !maybeStartPreloadingNextSourceHolder()) {
         indexForSourceHolderToPreload++;
+      }
+      if (previousPreloadingHolder != null
+          && !previousPreloadingHolder.isReleased()
+          && previousPreloadingHolder != getCurrentlyPreloadingMediaSourceHolder()) {
+        stopMediaSourceHolder(previousPreloadingHolder);
       }
     }
   }
 
   @GuardedBy("lock")
   private void resetSourceHolderPriorityList() {
+    invalidateGeneration++;
     sourceHolderPriorityList.clear();
     sourceHolderPriorityList.addAll(mediaSourceHolderMap.values());
     Collections.sort(sourceHolderPriorityList);
     indexForSourceHolderToPreload = 0;
     indexForSourceHolderToClear = sourceHolderPriorityList.size() - 1;
+    targetPreloadStatusOfCurrentPreloadingSource = null;
   }
 
   /**
@@ -327,7 +343,6 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
     mediaSourceHolderMap.clear();
     synchronized (lock) {
       resetSourceHolderPriorityList();
-      targetPreloadStatusOfCurrentPreloadingSource = null;
     }
   }
 
@@ -464,6 +479,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
 
   private void maybeAdvanceToNextMediaSourceHolder() {
     synchronized (lock) {
+      targetPreloadStatusOfCurrentPreloadingSource = null;
       do {
         indexForSourceHolderToPreload++;
       } while (indexForSourceHolderToPreload < sourceHolderPriorityList.size()
@@ -488,11 +504,44 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
     }
   }
 
+  /**
+   * Clears the lowest-priority unreleased {@link MediaSourceHolder} if {@code mediaSource} is still
+   * the currently preloading source and its target status matches {@code
+   * canClearForStatusPredicate}.
+   *
+   * <p>Can be called from any thread. Evaluates the current-source guard and selects the holder to
+   * clear atomically under {@code lock}, invoking {@link #clearMediaSourceHolder} while holding
+   * {@code lock}.
+   *
+   * @return {@code true} if a holder was cleared, {@code false} otherwise.
+   */
+  /* package */ final boolean clearMediaSourceHolderIfCurrentlyPreloading(
+      MediaSource mediaSource, Predicate<PreloadStatusT> canClearForStatusPredicate) {
+    synchronized (lock) {
+      @Nullable PreloadStatusT targetPreloadStatus =
+          getTargetPreloadStatusIfCurrentlyPreloading(mediaSource);
+      if (targetPreloadStatus == null || !canClearForStatusPredicate.apply(targetPreloadStatus)) {
+        return false;
+      }
+      while (indexForSourceHolderToPreload < indexForSourceHolderToClear) {
+        MediaSourceHolder holderToClear = sourceHolderPriorityList.get(indexForSourceHolderToClear);
+        indexForSourceHolderToClear--;
+        if (!holderToClear.isReleased()) {
+          clearMediaSourceHolder(holderToClear);
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
   protected final @Nullable PreloadStatusT getTargetPreloadStatusIfCurrentlyPreloading(
       MediaSource mediaSource) {
     synchronized (lock) {
       MediaSourceHolder currentMediaHolder = getCurrentlyPreloadingMediaSourceHolder();
-      if (currentMediaHolder == null || mediaSource != currentMediaHolder.getMediaSource()) {
+      if (currentMediaHolder == null
+          || currentMediaHolder.isReleased()
+          || mediaSource != currentMediaHolder.getMediaSource()) {
         return null;
       }
       return targetPreloadStatusOfCurrentPreloadingSource;
@@ -503,7 +552,9 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       MediaItem mediaItem) {
     synchronized (lock) {
       MediaSourceHolder currentMediaHolder = getCurrentlyPreloadingMediaSourceHolder();
-      if (currentMediaHolder == null || !mediaItem.equals(currentMediaHolder.mediaItem)) {
+      if (currentMediaHolder == null
+          || currentMediaHolder.isReleased()
+          || !mediaItem.equals(currentMediaHolder.mediaItem)) {
         return null;
       }
       return targetPreloadStatusOfCurrentPreloadingSource;
@@ -561,6 +612,18 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   protected void releaseInternal() {}
 
   /**
+   * Stops active preloading or pre-caching work on a preempted {@link MediaSourceHolder} while
+   * preserving already-preloaded data. Called under {@code lock}.
+   */
+  /* package */ void stopMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {}
+
+  /**
+   * Clears any preloaded data held by the given {@link MediaSourceHolder}. Called under {@code
+   * lock}.
+   */
+  /* package */ void clearMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {}
+
+  /**
    * Releases the given {@link MediaSource}.
    *
    * <p>Called when a {@link MediaSourceHolder} is released, when its {@link MediaSource} is
@@ -583,8 +646,17 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       if (preloadingHolder.isReleased()) {
         return false;
       }
-      this.targetPreloadStatusOfCurrentPreloadingSource =
+      int generation = invalidateGeneration;
+      PreloadStatusT targetPreloadStatus =
           targetPreloadStatusControl.getTargetPreloadStatus(preloadingHolder.rankingData);
+      if (generation != invalidateGeneration
+          || preloadingHolder != getCurrentlyPreloadingMediaSourceHolder()) {
+        return true;
+      }
+      if (preloadingHolder.isReleased()) {
+        return false;
+      }
+      this.targetPreloadStatusOfCurrentPreloadingSource = targetPreloadStatus;
       preloadMediaSourceHolderInternal(
           preloadingHolder, targetPreloadStatusOfCurrentPreloadingSource);
       return true;
@@ -604,7 +676,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
     public final MediaItem mediaItem;
     public final T rankingData;
     private MediaSource mediaSource;
-    private boolean released;
+    private volatile boolean released;
 
     public MediaSourceHolder(MediaItem mediaItem, T rankingData, MediaSource mediaSource) {
       this.mediaItem = mediaItem;

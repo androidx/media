@@ -145,6 +145,7 @@ public final class Flags {
    *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
    *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
    *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
+   *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
    * </ul>
    */
   @Documented
@@ -183,6 +184,7 @@ public final class Flags {
         FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
         FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
         FLAG_MATCH_DASH_PERIODS_BY_ID,
+        FLAG_STOP_PREEMPTED_PRELOADING,
       })
   public @interface Flag {}
 
@@ -527,7 +529,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/592638435): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_MATCH_DASH_PERIODS_BY_ID = 30;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 31;
+  /**
+   * Flag to stop active preloading or pre-caching on a preempted media source during {@code
+   * BasePreloadManager.invalidate()}.
+   *
+   * <p>When enabled, {@code DefaultPreloadManager} stops the previously active {@code
+   * PreloadMediaSource} and {@code PreCacheHelper} when {@code invalidate()} preempts it with a
+   * higher-priority item, while preserving any already-preloaded data. When disabled, preempted
+   * sources are not explicitly stopped during {@code invalidate()}.
+   */
+  @ExperimentalApi // TODO(b/582297652): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_STOP_PREEMPTED_PRELOADING = 31;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 32;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
