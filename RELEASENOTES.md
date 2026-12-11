@@ -108,6 +108,10 @@
         audio samples to be dropped instead of trimmed via `encoderDelay`.
     *   MP4: Fix crash when seeking `Mp4Extractor` to the start of a file with
         auxiliary tracks (`Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS`).
+    *   MP4: Fix sample corruption and `ParserException` in
+        `FragmentedMp4Extractor` when seeking to a `moof` that omits one or more
+        tracks in a partially fragmented MP4
+        ([#3548](https://github.com/androidx/media/issues/3548)).
     *   MP3: Add `Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION` to
         disable assuming a constant bitrate for streams without explicit seeking
         or bitrate metadata, allowing fallback to `FLAG_ENABLE_INDEX_SEEKING`

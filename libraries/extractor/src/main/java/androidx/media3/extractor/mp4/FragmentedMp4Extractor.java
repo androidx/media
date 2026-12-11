@@ -1105,6 +1105,12 @@ public class FragmentedMp4Extractor implements Extractor {
       @Flags int flags,
       byte[] extendedTypeScratch)
       throws ParserException {
+    // Mark all tracks as in-fragment so tracks absent from this moof do not replay initial moov
+    // samples after a seek.
+    int trackBundlesSize = trackBundles.size();
+    for (int i = 0; i < trackBundlesSize; i++) {
+      trackBundles.valueAt(i).currentlyInFragment = true;
+    }
     int moofContainerChildrenSize = moof.containerChildren.size();
     for (int i = 0; i < moofContainerChildrenSize; i++) {
       ContainerBox child = moof.containerChildren.get(i);
