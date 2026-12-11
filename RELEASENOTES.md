@@ -71,6 +71,9 @@
         higher-priority item during `invalidate()` (guarded by
         `Flags.FLAG_STOP_PREEMPTED_PRELOADING`, which is enabled in canary
         mode).
+    *   Throw `IllegalStateException` if `BasePreloadManager` or
+        `DefaultPreloadManager` state is modified re-entrantly from
+        `TargetPreloadStatusControl.getTargetPreloadStatus()`.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

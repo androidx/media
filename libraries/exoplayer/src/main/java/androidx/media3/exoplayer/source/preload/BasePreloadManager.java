@@ -18,6 +18,7 @@ package androidx.media3.exoplayer.source.preload;
 import static androidx.media3.common.util.Util.postOrRun;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 
 import android.os.Handler;
 import android.os.Looper;
@@ -84,8 +85,7 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   @GuardedBy("lock")
   private @Nullable PreloadStatusT targetPreloadStatusOfCurrentPreloadingSource;
 
-  @GuardedBy("lock")
-  private int invalidateGeneration;
+  private volatile @Nullable Thread targetPreloadStatusQueryThread;
 
   // It's safe to use "this" because the invalidationListener of rankingDataComparator shouldn't be
   // triggered before exiting this (or subclass's) constructor.
@@ -109,17 +109,25 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * Adds a {@link PreloadManagerListener} to listen to the preload events.
    *
    * <p>This method can be called from any thread.
+   *
+   * @param listener The {@link PreloadManagerListener} to add.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void addListener(PreloadManagerListener listener) {
+    verifyNotQueryingTargetPreloadStatus();
     listeners.add(listener);
   }
 
   /**
    * Removes a {@link PreloadManagerListener}.
    *
-   * @throws IllegalStateException If this method is called from the wrong thread.
+   * @param listener The {@link PreloadManagerListener} to remove.
+   * @throws IllegalStateException If this method is called from the wrong thread or from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void removeListener(PreloadManagerListener listener) {
+    verifyNotQueryingTargetPreloadStatus();
     verifyApplicationThread();
     listeners.remove(listener);
   }
@@ -127,9 +135,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   /**
    * Clears all the {@linkplain PreloadManagerListener listeners}.
    *
-   * @throws IllegalStateException If this method is called from the wrong thread.
+   * @throws IllegalStateException If this method is called from the wrong thread or from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void clearListeners() {
+    verifyNotQueryingTargetPreloadStatus();
     verifyApplicationThread();
     listeners.clear();
   }
@@ -152,8 +162,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * @param rankingDataList The ranking data that are associated with each media item.
    * @throws IllegalArgumentException If the passed {@code mediaSources} and {@code rankingDataList}
    *     are different in sizes.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void addMediaItems(List<MediaItem> mediaItems, List<T> rankingDataList) {
+    verifyNotQueryingTargetPreloadStatus();
     checkArgument(mediaItems.size() == rankingDataList.size());
     for (int i = 0; i < mediaItems.size(); i++) {
       add(mediaItems.get(i), rankingDataList.get(i));
@@ -166,8 +179,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    *
    * @param mediaItem The {@link MediaItem} to add.
    * @param rankingData The ranking data that is associated with the {@code mediaItem}.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void add(MediaItem mediaItem, T rankingData) {
+    verifyNotQueryingTargetPreloadStatus();
     add(mediaSourceFactory.createMediaSource(mediaItem), rankingData);
   }
 
@@ -179,8 +195,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * @param rankingDataList The ranking data that are associated with each media source.
    * @throws IllegalArgumentException If the passed {@code mediaSources} and {@code rankingDataList}
    *     are different in sizes.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void addMediaSources(List<MediaSource> mediaSources, List<T> rankingDataList) {
+    verifyNotQueryingTargetPreloadStatus();
     checkArgument(mediaSources.size() == rankingDataList.size());
     for (int i = 0; i < mediaSources.size(); i++) {
       add(mediaSources.get(i), rankingDataList.get(i));
@@ -193,8 +212,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    *
    * @param mediaSource The {@link MediaSource} to add.
    * @param rankingData The ranking data that is associated with the {@code mediaSource}.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void add(MediaSource mediaSource, T rankingData) {
+    verifyNotQueryingTargetPreloadStatus();
     MediaSourceHolder mediaHolder =
         createMediaSourceHolder(mediaSource.getMediaItem(), mediaSource, rankingData);
     mediaSourceHolderMap.put(mediaHolder.mediaItem, mediaHolder.getMediaSource(), mediaHolder);
@@ -203,8 +225,12 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
   /**
    * Invalidates the current preload progress, and triggers a new preload progress based on the new
    * priorities of the managed {@linkplain MediaSource media sources}.
+   *
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void invalidate() {
+    verifyNotQueryingTargetPreloadStatus();
     synchronized (lock) {
       @Nullable MediaSourceHolder previousPreloadingHolder =
           Flags.isEnabled(Flags.FLAG_STOP_PREEMPTED_PRELOADING)
@@ -212,21 +238,24 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
               ? getCurrentlyPreloadingMediaSourceHolder()
               : null;
       resetSourceHolderPriorityList();
-      while (indexForSourceHolderToPreload < sourceHolderPriorityList.size()
-          && !maybeStartPreloadingNextSourceHolder()) {
-        indexForSourceHolderToPreload++;
-      }
-      if (previousPreloadingHolder != null
-          && !previousPreloadingHolder.isReleased()
-          && previousPreloadingHolder != getCurrentlyPreloadingMediaSourceHolder()) {
-        stopMediaSourceHolder(previousPreloadingHolder);
+      try {
+        while (indexForSourceHolderToPreload < sourceHolderPriorityList.size()
+            && !maybeStartPreloadingNextSourceHolder()) {
+          indexForSourceHolderToPreload++;
+        }
+      } finally {
+        if (previousPreloadingHolder != null
+            && !previousPreloadingHolder.isReleased()
+            && (targetPreloadStatusOfCurrentPreloadingSource == null
+                || previousPreloadingHolder != getCurrentlyPreloadingMediaSourceHolder())) {
+          stopMediaSourceHolder(previousPreloadingHolder);
+        }
       }
     }
   }
 
   @GuardedBy("lock")
   private void resetSourceHolderPriorityList() {
-    invalidateGeneration++;
     sourceHolderPriorityList.clear();
     sourceHolderPriorityList.addAll(mediaSourceHolderMap.values());
     Collections.sort(sourceHolderPriorityList);
@@ -255,8 +284,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * @param mediaItem The {@link MediaItem} to remove.
    * @return {@code true} if the preload manager is holding a {@link MediaSource} of the given
    *     {@link MediaItem} and it has been removed, otherwise {@code false}.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final boolean remove(MediaItem mediaItem) {
+    verifyNotQueryingTargetPreloadStatus();
     @Nullable MediaSourceHolder mediaSourceHolder = mediaSourceHolderMap.get(mediaItem);
     if (mediaSourceHolder != null) {
       releaseMediaSourceHolderInternal(mediaSourceHolder);
@@ -273,8 +305,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * Removes a list of {@linkplain MediaItem media items} from the preload manager.
    *
    * @param mediaItems The {@linkplain MediaItem media items} to remove.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void removeMediaItems(List<MediaItem> mediaItems) {
+    verifyNotQueryingTargetPreloadStatus();
     for (MediaItem mediaItem : mediaItems) {
       @Nullable MediaSourceHolder mediaSourceHolder = mediaSourceHolderMap.get(mediaItem);
       if (mediaSourceHolder != null) {
@@ -297,8 +332,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * @param mediaSource The {@link MediaSource} to remove.
    * @return {@code true} if the preload manager is holding the given {@link MediaSource} instance
    *     and it has been removed, otherwise {@code false}.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final boolean remove(MediaSource mediaSource) {
+    verifyNotQueryingTargetPreloadStatus();
     @Nullable MediaSourceHolder mediaSourceHolder = mediaSourceHolderMap.get(mediaSource);
     if (mediaSourceHolder != null) {
       releaseMediaSourceHolderInternal(mediaSourceHolder);
@@ -315,8 +353,11 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * Removes a list of {@linkplain MediaSource media sources} from the preload manager.
    *
    * @param mediaSources The {@linkplain MediaSource media sources} to remove.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void removeMediaSources(List<MediaSource> mediaSources) {
+    verifyNotQueryingTargetPreloadStatus();
     for (MediaSource mediaSource : mediaSources) {
       @Nullable MediaSourceHolder mediaSourceHolder = mediaSourceHolderMap.get(mediaSource);
       if (mediaSourceHolder != null) {
@@ -335,8 +376,12 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
 
   /**
    * Resets the preload manager. All sources that the preload manager is holding will be released.
+   *
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void reset() {
+    verifyNotQueryingTargetPreloadStatus();
     for (MediaSourceHolder mediaHolder : mediaSourceHolderMap.values()) {
       releaseMediaSourceHolderInternal(mediaHolder);
     }
@@ -350,8 +395,12 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
    * Releases the preload manager.
    *
    * <p>The preload manager must not be used after calling this method.
+   *
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public final void release() {
+    verifyNotQueryingTargetPreloadStatus();
     reset();
     releaseInternal();
     clearListeners();
@@ -646,15 +695,13 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       if (preloadingHolder.isReleased()) {
         return false;
       }
-      int generation = invalidateGeneration;
-      PreloadStatusT targetPreloadStatus =
-          targetPreloadStatusControl.getTargetPreloadStatus(preloadingHolder.rankingData);
-      if (generation != invalidateGeneration
-          || preloadingHolder != getCurrentlyPreloadingMediaSourceHolder()) {
-        return true;
-      }
-      if (preloadingHolder.isReleased()) {
-        return false;
+      PreloadStatusT targetPreloadStatus;
+      targetPreloadStatusQueryThread = Thread.currentThread();
+      try {
+        targetPreloadStatus =
+            targetPreloadStatusControl.getTargetPreloadStatus(preloadingHolder.rankingData);
+      } finally {
+        targetPreloadStatusQueryThread = null;
       }
       this.targetPreloadStatusOfCurrentPreloadingSource = targetPreloadStatus;
       preloadMediaSourceHolderInternal(
@@ -662,6 +709,13 @@ public abstract class BasePreloadManager<T, PreloadStatusT> {
       return true;
     }
     return false;
+  }
+
+  /* package */ final void verifyNotQueryingTargetPreloadStatus() {
+    checkState(
+        targetPreloadStatusQueryThread != Thread.currentThread(),
+        "Preload manager must not be modified from"
+            + " TargetPreloadStatusControl.getTargetPreloadStatus().");
   }
 
   private void verifyApplicationThread() {

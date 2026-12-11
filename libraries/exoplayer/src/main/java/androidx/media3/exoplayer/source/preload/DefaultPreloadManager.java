@@ -625,6 +625,9 @@ public final class DefaultPreloadManager
      * Sets the index of the current playing media.
      *
      * @param currentPlayingIndex The index of current playing media.
+     * @throws IllegalStateException If this comparator is attached to a {@link
+     *     DefaultPreloadManager} and this method is called from {@link
+     *     TargetPreloadStatusControl#getTargetPreloadStatus}.
      */
     public final void setCurrentPlayingIndex(int currentPlayingIndex) {
       if (currentPlayingIndex != this.currentPlayingIndex) {
@@ -716,8 +719,11 @@ public final class DefaultPreloadManager
    * Sets the index of the current playing media.
    *
    * @param currentPlayingIndex The index of current playing media.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void setCurrentPlayingIndex(int currentPlayingIndex) {
+    verifyNotQueryingTargetPreloadStatus();
     SimpleRankingDataComparator rankingDataComparator =
         (SimpleRankingDataComparator) this.rankingDataComparator;
     rankingDataComparator.setCurrentPlayingIndex(currentPlayingIndex);
