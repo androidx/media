@@ -18,21 +18,25 @@ package androidx.media3.extractor.text.pgs;
 import static androidx.media3.common.Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE;
 import static com.google.common.truth.Truth.assertThat;
 
+import androidx.media3.common.Flags;
 import androidx.media3.common.text.Cue;
 import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser.OutputOptions;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.media3.test.utils.Media3FlagsRule;
 import com.google.common.collect.Iterables;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit tests for {@link PgsParser}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class PgsParserTest {
 
   /** Minimal PGS sample defining a 2x2 opaque white bitmap on a 16x8 plane at (4, 2). */
@@ -97,6 +101,8 @@ public final class PgsParserTest {
         0x00
       };
 
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
+
   @Test
   public void getCueReplacementBehavior_returnsReplace() {
     PgsParser parser = new PgsParser();
@@ -105,7 +111,52 @@ public final class PgsParserTest {
   }
 
   @Test
+  public void parse_uncompressedInputAfterReset_emitsExpectedCue(
+      @TestParameter boolean skipZlibDecompression) {
+    if (skipZlibDecompression) {
+      Flags.enableFlag(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION);
+    } else {
+      Flags.disableFlag(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION);
+    }
+    PgsParser parser = new PgsParser();
+    List<CuesWithTiming> firstOutput = new ArrayList<>();
+    List<CuesWithTiming> secondOutput = new ArrayList<>();
+
+    parser.parse(samplePgsCue, OutputOptions.allCues(), firstOutput::add);
+    parser.reset();
+    parser.parse(samplePgsCue, OutputOptions.allCues(), secondOutput::add);
+
+    Cue firstCue = Iterables.getOnlyElement(Iterables.getOnlyElement(firstOutput).cues);
+    assertThat(firstCue.bitmap).isNotNull();
+    assertThat(firstCue.bitmap.getWidth()).isEqualTo(2);
+    assertThat(firstCue.bitmap.getHeight()).isEqualTo(2);
+    assertThat(firstCue.bitmap.getPixel(0, 0)).isEqualTo(0xFFFFFFFF);
+    Cue secondCue = Iterables.getOnlyElement(Iterables.getOnlyElement(secondOutput).cues);
+    assertThat(secondCue.bitmap).isNotNull();
+    assertThat(secondCue.bitmap.getWidth()).isEqualTo(2);
+    assertThat(secondCue.bitmap.getHeight()).isEqualTo(2);
+    assertThat(secondCue.bitmap.getPixel(0, 0)).isEqualTo(0xFFFFFFFF);
+    assertThat(secondCue.position).isEqualTo(0.25f);
+    assertThat(secondCue.line).isEqualTo(0.25f);
+    assertThat(secondCue.size).isEqualTo(0.125f);
+    assertThat(secondCue.bitmapHeight).isEqualTo(0.25f);
+  }
+
+  @Test
+  public void parse_compressedInputAndFlagEnabled_emitsNoCues() throws Exception {
+    Flags.enableFlag(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION);
+    PgsParser parser = new PgsParser();
+    byte[] compressedSample = deflate(samplePgsCue);
+    List<CuesWithTiming> output = new ArrayList<>();
+
+    parser.parse(compressedSample, OutputOptions.allCues(), output::add);
+
+    assertThat(Iterables.getOnlyElement(output).cues).isEmpty();
+  }
+
+  @Test
   public void parse_afterResetWithCompressedInput_emitsExpectedCue() throws Exception {
+    Flags.disableFlag(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION);
     PgsParser parser = new PgsParser();
     byte[] compressedSample = deflate(samplePgsCue);
     List<CuesWithTiming> firstOutput = new ArrayList<>();

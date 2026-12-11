@@ -143,6 +143,7 @@ public final class Flags {
    *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
    *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
    *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
+   *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
    * </ul>
    */
   @Documented
@@ -179,6 +180,7 @@ public final class Flags {
         FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
         FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
         FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
+        FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
       })
   public @interface Flag {}
 
@@ -500,7 +502,18 @@ public final class Flags {
   @ExperimentalApi // TODO(b/594693717): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES = 28;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 29;
+  /**
+   * Flag to skip zlib decompression in {@code PgsParser} and {@code VobsubParser}.
+   *
+   * <p>When enabled, {@code PgsParser} and {@code VobsubParser} expect uncompressed elementary
+   * subtitle payloads (as emitted by {@code MatroskaExtractor}, {@code Mp4Extractor}, and {@code
+   * FragmentedMp4Extractor}) and do not attempt zlib inflation via {@link Util#maybeInflate}. When
+   * disabled, zlib-compressed inputs are still inflated before parsing.
+   */
+  @ExperimentalApi // TODO(b/595571484): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION = 29;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 30;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -19,6 +19,7 @@ import static java.lang.Math.min;
 
 import android.graphics.Bitmap;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.text.Cue;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.function.Consumer;
 import java.util.zip.Inflater;
+import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
 
 /** A {@link SubtitleParser} for PGS subtitles. */
@@ -50,13 +52,12 @@ public final class PgsParser implements SubtitleParser {
   private static final int SECTION_TYPE_END = 0x80;
 
   private final ParsableByteArray buffer;
-  private final ParsableByteArray inflatedBuffer;
   private final CueBuilder cueBuilder;
+  private @MonotonicNonNull ParsableByteArray inflatedBuffer;
   private @Nullable Inflater inflater;
 
   public PgsParser() {
     buffer = new ParsableByteArray();
-    inflatedBuffer = new ParsableByteArray();
     cueBuilder = new CueBuilder();
   }
 
@@ -68,7 +69,9 @@ public final class PgsParser implements SubtitleParser {
   @Override
   public void reset() {
     buffer.reset(Util.EMPTY_BYTE_ARRAY);
-    inflatedBuffer.reset(Util.EMPTY_BYTE_ARRAY);
+    if (inflatedBuffer != null) {
+      inflatedBuffer.reset(Util.EMPTY_BYTE_ARRAY);
+    }
     cueBuilder.reset();
     if (inflater != null) {
       inflater.end();
@@ -85,11 +88,16 @@ public final class PgsParser implements SubtitleParser {
       Consumer<CuesWithTiming> output) {
     buffer.reset(data, /* limit= */ offset + length);
     buffer.setPosition(offset);
-    if (inflater == null) {
-      inflater = new Inflater();
-    }
-    if (Util.maybeInflate(buffer, inflatedBuffer, inflater)) {
-      buffer.reset(inflatedBuffer.getData(), inflatedBuffer.limit());
+    if (!Flags.isEnabled(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION)) {
+      if (inflatedBuffer == null) {
+        inflatedBuffer = new ParsableByteArray();
+      }
+      if (inflater == null) {
+        inflater = new Inflater();
+      }
+      if (Util.maybeInflate(buffer, inflatedBuffer, inflater)) {
+        buffer.reset(inflatedBuffer.getData(), inflatedBuffer.limit());
+      }
     }
     cueBuilder.reset();
     ArrayList<Cue> cues = new ArrayList<>();
