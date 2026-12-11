@@ -374,6 +374,8 @@
         `androidx.media3.exoplayer.ExoPlayer.Builder` instead.
     *   Remove `androidx.media3.session.BitmapLoader`. Use
         `androidx.media3.common.util.BitmapLoader` instead.
+    *   Remove `AviExtractor()`. Use `AviExtractor(int, SubtitleParser.Factory)`
+        instead.
     *   Remove `BaseMediaSource.createEventDispatcher(MediaPeriodId, long)`. Use
         `BaseMediaSource.createEventDispatcher(MediaPeriodId)` instead.
     *   Remove `CommandButton.fromBundle(Bundle)`. Use
