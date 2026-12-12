@@ -35,25 +35,32 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * An {@link AudioOutput} that passes Dolby TrueHD through as IEC 61937 MAT bursts, using an {@link
- * AudioTrack} with {@link AudioFormat#ENCODING_IEC61937}.
+ * An {@link AudioOutput} that passes Dolby TrueHD through as IEC 61937 MAT bursts, typically using
+ * an {@link AudioTrack} with {@link AudioFormat#ENCODING_IEC61937}.
  *
- * <p>TrueHD access units written to this output are packed into MAT frames by a {@link
- * TrueHdMatPacker}. Each MAT frame carries 24 access units (20 ms for 48 kHz based streams) and is
- * written to an 8 channel, 16-bit IEC 61937 track running at 192 kHz (or 176.4 kHz for 44.1 kHz
- * based streams).
+ * <p>Incoming TrueHD access units written to this output are parsed for their length, input timing
+ * (DTS), and major sync restart headers, then packed with timing-derived zero-padding into
+ * fixed-size 61,440-byte IEC 61937 {@link MatPacket} bursts (each carrying an 8-byte IEC 61937
+ * header, 61,424-byte MAT payload, and 8-byte footer). Access units received before the first major
+ * sync frame are discarded until the MAT clock is initialized. Seamless branch clock jumps detected
+ * at major sync frames adjust decoder lead timing automatically.
  *
- * <p>The IEC 61937 track is driven through an {@link AudioTrackAudioOutput} configured as 8 channel
- * 16-bit PCM, so that position tracking works on the IEC 61937 frame count. Towards the caller,
- * this output reports the TrueHD sample rate, so that positions and frame counts match the encoded
- * frames written by the sink.
+ * <p>When created via {@link #create(OutputConfig, CapabilityChangeListener, Clock)}, the IEC 61937
+ * {@link AudioTrack} runs as an 8-channel, 16-bit stream at 192 kHz (for 48 kHz-based streams, 20
+ * ms per MAT packet) or 176.4 kHz (for 44.1 kHz-based streams, ~21.77 ms per MAT packet), driven
+ * through an {@link AudioTrackAudioOutput} configured as 8-channel 16-bit PCM so that position
+ * tracking works on the IEC 61937 frame count. Towards the caller, this output reports the TrueHD
+ * stream sample rate and scales {@link #getBufferSizeInFrames()} accordingly so positions and frame
+ * counts match the encoded frames written by the sink.
  *
  * <p>Tunneling is supported if the device accepts {@link
- * android.media.AudioAttributes#FLAG_HW_AV_SYNC} on an IEC 61937 track. MAT frames don't align
- * with input buffers, so each MAT frame is written with its own presentation time, derived by the
- * packer from the fixed MAT frame duration. Offload is not supported.
+ * android.media.AudioAttributes#FLAG_HW_AV_SYNC} on an IEC 61937 track. Because MAT packets do not
+ * align with input buffers, each {@link MatPacket} is written with its own presentation timestamp,
+ * initialized from the first input buffer's timestamp and incremented by the fixed MAT packet
+ * duration. Offload is not supported.
  *
- * <p>Requires API 31, as earlier versions only allow stereo IEC 61937 tracks.
+ * <p>Requires API 24 for {@link AudioFormat#ENCODING_IEC61937}. Multi-channel (8-channel) IEC 61937
+ * output support depends on the platform and device.
  */
 @UnstableApi
 @RequiresApi(24)
@@ -78,16 +85,20 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         .build();
   }
   /**
-   * Creates an instance, including its IEC 61937 {@link AudioTrack}.
+   * Creates an instance, including its 8-channel IEC 61937 {@link AudioTrack}.
    *
    * @param trueHdConfig The output configuration for the TrueHD stream, with {@link
    *     OutputConfig#encoding} set to {@link C#ENCODING_DOLBY_TRUEHD} and {@link
-   *     OutputConfig#sampleRate} set to the TrueHD sample rate.
+   *     OutputConfig#sampleRate} set to the TrueHD sample rate (a multiple of 48,000 Hz or 44,100
+   *     Hz).
    * @param capabilityChangeListener An optional {@link CapabilityChangeListener}.
    * @param clock The {@link Clock}.
    * @return The new instance.
-   * @throws InitializationException If the {@link AudioTrack} could not be created, for example
-   *     because the device doesn't support tunneling on IEC 61937 tracks.
+   * @throws IllegalArgumentException If {@link OutputConfig#encoding} is not {@link
+   *     C#ENCODING_DOLBY_TRUEHD} or {@link OutputConfig#sampleRate} is unsupported.
+   * @throws InitializationException If the {@link AudioTrack} could not be created or initialized,
+   *     for example because the device doesn't support 8-channel IEC 61937 or tunneling on IEC
+   *     61937 tracks.
    */
   public static TrueHdMatAudioOutput create(
       OutputConfig trueHdConfig,
@@ -149,6 +160,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     return new TrueHdMatAudioOutput(iecOutput, trueHdConfig.sampleRate);
   }
 
+  /** IEC 61937 data type for Dolby TrueHD (MAT). */
   public static final short TYPE_TRUEHD = 0x16;
   private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
   private static final byte[] IEC_61937_FOOTER = new byte[8];
@@ -159,32 +171,41 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private final AudioOutput passthroughOutput;
+  // padding bytes per clock tick
   private final int bytesPerTick;
+  // Number of clock ticks in a frame
   private final short frameTicks;
+  // TrueHD stream frequency (48kHz)
   private final int frequency;
+  // MAT packet duration in micro seconds
   private final long matUs;
 
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
+  // Current THD access unit we are packing
   private ByteBuffer accessUnitBuffer = EMPTY_ACCESS_UNIT;
-  private ByteBuffer work = EMPTY_ACCESS_UNIT;
+  // Temporary work buffer for an access unit that couldn't be finished in write()
+  private ByteBuffer pendingAccessUnit = EMPTY_ACCESS_UNIT;
 
-  int auOffset = 0;
-
+  // true if the clockIsValid (we have started packing)
   boolean clockValid = false;
   short clock;
+  // last timing_info value (DTS)
   short lastDts;
-  long debugPos = 0;
   // Number of bytes written to the MAT for this access unit.  May not be flushed.
   int accessUnitBytes = 0;
+  // Remaining amount of padding to write
   int padding = 0;
 
   /**
-   * Creates an instance.
+   * Creates an instance wrapping the given passthrough {@link AudioOutput}.
    *
-   * @param audioOutput An {@link AudioTrackAudioOutput} wrapping an 8 channel {@link
-   *     AudioFormat#ENCODING_IEC61937} {@link AudioTrack}, configured as 8 channel 16-bit PCM.
-   * @param frequency The sample rate of the TrueHD stream.
+   * @param audioOutput The underlying {@link AudioOutput} that receives packed IEC 61937 MAT
+   *     packets (typically an {@link AudioTrackAudioOutput} wrapping an 8-channel {@link
+   *     AudioFormat#ENCODING_IEC61937} {@link AudioTrack} configured as 8-channel 16-bit PCM).
+   * @param frequency The sample rate of the TrueHD stream in Hz. Must be a multiple of 48,000 or
+   *     44,100.
+   * @throws IllegalArgumentException If {@code frequency} is not a multiple of 48,000 or 44,100.
    */
   public TrueHdMatAudioOutput(AudioOutput audioOutput, int frequency) {
     super(audioOutput);
@@ -209,8 +230,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   }
 
   /**
-   * Ensure we have some buffer capacity, writing the {@link MatPacket} if necessary.
-   * @return false if the {@link MatPacket} is full and can't currently be written
+   * Ensures {@link #matPacket} has remaining capacity, writing the completed packet to {@link
+   * #passthroughOutput} if it is full.
+   *
+   * @return {@code true} if capacity is available; {@code false} if {@link #matPacket} is full and
+   *     {@link #passthroughOutput} could not accept it yet.
+   * @throws WriteException If writing the completed {@link MatPacket} fails.
    */
   private boolean ensureMatCapacity() throws WriteException {
     if (matPacket.hasRemaining()) {
@@ -227,8 +252,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   }
 
   /**
-   * @return true if we can accept more data (we have buffer space).
-   *   false if buffer is full because {@link #passthroughOutput}.write() failed.
+   * Writes any pending inter-access-unit zero-padding and buffered access unit data into {@link
+   * #matPacket}, flushing completed packets to {@link #passthroughOutput}.
+   *
+   * @return {@code true} if all pending data was written and capacity remains for more input;
+   *     {@code false} if {@link #passthroughOutput} could not accept a full {@link MatPacket}.
+   * @throws WriteException If writing to {@link #passthroughOutput} fails.
    */
   private boolean writePending() throws WriteException {
     if (!ensureMatCapacity()) {
@@ -284,7 +313,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         return true;
       }
       ByteBuffer byteBuffer = slice(buffer, pos, len);
-      this.debugPos += len;
       buffer.position(pos + len);
       accessUnitBuffer = processAccessUnit(byteBuffer);
     }
@@ -293,20 +321,31 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     // !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining()
     // but Exo was ignoring the false when !buffer.hasRemaining().  IMHO that is a bug.
     // Regardless, this is the safer approach.
-    if (accessUnitBuffer.hasRemaining() && accessUnitBuffer != work) {
+    if (accessUnitBuffer.hasRemaining() && accessUnitBuffer != pendingAccessUnit) {
       int remaining = accessUnitBuffer.remaining();
-      if (work.capacity() < remaining) {
-        work = ByteBuffer.allocateDirect(remaining);
+      if (pendingAccessUnit.capacity() < remaining) {
+        pendingAccessUnit = ByteBuffer.allocateDirect(remaining);
       } else {
-        work.clear();
+        pendingAccessUnit.clear();
       }
-      work.put(accessUnitBuffer);
-      work.flip();
-      accessUnitBuffer = work;
+      pendingAccessUnit.put(accessUnitBuffer);
+      pendingAccessUnit.flip();
+      accessUnitBuffer = pendingAccessUnit;
     }
     return !buffer.hasRemaining();
   }
 
+  /**
+   * Updates MAT timing and padding state for the next TrueHD access unit.
+   *
+   * <p>Major sync frames are parsed to initialize or resynchronize the MAT clock (handling seamless
+   * branch clock jumps). Access units encountered before the first valid major sync frame are
+   * dropped by returning an empty buffer.
+   *
+   * @param byteBuffer A buffer containing a single TrueHD access unit.
+   * @return {@code byteBuffer} if the MAT clock is valid, or an empty buffer if the access unit
+   *     should be dropped.
+   */
   private ByteBuffer processAccessUnit(ByteBuffer byteBuffer) {
     short timingInfo = byteBuffer.getShort(2);
     int syncInfo = byteBuffer.getInt(4);
@@ -373,8 +412,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   }
 
   /**
-   * Return the PTS of the first frame of the {@code accessUnit}
-   * @return the PTS in MAT clock units or -1 if it could not be determined
+   * Parses a TrueHD major sync access unit and returns the output timing (PTS) from its first
+   * substream's restart header.
+   *
+   * @param accessUnit A {@link ByteBuffer} positioned at the start of a major sync access unit.
+   * @return The 16-bit unsigned PTS in MAT clock ticks, or {@code -1} if no valid restart header
+   *     could be parsed.
    */
   private static int parseMajorSync(ByteBuffer accessUnit) {
     BitStream bitStream = new BitStream(accessUnit);
@@ -424,6 +467,17 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     return -1;
   }
+  /**
+   * Returns a slice of {@code byteBuffer} starting at {@code start} with length {@code len}.
+   *
+   * <p>Delegates to {@link ByteBuffer#slice(int, int)} on API 34 and above. On earlier API levels,
+   * {@code start} must match {@code byteBuffer.position()}.
+   *
+   * @param byteBuffer The source buffer to slice.
+   * @param start The starting index within {@code byteBuffer}.
+   * @param len The length of the slice in bytes.
+   * @return A new {@link ByteBuffer} viewing the requested range.
+   */
   public static ByteBuffer slice(ByteBuffer byteBuffer, int start, int len) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       return byteBuffer.slice(start, len);
@@ -438,12 +492,21 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
   }
 
+  /**
+   * Lightweight MSB-first bit reader backed by a {@link ByteBuffer} without modifying the buffer's
+   * position or limit.
+   */
   public static class BitStream {
     private final ByteBuffer buffer;
     private final int startBytePosition;
     private final int totalBits;
     private int bitOffset;
 
+    /**
+     * Creates a bit stream reading from {@code buffer}'s current position to its limit.
+     *
+     * @param buffer The {@link ByteBuffer} to read bits from.
+     */
     public BitStream(ByteBuffer buffer) {
       this.buffer = buffer;
       this.startBytePosition = buffer.position();
@@ -452,7 +515,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
 
     /**
-     * Reads up to 32 bits as an unsigned integer (MSB-first).
+     * Reads up to 32 bits as an unsigned integer (MSB-first) and advances the bit offset.
+     *
+     * @param numBits The number of bits to read, in the range {@code [0, 32]}.
+     * @return The value read, packed into the lowest {@code numBits} bits.
+     * @throws IllegalArgumentException If {@code numBits} is negative or greater than 32.
+     * @throws IndexOutOfBoundsException If fewer than {@code numBits} remain in the buffer.
      */
     public int readBits(int numBits) {
       if (numBits < 0 || numBits > 32) {
@@ -490,6 +558,10 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
     /**
      * Skips forward (or backward if negative) by the specified number of bits.
+     *
+     * @param numBits The signed number of bits to advance the bit offset by.
+     * @throws IndexOutOfBoundsException If the resulting bit offset is outside {@code [0,
+     *     totalBits]}.
      */
     public void skipBits(int numBits) {
       int newOffset = bitOffset + numBits;
