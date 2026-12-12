@@ -16,97 +16,83 @@
 package androidx.media3.extractor.mkv;
 
 import androidx.media3.common.C;
-import androidx.media3.common.util.ParsableByteArray;
-import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
+import java.io.EOFException;
 import java.io.IOException;
 
-/**
- * Utility class that peeks from the input stream in order to determine whether it appears to be
- * compatible input for this extractor.
- */
+/** Locates the EBML header without consuming any input. */
 /* package */ final class Sniffer {
 
-  /** The number of bytes to search for a valid header in {@link #sniff(ExtractorInput)}. */
+  /** The number of bytes to search for the four-byte EBML ID. */
   private static final int SEARCH_LENGTH = 1024;
 
-  private static final int ID_EBML = 0x1A45DFA3;
+  private final byte[] scratch = new byte[8];
 
-  private final ParsableByteArray scratch;
-  private int peekLength;
-
-  public Sniffer() {
-    scratch = new ParsableByteArray(8);
+  /**
+   * Returns the absolute position of the EBML header, or {@link C#INDEX_UNSET} if none is found.
+   */
+  public long findHeaderPosition(ExtractorInput input) throws IOException {
+    int tag = 0;
+    for (int i = 0; i < SEARCH_LENGTH; i++) {
+      if (!input.peekFully(scratch, 0, 1, /* allowEndOfInput= */ true)) {
+        break;
+      }
+      tag = (tag << 8) | (scratch[0] & 0xFF);
+      if (tag == MatroskaExtractor.ID_EBML) {
+        long positionAfterId = input.getPeekPosition();
+        if (isValidHeader(input)) {
+          return positionAfterId - Integer.BYTES;
+        }
+        // The header we just examined may contain the actual EBML ID.
+        input.resetPeekPosition();
+        input.advancePeekPosition((int) (positionAfterId - input.getPosition()));
+      }
+    }
+    return C.INDEX_UNSET;
   }
 
-  /** See {@link Extractor#sniff(ExtractorInput)}. */
-  public boolean sniff(ExtractorInput input) throws IOException {
-    long inputLength = input.getLength();
-    int bytesToSearch =
-        (int)
-            (inputLength == C.LENGTH_UNSET || inputLength > SEARCH_LENGTH
-                ? SEARCH_LENGTH
-                : inputLength);
-    // Find four bytes equal to ID_EBML near the start of the input.
-    input.peekFully(scratch.getData(), 0, 4);
-    long tag = scratch.readUnsignedInt();
-    peekLength = 4;
-    while (tag != ID_EBML) {
-      if (++peekLength == bytesToSearch) {
+  private boolean isValidHeader(ExtractorInput input) throws IOException {
+    try {
+      long headerSize = peekVarint(input, Long.MAX_VALUE, /* removeLengthMask= */ true);
+      long headerEnd = input.getPeekPosition() + headerSize;
+      long inputLength = input.getLength();
+      if (headerSize == C.LENGTH_UNSET
+          || (inputLength != C.LENGTH_UNSET && headerEnd >= inputLength)) {
         return false;
       }
-      input.peekFully(scratch.getData(), 0, 1);
-      tag = (tag << 8) & 0xFFFFFF00;
-      tag |= scratch.getData()[0] & 0xFF;
-    }
-
-    // Read the size of the EBML header and make sure it is within the stream.
-    long headerSize = readUint(input);
-    long headerStart = peekLength;
-    if (headerSize == Long.MIN_VALUE
-        || (inputLength != C.LENGTH_UNSET && headerStart + headerSize >= inputLength)) {
+      boolean hasDocType = false;
+      while (input.getPeekPosition() < headerEnd) {
+        long id = peekVarint(input, headerEnd, /* removeLengthMask= */ false);
+        if (id == C.LENGTH_UNSET) {
+          return false;
+        }
+        long size = peekVarint(input, headerEnd, /* removeLengthMask= */ true);
+        if (size == C.LENGTH_UNSET
+            || size > Integer.MAX_VALUE
+            || size > headerEnd - input.getPeekPosition()) {
+          return false;
+        }
+        hasDocType |= id == MatroskaExtractor.ID_DOC_TYPE && size > 0;
+        input.advancePeekPosition((int) size);
+      }
+      return hasDocType;
+    } catch (EOFException e) {
       return false;
     }
-
-    // Read the payload elements in the EBML header.
-    while (peekLength < headerStart + headerSize) {
-      long id = readUint(input);
-      if (id == Long.MIN_VALUE) {
-        return false;
-      }
-      long size = readUint(input);
-      if (size < 0 || size > Integer.MAX_VALUE) {
-        return false;
-      }
-      if (size != 0) {
-        int sizeInt = (int) size;
-        input.advancePeekPosition(sizeInt);
-        peekLength += sizeInt;
-      }
-    }
-    return peekLength == headerStart + headerSize;
   }
 
-  /** Peeks a variable-length unsigned EBML integer from the input. */
-  private long readUint(ExtractorInput input) throws IOException {
-    input.peekFully(scratch.getData(), 0, 1);
-    int value = scratch.getData()[0] & 0xFF;
-    if (value == 0) {
-      return Long.MIN_VALUE;
+  /** Peeks an EBML varint within the given limit, or returns {@link C#LENGTH_UNSET} if invalid. */
+  private long peekVarint(ExtractorInput input, long limit, boolean removeLengthMask)
+      throws IOException {
+    if (input.getPeekPosition() >= limit) {
+      return C.LENGTH_UNSET;
     }
-    int mask = 0x80;
-    int length = 0;
-    while ((value & mask) == 0) {
-      mask >>= 1;
-      length++;
+    input.peekFully(scratch, 0, 1);
+    int length = VarintReader.parseUnsignedVarintLength(scratch[0] & 0xFF);
+    if (length == C.LENGTH_UNSET || length - 1 > limit - input.getPeekPosition()) {
+      return C.LENGTH_UNSET;
     }
-    value &= ~mask;
-    input.peekFully(scratch.getData(), 1, length);
-    for (int i = 0; i < length; i++) {
-      value <<= 8;
-      value += scratch.getData()[i + 1] & 0xFF;
-    }
-    peekLength += length + 1;
-    return value;
+    input.peekFully(scratch, 1, length - 1);
+    return VarintReader.assembleVarint(scratch, length, removeLengthMask);
   }
 }
