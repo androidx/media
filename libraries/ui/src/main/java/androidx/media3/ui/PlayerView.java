@@ -334,8 +334,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   @SuppressWarnings("deprecation")
   private PlayerControlView.@Nullable VisibilityListener legacyControllerVisibilityListener;
 
-  private @Nullable FullscreenButtonClickListener fullscreenButtonClickListener;
-
   private @ArtworkDisplayMode int artworkDisplayMode;
   private @ImageDisplayMode int imageDisplayMode;
 
@@ -1132,17 +1130,12 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   /**
    * Sets the {@link FullscreenButtonClickListener}.
    *
-   * <p>Clears any listener set by {@link
-   * #setControllerOnFullScreenModeChangedListener(PlayerControlView.OnFullScreenModeChangedListener)}.
-   *
    * @param listener The listener to be notified when the fullscreen button is clicked, or null to
    *     remove the current listener and hide the fullscreen button.
    */
-  @SuppressWarnings("deprecation") // Calling the deprecated method on PlayerControlView for now.
   public void setFullscreenButtonClickListener(@Nullable FullscreenButtonClickListener listener) {
     checkNotNull(controller);
-    this.fullscreenButtonClickListener = listener;
-    controller.setOnFullScreenModeChangedListener(componentListener);
+    controller.setFullscreenButtonClickListener(listener);
   }
 
   /**
@@ -1158,27 +1151,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   public void setFullscreenButtonState(boolean isFullscreen) {
     checkNotNull(controller);
     controller.updateIsFullscreen(isFullscreen);
-  }
-
-  /**
-   * Sets the {@link PlayerControlView.OnFullScreenModeChangedListener}.
-   *
-   * <p>Clears any listener set by {@link
-   * #setFullscreenButtonClickListener(FullscreenButtonClickListener)}.
-   *
-   * @param listener The listener to be notified when the fullscreen button is clicked, or null to
-   *     remove the current listener and hide the fullscreen button.
-   * @deprecated Use {@link #setFullscreenButtonClickListener(FullscreenButtonClickListener)}
-   *     instead.
-   */
-  @SuppressWarnings("deprecation") // Forwarding deprecated call
-  @Deprecated
-  @UnstableApi
-  public void setControllerOnFullScreenModeChangedListener(
-      PlayerControlView.@Nullable OnFullScreenModeChangedListener listener) {
-    checkNotNull(controller);
-    this.fullscreenButtonClickListener = null;
-    controller.setOnFullScreenModeChangedListener(listener);
   }
 
   /**
@@ -1884,14 +1856,9 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
         || keyCode == KeyEvent.KEYCODE_DPAD_CENTER;
   }
 
-  // Implementing the deprecated PlayerControlView.VisibilityListener and
-  // PlayerControlView.OnFullScreenModeChangedListener for now.
-  @SuppressWarnings("deprecation")
+  @SuppressWarnings("deprecation") // For PlayerControlView.VisibilityListener#onVisibilityChange.
   private final class ComponentListener
-      implements Player.Listener,
-          OnClickListener,
-          PlayerControlView.VisibilityListener,
-          PlayerControlView.OnFullScreenModeChangedListener {
+      implements Player.Listener, OnClickListener, PlayerControlView.VisibilityListener {
 
     private final Period period;
     private @Nullable Object lastPeriodUidWithTracks;
@@ -2014,15 +1981,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
       updateContentDescription();
       if (controllerVisibilityListener != null) {
         controllerVisibilityListener.onVisibilityChanged(visibility);
-      }
-    }
-
-    // PlayerControlView.OnFullScreenModeChangedListener implementation
-
-    @Override
-    public void onFullScreenModeChanged(boolean isFullscreen) {
-      if (fullscreenButtonClickListener != null) {
-        fullscreenButtonClickListener.onFullscreenButtonClick(isFullscreen);
       }
     }
   }

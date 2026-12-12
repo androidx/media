@@ -454,6 +454,13 @@
         `NalUnitUtil.H264_NAL_UNIT_TYPE_NON_IDR` instead.
     *   Remove `Player.getNextWindowIndex()`. Use
         `Player.getNextMediaItemIndex()` instead.
+    *   Remove `PlayerControlView.OnFullScreenModeChangedListener`,
+        `PlayerControlView.setOnFullScreenModeChangedListener(OnFullScreenModeChangedListener)`,
+        and
+        `PlayerView.setControllerOnFullScreenModeChangedListener(PlayerControlView.OnFullScreenModeChangedListener)`.
+        Use `PlayerView.FullscreenButtonClickListener` and
+        `PlayerView.setFullscreenButtonClickListener(FullscreenButtonClickListener)`
+        instead.
     *   Remove `RawResourceDataSource.RawResourceDataSourceException(String)`.
         Use `RawResourceDataSource.RawResourceDataSourceException(String,
         Throwable, int)` instead.
