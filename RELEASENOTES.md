@@ -448,6 +448,8 @@
         MediaLoadData)`. Use
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
         MediaLoadData, int)` instead.
+    *   Remove `NalUnitUtil.isNalUnitSei(String, byte)`. Use
+        `NalUnitUtil.isNalUnitSei(Format, byte[], int)` instead.
     *   Remove `NalUnitUtil.NAL_UNIT_TYPE_IDR`. Use
         `NalUnitUtil.H264_NAL_UNIT_TYPE_IDR` instead.
     *   Remove `NalUnitUtil.NAL_UNIT_TYPE_NON_IDR`. Use
