@@ -140,6 +140,10 @@
         ([#3591](https://github.com/androidx/media/pull/3591)).
     *   Matroska: Add support for zlib-compressed subtitle tracks
         ([#2361](https://github.com/androidx/media/issues/2361)).
+    *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
+        complete audio frame at end of input so trailing metadata (such as
+        APEv2 tags) does not inflate reported duration or seek ranges
+        ([#3571](https://github.com/androidx/media/issues/3571)).
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been
