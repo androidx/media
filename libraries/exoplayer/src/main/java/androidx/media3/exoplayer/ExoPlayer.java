@@ -293,6 +293,7 @@ public interface ExoPlayer extends Player {
     /* package */ String playerName;
     /* package */ SuitableOutputChecker suitableOutputChecker;
     /* package */ boolean enforceAdPlaybackOnTimelineRefresh;
+    /* package */ boolean enforceAdPlaybackOnSeek;
 
     /**
      * Creates a builder.
@@ -523,6 +524,7 @@ public interface ExoPlayer extends Player {
       priority = C.PRIORITY_PLAYBACK;
       suitableOutputChecker = new DefaultSuitableOutputChecker();
       enforceAdPlaybackOnTimelineRefresh = true;
+      enforceAdPlaybackOnSeek = true;
     }
 
     /**
@@ -1137,6 +1139,31 @@ public interface ExoPlayer extends Player {
         boolean enforceAdPlaybackOnTimelineRefresh) {
       checkState(!buildCalled);
       this.enforceAdPlaybackOnTimelineRefresh = enforceAdPlaybackOnTimelineRefresh;
+      return this;
+    }
+
+    /**
+     * Sets whether to enforce ad playback when seeking.
+     *
+     * <p>If {@code true}, an unplayed ad group at or before the seek position will be played before
+     * continuing with content. If {@code false}, the seek goes directly to the requested content
+     * position. This does not mark the bypassed ads as skipped, and ads reached during normal
+     * playback are still played.
+     *
+     * <p>This setting is independent of {@link #setEnforceAdPlaybackOnTimelineRefresh(boolean)} and
+     * does not enable seeking while an ad is playing.
+     *
+     * <p>The default is {@code true}.
+     *
+     * @param enforceAdPlaybackOnSeek Whether to enforce ad playback when seeking.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    @UnstableApi
+    public Builder setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+      checkState(!buildCalled);
+      this.enforceAdPlaybackOnSeek = enforceAdPlaybackOnSeek;
       return this;
     }
 
@@ -1943,6 +1970,24 @@ public interface ExoPlayer extends Player {
    */
   @UnstableApi
   void setEnforceAdPlaybackOnTimelineRefresh(boolean enforceAdPlaybackOnTimelineRefresh);
+
+  /**
+   * Sets whether to enforce ad playback when seeking.
+   *
+   * <p>If {@code true}, an unplayed ad group at or before the seek position will be played before
+   * continuing with content. If {@code false}, the seek goes directly to the requested content
+   * position. This does not mark the bypassed ads as skipped, and ads reached during normal
+   * playback are still played.
+   *
+   * <p>This setting is independent of {@link #setEnforceAdPlaybackOnTimelineRefresh(boolean)} and
+   * does not enable seeking while an ad is playing.
+   *
+   * <p>The default is {@code true}.
+   *
+   * @param enforceAdPlaybackOnSeek Whether to enforce ad playback when seeking.
+   */
+  @UnstableApi
+  void setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek);
 
   /**
    * Returns whether the player pauses playback at the end of each media item.
