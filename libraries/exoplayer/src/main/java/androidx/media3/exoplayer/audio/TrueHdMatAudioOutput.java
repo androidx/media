@@ -182,10 +182,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
-  // Current THD access unit we are packing
-  private ByteBuffer accessUnitBuffer = EMPTY_ACCESS_UNIT;
   // Temporary work buffer for an access unit that couldn't be finished in write()
-  private ByteBuffer pendingAccessUnit = EMPTY_ACCESS_UNIT;
+  private ByteBuffer pendingAccessUnit;
 
   // true if the clockIsValid (we have started packing)
   boolean clockValid = false;
@@ -226,6 +224,9 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     frameTicks = (short) (frequency * clockFreqNum / clockFreqDenom);
     bytesPerTick = bytesPerSecond / frequency;
+    // Size the buffer for one frame (arbitrary)
+    pendingAccessUnit = ByteBuffer.allocateDirect(frameTicks * bytesPerTick);
+    pendingAccessUnit.position(pendingAccessUnit.limit());
     matUs = C.MICROS_PER_SECOND / (bytesPerSecond / matPacket.size());
   }
 
@@ -251,6 +252,20 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
   }
 
+  private boolean writePadding() throws WriteException {
+    while (ensureMatCapacity() && padding > 0) {
+      padding -= matPacket.pad(padding);
+    }
+    return padding <= 0;
+  }
+
+  private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException{
+    while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
+      accessUnitBytes += matPacket.append(accessUnitBuffer);
+    }
+    return !accessUnitBuffer.hasRemaining();
+  }
+
   /**
    * Writes any pending inter-access-unit zero-padding and buffered access unit data into {@link
    * #matPacket}, flushing completed packets to {@link #passthroughOutput}.
@@ -259,39 +274,20 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    *     {@code false} if {@link #passthroughOutput} could not accept a full {@link MatPacket}.
    * @throws WriteException If writing to {@link #passthroughOutput} fails.
    */
-  private boolean writePending() throws WriteException {
-    if (!ensureMatCapacity()) {
-      return false;
-    }
-    while (padding > 0) {
-      padding -= matPacket.pad(padding);
-      if (!ensureMatCapacity()) {
-        return false;
-      }
-    }
-    while (accessUnitBuffer.hasRemaining()) {
-      accessUnitBytes += matPacket.append(accessUnitBuffer);
-      if (!ensureMatCapacity()) {
-        return false;
-      }
-    }
-    return true;
+  private boolean writePending(ByteBuffer accessUnitBuffer) throws WriteException {
+    return writePadding() && writeAccessUnit(accessUnitBuffer);
   }
 
   @Override
   public void flush() {
     try {
-      if (accessUnitBuffer.hasRemaining()) {
-        if (!writePending()) {
-          return;
-        }
-      }
+      writeAccessUnit(pendingAccessUnit);
       padding = matPacket.remaining();
-      writePending();
+      writePadding();
     } catch (WriteException e) {
       Log.w(TAG, "Failed to flush MatPacket");
     }
-    passthroughOutput.flush();
+    super.flush();
   }
 
   @Override
@@ -299,7 +295,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     if (matPacket.getPtsUs() == C.TIME_UNSET) {
       matPacket.setPtsUs(presentationTimeUs);
     }
-    while (writePending() && buffer.hasRemaining()) {
+    ByteBuffer accessUnitBuffer = pendingAccessUnit;
+    while (writePending(accessUnitBuffer) && buffer.hasRemaining()) {
       if (buffer.remaining() < 8) {
         //Log.w(TAG, "Invalid Access Unit");
         return true;
@@ -321,16 +318,17 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     // !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining()
     // but Exo was ignoring the false when !buffer.hasRemaining().  IMHO that is a bug.
     // Regardless, this is the safer approach.
-    if (accessUnitBuffer.hasRemaining() && accessUnitBuffer != pendingAccessUnit) {
-      int remaining = accessUnitBuffer.remaining();
-      if (pendingAccessUnit.capacity() < remaining) {
-        pendingAccessUnit = ByteBuffer.allocateDirect(remaining);
-      } else {
-        pendingAccessUnit.clear();
+    if (accessUnitBuffer != pendingAccessUnit) {
+      if (accessUnitBuffer.hasRemaining()) {
+        int remaining = accessUnitBuffer.remaining();
+        if (pendingAccessUnit.capacity() < remaining) {
+          pendingAccessUnit = ByteBuffer.allocateDirect(remaining);
+        } else {
+          pendingAccessUnit.clear();
+        }
+        pendingAccessUnit.put(accessUnitBuffer);
+        pendingAccessUnit.flip();
       }
-      pendingAccessUnit.put(accessUnitBuffer);
-      pendingAccessUnit.flip();
-      accessUnitBuffer = pendingAccessUnit;
     }
     return !buffer.hasRemaining();
   }
