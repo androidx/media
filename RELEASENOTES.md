@@ -387,6 +387,8 @@
         HTTP-specific contract tests for `HttpDataSource` implementations.
 *   Demo app:
 *   Remove deprecated symbols:
+    *   Remove `AdPlaybackState.withAvailableAdUri(int, int, Uri)`. Use
+        `AdPlaybackState.withAvailableAdMediaItem(int, int, MediaItem)` instead.
     *   Remove `AnalyticsListener.onLoadingChanged(EventTime, boolean)`. Use
         `AnalyticsListener.onIsLoadingChanged(EventTime, boolean)` instead.
     *   Remove `androidx.media3.exoplayer.SimpleExoPlayer` and
