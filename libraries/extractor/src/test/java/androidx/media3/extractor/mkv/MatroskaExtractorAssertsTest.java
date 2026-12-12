@@ -199,6 +199,19 @@ public final class MatroskaExtractorAssertsTest {
   }
 
   @Test
+  // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
+  // >= 32.
+  @Config(maxSdk = 31)
+  public void webmSample_withWebVttSubtitlesAndCaptions() throws Exception {
+    ExtractorAsserts.assertBehavior(
+        getExtractorFactory(subtitlesParsedDuringExtraction),
+        "media/mkv/sample_with_webm_webvtt.webm",
+        getAssertionConfigWithPrefix(
+            "media/mkv/sample_with_webm_webvtt.webm", subtitlesParsedDuringExtraction),
+        simulationConfig);
+  }
+
+  @Test
   // Bitmap encoding produces different hashes on earlier Robolectric SDKs.
   // TODO: b/507050745 - Suppressed due to failure with subtitlesParsedDuringExtraction=true on SDK
   // >= 32.
