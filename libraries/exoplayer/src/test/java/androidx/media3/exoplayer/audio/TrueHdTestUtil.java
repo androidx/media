@@ -99,9 +99,10 @@ import java.util.Arrays;
         // Substream directory entry without extra word.
         data[32] = 0;
         data[33] = 0;
-        // block_header_exists, restart_header_exists, restart_sync_word (zero), output_timing.
-        data[34] = (byte) 0xC0;
-        data[35] = 0;
+        // block_header_exists (1), restart_header_exists (1), restart_sync_word (0x31EA),
+        // output_timing (16).
+        data[34] = (byte) 0xF1;
+        data[35] = (byte) 0xEA;
         data[36] = (byte) (outputTiming >> 8);
         data[37] = (byte) outputTiming;
       }

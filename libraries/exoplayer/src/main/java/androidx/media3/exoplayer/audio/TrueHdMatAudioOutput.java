@@ -269,11 +269,15 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    * @throws WriteException If writing a completed {@link MatPacket} fails.
    */
   private boolean writePadding() throws WriteException {
-    while (ensureMatCapacity() && padding > 0) {
-      padding -= matPacket.pad(padding);
+    while (ensureMatCapacity()) {
+      if (padding > 0) {
+        padding -= matPacket.pad(padding);
+      } else {
+        return true;
+      }
     }
-    return padding <= 0;
-  }
+    return false;
+ }
 
   /**
    * Appends the remaining bytes of {@code accessUnitBuffer} into {@link #matPacket}, writing
@@ -286,11 +290,15 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    *     #passthroughOutput} could not accept a full {@link MatPacket}.
    * @throws WriteException If writing a completed {@link MatPacket} fails.
    */
-  private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException{
-      while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
+  private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException {
+    while (ensureMatCapacity()) {
+      if (accessUnitBuffer.hasRemaining()) {
         accessUnitBytes += matPacket.append(accessUnitBuffer);
+      } else {
+        return true;
       }
-      return !accessUnitBuffer.hasRemaining();
+    }
+    return false;
   }
 
   /**
@@ -517,10 +525,17 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     try {
       // Reset to end of last audio packet
       matPacket.reset();
-      if (!matPacket.isEmpty()) {
-        padding = matPacket.remaining();
-        writePadding();
+      if (matPacket.isEmpty()) {
+        return;
       }
+      // AI found a bug here.  You can't just set padding=remaining() and call writePadding()
+      // writePadding() uses packet bytes which is != payload bytes.
+      // Also, need to pad() in a loop because it doesn't guarantee it will write all the bytes
+      for (int remaining = matPacket.remaining(); remaining > 0; remaining=matPacket.remaining()) {
+        matPacket.pad(remaining);
+      }
+      // this will write the packet because the MapPacket will be full.
+      ensureMatCapacity();
     } catch (WriteException e) {
       Log.w(TAG, "Failed to flush MatPacket", e);
     }
