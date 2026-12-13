@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
 import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
@@ -71,7 +70,6 @@ import java.nio.ByteOrder;
  * output support depends on the platform and device.
  */
 @UnstableApi
-@RequiresApi(24)
 public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   private static final String TAG = "TrueHdMatAudioOutput";
