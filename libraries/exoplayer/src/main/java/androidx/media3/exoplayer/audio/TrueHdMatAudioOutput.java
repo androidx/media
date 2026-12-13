@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 import android.media.AudioFormat;
 import android.media.AudioTrack;
-import android.os.Build;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
@@ -76,6 +75,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private static final int IEC61937_FRAME_SIZE = 16;
   // Number of MAT frames the IEC 61937 track should be able to hold at least.
   private static final int MIN_BUFFERED_MAT_FRAMES = 4;
+
+  private static final int ACCESS_UNIT_NEW = -1;
 
   private static android.media.AudioAttributes getTunnelingAudioAttributes() {
     return new android.media.AudioAttributes.Builder()
@@ -167,7 +168,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   private static final int MAJOR_SYNC = 0xF8726FBA;
   private static final int RESTART_SYNC_WORD_0 = 0x31EA;
-  private static final ByteBuffer EMPTY_ACCESS_UNIT = ByteBuffer.allocateDirect(0);
   private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private final AudioOutput passthroughOutput;
@@ -182,9 +182,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
-  // Temporary work buffer for an access unit that couldn't be finished in write()
-  private ByteBuffer pendingAccessUnit;
-
   // true if the clockIsValid (we have started packing)
   boolean clockValid = false;
   short clock;
@@ -194,6 +191,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   int accessUnitBytes = 0;
   // Remaining amount of padding to write
   int padding = 0;
+
+  // The number of bytes already written in a reconstituted access unit.
+  // This allows us to recreate the access unit buffer across write()s.
+  // ACCESS_UNIT_NEW is a special flag indicating this is the first time we have encountered
+  // this access unit and we need to call processTiming().
+  private int accessUnitWritten = ACCESS_UNIT_NEW;
 
   /**
    * Creates an instance wrapping the given passthrough {@link AudioOutput}.
@@ -224,9 +227,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     frameTicks = (short) (frequency * clockFreqNum / clockFreqDenom);
     bytesPerTick = bytesPerSecond / frequency;
-    // Size the buffer for one frame (arbitrary)
-    pendingAccessUnit = ByteBuffer.allocateDirect(frameTicks * bytesPerTick);
-    pendingAccessUnit.position(pendingAccessUnit.limit());
     matUs = C.MICROS_PER_SECOND / (bytesPerSecond / matPacket.size());
   }
 
@@ -260,34 +260,36 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   }
 
   private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException{
-    while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
-      accessUnitBytes += matPacket.append(accessUnitBuffer);
-    }
-    return !accessUnitBuffer.hasRemaining();
-  }
-
-  /**
-   * Writes any pending inter-access-unit zero-padding and buffered access unit data into {@link
-   * #matPacket}, flushing completed packets to {@link #passthroughOutput}.
-   *
-   * @return {@code true} if all pending data was written and capacity remains for more input;
-   *     {@code false} if {@link #passthroughOutput} could not accept a full {@link MatPacket}.
-   * @throws WriteException If writing to {@link #passthroughOutput} fails.
-   */
-  private boolean writePending(ByteBuffer accessUnitBuffer) throws WriteException {
-    return writePadding() && writeAccessUnit(accessUnitBuffer);
+      while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
+        accessUnitBytes += matPacket.append(accessUnitBuffer);
+        if (!accessUnitBuffer.hasRemaining()) {
+          // We wrote all our data so mark() the position in case we need to
+          // flush() a partial packet.  Probably overkill.  :)
+          matPacket.mark();
+        }
+      }
+      return !accessUnitBuffer.hasRemaining();
   }
 
   @Override
   public void flush() {
     try {
-      writeAccessUnit(pendingAccessUnit);
-      padding = matPacket.remaining();
-      writePadding();
+      // Reset to end of last audio packet
+      matPacket.reset();
+      if (!matPacket.isEmpty()) {
+        padding = matPacket.remaining();
+        writePadding();
+      }
     } catch (WriteException e) {
       Log.w(TAG, "Failed to flush MatPacket");
     }
     super.flush();
+  }
+
+  private void badAccessUnit(ByteBuffer buffer, String message) {
+    buffer.position(buffer.limit());
+    Log.w(TAG, message);
+    accessUnitWritten = -1;
   }
 
   @Override
@@ -295,41 +297,41 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     if (matPacket.getPtsUs() == C.TIME_UNSET) {
       matPacket.setPtsUs(presentationTimeUs);
     }
-    ByteBuffer accessUnitBuffer = pendingAccessUnit;
-    while (writePending(accessUnitBuffer) && buffer.hasRemaining()) {
+
+    ByteBuffer accessUnit;
+    final int limit = buffer.limit();
+    do {
       if (buffer.remaining() < 8) {
-        //Log.w(TAG, "Invalid Access Unit");
+        badAccessUnit(buffer, "Short Access Unit");
         return true;
       }
       int pos = buffer.position();
-      // buffer is nativeOrder per JavaDoc
-      int len = ((LITTLE_ENDIAN ? Short.reverseBytes(buffer.getShort(pos)) : buffer.getShort(pos)) & 0xfff) * 2;
+      int len = ((LITTLE_ENDIAN ? Short.reverseBytes(buffer.getShort(pos)) :
+          buffer.getShort(pos)) & 0xfff) * 2;
 
-      if (buffer.remaining() < len) {
-        //Log.w(TAG, "Invalid Access Unit");
+      if (len > buffer.remaining()) {
+        badAccessUnit(buffer, "Access Unit Overrun.");
         return true;
       }
-      ByteBuffer byteBuffer = slice(buffer, pos, len);
-      buffer.position(pos + len);
-      accessUnitBuffer = processAccessUnit(byteBuffer);
-    }
-    // Because I had sliced accessUnitBuffer from buffer, I can't release buffer until
-    // accessUnitBuffer is flushed.  I was returning:
-    // !buffer.hasRemaining() && !accessUnitBuffer.hasRemaining()
-    // but Exo was ignoring the false when !buffer.hasRemaining().  IMHO that is a bug.
-    // Regardless, this is the safer approach.
-    if (accessUnitBuffer != pendingAccessUnit) {
-      if (accessUnitBuffer.hasRemaining()) {
-        int remaining = accessUnitBuffer.remaining();
-        if (pendingAccessUnit.capacity() < remaining) {
-          pendingAccessUnit = ByteBuffer.allocateDirect(remaining);
-        } else {
-          pendingAccessUnit.clear();
-        }
-        pendingAccessUnit.put(accessUnitBuffer);
-        pendingAccessUnit.flip();
+      try {
+        buffer.limit(pos + len);
+        accessUnit = buffer.slice();
+      } finally {
+        buffer.limit(limit);
       }
-    }
+      if (accessUnitWritten == ACCESS_UNIT_NEW) {
+        processTiming(accessUnit);
+      } else {
+        accessUnit.position(accessUnitWritten);
+      }
+      if (writePadding() && writeAccessUnit(accessUnit)) {
+        buffer.position(buffer.position() + accessUnit.limit());
+        accessUnitWritten = ACCESS_UNIT_NEW;
+      } else {
+        accessUnitWritten = accessUnit.position();
+        break;
+      }
+    } while (buffer.hasRemaining());
     return !buffer.hasRemaining();
   }
 
@@ -340,15 +342,15 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    * branch clock jumps). Access units encountered before the first valid major sync frame are
    * dropped by returning an empty buffer.
    *
-   * @param byteBuffer A buffer containing a single TrueHD access unit.
+   * @param accessUnit A buffer containing a single TrueHD access unit.
    * @return {@code byteBuffer} if the MAT clock is valid, or an empty buffer if the access unit
    *     should be dropped.
    */
-  private ByteBuffer processAccessUnit(ByteBuffer byteBuffer) {
-    short timingInfo = byteBuffer.getShort(2);
-    int syncInfo = byteBuffer.getInt(4);
+  private void processTiming(ByteBuffer accessUnit) {
+    short timingInfo = accessUnit.getShort(2);
+    int syncInfo = accessUnit.getInt(4);
     if (syncInfo == MAJOR_SYNC) {
-      int syncClockInt = parseMajorSync(byteBuffer);
+      int syncClockInt = parseMajorSync(accessUnit);
       if (syncClockInt > 0) {
         short syncClock = (short)syncClockInt;
         if (clockValid) {
@@ -370,7 +372,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
     }
     if (!clockValid) {
-      return EMPTY_ACCESS_UNIT;
+      accessUnit.position(accessUnit.limit());
+      return;
     }
     if (accessUnitBytes > 0) {
       short decoderAdvance = (short)(timingInfo - lastDts);
@@ -388,7 +391,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     clock += frameTicks;
     lastDts = timingInfo;
-    return byteBuffer;
   }
 
   @Override
@@ -464,30 +466,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
     }
     return -1;
-  }
-  /**
-   * Returns a slice of {@code byteBuffer} starting at {@code start} with length {@code len}.
-   *
-   * <p>Delegates to {@link ByteBuffer#slice(int, int)} on API 34 and above. On earlier API levels,
-   * {@code start} must match {@code byteBuffer.position()}.
-   *
-   * @param byteBuffer The source buffer to slice.
-   * @param start The starting index within {@code byteBuffer}.
-   * @param len The length of the slice in bytes.
-   * @return A new {@link ByteBuffer} viewing the requested range.
-   */
-  public static ByteBuffer slice(ByteBuffer byteBuffer, int start, int len) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      return byteBuffer.slice(start, len);
-    } else {
-      int inLimit = byteBuffer.limit();
-      try {
-        byteBuffer.limit(byteBuffer.position() + len);
-        return byteBuffer.slice();
-      } finally {
-        byteBuffer.limit(inLimit);
-      }
-    }
   }
 
   /**

@@ -86,6 +86,20 @@ public class MatPacket {
         return firstPayload.remaining() * 2 + secondPayload.remaining() * 2;
     }
 
+    public boolean isEmpty() {
+        return firstPayload.position() == 0;
+    }
+
+    public void mark() {
+        firstPayload.mark();
+        secondPayload.mark();
+    }
+
+    public void reset() {
+        firstPayload.reset();
+        secondPayload.reset();
+    }
+
     public long getPtsUs() {
         return ptsUs;
     }
