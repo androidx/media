@@ -454,14 +454,18 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       Log.w(TAG, "Major Sync too short: " + accessUnit.remaining());
       return -1;
     }
-    byte[] buffer = new byte[64];
-    accessUnit.get(buffer);
-    ParsableBitArray bitStream = new ParsableBitArray(buffer);
     // check_nibble (4), access_unit_length (12), input_timing (16)
     // major_sync_info()
     //  format_sync (32), format_info (32), signature (16), flags (16), reserved (16), variable_rate (1),
     //  peak_data_rate (15)
-    bitStream.skipBits(4 + 12 + 16 + 32 + 32 + 16 + 16 + 16 + 1 + 15);
+    int skipBytes = (4 + 12 + 16 + 32 + 32 + 16 + 16 + 16 + 1 + 15) / 8; // 20
+    int pos = accessUnit.position();
+    accessUnit.position(pos + skipBytes);
+    byte[] buffer = new byte[64 - skipBytes];
+    accessUnit.get(buffer);
+    accessUnit.position(pos);
+    ParsableBitArray bitStream = new ParsableBitArray(buffer);
+
     int substreams = bitStream.readBits(4);
     //  reserved (2), extended_substream_info (2), substream_info (8)
     // channel_meaning()
