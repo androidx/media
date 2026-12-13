@@ -43,7 +43,15 @@ import java.nio.ByteOrder;
  * fixed-size 61,440-byte IEC 61937 {@link MatPacket} bursts (each carrying an 8-byte IEC 61937
  * header, 61,424-byte MAT payload, and 8-byte footer). Access units received before the first major
  * sync frame are discarded until the MAT clock is initialized. Seamless branch clock jumps detected
- * at major sync frames adjust decoder lead timing automatically.
+ * at major sync frames adjust decoder lead timing automatically. Malformed access units (shorter
+ * than 8 bytes or extending past the input buffer limit) discard the remainder of the buffer.
+ *
+ * <p>If the wrapped {@link AudioOutput} cannot immediately accept a completed {@link MatPacket},
+ * {@link #write(ByteBuffer, int, long)} records progress within the current access unit and returns
+ * {@code false} so the caller can retry with the same buffer. On {@link #flush()} and {@link
+ * #stop()}, any partially written access unit is rolled back to the last complete access unit
+ * boundary and a non-empty {@link MatPacket} is zero-padded and written out before delegating to
+ * the wrapped output.
  *
  * <p>When created via {@link #create(OutputConfig, CapabilityChangeListener, Clock)}, the IEC 61937
  * {@link AudioTrack} runs as an 8-channel, 16-bit stream at 192 kHz (for 48 kHz-based streams, 20
@@ -86,6 +94,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
         .build();
   }
+
   /**
    * Creates an instance, including its 8-channel IEC 61937 {@link AudioTrack}.
    *
@@ -253,6 +262,14 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
   }
 
+  /**
+   * Writes any remaining inter-access-unit zero-padding bytes into {@link #matPacket}, writing
+   * completed packets to {@link #passthroughOutput} as needed.
+   *
+   * @return {@code true} if all pending padding has been written; {@code false} if {@link
+   *     #passthroughOutput} could not accept a full {@link MatPacket}.
+   * @throws WriteException If writing a completed {@link MatPacket} fails.
+   */
   private boolean writePadding() throws WriteException {
     while (ensureMatCapacity() && padding > 0) {
       padding -= matPacket.pad(padding);
@@ -260,6 +277,17 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     return padding <= 0;
   }
 
+  /**
+   * Appends the remaining bytes of {@code accessUnitBuffer} into {@link #matPacket}, writing
+   * completed packets to {@link #passthroughOutput} as needed and tracking written bytes in {@link
+   * #accessUnitBytes}.
+   *
+   * @param accessUnitBuffer A buffer containing the remaining bytes of the current TrueHD access
+   *     unit.
+   * @return {@code true} if the entire access unit buffer was consumed; {@code false} if {@link
+   *     #passthroughOutput} could not accept a full {@link MatPacket}.
+   * @throws WriteException If writing a completed {@link MatPacket} fails.
+   */
   private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException{
       while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
         accessUnitBytes += matPacket.append(accessUnitBuffer);
@@ -267,6 +295,13 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       return !accessUnitBuffer.hasRemaining();
   }
 
+  /**
+   * Discards the remainder of {@code buffer}, logs a warning, and resets {@link
+   * #accessUnitWritten} so the next buffer is treated as starting a new access unit.
+   *
+   * @param buffer The input buffer whose remaining bytes should be skipped.
+   * @param message The warning message to log.
+   */
   private void badAccessUnit(ByteBuffer buffer, String message) {
     buffer.position(buffer.limit());
     Log.w(TAG, message);
@@ -324,11 +359,9 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    *
    * <p>Major sync frames are parsed to initialize or resynchronize the MAT clock (handling seamless
    * branch clock jumps). Access units encountered before the first valid major sync frame are
-   * dropped by returning an empty buffer.
+   * discarded by advancing {@code accessUnit}'s position to its limit.
    *
    * @param accessUnit A buffer containing a single TrueHD access unit.
-   * @return {@code byteBuffer} if the MAT clock is valid, or an empty buffer if the access unit
-   *     should be dropped.
    */
   private void processTiming(ByteBuffer accessUnit) {
     short timingInfo = accessUnit.getShort(2);
@@ -411,9 +444,10 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    * Parses a TrueHD major sync access unit and returns the output timing (PTS) from its first
    * substream's restart header.
    *
-   * @param accessUnit A {@link ByteBuffer} positioned at the start of a major sync access unit.
-   * @return The 16-bit unsigned PTS in MAT clock ticks, or {@code -1} if no valid restart header
-   *     could be parsed.
+   * @param accessUnit A {@link ByteBuffer} positioned at the start of a major sync access unit with
+   *     at least 64 remaining bytes.
+   * @return The 16-bit unsigned PTS in MAT clock ticks, or {@code -1} if {@code accessUnit} is too
+   *     short or no valid restart header could be parsed.
    */
   private static int parseMajorSync(ByteBuffer accessUnit) {
     if (accessUnit.remaining() < 64) {
@@ -470,6 +504,13 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     return -1;
   }
 
+  /**
+   * Flushes any partially filled {@link #matPacket} to {@link #passthroughOutput}.
+   *
+   * <p>Resets {@link #matPacket} to the last marked complete access unit boundary (discarding any
+   * partially written access unit). If the packet is non-empty, pads the remaining capacity with
+   * zeros and writes the completed packet. Any {@link WriteException} is logged and ignored.
+   */
   private void flushMatPacket() {
     try {
       // Reset to end of last audio packet
@@ -479,7 +520,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         writePadding();
       }
     } catch (WriteException e) {
-      Log.w(TAG, "Failed to flush MatPacket");
+      Log.w(TAG, "Failed to flush MatPacket", e);
     }
   }
 }
