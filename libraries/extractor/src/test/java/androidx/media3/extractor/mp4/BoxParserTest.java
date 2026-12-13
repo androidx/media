@@ -1200,6 +1200,31 @@ public final class BoxParserTest {
     return new ParsableByteArray(data);
   }
 
+  @Test
+  public void parseChpl_emptyData_returnsNull() {
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(new byte[0]));
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseUdta_emptyTrailingChplBox_returnsEmptyMetadata() {
+    byte[] data =
+        ByteBuffer.allocate(16)
+            .putInt(16)
+            .putInt(Mp4Box.TYPE_udta)
+            .putInt(8)
+            .putInt(Mp4Box.TYPE_chpl)
+            .array();
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata.length()).isEqualTo(0);
+  }
+
   private static void verifyStz2Parsing(Mp4Box.LeafBox stz2Atom) throws ParserException {
     BoxParser.Stz2SampleSizeBox box = new BoxParser.Stz2SampleSizeBox(stz2Atom);
     assertThat(box.getSampleCount()).isEqualTo(4);

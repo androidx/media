@@ -86,6 +86,8 @@ public final class BoxParser {
 
   private static final String TAG = "BoxParsers";
 
+  private static final int CHPL_HEADER_SIZE = 9;
+
   @SuppressWarnings("ConstantCaseForConstants")
   private static final int TYPE_clcp = 0x636c6370;
 
@@ -1115,6 +1117,9 @@ public final class BoxParser {
 
   /** Parses the Nero chapters from the chpl atom. */
   /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData) {
+    if (chplData.bytesLeft() < CHPL_HEADER_SIZE) {
+      return null;
+    }
     try {
       chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
       int chapterCount = chplData.readInt();
