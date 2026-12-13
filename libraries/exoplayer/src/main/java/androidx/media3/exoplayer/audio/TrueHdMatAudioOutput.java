@@ -263,28 +263,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException{
       while (ensureMatCapacity() && accessUnitBuffer.hasRemaining()) {
         accessUnitBytes += matPacket.append(accessUnitBuffer);
-        if (!accessUnitBuffer.hasRemaining()) {
-          // We wrote all our data so mark() the position in case we need to
-          // flush() a partial packet.  Probably overkill.  :)
-          matPacket.mark();
-        }
       }
       return !accessUnitBuffer.hasRemaining();
-  }
-
-  @Override
-  public void flush() {
-    try {
-      // Reset to end of last audio packet
-      matPacket.reset();
-      if (!matPacket.isEmpty()) {
-        padding = matPacket.remaining();
-        writePadding();
-      }
-    } catch (WriteException e) {
-      Log.w(TAG, "Failed to flush MatPacket");
-    }
-    super.flush();
   }
 
   private void badAccessUnit(ByteBuffer buffer, String message) {
@@ -326,6 +306,9 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         accessUnit.position(accessUnitWritten);
       }
       if (writePadding() && writeAccessUnit(accessUnit)) {
+        // Access unit written to MatPacket.
+        // mark() the position in case we need to flush() it later.
+        matPacket.mark();
         buffer.position(buffer.position() + accessUnit.limit());
         accessUnitWritten = ACCESS_UNIT_NEW;
       } else {
@@ -392,6 +375,18 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     }
     clock += frameTicks;
     lastDts = timingInfo;
+  }
+
+  @Override
+  public void flush() {
+    flushMatPacket();
+    super.flush();
+  }
+
+  @Override
+  public void stop() {
+    flushMatPacket();
+    super.stop();
   }
 
   @Override
@@ -473,5 +468,18 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
     }
     return -1;
+  }
+
+  private void flushMatPacket() {
+    try {
+      // Reset to end of last audio packet
+      matPacket.reset();
+      if (!matPacket.isEmpty()) {
+        padding = matPacket.remaining();
+        writePadding();
+      }
+    } catch (WriteException e) {
+      Log.w(TAG, "Failed to flush MatPacket");
+    }
   }
 }
