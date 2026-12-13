@@ -469,9 +469,13 @@ public class CompositionPlayerTest {
   }
 
   @After
-  public void tearDown() {
+  public void tearDown() throws InterruptedException {
     if (player != null) {
+      @Nullable Looper playbackLooper = player.getPlaybackLooper();
       player.release();
+      if (playbackLooper != null) {
+        playbackLooper.getThread().join(TEST_TIMEOUT_MS);
+      }
     }
   }
 

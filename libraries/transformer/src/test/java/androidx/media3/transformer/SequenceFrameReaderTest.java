@@ -128,6 +128,10 @@ public class SequenceFrameReaderTest {
   @After
   public void tearDown() {
     sequenceFrameReader.release();
+    for (AsyncFrame frame : receivedFrames) {
+      releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
+    shadowOf(handlerThread.getLooper()).idle();
     handlerThread.quit();
   }
 
@@ -860,10 +864,10 @@ public class SequenceFrameReaderTest {
     assertFramePresentationTimes(frames, /* firstFrameIndex= */ 0, /* sequenceOffsetUs= */ 0);
     assertThat(sequenceFrameReaderException.get()).isNull();
 
-    for (int i = 1; i < CAPACITY; i++) {
-      releaseIfNeeded(frames.get(1).frame, /* releaseFence= */ null);
-    }
     frameReader.release();
+    for (int i = 1; i < frames.size(); i++) {
+      releaseIfNeeded(frames.get(i).frame, /* releaseFence= */ null);
+    }
   }
 
   @Test
@@ -913,6 +917,9 @@ public class SequenceFrameReaderTest {
         .isNotSameInstanceAs(getHardwareBuffer(frames.get(1)));
 
     frameReader.release();
+    for (AsyncFrame frame : frames) {
+      releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
   }
 
   @Test
