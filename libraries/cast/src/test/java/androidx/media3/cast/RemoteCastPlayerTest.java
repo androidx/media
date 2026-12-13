@@ -228,9 +228,6 @@ public class RemoteCastPlayerTest {
         .when(mockCastSession.getRemoteMediaClient())
         .thenAnswer(inv -> currentRemoteMediaClient);
     lenient().when(mockRemoteMediaClient.getMediaStatus()).thenAnswer(inv -> currentMediaStatus);
-    lenient()
-        .when(mockMediaStatus.getMediaInfo())
-        .thenReturn(new MediaInfo.Builder("contentId").build());
     // Make the remote media client present the same default values as ExoPlayer:
     lenient().when(mockRemoteMediaClient.isPaused()).thenReturn(true);
     lenient()
@@ -308,6 +305,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlayWhenReady_masksRemoteState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     // Trigger initial update to get out of STATE_IDLE to make onIsPlaying() be called.
     remoteMediaClientCallback.onStatusUpdated();
@@ -339,6 +337,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlayWhenReadyMasking_updatesUponResultChange() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     // Trigger initial update to get out of STATE_IDLE to make onIsPlaying() be called.
     remoteMediaClientCallback.onStatusUpdated();
@@ -369,6 +368,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlayWhenReady_correctChangeReasonOnPause() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     // Trigger initial update to get out of STATE_IDLE to make onIsPlaying() be called.
     remoteMediaClientCallback.onStatusUpdated();
@@ -396,6 +396,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void playWhenReady_changesOnStatusUpdates() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
     when(mockRemoteMediaClient.isPaused()).thenReturn(false);
@@ -411,7 +412,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void playWhenReady_whenNoMediaStatusAvailable_isMasked() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     // Lenient because RemoteCastPlayer should ignore isPaused() when getMediaStatus() is null.
     lenient().when(mockRemoteMediaClient.isPaused()).thenReturn(false);
     assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse(); // Verify we'll change the state.
@@ -437,6 +437,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void playbackParameters_onStatusUpdated_setsRemotePlaybackSpeed() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     PlaybackParameters expectedPlaybackParameters = new PlaybackParameters(/* speed= */ 1.234f);
     when(mockMediaStatus.getPlaybackRate()).thenReturn(1.234d);
 
@@ -449,6 +450,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void playbackParameters_onStatusUpdated_ignoreInPausedState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockMediaStatus.getPlaybackRate()).thenReturn(0.0d);
 
     remoteMediaClientCallback.onStatusUpdated();
@@ -460,7 +462,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void getPlaybackState_whileTimelineIsEmpty_isNotIdle() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_BUFFERING);
     remoteMediaClientCallback.onStatusUpdated();
 
@@ -485,7 +486,7 @@ public class RemoteCastPlayerTest {
         firstPlaylist, /* startIndex= */ 1, /* startPositionMs= */ 2000L);
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_BUFFERING);
     updateTimeLine(
-        firstPlaylist, /* mediaQueueItemIds= */ new int[] {firstItemId, 2}, /* currentItemId= */ 1);
+        firstPlaylist, /* mediaQueueItemIds= */ new int[] {firstItemId, 2}, /* currentItemId= */ 2);
     clearInvocations(mockListener);
     int[] streamTypes = new int[secondPlaylist.size()];
     Arrays.fill(streamTypes, MediaInfo.STREAM_TYPE_BUFFERED);
@@ -493,7 +494,7 @@ public class RemoteCastPlayerTest {
     updateTimeLine(
         secondPlaylist,
         /* mediaQueueItemIds= */ new int[] {firstItemId},
-        /* currentItemId= */ 1,
+        /* currentItemId= */ firstItemId,
         streamTypes,
         durationsMs,
         /* positionMs= */ 0,
@@ -578,6 +579,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlaybackParameters_speedOutOfRange_valueIsConstraintToMinAndMax() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.setPlaybackRate(eq(2d), any())).thenReturn(mockPendingResult);
     when(mockRemoteMediaClient.setPlaybackRate(eq(0.5d), any())).thenReturn(mockPendingResult);
     PlaybackParameters expectedMaxValuePlaybackParameters = new PlaybackParameters(/* speed= */ 2f);
@@ -593,6 +595,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlaybackParameters_masksPendingState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     PlaybackParameters playbackParameters = new PlaybackParameters(/* speed= */ 1.234f);
     when(mockRemoteMediaClient.setPlaybackRate(eq((double) 1.234f), any()))
         .thenReturn(mockPendingResult);
@@ -620,6 +623,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlaybackParameters_speedChangeNotSupported_resetOnResultCallback() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.setPlaybackRate(eq((double) 1.234f), any()))
         .thenReturn(mockPendingResult);
     PlaybackParameters playbackParameters = new PlaybackParameters(/* speed= */ 1.234f);
@@ -642,7 +646,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void setPlaybackParameters_whenNoMediaStatusAvailable_isMaskedAndUsedInLoad() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     PlaybackParameters playbackParameters = new PlaybackParameters(/* speed= */ 1.5f);
 
     remoteCastPlayer.setPlaybackParameters(playbackParameters);
@@ -660,7 +663,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void setRepeatMode_whenNoMediaStatusAvailable_isMaskedAndUsedInLoad() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
 
     remoteCastPlayer.setRepeatMode(Player.REPEAT_MODE_ONE);
     remoteMediaClientCallback.onStatusUpdated();
@@ -678,6 +680,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setRepeatMode_masksRemoteState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.queueSetRepeatMode(anyInt(), any())).thenReturn(mockPendingResult);
     assertThat(remoteCastPlayer.getRepeatMode()).isEqualTo(Player.REPEAT_MODE_OFF);
 
@@ -702,6 +705,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setRepeatMode_updatesUponResultChange() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.queueSetRepeatMode(anyInt(), any())).thenReturn(mockPendingResult);
 
     remoteCastPlayer.setRepeatMode(Player.REPEAT_MODE_ONE);
@@ -725,6 +729,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void repeatMode_changesOnStatusUpdates() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     assertThat(remoteCastPlayer.getRepeatMode()).isEqualTo(Player.REPEAT_MODE_OFF);
     when(mockMediaStatus.getQueueRepeatMode()).thenReturn(MediaStatus.REPEAT_MODE_REPEAT_SINGLE);
     remoteMediaClientCallback.onStatusUpdated();
@@ -735,6 +740,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setVolume_masksRemoteState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.setStreamVolume(anyDouble())).thenReturn(mockPendingResult);
     assertThat(remoteCastPlayer.getVolume()).isEqualTo(1f);
 
@@ -759,6 +765,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setVolume_updatesUponResultChange() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.setStreamVolume(anyDouble())).thenReturn(mockPendingResult);
 
     remoteCastPlayer.setVolume(0.5f);
@@ -782,6 +789,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void volume_changesOnStatusUpdates() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     assertThat(remoteCastPlayer.getVolume()).isEqualTo(1f);
     when(mockMediaStatus.getStreamVolume()).thenReturn(0.75);
     remoteMediaClientCallback.onStatusUpdated();
@@ -890,6 +898,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_withMediaTracks_updatesPlayerTracks() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     MediaTrack audioTrack = new MediaTrack.Builder(1, MediaTrack.TYPE_AUDIO).build();
     MediaTrack videoTrack = new MediaTrack.Builder(2, MediaTrack.TYPE_VIDEO).build();
     MediaTrack textTrack = new MediaTrack.Builder(3, MediaTrack.TYPE_TEXT).build();
@@ -913,6 +922,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_withGenericMimeType_usesCastTrackTypeToGenerateTrackGroup() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     TrackSelectionParameters.Builder selectionParametersBuilder =
         remoteCastPlayer.getTrackSelectionParameters().buildUpon();
     remoteCastPlayer.setTrackSelectionParameters(
@@ -1120,7 +1130,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void addMediaItems_whenTimelineIsEmpty_callsLoadOnRemoteMediaClient() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     MediaItem.Builder builder = new MediaItem.Builder();
     List<MediaItem> mediaItems = new ArrayList<>();
     String uri1 = "http://www.google.com/video1";
@@ -2712,6 +2721,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_withMediaTracks_invokesTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     MediaTrack audioTrack = new MediaTrack.Builder(1, MediaTrack.TYPE_AUDIO).build();
     List<MediaTrack> mediaTracks = Collections.singletonList(audioTrack);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
@@ -2726,6 +2736,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void invalidateTracks_invokesTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     MediaTrack audioTrack = new MediaTrack.Builder(1, MediaTrack.TYPE_AUDIO).build();
     List<MediaTrack> mediaTracks = Collections.singletonList(audioTrack);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
@@ -2742,6 +2753,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_withPendingTrackSelection_doesNotInvokeTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     doAnswer(invocation -> {
           CastTrackSelectorRequest request = invocation.getArgument(0);
           return new CastTrackSelectorResult(
@@ -2777,6 +2789,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_afterMaskingCompletes_acceptsSubsequentUpdates() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     doAnswer(invocation -> {
           CastTrackSelectorRequest request = invocation.getArgument(0);
           return new CastTrackSelectorResult(
@@ -2823,6 +2836,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onSessionChange_clearsMaskingState_acceptsSubsequentUpdates() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     doAnswer(invocation -> {
           CastTrackSelectorRequest request = invocation.getArgument(0);
           return new CastTrackSelectorResult(
@@ -2847,6 +2861,7 @@ public class RemoteCastPlayerTest {
     // Mock the TV to already have the selector's preferred track active (ID 2) upon reconnect.
     // This prevents the player from sending a new command and setting a new masking lock during
     // sync.
+    currentMediaStatus = mockMediaStatus;
     when(mockMediaStatus.getActiveTrackIds()).thenReturn(new long[] {2});
     // Reconnect to a new session.
     startCastSession();
@@ -2875,6 +2890,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_trackSelectorReturnsSameTracksAndParams_doesNothing() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     MediaTrack audioTrack = new MediaTrack.Builder(1, MediaTrack.TYPE_AUDIO).build();
     List<MediaTrack> mediaTracks = Collections.singletonList(audioTrack);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
@@ -2899,6 +2915,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_trackSelectorChangesTrackSelection_callsSetActiveMediaTracks() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Arrays.asList(FAKE_MEDIA_TRACK_AUDIO, FAKE_MEDIA_TRACK_VIDEO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -2979,6 +2996,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_withNonChangingSelectionRequest_doesNotCallTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -2997,6 +3015,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void castTrackSelectorInvalidate_withNonChangingSelectionRequest_callsTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3015,6 +3034,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setTrackSelectorParameters_whileMaskingSelection_callsTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3040,6 +3060,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_whileMasking_doesNotCallTrackSelector() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3064,6 +3085,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onStatusUpdated_trackSelectorReturnsInvalidTrack_throwsException() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Arrays.asList(FAKE_MEDIA_TRACK_AUDIO, FAKE_MEDIA_TRACK_VIDEO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3084,6 +3106,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void invalidateTrackSelection_withNewParameters_invokesExpectedListeners() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3115,6 +3138,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void setTrackSelectionParameters_triggersTrackSelectionAndMasksTracks() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     List<MediaTrack> mediaTracks = Arrays.asList(FAKE_MEDIA_TRACK_AUDIO, FAKE_MEDIA_TRACK_VIDEO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
     when(mockMediaStatus.getMediaInfo()).thenReturn(mediaInfo);
@@ -3168,7 +3192,7 @@ public class RemoteCastPlayerTest {
         firstPlaylist, /* startIndex= */ 1, /* startPositionMs= */ 2000L);
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_BUFFERING);
     updateTimeLine(
-        firstPlaylist, /* mediaQueueItemIds= */ new int[] {firstItemId, 2}, /* currentItemId= */ 1);
+        firstPlaylist, /* mediaQueueItemIds= */ new int[] {firstItemId, 2}, /* currentItemId= */ 2);
     mediaQueueCallback.mediaQueueChanged();
     clearInvocations(mockListener);
     Timeline initialTimeline = remoteCastPlayer.getCurrentTimeline();
@@ -3208,7 +3232,7 @@ public class RemoteCastPlayerTest {
     clearInvocations(mockListener);
     Timeline initialTimeline = remoteCastPlayer.getCurrentTimeline();
 
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    currentMediaStatus = null;
     remoteQueueItemIds = new int[0];
     mediaQueueCallback.mediaQueueChanged();
     endCastSession(RemoteCastPlayer.APPLICATION_STOPPED);
@@ -3235,7 +3259,7 @@ public class RemoteCastPlayerTest {
         firstPlaylist, /* mediaQueueItemIds= */ new int[] {firstItemId, 2}, /* currentItemId= */ 2);
     clearInvocations(mockListener);
 
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    currentMediaStatus = null;
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
     remoteQueueItemIds = new int[0];
     mediaQueueCallback.mediaQueueChanged();
@@ -3321,6 +3345,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onSessionEnding_withReceiverUpdates_freezesTimelineAndTracks() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     // Set up an active playing session with playlist, tracks, and progress.
     List<MediaTrack> mediaTracks = Collections.singletonList(FAKE_MEDIA_TRACK_AUDIO);
     MediaInfo mediaInfo = new MediaInfo.Builder("contentId").setMediaTracks(mediaTracks).build();
@@ -3371,6 +3396,7 @@ public class RemoteCastPlayerTest {
   @Test
   public void onSessionEnding_withClientSideUpdates_freezesState() {
     startCastSession();
+    currentMediaStatus = mockMediaStatus;
     // Set up an active playing session
     when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
     when(mockRemoteMediaClient.isPaused()).thenReturn(false);
@@ -3663,6 +3689,7 @@ public class RemoteCastPlayerTest {
 
     // Receiver responds to load with itemIds [100, 101], but only item 100 is in MediaStatus
     // initially; item 101 requires an async MediaQueue fetch (getItemAtIndex returns null).
+    currentMediaStatus = mockMediaStatus;
     remoteQueueItemIds = new int[] {100, 101};
     remoteCurrentItemId = 100;
     when(mockMediaStatus.getMediaInfo()).thenReturn(confirmedItem0.getMedia());
@@ -4099,6 +4126,9 @@ public class RemoteCastPlayerTest {
 
     // Load RPC completes and MediaStatus reports active item 1, but MediaQueue has not yet
     // fetched itemIds (itemIds.length == 0 -> hasPendingQueueFetches == true).
+    currentMediaStatus = mockMediaStatus;
+    when(mockMediaStatus.getMediaInfo())
+        .thenReturn(new MediaInfo.Builder(item1.localConfiguration.uri.toString()).build());
     remoteQueueItemIds = new int[0];
     remoteCurrentItemId = 1;
     remoteQueueItems = ImmutableList.of();
@@ -4220,7 +4250,6 @@ public class RemoteCastPlayerTest {
   public void
       addMediaItems_twoCallsInQuickSuccessionOnEmptyTimeline_callsLoadThenQueueInsertItems() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
     MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
 
@@ -4248,7 +4277,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void addMediaItems_onEmptyTimelineFollowedBySeekTo_callsLoadThenSeek() {
     startCastSession();
-    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
     MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
     MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
 
@@ -5837,7 +5865,6 @@ public class RemoteCastPlayerTest {
   private void startCastSession() {
     currentCastSession = mockCastSession;
     currentRemoteMediaClient = mockRemoteMediaClient;
-    currentMediaStatus = mockMediaStatus;
     when(mockRemoteMediaClient.getMediaQueue()).thenReturn(mockMediaQueue);
     sessionManagerListener.onSessionStarted(mockCastSession, /* sessionId= */ "session_id");
     verify(mockCastSession, atLeastOnce()).addCastListener(castListenerArgumentCaptor.capture());
@@ -6000,7 +6027,7 @@ public class RemoteCastPlayerTest {
       remoteStreamPositionMs = positionMs;
     }
     if (mediaQueueItemIds.length > 0) {
-      when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mockMediaStatus);
+      currentMediaStatus = mockMediaStatus;
     }
     remoteQueueItemIds = mediaQueueItemIds;
     remoteQueueItems = queueItems;
