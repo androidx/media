@@ -24,6 +24,7 @@ import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
+import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException;
@@ -420,7 +421,13 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
    *     could be parsed.
    */
   private static int parseMajorSync(ByteBuffer accessUnit) {
-    BitStream bitStream = new BitStream(accessUnit);
+    if (accessUnit.remaining() < 64) {
+      Log.w(TAG, "Major Sync too short: " + accessUnit.remaining());
+      return -1;
+    }
+    byte[] buffer = new byte[64];
+    accessUnit.get(buffer);
+    ParsableBitArray bitStream = new ParsableBitArray(buffer);
     // check_nibble (4), access_unit_length (12), input_timing (16)
     // major_sync_info()
     //  format_sync (32), format_info (32), signature (16), flags (16), reserved (16), variable_rate (1),
@@ -466,85 +473,5 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
     }
     return -1;
-  }
-
-  /**
-   * Lightweight MSB-first bit reader backed by a {@link ByteBuffer} without modifying the buffer's
-   * position or limit.
-   */
-  public static class BitStream {
-    private final ByteBuffer buffer;
-    private final int startBytePosition;
-    private final int totalBits;
-    private int bitOffset;
-
-    /**
-     * Creates a bit stream reading from {@code buffer}'s current position to its limit.
-     *
-     * @param buffer The {@link ByteBuffer} to read bits from.
-     */
-    public BitStream(ByteBuffer buffer) {
-      this.buffer = buffer;
-      this.startBytePosition = buffer.position();
-      this.totalBits = buffer.remaining() * 8;
-      this.bitOffset = 0;
-    }
-
-    /**
-     * Reads up to 32 bits as an unsigned integer (MSB-first) and advances the bit offset.
-     *
-     * @param numBits The number of bits to read, in the range {@code [0, 32]}.
-     * @return The value read, packed into the lowest {@code numBits} bits.
-     * @throws IllegalArgumentException If {@code numBits} is negative or greater than 32.
-     * @throws IndexOutOfBoundsException If fewer than {@code numBits} remain in the buffer.
-     */
-    public int readBits(int numBits) {
-      if (numBits < 0 || numBits > 32) {
-        throw new IllegalArgumentException("numBits must be between 0 and 32");
-      }
-      if (numBits == 0) {
-        return 0;
-      }
-      if (bitOffset + numBits > totalBits) {
-        throw new IndexOutOfBoundsException("Not enough bits remaining in buffer");
-      }
-
-      int result = 0;
-      int remaining = numBits;
-
-      while (remaining > 0) {
-        int byteIndex = startBytePosition + (bitOffset >>> 3);
-        int bitInByte = bitOffset & 7; // 0 = MSB, 7 = LSB
-        int bitsAvailableInByte = 8 - bitInByte;
-        int bitsToRead = Math.min(remaining, bitsAvailableInByte);
-
-        // Extract the target bits from the current byte
-        int shift = bitsAvailableInByte - bitsToRead;
-        int mask = (1 << bitsToRead) - 1;
-        int extracted = (buffer.get(byteIndex) >>> shift) & mask;
-
-        result = (result << bitsToRead) | extracted;
-
-        bitOffset += bitsToRead;
-        remaining -= bitsToRead;
-      }
-
-      return result;
-    }
-
-    /**
-     * Skips forward (or backward if negative) by the specified number of bits.
-     *
-     * @param numBits The signed number of bits to advance the bit offset by.
-     * @throws IndexOutOfBoundsException If the resulting bit offset is outside {@code [0,
-     *     totalBits]}.
-     */
-    public void skipBits(int numBits) {
-      int newOffset = bitOffset + numBits;
-      if (newOffset < 0 || newOffset > totalBits) {
-        throw new IndexOutOfBoundsException("Skip out of bounds: " + newOffset);
-      }
-      bitOffset = newOffset;
-    }
   }
 }
