@@ -70,6 +70,7 @@ import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
+import java.io.EOFException;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -82,6 +83,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -149,6 +151,8 @@ public class MatroskaExtractor implements Extractor {
   private static final String TAG = "MatroskaExtractor";
 
   private static final int UNSET_ENTRY_ID = -1;
+  private static final int MAX_INDEX_SEEKS = 32;
+  private static final int MAX_INDEX_PEEK_BYTES = 256 * 1024;
 
   private static final int BLOCK_STATE_START = 0;
   private static final int BLOCK_STATE_HEADER = 1;
@@ -463,7 +467,10 @@ public class MatroskaExtractor implements Extractor {
     TRACK_NAME_TO_ROTATION_DEGREES = Collections.unmodifiableMap(trackNameToRotationDegrees);
   }
 
-  private final EbmlReader reader;
+  private final DefaultEbmlReader reader;
+  private final DefaultEbmlReader indexReader;
+  private final ArrayList<Long> linkedSeekHeadPositions;
+  private final HashSet<Long> visitedIndexPositions;
   private final VarintReader varintReader;
   private final SparseArray<Track> tracks;
   private final LongSparseArray<ChapterEntry> chapters;
@@ -488,6 +495,7 @@ public class MatroskaExtractor implements Extractor {
   private @MonotonicNonNull ByteBuffer encryptionSubsampleDataBuffer;
 
   private long segmentContentSize;
+  private boolean segmentSizeUnknown;
   private long segmentContentPosition = C.INDEX_UNSET;
   private long timecodeScale = C.TIME_UNSET;
   private long durationTimecode = C.TIME_UNSET;
@@ -517,7 +525,11 @@ public class MatroskaExtractor implements Extractor {
   private long currentCueRelativePosition = C.INDEX_UNSET;
   private int primarySeekTrackNumber = C.INDEX_UNSET;
   private boolean seekForCues;
+  private boolean formatsAwaitCues;
+  private long inputLength = C.LENGTH_UNSET;
+  private int pendingIndexElementId = C.INDEX_UNSET;
   private long cuesContentPosition = C.INDEX_UNSET;
+  private boolean cuesPositionFromLinkedSeekHead;
   private long seekPositionAfterBuildingCues = C.INDEX_UNSET;
   private long tracksContentPosition = C.INDEX_UNSET;
   private boolean seekForTracks;
@@ -598,9 +610,13 @@ public class MatroskaExtractor implements Extractor {
   }
 
   /* package */ MatroskaExtractor(
-      EbmlReader reader, @Flags int flags, SubtitleParser.Factory subtitleParserFactory) {
+      DefaultEbmlReader reader, @Flags int flags, SubtitleParser.Factory subtitleParserFactory) {
     this.reader = reader;
-    this.reader.init(new InnerEbmlProcessor());
+    this.reader.init(new InnerEbmlProcessor(reader));
+    indexReader = new DefaultEbmlReader();
+    indexReader.init(new InnerEbmlProcessor(indexReader));
+    linkedSeekHeadPositions = new ArrayList<>();
+    visitedIndexPositions = new HashSet<>();
     this.subtitleParserFactory = subtitleParserFactory;
     this.perTrackCues = new SparseArray<>();
     seekForCuesEnabled = (flags & FLAG_DISABLE_SEEK_FOR_CUES) == 0;
@@ -647,6 +663,11 @@ public class MatroskaExtractor implements Extractor {
     clusterTimecodeUs = C.TIME_UNSET;
     blockState = BLOCK_STATE_START;
     reader.reset();
+    indexReader.reset();
+    visitedIndexPositions.clear();
+    pendingIndexElementId = C.INDEX_UNSET;
+    seekForCues = false;
+    seekPositionAfterBuildingCues = C.INDEX_UNSET;
     varintReader.reset();
     resetWriteSampleData();
     currentChapters.clear();
@@ -679,14 +700,33 @@ public class MatroskaExtractor implements Extractor {
 
   @Override
   public final int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
+    long length = input.getLength();
+    if (length != C.LENGTH_UNSET) {
+      inputLength = length;
+    }
     haveOutputSample = false;
     boolean continueReading = true;
     while (continueReading && !haveOutputSample) {
-      continueReading = reader.read(input);
-      if (continueReading
-          && (maybeSeekForTracks(seekPosition, input.getPosition())
-              || maybeSeekForCues(seekPosition, input.getPosition()))) {
+      if (maybeSeekForCues(input, seekPosition)) {
         return Extractor.RESULT_SEEK;
+      }
+      if (seekPositionAfterBuildingCues == C.INDEX_UNSET) {
+        continueReading = reader.read(input);
+        if (continueReading && maybeSeekForTracks(seekPosition, input.getPosition())) {
+          return Extractor.RESULT_SEEK;
+        }
+      } else {
+        try {
+          if (readIndex(input)) {
+            continue;
+          }
+        } catch (EOFException | ParserException e) {
+          Log.w(TAG, "Ignoring incomplete or malformed Matroska index.", e);
+        }
+        // A stale or truncated target is optional. Try another link or resume the media.
+        inCuesElement = false;
+        perTrackCues.clear();
+        seekForCues = true;
       }
     }
     if (!continueReading) {
@@ -951,8 +991,20 @@ public class MatroskaExtractor implements Extractor {
         }
         if (seekEntryId == ID_CUES) {
           cuesContentPosition = seekEntryPosition;
+          cuesPositionFromLinkedSeekHead = seekPositionAfterBuildingCues != C.INDEX_UNSET;
+        } else if (seekEntryId == ID_SEEK_HEAD
+            && seekForCuesEnabled
+            && isValidIndexPosition(seekEntryPosition)
+            && !linkedSeekHeadPositions.contains(seekEntryPosition)
+            && linkedSeekHeadPositions.size() < MAX_INDEX_SEEKS) {
+          linkedSeekHeadPositions.add(seekEntryPosition);
         } else if (seekEntryId == ID_TRACKS) {
           tracksContentPosition = seekEntryPosition;
+        }
+        break;
+      case ID_SEEK_HEAD:
+        if (seekPositionAfterBuildingCues != C.INDEX_UNSET) {
+          seekForCues = true;
         }
         break;
       case ID_CUES:
@@ -982,15 +1034,7 @@ public class MatroskaExtractor implements Extractor {
           }
           sentSeekMap = true;
           inCuesElement = false;
-          for (int i = 0; i < tracks.size(); i++) {
-            Track track = tracks.valueAt(i);
-            if (!track.waitingForDtsAnalysis) {
-              updateTrackFormatWithMetadata(track);
-              track.assertOutputInitialized();
-              track.output.format(checkNotNull(track.format));
-            }
-          }
-          maybeEndTracks();
+          outputTrackFormats();
         }
         break;
       case ID_CUE_TRACK_POSITIONS:
@@ -1126,7 +1170,8 @@ public class MatroskaExtractor implements Extractor {
         // If we're not going to seek for cues, or we have already processed them, output the
         // formats immediately.
         boolean maybeSendFormatsEarly =
-            !seekForCuesEnabled || cuesContentPosition == C.INDEX_UNSET || sentSeekMap;
+            !seekForCuesEnabled || getNextIndexPosition() == C.INDEX_UNSET || sentSeekMap;
+        formatsAwaitCues = !maybeSendFormatsEarly;
 
         for (int i = 0; i < tracks.size(); i++) {
           Track trackItem = tracks.valueAt(i);
@@ -1557,6 +1602,10 @@ public class MatroskaExtractor implements Extractor {
   protected void binaryElement(int id, int contentSize, ExtractorInput input) throws IOException {
     switch (id) {
       case ID_SEEK_ID:
+        if (contentSize <= 0 || contentSize > 4) {
+          throw ParserException.createForMalformedContainer(
+              "Invalid SeekID size: " + contentSize, /* cause= */ null);
+        }
         Arrays.fill(seekEntryIdBytes.getData(), (byte) 0);
         input.readFully(seekEntryIdBytes.getData(), 4 - contentSize, contentSize);
         seekEntryIdBytes.setPosition(0);
@@ -2257,30 +2306,102 @@ public class MatroskaExtractor implements Extractor {
     return bytesWritten;
   }
 
-  /**
-   * Updates the position of the holder to Cues element's position if the extractor configuration
-   * permits use of master seek entry. After building Cues sets the holder's position back to where
-   * it was before.
-   *
-   * @param seekPosition The holder whose position will be updated.
-   * @param currentPosition Current position of the input.
-   * @return Whether the seek position was updated.
-   */
-  private boolean maybeSeekForCues(PositionHolder seekPosition, long currentPosition) {
-    if (seekForCues) {
-      seekPositionAfterBuildingCues = currentPosition;
-      seekPosition.position = cuesContentPosition;
-      seekForCues = false;
-      return true;
+  /** Reads an index target without changing the reader state at the start of media. */
+  private boolean readIndex(ExtractorInput input) throws IOException {
+    if (pendingIndexElementId != C.INDEX_UNSET) {
+      int id;
+      try {
+        input.peekFully(seekEntryIdBytes.getData(), 0, 4);
+        seekEntryIdBytes.setPosition(0);
+        id = seekEntryIdBytes.readInt();
+      } finally {
+        input.resetPeekPosition();
+      }
+      if (id != pendingIndexElementId) {
+        return false;
+      }
+      pendingIndexElementId = C.INDEX_UNSET;
     }
-    // After parsing Cues, seek back to original position if available. We will not do this unless
-    // we seeked to get to the Cues in the first place.
+    return indexReader.read(input);
+  }
+
+  private boolean maybeSeekForCues(ExtractorInput input, PositionHolder seekPosition)
+      throws IOException {
+    if (seekForCues) {
+      long indexPosition = getNextIndexPosition();
+      while (indexPosition != C.INDEX_UNSET && !canSeekToIndex(input, indexPosition)) {
+        visitedIndexPositions.add(indexPosition);
+        indexPosition = getNextIndexPosition();
+      }
+      seekForCues = false;
+      if (indexPosition != C.INDEX_UNSET) {
+        if (seekPositionAfterBuildingCues == C.INDEX_UNSET) {
+          seekPositionAfterBuildingCues = input.getPosition();
+        }
+        visitedIndexPositions.add(indexPosition);
+        pendingIndexElementId = indexPosition == cuesContentPosition ? ID_CUES : ID_SEEK_HEAD;
+        indexReader.reset();
+        seekPosition.position = indexPosition;
+        return true;
+      }
+      outputUnseekableMap();
+    }
     if (sentSeekMap && seekPositionAfterBuildingCues != C.INDEX_UNSET) {
       seekPosition.position = seekPositionAfterBuildingCues;
       seekPositionAfterBuildingCues = C.INDEX_UNSET;
+      pendingIndexElementId = C.INDEX_UNSET;
       return true;
     }
     return false;
+  }
+
+  private boolean canSeekToIndex(ExtractorInput input, long position) throws IOException {
+    if (inputLength != C.LENGTH_UNSET
+        || position < input.getPosition()
+        || (position == cuesContentPosition && !cuesPositionFromLinkedSeekHead)) {
+      return true;
+    }
+    // The declared Segment size may exceed the available input. Verify a forward link before
+    // asking the loader to reopen there. Limit the amount of data buffered before playback.
+    long bytesToPeek = position - input.getPosition();
+    if (bytesToPeek >= MAX_INDEX_PEEK_BYTES) {
+      return false;
+    }
+    try {
+      input.resetPeekPosition();
+      input.advancePeekPosition((int) bytesToPeek + 1);
+      return true;
+    } catch (EOFException e) {
+      return false;
+    } finally {
+      input.resetPeekPosition();
+    }
+  }
+
+  private long getNextIndexPosition() {
+    if (visitedIndexPositions.size() >= MAX_INDEX_SEEKS) {
+      return C.INDEX_UNSET;
+    }
+    if (isValidIndexPosition(cuesContentPosition)
+        && !visitedIndexPositions.contains(cuesContentPosition)) {
+      return cuesContentPosition;
+    }
+    for (int i = linkedSeekHeadPositions.size() - 1; i >= 0; i--) {
+      long position = linkedSeekHeadPositions.get(i);
+      // Without either boundary, a linked offset may be beyond the end of the input.
+      if ((inputLength != C.LENGTH_UNSET || !segmentSizeUnknown)
+          && isValidIndexPosition(position)
+          && !visitedIndexPositions.contains(position)) {
+        return position;
+      }
+    }
+    return C.INDEX_UNSET;
+  }
+
+  private boolean isValidIndexPosition(long position) {
+    return position > segmentContentPosition
+        && (segmentSizeUnknown || position - segmentContentPosition < segmentContentSize)
+        && (inputLength == C.LENGTH_UNSET || position < inputLength);
   }
 
   private boolean maybeSeekForTracks(PositionHolder seekPosition, long currentPosition) {
@@ -2391,15 +2512,32 @@ public class MatroskaExtractor implements Extractor {
       return; // Already evaluated
     }
     // We need to build cues before parsing the cluster.
-    if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
-      // We know where the Cues element is located. Seek to request it.
+    if (seekForCuesEnabled && getNextIndexPosition() != C.INDEX_UNSET) {
       seekForCues = true;
     } else {
-      // We don't know where the Cues element is located. It's most likely omitted. Allow
-      // playback, but disable seeking.
-      checkNotNull(extractorOutput).seekMap(new SeekMap.Unseekable(durationUs));
-      sentSeekMap = true;
+      outputUnseekableMap();
     }
+  }
+
+  private void outputUnseekableMap() {
+    checkNotNull(extractorOutput).seekMap(new SeekMap.Unseekable(durationUs));
+    sentSeekMap = true;
+    if (formatsAwaitCues) {
+      outputTrackFormats();
+    }
+  }
+
+  private void outputTrackFormats() {
+    formatsAwaitCues = false;
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.valueAt(i);
+      if (!track.waitingForDtsAnalysis) {
+        updateTrackFormatWithMetadata(track);
+        track.assertOutputInitialized();
+        track.output.format(checkNotNull(track.format));
+      }
+    }
+    maybeEndTracks();
   }
 
   private void maybeEndTracks() {
@@ -2427,8 +2565,33 @@ public class MatroskaExtractor implements Extractor {
   /** Passes events through to the outer {@link MatroskaExtractor}. */
   private final class InnerEbmlProcessor implements EbmlProcessor {
 
+    private final DefaultEbmlReader ebmlReader;
+
+    public InnerEbmlProcessor(DefaultEbmlReader ebmlReader) {
+      this.ebmlReader = ebmlReader;
+    }
+
     @Override
     public @ElementType int getElementType(int id) {
+      if (ebmlReader == indexReader) {
+        // Do not parse media elements encountered inside a malformed index.
+        switch (id) {
+          case ID_SEEK_HEAD:
+          case ID_SEEK:
+          case ID_SEEK_ID:
+          case ID_SEEK_POSITION:
+          case ID_CUES:
+          case ID_CUE_POINT:
+          case ID_CUE_TIME:
+          case ID_CUE_TRACK:
+          case ID_CUE_TRACK_POSITIONS:
+          case ID_CUE_CLUSTER_POSITION:
+          case ID_CUE_RELATIVE_POSITION:
+            break;
+          default:
+            return ELEMENT_TYPE_UNKNOWN;
+        }
+      }
       return MatroskaExtractor.this.getElementType(id);
     }
 
@@ -2440,6 +2603,10 @@ public class MatroskaExtractor implements Extractor {
     @Override
     public void startMasterElement(int id, long contentPosition, long contentSize)
         throws ParserException {
+      if (id == ID_SEGMENT) {
+        // Preserve the encoded size for Cues consumers. Only a known size bounds index offsets.
+        segmentSizeUnknown = ebmlReader.isCurrentElementSizeUnknown();
+      }
       MatroskaExtractor.this.startMasterElement(id, contentPosition, contentSize);
     }
 
