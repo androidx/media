@@ -328,6 +328,9 @@
         `ProgressStateWithTickCount.playedAdGroupPositionsMs`. Their colors are
         set with `ProgressSliderColors`, which hides played ad markers by
         default.
+    *   Fix `SurfaceView` overflowing `AspectRatioFrameLayout` bounds in
+        `RESIZE_MODE_ZOOM` when ancestor clipping is disabled
+        ([#1107](https://github.com/androidx/media/issues/1107)).
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
