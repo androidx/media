@@ -302,6 +302,8 @@
         remove these keys from `LibraryParams.extras` if they are `false` when a
         legacy `MediaBrowserCompat` connects to a `MediaLibraryService`.
 *   UI:
+    *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
+        sizes, as pixels, which made them too small on most screens.
     *   `media3-ui-compose`, `media3-ui-compose-material3` and `media3-cast` now
         require compile SDK 37.1 or later, due to a dependency on the
         `2026.11.01` Compose BOM (Compose 1.13.0 and Material3 1.5.0). Compose
