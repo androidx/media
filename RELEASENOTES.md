@@ -332,6 +332,8 @@
         `ProgressStateWithTickCount.playedAdGroupPositionsMs`. Their colors are
         set with `ProgressSliderColors`, which hides played ad markers by
         default.
+    *   Fix an issue in `media3-ui-compose-material3` where moving D-pad focus
+        horizontally onto `ProgressSlider` triggered an unintended seek.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
