@@ -70,6 +70,7 @@ import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -191,6 +192,9 @@ public class MatroskaExtractor implements Extractor {
   private static final String CODEC_ID_VOBSUB = "S_VOBSUB";
   private static final String CODEC_ID_PGS = "S_HDMV/PGS";
   private static final String CODEC_ID_DVBSUB = "S_DVBSUB";
+
+  private static final ImmutableSet<String> TEXT_SUBTITLE_CODECS =
+      ImmutableSet.of(CODEC_ID_SUBRIP, CODEC_ID_ASS, CODEC_ID_SSA, CODEC_ID_VTT);
 
   private static final int VORBIS_MAX_INPUT_SIZE = 8192;
   private static final int OPUS_MAX_INPUT_SIZE = 5760;
@@ -347,26 +351,6 @@ public class MatroskaExtractor implements Extractor {
   private static final long MAX_DURATION_US_TO_SCAN_FOR_THUMBNAIL = 10_000_000L;
 
   /**
-   * A template for the prefix that must be added to each subrip sample.
-   *
-   * <p>The display time of each subtitle is passed as {@code timeUs} to {@link
-   * TrackOutput#sampleMetadata}. The start and end timecodes in this template are relative to
-   * {@code timeUs}. Hence the start timecode is always zero. The 12 byte end timecode starting at
-   * {@link #SUBRIP_PREFIX_END_TIMECODE_OFFSET} is set to a placeholder value, and must be replaced
-   * with the duration of the subtitle.
-   *
-   * <p>Equivalent to the UTF-8 string: "1\n00:00:00,000 --> 00:00:00,000\n".
-   */
-  private static final byte[] SUBRIP_PREFIX =
-      new byte[] {
-        49, 10, 48, 48, 58, 48, 48, 58, 48, 48, 44, 48, 48, 48, 32, 45, 45, 62, 32, 48, 48, 58, 48,
-        48, 58, 48, 48, 44, 48, 48, 48, 10
-      };
-
-  /** The byte offset of the end timecode in {@link #SUBRIP_PREFIX}. */
-  private static final int SUBRIP_PREFIX_END_TIMECODE_OFFSET = 19;
-
-  /**
    * The value by which to divide a time in microseconds to convert it to the unit of the last value
    * in a subrip timecode (milliseconds).
    */
@@ -382,26 +366,6 @@ public class MatroskaExtractor implements Extractor {
               + "ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text");
 
   /**
-   * A template for the prefix that must be added to each SSA sample.
-   *
-   * <p>The display time of each subtitle is passed as {@code timeUs} to {@link
-   * TrackOutput#sampleMetadata}. The start and end timecodes in this template are relative to
-   * {@code timeUs}. Hence the start timecode is always zero. The 12 byte end timecode starting at
-   * {@link #SUBRIP_PREFIX_END_TIMECODE_OFFSET} is set to a placeholder value, and must be replaced
-   * with the duration of the subtitle.
-   *
-   * <p>Equivalent to the UTF-8 string: "Dialogue: 0:00:00:00,0:00:00:00,".
-   */
-  private static final byte[] SSA_PREFIX =
-      new byte[] {
-        68, 105, 97, 108, 111, 103, 117, 101, 58, 32, 48, 58, 48, 48, 58, 48, 48, 58, 48, 48, 44,
-        48, 58, 48, 48, 58, 48, 48, 58, 48, 48, 44
-      };
-
-  /** The byte offset of the end timecode in {@link #SSA_PREFIX}. */
-  private static final int SSA_PREFIX_END_TIMECODE_OFFSET = 21;
-
-  /**
    * The value by which to divide a time in microseconds to convert it to the unit of the last value
    * in an SSA timecode (1/100ths of a second).
    */
@@ -409,26 +373,6 @@ public class MatroskaExtractor implements Extractor {
 
   /** The format of an SSA timecode. */
   private static final String SSA_TIMECODE_FORMAT = "%01d:%02d:%02d:%02d";
-
-  /**
-   * A template for the prefix that must be added to each VTT sample.
-   *
-   * <p>The display time of each subtitle is passed as {@code timeUs} to {@link
-   * TrackOutput#sampleMetadata}. The start and end timecodes in this template are relative to
-   * {@code timeUs}. Hence the start timecode is always zero. The 12 byte end timecode starting at
-   * {@link #VTT_PREFIX_END_TIMECODE_OFFSET} is set to a placeholder value, and must be replaced
-   * with the duration of the subtitle.
-   *
-   * <p>Equivalent to the UTF-8 string: "WEBVTT\n\n00:00:00.000 --> 00:00:00.000\n".
-   */
-  private static final byte[] VTT_PREFIX =
-      new byte[] {
-        87, 69, 66, 86, 84, 84, 10, 10, 48, 48, 58, 48, 48, 58, 48, 48, 46, 48, 48, 48, 32, 45, 45,
-        62, 32, 48, 48, 58, 48, 48, 58, 48, 48, 46, 48, 48, 48, 10
-      };
-
-  /** The byte offset of the end timecode in {@link #VTT_PREFIX}. */
-  private static final int VTT_PREFIX_END_TIMECODE_OFFSET = 25;
 
   /**
    * The value by which to divide a time in microseconds to convert it to the unit of the last value
@@ -480,7 +424,6 @@ public class MatroskaExtractor implements Extractor {
   private final ParsableByteArray seekEntryIdBytes;
   private final ParsableByteArray sampleStrippedBytes;
   private final ParsableByteArray subtitleSample;
-  private final ParsableByteArray inflatedSubtitleSample;
   private @Nullable Inflater subtitleInflater;
   private final ParsableByteArray encryptionInitializationVector;
   private final ParsableByteArray encryptionSubsampleData;
@@ -617,7 +560,6 @@ public class MatroskaExtractor implements Extractor {
     nalLength = new ParsableByteArray(4);
     sampleStrippedBytes = new ParsableByteArray();
     subtitleSample = new ParsableByteArray();
-    inflatedSubtitleSample = new ParsableByteArray();
     encryptionInitializationVector = new ParsableByteArray(ENCRYPTION_IV_SIZE);
     encryptionSubsampleData = new ParsableByteArray();
     supplementalData = new ParsableByteArray();
@@ -1826,13 +1768,12 @@ public class MatroskaExtractor implements Extractor {
           track.output, timeUs, flags, size, offset, track.cryptoData);
     } else {
       String codecId = checkNotNull(track.codecId);
-      if (getSubtitleSamplePrefix(codecId) != null) {
+      if (TEXT_SUBTITLE_CODECS.contains(codecId)) {
         if (blockSampleCount > 1) {
           Log.w(TAG, "Skipping subtitle sample in laced block.");
         } else if (blockDurationUs == C.TIME_UNSET) {
           Log.w(TAG, "Skipping subtitle sample with no duration.");
         } else {
-          setSubtitleEndTime(codecId, blockDurationUs, subtitleSample.getData());
           // The Matroska spec doesn't clearly define whether subtitle samples are null-terminated
           // or the sample should instead be sized precisely. We truncate the sample at a null-byte
           // to gracefully handle null-terminated strings followed by garbage bytes.
@@ -1842,10 +1783,16 @@ public class MatroskaExtractor implements Extractor {
               break;
             }
           }
+          // The display time is passed separately as timeUs to TrackOutput#sampleMetadata, so
+          // format the header with start timecode 0 and end timecode blockDurationUs.
+          ParsableByteArray subtitleHeader = formatSubtitleHeader(codecId, blockDurationUs);
           // Note: If we ever want to support DRM protected subtitles then we'll need to output the
           // appropriate encryption data here.
-          track.output.sampleData(subtitleSample, subtitleSample.limit());
-          size += subtitleSample.limit();
+          int headerSize = subtitleHeader.bytesLeft();
+          int payloadSize = subtitleSample.bytesLeft();
+          track.output.sampleData(subtitleHeader, headerSize);
+          track.output.sampleData(subtitleSample, payloadSize);
+          size += headerSize + payloadSize;
         }
       }
 
@@ -1896,28 +1843,28 @@ public class MatroskaExtractor implements Extractor {
   @RequiresNonNull("#2.output")
   private int writeSampleData(ExtractorInput input, Track track, int size, boolean isBlockGroup)
       throws IOException {
-    byte @Nullable [] subtitlePrefix = getSubtitleSamplePrefix(track.codecId);
+    boolean isTextSubtitle = TEXT_SUBTITLE_CODECS.contains(track.codecId);
     if (track.contentCompressionAlgorithm == CONTENT_COMPRESSION_ZLIB) {
       if (!readZlibSubtitleSample(input, size)) {
         Log.w(TAG, "Skipping malformed or oversized zlib subtitle sample.");
         resetWriteSampleData();
         return C.LENGTH_UNSET;
       }
-      int inflatedSize = inflatedSubtitleSample.limit();
-      if (subtitlePrefix == null) {
-        // Bitmap subtitle codecs (PGS, VobSub, DVB) don't need a timecode prefix and can be
-        // emitted directly.
-        track.output.sampleData(inflatedSubtitleSample, inflatedSize);
+      if (!isTextSubtitle) {
+        // Bitmap subtitle codecs (PGS, VobSub, DVB) don't need a header and can be emitted
+        // directly.
+        int inflatedSize = subtitleSample.bytesLeft();
+        track.output.sampleData(subtitleSample, inflatedSize);
         sampleBytesWritten = inflatedSize;
-      } else {
-        prepareSubtitleSample(subtitlePrefix, inflatedSize);
-        inflatedSubtitleSample.readBytes(
-            subtitleSample.getData(), subtitlePrefix.length, inflatedSize);
       }
+      // For text subtitle codecs, defer writing subtitleSample to track.output until the subtitle
+      // duration is known.
       return finishWriteSampleData();
     }
-    if (subtitlePrefix != null) {
-      writeSubtitleSampleData(input, subtitlePrefix, size);
+    if (isTextSubtitle) {
+      // Defer writing the data to the track output until the subtitle duration is known.
+      subtitleSample.reset(size);
+      input.readFully(subtitleSample.getData(), /* offset= */ 0, size);
       return finishWriteSampleData();
     }
 
@@ -2130,26 +2077,6 @@ public class MatroskaExtractor implements Extractor {
     sampleStrippedBytes.reset(/* limit= */ 0);
   }
 
-  private void writeSubtitleSampleData(ExtractorInput input, byte[] samplePrefix, int size)
-      throws IOException {
-    prepareSubtitleSample(samplePrefix, size);
-    input.readFully(subtitleSample.getData(), samplePrefix.length, size);
-  }
-
-  private void prepareSubtitleSample(byte[] samplePrefix, int size) {
-    int sizeWithPrefix = samplePrefix.length + size;
-    if (subtitleSample.capacity() < sizeWithPrefix) {
-      // Initialize subtitleSample to contain the required prefix and have space to hold a subtitle
-      // twice as long as this one.
-      subtitleSample.reset(Arrays.copyOf(samplePrefix, sizeWithPrefix + size));
-    } else {
-      System.arraycopy(samplePrefix, 0, subtitleSample.getData(), 0, samplePrefix.length);
-      subtitleSample.setPosition(0);
-    }
-    // Defer writing the data to the track output until the subtitle duration is known.
-    subtitleSample.setLimit(sizeWithPrefix);
-  }
-
   private boolean readZlibSubtitleSample(ExtractorInput input, int size) throws IOException {
     if (size > MAX_COMPRESSED_SUBTITLE_SIZE) {
       input.skipFully(size);
@@ -2160,60 +2087,52 @@ public class MatroskaExtractor implements Extractor {
     if (subtitleInflater == null) {
       subtitleInflater = new Inflater();
     }
-    return Util.inflate(
-        scratch, inflatedSubtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
+    return Util.inflate(scratch, subtitleSample, subtitleInflater, MAX_INFLATED_SUBTITLE_SIZE);
   }
 
   /**
-   * Overwrites the end timecode in {@code subtitleData} with the correctly formatted time derived
-   * from {@code durationUs}.
+   * Formats the subtitle sample header for {@code codecId} with a start timecode of zero and an end
+   * timecode of {@code durationUs}.
    *
-   * <p>See documentation on {@link #SSA_DIALOGUE_FORMAT} and {@link #SUBRIP_PREFIX} for why we use
-   * the duration as the end timecode.
-   *
-   * @param codecId The subtitle codec; must be {@link #CODEC_ID_SUBRIP}, {@link #CODEC_ID_ASS},
-   *     {@link #CODEC_ID_SSA} or {@link #CODEC_ID_VTT}.
+   * @param codecId The subtitle codec; must be in {@link #TEXT_SUBTITLE_CODECS}.
    * @param durationUs The duration of the sample, in microseconds.
-   * @param subtitleData The subtitle sample in which to overwrite the end timecode (output
-   *     parameter).
+   * @return A {@link ParsableByteArray} containing the UTF-8 encoded subtitle header.
    */
-  private static void setSubtitleEndTime(String codecId, long durationUs, byte[] subtitleData) {
-    byte[] endTimecode;
-    int endTimecodeOffset;
+  private static ParsableByteArray formatSubtitleHeader(String codecId, long durationUs) {
+    String header;
     switch (codecId) {
       case CODEC_ID_SUBRIP:
-        endTimecode =
-            formatSubtitleTimecode(
-                durationUs, SUBRIP_TIMECODE_FORMAT, SUBRIP_TIMECODE_LAST_VALUE_SCALING_FACTOR);
-        endTimecodeOffset = SUBRIP_PREFIX_END_TIMECODE_OFFSET;
+        header =
+            "1\n00:00:00,000 --> "
+                + formatSubtitleTimecode(
+                    durationUs, SUBRIP_TIMECODE_FORMAT, SUBRIP_TIMECODE_LAST_VALUE_SCALING_FACTOR)
+                + "\n";
         break;
       case CODEC_ID_ASS:
       case CODEC_ID_SSA:
-        endTimecode =
-            formatSubtitleTimecode(
-                durationUs, SSA_TIMECODE_FORMAT, SSA_TIMECODE_LAST_VALUE_SCALING_FACTOR);
-        endTimecodeOffset = SSA_PREFIX_END_TIMECODE_OFFSET;
+        header =
+            "Dialogue: 0:00:00:00,"
+                + formatSubtitleTimecode(
+                    durationUs, SSA_TIMECODE_FORMAT, SSA_TIMECODE_LAST_VALUE_SCALING_FACTOR)
+                + ",";
         break;
       case CODEC_ID_VTT:
-        endTimecode =
-            formatSubtitleTimecode(
-                durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR);
-        endTimecodeOffset = VTT_PREFIX_END_TIMECODE_OFFSET;
+        header =
+            "WEBVTT\n\n00:00:00.000 --> "
+                + formatSubtitleTimecode(
+                    durationUs, VTT_TIMECODE_FORMAT, VTT_TIMECODE_LAST_VALUE_SCALING_FACTOR)
+                + "\n";
         break;
       default:
         throw new IllegalArgumentException();
     }
-    System.arraycopy(endTimecode, 0, subtitleData, endTimecodeOffset, endTimecode.length);
+    return new ParsableByteArray(Util.getUtf8Bytes(header));
   }
 
-  /**
-   * Formats {@code timeUs} using {@code timecodeFormat}, and sets it as the end timecode in {@code
-   * subtitleSampleData}.
-   */
-  private static byte[] formatSubtitleTimecode(
+  /** Formats {@code timeUs} using {@code timecodeFormat}. */
+  private static String formatSubtitleTimecode(
       long timeUs, String timecodeFormat, long lastTimecodeValueScalingFactor) {
     checkArgument(timeUs != C.TIME_UNSET);
-    byte[] timeCodeData;
     int hours = (int) (timeUs / (3600 * C.MICROS_PER_SECOND));
     timeUs -= (hours * 3600L * C.MICROS_PER_SECOND);
     int minutes = (int) (timeUs / (60 * C.MICROS_PER_SECOND));
@@ -2221,10 +2140,7 @@ public class MatroskaExtractor implements Extractor {
     int seconds = (int) (timeUs / C.MICROS_PER_SECOND);
     timeUs -= (seconds * C.MICROS_PER_SECOND);
     int lastValue = (int) (timeUs / lastTimecodeValueScalingFactor);
-    timeCodeData =
-        Util.getUtf8Bytes(
-            String.format(Locale.US, timecodeFormat, hours, minutes, seconds, lastValue));
-    return timeCodeData;
+    return String.format(Locale.US, timecodeFormat, hours, minutes, seconds, lastValue);
   }
 
   /**
@@ -2304,23 +2220,6 @@ public class MatroskaExtractor implements Extractor {
           "Can't scale timecode prior to timecodeScale being set.", /* cause= */ null);
     }
     return Util.scaleLargeTimestamp(unscaledTimecode, timecodeScale, 1000);
-  }
-
-  private static byte @Nullable [] getSubtitleSamplePrefix(@Nullable String codecId) {
-    if (codecId == null) {
-      return null;
-    }
-    switch (codecId) {
-      case CODEC_ID_SUBRIP:
-        return SUBRIP_PREFIX;
-      case CODEC_ID_ASS:
-      case CODEC_ID_SSA:
-        return SSA_PREFIX;
-      case CODEC_ID_VTT:
-        return VTT_PREFIX;
-      default:
-        return null;
-    }
   }
 
   private static boolean isCodecSupported(String codecId) {
