@@ -83,6 +83,9 @@
         `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false` and an
         earlier ad in the group had not yet been marked as played
         ([#3627](https://github.com/androidx/media/issues/3627)).
+    *   Fix an issue on API 35+ where releasing or updating the audio session ID
+        for a reclaimed or reconfigured audio `MediaCodec` could throw in
+        `LoudnessCodecController`.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
