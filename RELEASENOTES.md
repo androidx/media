@@ -11,6 +11,10 @@
         10 MiB to avoid excessive memory allocation on oversized zlib streams,
         and add a `Util.inflate()` overload accepting a custom maximum output
         size.
+    *   Fix an issue where `StuckPlayerDetector.release()` could leave delayed
+        timeout messages queued on the application `Looper` when pending player
+        events were flushed during listener removal, retaining
+        `StuckPlayerDetector` and the `Player` until the timeout elapsed.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
