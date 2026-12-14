@@ -86,6 +86,9 @@
     *   Fix an issue on API 35+ where releasing or updating the audio session ID
         for a reclaimed or reconfigured audio `MediaCodec` could throw in
         `LoudnessCodecController`.
+    *   Fix an issue on API 30 to 32 where releasing a reclaimed or errored
+        `MediaCodec` could throw `IllegalStateException` from
+        `MediaCodec.stop()`.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
