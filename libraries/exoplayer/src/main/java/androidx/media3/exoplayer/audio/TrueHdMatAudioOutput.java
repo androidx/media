@@ -26,6 +26,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput.CapabilityChangeListener;
@@ -72,7 +73,9 @@ import java.nio.ByteOrder;
 @UnstableApi
 public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
-  private static final String TAG = "TrueHdMatAudioOutput";
+  // This is a hack necessary because I don't have access to the FormatConfig in getOutputConfig()
+  // This is overridden with the correct value in TrueHdMatAudioOutput
+  public static final int CHANNEL_MASK_IEC61937 = -1;
 
   // Per the Android spec this has to be CHANNEL_OUT_STEREO, but the IEC61937 spec says
   // it has to be CHANNEL_OUT_7POINT1_SURROUND and the decoder hangs if it isn't.
@@ -84,6 +87,19 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private static final int MIN_BUFFERED_MAT_FRAMES = 4;
 
   private static final int ACCESS_UNIT_NEW = -1;
+
+  /** IEC 61937 data type for Dolby TrueHD (MAT). */
+  public static final short TYPE_TRUEHD = 0x16;
+  private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
+  private static final byte[] IEC_61937_FOOTER = new byte[8];
+
+  public static final int IEC_61937_MAT_SIZE = IEC_61937_HEADER.length + MatPacket.MAT_PACKET_SIZE +
+      IEC_61937_FOOTER.length;
+
+  // Default IEC 61937 track buffer size, 12 MAT frames (240 ms for 48 kHz based streams).
+  private static final int DEFAULT_BUFFER_SIZE = 12 * IEC_61937_MAT_SIZE;
+
+  private static final String TAG = "TrueHdMatAudioOutput";
 
   private static android.media.AudioAttributes getTunnelingAudioAttributes() {
     return new android.media.AudioAttributes.Builder()
@@ -116,7 +132,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       throws InitializationException {
     checkArgument(trueHdConfig.encoding == C.ENCODING_DOLBY_TRUEHD);
     int iecSampleRate = PassthroughAudioOutputProvider.getIecSampleRate(trueHdConfig.sampleRate);
-    int minBufferSize = TrueHdMatPacker.MAT_FRAME_SIZE * MIN_BUFFERED_MAT_FRAMES;
+    int minBufferSize = IEC_61937_MAT_SIZE * MIN_BUFFERED_MAT_FRAMES;
     int bufferSize =
         Util.ceilDivide(Math.max(trueHdConfig.bufferSize, minBufferSize), IEC61937_FRAME_SIZE)
             * IEC61937_FRAME_SIZE;
@@ -169,10 +185,23 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     return new TrueHdMatAudioOutput(iecOutput, trueHdConfig.sampleRate);
   }
 
-  /** IEC 61937 data type for Dolby TrueHD (MAT). */
-  public static final short TYPE_TRUEHD = 0x16;
-  private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
-  private static final byte[] IEC_61937_FOOTER = new byte[8];
+  public static OutputConfig getOutputConfig(FormatConfig formatConfig) {
+    return new OutputConfig.Builder()
+        .setEncoding(C.ENCODING_DOLBY_TRUEHD)
+        .setSampleRate(formatConfig.format.sampleRate)
+        .setChannelMask(CHANNEL_MASK_IEC61937)
+        .setBufferSize(
+            formatConfig.preferredBufferSize != C.LENGTH_UNSET
+                ? formatConfig.preferredBufferSize
+                : DEFAULT_BUFFER_SIZE)
+        .setAudioSessionId(formatConfig.audioSessionId)
+        .setAudioAttributes(formatConfig.audioAttributes)
+        .setVirtualDeviceId(formatConfig.virtualDeviceId)
+        .setIsTunneling(formatConfig.enableTunneling)
+        .setIsOffload(false)
+        .setUsePlaybackParameters(false)
+        .build();
+  }
 
   private static final int MAJOR_SYNC = 0xF8726FBA;
   private static final int RESTART_SYNC_WORD_0 = 0x31EA;

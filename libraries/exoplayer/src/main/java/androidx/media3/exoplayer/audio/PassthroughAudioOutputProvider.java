@@ -22,6 +22,7 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioProfile;
+import android.os.Build;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -41,12 +42,6 @@ import java.util.Objects;
  */
 @UnstableApi
 public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputProvider {
-  // Default IEC 61937 track buffer size, 12 MAT frames (240 ms for 48 kHz based streams).
-  private static final int DEFAULT_BUFFER_SIZE = 12 * TrueHdMatPacker.MAT_FRAME_SIZE;
-  // This is a hack necessary because I don't have access to the FormatConfig in getOutputConfig()
-  // This is overridden with the correct value in TrueHdMatAudioOutput
-  static final int CHANNEL_MASK_IEC61937 = -1;
-
   private static final short SYNC_WORD_1 = (short) 0xF872;
   private static final short SYNC_WORD_2 = 0x4E1F;
 
@@ -88,28 +83,15 @@ public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputP
   public OutputConfig getOutputConfig(FormatConfig formatConfig) throws ConfigurationException {
     Format format = formatConfig.format;
     if (isTrueHd(format) && isTrueHdIec61937Supported(formatConfig)) {
-      return new OutputConfig.Builder()
-          .setEncoding(C.ENCODING_DOLBY_TRUEHD)
-          .setSampleRate(format.sampleRate)
-          .setChannelMask(CHANNEL_MASK_IEC61937)
-          .setBufferSize(
-              formatConfig.preferredBufferSize != C.LENGTH_UNSET
-                  ? formatConfig.preferredBufferSize
-                  : DEFAULT_BUFFER_SIZE)
-          .setAudioSessionId(formatConfig.audioSessionId)
-          .setAudioAttributes(formatConfig.audioAttributes)
-          .setVirtualDeviceId(formatConfig.virtualDeviceId)
-          .setIsTunneling(formatConfig.enableTunneling)
-          .setIsOffload(false)
-          .setUsePlaybackParameters(false)
-          .build();
+      return TrueHdMatAudioOutput.getOutputConfig(formatConfig);
     }
     return super.getOutputConfig(formatConfig);
   }
 
   @Override
   public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
-    if (config.encoding == C.ENCODING_DOLBY_TRUEHD && SDK_INT >= 24 && config.channelMask == CHANNEL_MASK_IEC61937) {
+    if (config.encoding == C.ENCODING_DOLBY_TRUEHD &&
+        config.channelMask == TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937) {
       return TrueHdMatAudioOutput.create(config, /* capabilityChangeListener= */ null, clock);
     }
     return super.getAudioOutput(config);
@@ -123,7 +105,7 @@ public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputP
 
   private boolean isTrueHdIec61937Supported(FormatConfig formatConfig) {
     if (audioManager != null) {
-      if (SDK_INT >= 33) {
+      if (SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         // This is a likely point of failure in the future.  As far as I know, no device currently
         // exists that meets true criteria.
         List<AudioProfile> profiles =
@@ -135,8 +117,7 @@ public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputP
           }
         }
         return false;
-      }
-      if (SDK_INT >= 24) {
+      } else {
         AudioDeviceInfo[] infos = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
         if (infos != null) {
           boolean trueHd = false;

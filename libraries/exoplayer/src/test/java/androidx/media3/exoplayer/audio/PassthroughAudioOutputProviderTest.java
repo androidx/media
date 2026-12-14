@@ -89,7 +89,7 @@ public final class PassthroughAudioOutputProviderTest {
 
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_PCM_16BIT);
     assertThat(outputConfig.channelMask)
-        .isNotEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
+        .isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
     assertThat(audioOutput).isInstanceOf(AudioTrackAudioOutput.class);
     audioOutput.release();
   }
@@ -204,8 +204,8 @@ public final class PassthroughAudioOutputProviderTest {
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_DOLBY_TRUEHD);
     assertThat(outputConfig.sampleRate).isEqualTo(48_000);
     assertThat(outputConfig.channelMask)
-        .isEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
-    assertThat(outputConfig.bufferSize).isEqualTo(12 * TrueHdMatPacker.MAT_FRAME_SIZE);
+        .isEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
+    assertThat(outputConfig.bufferSize).isEqualTo(12 * TrueHdMatAudioOutput.IEC_61937_MAT_SIZE);
     assertThat(outputConfig.audioSessionId).isEqualTo(42);
     assertThat(outputConfig.isTunneling).isFalse();
     assertThat(outputConfig.isOffload).isFalse();
@@ -251,7 +251,7 @@ public final class PassthroughAudioOutputProviderTest {
     }
 
     assertThat(outputConfig.channelMask)
-        .isNotEqualTo(PassthroughAudioOutputProvider.CHANNEL_MASK_IEC61937);
+        .isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
   }
 
   @Test
