@@ -491,6 +491,8 @@
         instead.
     *   Remove `Timeline.getPeriodPosition(Window, Period, int, long)`. Use
         `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
+    *   Remove `Tracks.isTypeSupportedOrEmpty(int)`. Use
+        `Tracks.containsType(int)` and `Tracks.isTypeSupported(int)` instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,
         SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
         int)` instead.
