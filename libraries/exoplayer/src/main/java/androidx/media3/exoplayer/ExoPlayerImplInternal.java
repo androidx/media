@@ -1752,8 +1752,6 @@ import org.jspecify.annotations.Nullable;
       return;
     }
     playbackInfoUpdate.incrementPendingOperationAcks(/* operationAcks= */ 1);
-    // Retain the seek policy until the source replaces its placeholder timeline.
-    hasPendingExplicitSeek = isUsingPlaceholderPeriod(playbackInfo, period);
     MediaPeriodId periodId;
     long periodPositionUs;
     long requestedContentPositionUs;
@@ -1865,6 +1863,10 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ periodPositionUs,
               /* reportDiscontinuity= */ seekPositionAdjusted,
               Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT);
+      if (playbackInfo.timeline.isEmpty() || resolvedSeekPosition != null) {
+        // Retain the seek policy until the target source replaces its placeholder timeline.
+        hasPendingExplicitSeek = isUsingPlaceholderPeriod(playbackInfo, period);
+      }
     }
   }
 

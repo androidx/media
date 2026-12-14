@@ -1069,6 +1069,78 @@ public final class ExoPlayerAdPlaybackEnforcementTest {
     }
   }
 
+  @Test
+  public void seekFromPreparedItem_toPlaceholder_notEnforced_playsRequestedContent()
+      throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setEnforceAdPlaybackOnSeek(false)
+            .setEnforceAdPlaybackOnTimelineRefresh(true)
+            .build();
+    FakeMediaSource targetSource = new FakeMediaSource(/* timeline= */ null);
+    try {
+      player.setMediaSources(
+          ImmutableList.of(new FakeMediaSource(new FakeTimeline()), targetSource));
+      player.prepare();
+      advance(player).untilState(STATE_READY);
+      assertThat(player.getCurrentTimeline().getPeriod(0, new Period()).isPlaceholder).isFalse();
+      assertThat(player.getCurrentTimeline().getPeriod(1, new Period()).isPlaceholder).isTrue();
+
+      player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 8_000);
+      advance(player).untilPendingCommandsAreFullyHandled();
+      targetSource.setNewSourceInfo(createTimelineWithAd(/* isLive= */ false));
+      advance(player).untilState(STATE_READY);
+
+      assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+      assertThat(player.isPlayingAd()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(8_000);
+    } finally {
+      player.release();
+    }
+  }
+
+  @Test
+  public void seekFromPlaceholder_toPreparedItem_nextRefreshUsesTimelineRefreshPolicy()
+      throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setUseLazyPreparation(false)
+            .setEnforceAdPlaybackOnSeek(false)
+            .setEnforceAdPlaybackOnTimelineRefresh(true)
+            .build();
+    FakeMediaSource targetSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder()
+                    .setWindowPositionInFirstPeriodUs(0)
+                    .setDurationUs(10_000_000L)
+                    .build()));
+    try {
+      player.setMediaSources(
+          ImmutableList.of(new FakeMediaSource(/* timeline= */ null), targetSource));
+      player.prepare();
+      advance(player).untilTimelineChanges();
+      advance(player).untilPendingCommandsAreFullyHandled();
+      assertThat(player.getCurrentTimeline().getPeriod(0, new Period()).isPlaceholder).isTrue();
+      assertThat(player.getCurrentTimeline().getPeriod(1, new Period()).isPlaceholder).isFalse();
+
+      player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 8_000);
+      advance(player).untilState(STATE_READY);
+      assertThat(player.isPlayingAd()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(8_000);
+      // This update inserts an ad after the seek has completed into a prepared item.
+      targetSource.setNewSourceInfo(createTimelineWithAd(/* isLive= */ false));
+      advance(player).untilTimelineChanges();
+      advance(player).untilPendingCommandsAreFullyHandled();
+
+      assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+      assertThat(player.isPlayingAd()).isTrue();
+      assertThat(player.getCurrentAdGroupIndex()).isEqualTo(0);
+    } finally {
+      player.release();
+    }
+  }
+
   private static void preparePlayerWithAd(ExoPlayer player, boolean isLive) throws Exception {
     player.setMediaSource(
         new FakeMediaSource(createTimelineWithAd(isLive)), /* startPositionMs= */ 0);
