@@ -197,7 +197,7 @@ public final class EditingMetricsCollectorTest {
     assertThat(outputMediaItemInfo.getVideoSampleCount()).isEqualTo(exportResult.videoFrameCount);
     assertThat(outputMediaItemInfo.getVideoSize())
         .isEqualTo(new Size(exportResult.width, exportResult.height));
-    assertThat(inputMediaItemInfo.getVideoDataSpace())
+    assertThat(outputMediaItemInfo.getVideoDataSpace())
         .isEqualTo(
             DataSpace.pack(
                 DataSpace.STANDARD_BT2020, DataSpace.TRANSFER_ST2084, DataSpace.RANGE_LIMITED));
@@ -312,7 +312,7 @@ public final class EditingMetricsCollectorTest {
     assertThat(outputMediaItemInfo.getVideoSampleCount()).isEqualTo(exportResult.videoFrameCount);
     assertThat(outputMediaItemInfo.getVideoSize())
         .isEqualTo(new Size(exportResult.width, exportResult.height));
-    assertThat(inputMediaItemInfo.getVideoDataSpace())
+    assertThat(outputMediaItemInfo.getVideoDataSpace())
         .isEqualTo(
             DataSpace.pack(
                 DataSpace.STANDARD_BT2020, DataSpace.TRANSFER_ST2084, DataSpace.RANGE_LIMITED));
