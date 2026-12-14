@@ -2357,6 +2357,7 @@ package androidx.media3.ui {
     ctor public PlayerView(_: android.content.Context);
     ctor public PlayerView(_: android.content.Context, _: android.util.AttributeSet?);
     ctor public PlayerView(_: android.content.Context, _: android.util.AttributeSet?, _: int);
+    method public getAdOverlayInfos(): java.util.List<androidx.media3.common.AdOverlayInfo>;
     method public getAdViewGroup(): android.view.ViewGroup;
     method public getPlayer(): androidx.media3.common.Player?;
     method public getUseController(): boolean;
