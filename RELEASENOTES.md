@@ -78,6 +78,11 @@
     *   Throw `IllegalStateException` if `BasePreloadManager` or
         `DefaultPreloadManager` state is modified re-entrantly from
         `TargetPreloadStatusControl.getTargetPreloadStatus()`.
+    *   Fix an issue where a timeline refresh during a multi-ad group could
+        abandon the remaining ads when
+        `ExoPlayer.setEnforceAdPlaybackOnTimelineRefresh` is `false` and an
+        earlier ad in the group had not yet been marked as played
+        ([#3627](https://github.com/androidx/media/issues/3627)).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
