@@ -17,6 +17,7 @@ package androidx.media3.extractor.mp4;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -27,7 +28,9 @@ import androidx.media3.common.DataReader;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.container.Mp4Box;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.PositionHolder;
@@ -51,6 +54,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
+import com.google.common.primitives.Longs;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -636,6 +640,38 @@ public final class Mp4ExtractorNonParameterizedTest {
     extractor.seek(/* position= */ 0, /* timeUs= */ 0);
 
     verify(subtitleParser).reset();
+  }
+
+  @Test
+  public void extract_leafAtomExceedsIntMax_throwsParserException() {
+    byte[] inputData =
+        Bytes.concat(Ints.toByteArray(0x80000000), "ftyp".getBytes(US_ASCII), new byte[8]);
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isFalse();
+  }
+
+  @Test
+  public void extract_leafAtomWithExtendedSize_throwsParserException() {
+    byte[] inputData =
+        Bytes.concat(
+            Ints.toByteArray(Mp4Box.DEFINES_LARGE_SIZE),
+            "ftyp".getBytes(US_ASCII),
+            Longs.toByteArray(24),
+            new byte[8]);
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isFalse();
   }
 
   private static String getDumpFilePath(String inputFilePath, String suffix) {
