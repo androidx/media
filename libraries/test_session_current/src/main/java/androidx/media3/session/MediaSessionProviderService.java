@@ -115,7 +115,6 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaSession.ConnectionResult;
-import androidx.media3.session.MediaSession.ConnectionResult.AcceptedResultBuilder;
 import androidx.media3.session.MediaSession.ControllerInfo;
 import androidx.media3.session.MediaSession.ProgressReporter;
 import androidx.media3.test.session.common.IRemoteMediaSession;
@@ -422,18 +421,17 @@ public class MediaSessionProviderService extends Service {
                   @Override
                   public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
                       MediaSession session, ControllerInfo controller) {
-                    ConnectionResult result = new AcceptedResultBuilder(session).build();
-                    SessionCommands availableSessionCommands = result.availableSessionCommands;
+                    SessionCommands availableSessionCommands =
+                        ConnectionResult.DEFAULT_SESSION_COMMANDS;
                     if (session.isMediaNotificationController(controller)) {
                       availableSessionCommands =
-                          result
-                              .availableSessionCommands
+                          availableSessionCommands
                               .buildUpon()
                               .add(new SessionCommand("command1", Bundle.EMPTY))
                               .build();
                     }
                     return immediateFuture(
-                        accept(availableSessionCommands, result.availablePlayerCommands));
+                        accept(availableSessionCommands, ConnectionResult.DEFAULT_PLAYER_COMMANDS));
                   }
                 });
             break;

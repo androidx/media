@@ -63,6 +63,10 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
         add("androidTestCompileOnly", lib)
       }
 
+      if (project.name != "test-robolectric-config") {
+        add("testRuntimeOnly", project(":test-robolectric-config"))
+      }
+
       // TODO: https://github.com/square/okhttp/issues/9084 - Remove once OkHttp publishes Gradle
       // dependency alignment metadata.
       components.all<OkHttpVersionAlignmentRule>()

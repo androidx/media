@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import androidx.media3.common.C;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -220,5 +221,50 @@ public final class SegmentBaseTest {
             /* timeShiftBufferDepthUs= */ C.TIME_UNSET,
             /* periodStartUnixTimeUs= */ C.TIME_UNSET);
     assertThat(segmentTemplate.getSegmentCount(1618875028000000L)).isEqualTo(8994299808L);
+  }
+
+  @Test
+  public void getSegmentDurationUs_segmentListUnsetPeriod_returnsFixedDuration() {
+    SegmentBase.SegmentList segmentList =
+        createFixedDurationSegmentList(
+            /* startNumber= */ 1, /* segmentDurationUs= */ 2_000_000, /* segmentCount= */ 2);
+
+    long durationUs = segmentList.getSegmentDurationUs(/* sequenceNumber= */ 2, C.TIME_UNSET);
+
+    assertThat(durationUs).isEqualTo(2_000_000);
+  }
+
+  @Test
+  public void getSegmentDurationUs_segmentListFinitePeriod_clipsLastSegment() {
+    SegmentBase.SegmentList segmentList =
+        createFixedDurationSegmentList(
+            /* startNumber= */ 1, /* segmentDurationUs= */ 2_000_000, /* segmentCount= */ 2);
+
+    long durationUs =
+        segmentList.getSegmentDurationUs(
+            /* sequenceNumber= */ 2, /* periodDurationUs= */ 3_500_000);
+
+    assertThat(durationUs).isEqualTo(1_500_000);
+  }
+
+  private static SegmentBase.SegmentList createFixedDurationSegmentList(
+      long startNumber, long segmentDurationUs, int segmentCount) {
+    ImmutableList.Builder<RangedUri> mediaSegments = ImmutableList.builder();
+    for (int i = 0; i < segmentCount; i++) {
+      mediaSegments.add(
+          new RangedUri(
+              "seg-" + (startNumber + i) + ".mp4", /* start= */ 0, /* length= */ C.LENGTH_UNSET));
+    }
+    return new SegmentBase.SegmentList(
+        /* initialization= */ null,
+        /* timescale= */ C.MICROS_PER_SECOND,
+        /* presentationTimeOffset= */ 0,
+        startNumber,
+        /* duration= */ segmentDurationUs,
+        /* segmentTimeline= */ null,
+        /* availabilityTimeOffsetUs= */ segmentDurationUs,
+        mediaSegments.build(),
+        /* timeShiftBufferDepthUs= */ segmentDurationUs * segmentCount,
+        /* periodStartUnixTimeUs= */ 123_000_000_000_000L);
   }
 }

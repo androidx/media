@@ -18,6 +18,10 @@ package androidx.media3.common.video;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import android.opengl.EGL14;
+import android.opengl.EGL15;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSync;
 import androidx.media3.test.utils.FakeHardwareBufferNativeHelpers;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.time.Duration;
@@ -26,6 +30,8 @@ import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 /** Unit tests for {@link SyncFenceWrapper}. */
 @RunWith(AndroidJUnit4.class)
@@ -178,5 +184,59 @@ public final class SyncFenceWrapperTest {
 
     assertThat(wrapper.awaitEglSyncOrCpuMs(/* timeoutMs= */ 100)).isFalse();
     assertThat(waitTimeoutsNs).containsExactly(100_000_000L);
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void of_eglSyncNonPositiveCount_throwsIllegalArgumentException() {
+    EGLDisplay validDisplay = createRobolectricEglDisplay(EGL_DISPLAY_HANDLE);
+    EGLSync validSync = createRobolectricEglSync(EGL_SYNC_HANDLE);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SyncFenceWrapper.of(validDisplay, validSync, /* count= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SyncFenceWrapper.of(validDisplay, validSync, /* count= */ -1));
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void of_eglSyncInvalidHandle_throwsIllegalArgumentException() {
+    EGLDisplay originalNoDisplay = EGL14.EGL_NO_DISPLAY;
+    EGLSync originalNoSync = EGL15.EGL_NO_SYNC;
+    EGLDisplay noDisplay = createRobolectricEglDisplay(/* handle= */ 0L);
+    EGLSync noSync = createRobolectricEglSync(/* handle= */ 0L);
+    EGLDisplay validDisplay = createRobolectricEglDisplay(EGL_DISPLAY_HANDLE);
+    EGLSync validSync = createRobolectricEglSync(EGL_SYNC_HANDLE);
+    try {
+      // Robolectric skips EGL14/EGL15 native static initialization, leaving these constants null.
+      ReflectionHelpers.setStaticField(EGL14.class, "EGL_NO_DISPLAY", noDisplay);
+      ReflectionHelpers.setStaticField(EGL15.class, "EGL_NO_SYNC", noSync);
+
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> SyncFenceWrapper.of(noDisplay, validSync, /* count= */ 1));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> SyncFenceWrapper.of(validDisplay, noSync, /* count= */ 1));
+    } finally {
+      ReflectionHelpers.setStaticField(EGL14.class, "EGL_NO_DISPLAY", originalNoDisplay);
+      ReflectionHelpers.setStaticField(EGL15.class, "EGL_NO_SYNC", originalNoSync);
+    }
+  }
+
+  private static EGLDisplay createRobolectricEglDisplay(long handle) {
+    // EGLDisplay has a package-private constructor and Robolectric skips EGL14 native static
+    // initialization, so construct test handles via reflection.
+    return ReflectionHelpers.callConstructor(
+        EGLDisplay.class, ClassParameter.from(long.class, handle));
+  }
+
+  private static EGLSync createRobolectricEglSync(long handle) {
+    // EGLSync has a package-private constructor and no Robolectric shadow, so construct test
+    // handles via reflection.
+    return ReflectionHelpers.callConstructor(
+        EGLSync.class, ClassParameter.from(long.class, handle));
   }
 }

@@ -98,7 +98,6 @@ import org.jspecify.annotations.Nullable;
     }
     isClosed = true;
     flush();
-    onClose();
   }
 
   /** Creates the cached representation for {@code bitmap}. */
@@ -122,7 +121,4 @@ import org.jspecify.annotations.Nullable;
    * still be in use.
    */
   protected void releaseCachedValue(T cachedValue) {}
-
-  /** Releases subclass resources after {@link #close()} flushes any cached state. */
-  protected void onClose() {}
 }

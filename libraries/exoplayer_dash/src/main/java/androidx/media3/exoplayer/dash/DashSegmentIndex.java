@@ -126,4 +126,18 @@ public interface DashSegmentIndex {
    * @return Whether segments are defined explicitly by the index.
    */
   boolean isExplicit();
+
+  /**
+   * Returns the offset to the current realtime at which segments become available, in microseconds,
+   * or {@link C#TIME_UNSET} if all segments are available immediately or if not applicable.
+   *
+   * <p>Segments are available once their end time &le; {@code currentRealTime +
+   * availabilityTimeOffset}, so a positive value indicates segments become available before their
+   * end time.
+   *
+   * <p>The default implementation returns {@link C#TIME_UNSET}.
+   */
+  default long getAvailabilityTimeOffsetUs() {
+    return C.TIME_UNSET;
+  }
 }

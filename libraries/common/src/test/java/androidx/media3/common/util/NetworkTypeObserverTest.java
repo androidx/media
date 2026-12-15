@@ -15,8 +15,6 @@
  */
 package androidx.media3.common.util;
 
-import static android.net.NetworkInfo.State.CONNECTED;
-import static android.net.NetworkInfo.State.DISCONNECTED;
 import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
@@ -226,12 +224,14 @@ public class NetworkTypeObserverTest {
     shadowOf(backgroundThread.getLooper()).idle();
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static void setActiveNetworkInfo(NetworkInfo networkInfo) {
     setActiveNetworkInfo(networkInfo, TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated APIs are needed to simulate network types and connectivity changes.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private static void setActiveNetworkInfo(NetworkInfo networkInfo, int networkTypeOverride) {
     // Set network info in ConnectivityManager and TelephonyDisplayInfo in TelephonyManager.
     Context context = ApplicationProvider.getApplicationContext();
@@ -251,66 +251,73 @@ public class NetworkTypeObserverTest {
     context.sendStickyBroadcast(new Intent(ConnectivityManager.CONNECTIVITY_ACTION));
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo getWifiNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_WIFI,
         /* subType= */ 0,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo get2gNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_MOBILE,
         TelephonyManager.NETWORK_TYPE_GPRS,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo get3gNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_MOBILE,
         TelephonyManager.NETWORK_TYPE_HSDPA,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo get4gNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_MOBILE,
         TelephonyManager.NETWORK_TYPE_LTE,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo get5gSaNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_MOBILE,
         TelephonyManager.NETWORK_TYPE_NR,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo getEthernetNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.CONNECTED,
         ConnectivityManager.TYPE_ETHERNET,
         /* subType= */ 0,
         /* isAvailable= */ true,
-        CONNECTED);
+        NetworkInfo.State.CONNECTED);
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private static NetworkInfo getOfflineNetworkInfo() {
     return ShadowNetworkInfo.newInstance(
         NetworkInfo.DetailedState.DISCONNECTED,
         ConnectivityManager.TYPE_WIFI,
         /* subType= */ 0,
         /* isAvailable= */ false,
-        DISCONNECTED);
+        NetworkInfo.State.DISCONNECTED);
   }
 }

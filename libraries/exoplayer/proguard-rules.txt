@@ -98,16 +98,29 @@
 -dontnote androidx.media3.effect.SingleInputVideoGraph$Factory
 -dontnote androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder
 
-# Accessed via reflection in MediaCodecUtil and DefaultMediaCodecAdapterFactory
+# Accessed via reflection in MediaCodecUtil, DefaultMediaCodecAdapterFactory, and DefaultRenderersFactory
 -dontnote androidx.media3.decoder.av1.Dav1dLibrary
--keepclassmembers class androidx.media3.decoder.av1.Dav1dLibrary {
+-keepclasseswithmembers class androidx.media3.decoder.av1.Dav1dLibrary {
   public static boolean isAvailable();
 }
 -dontnote androidx.media3.decoder.av1.Dav1dCodecInfo
--keepclassmembers class androidx.media3.decoder.av1.Dav1dCodecInfo {
+-keepclasseswithmembers class androidx.media3.decoder.av1.Dav1dCodecInfo {
   <init>();
 }
 -dontnote androidx.media3.decoder.av1.Dav1dCodecAdapter$Factory
 -keepclassmembers class androidx.media3.decoder.av1.Dav1dCodecAdapter$Factory {
+  <init>();
+}
+-dontnote androidx.media3.decoder.opus.OpusLibrary
+-keepclasseswithmembers class androidx.media3.decoder.opus.OpusLibrary {
+  public static boolean isAvailable();
+  public static boolean supportsCustomCryptoType();
+}
+-dontnote androidx.media3.decoder.opus.LibopusCodecInfo
+-keepclasseswithmembers class androidx.media3.decoder.opus.LibopusCodecInfo {
+  <init>();
+}
+-dontnote androidx.media3.decoder.opus.LibopusCodecAdapter$Factory
+-keepclassmembers class androidx.media3.decoder.opus.LibopusCodecAdapter$Factory {
   <init>();
 }

@@ -26,6 +26,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
+import androidx.media3.datasource.RedirectedUriCache
 import androidx.media3.datasource.TransferListener
 import com.google.common.base.Predicate
 import com.google.common.collect.ImmutableSortedSet
@@ -67,6 +68,7 @@ private constructor(
   private val defaultRequestProperties: HttpDataSource.RequestProperties?,
   private val contentTypePredicate: Predicate<String>?,
   private val requestProperties: HttpDataSource.RequestProperties,
+  reuseRedirectedUri: Boolean,
 ) : BaseDataSource(/* isNetwork= */ true), HttpDataSource {
 
   private var dataSpec: DataSpec? = null
@@ -75,6 +77,7 @@ private constructor(
   private var connectionEstablished = false
   private var bytesToRead: Long = 0
   private var bytesRead: Long = 0
+  private val redirectedUriCache = RedirectedUriCache(reuseRedirectedUri)
 
   override fun getUri(): Uri? =
     this.response?.request?.url?.let { Uri.parse(it.toString()) } ?: this.dataSpec?.uri
@@ -100,14 +103,25 @@ private constructor(
 
   @Throws(HttpDataSource.HttpDataSourceException::class)
   override fun open(dataSpec: DataSpec): Long {
+    return try {
+      openInternal(dataSpec)
+    } catch (e: HttpDataSource.HttpDataSourceException) {
+      redirectedUriCache.onOpenFailure(e)
+      throw e
+    }
+  }
+
+  @Throws(HttpDataSource.HttpDataSourceException::class)
+  private fun openInternal(dataSpec: DataSpec): Long {
     this.dataSpec = dataSpec
     bytesRead = 0
     bytesToRead = 0
     transferInitializing(dataSpec)
 
-    val urlString = dataSpec.uri.toString()
-    val uri = Uri.parse(urlString)
-    val scheme = uri.scheme
+    val requestHeaders = buildRequestHeaders(dataSpec)
+    val requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders)
+    val urlString = requestUri.toString()
+    val scheme = requestUri.scheme
     if (scheme == null || !scheme.lowercase().startsWith("http")) {
       throw HttpDataSource.HttpDataSourceException(
         "Malformed URL",
@@ -116,11 +130,6 @@ private constructor(
         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
       )
     }
-
-    val mergedHeaders = HashMap<String, String>()
-    defaultRequestProperties?.snapshot?.let { properties -> mergedHeaders.putAll(properties) }
-    mergedHeaders.putAll(requestProperties.snapshot)
-    mergedHeaders.putAll(dataSpec.httpRequestHeaders)
 
     val httpResponse: HttpResponse
     val channel: ByteReadChannel
@@ -132,7 +141,7 @@ private constructor(
               url(urlString)
 
               headers {
-                for ((key, value) in mergedHeaders) {
+                for ((key, value) in requestHeaders) {
                   set(key, value)
                 }
 
@@ -164,6 +173,13 @@ private constructor(
       }
       this.response = httpResponse
       this.responseChannel = channel
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+      throw createHttpDataSourceException(
+        e,
+        dataSpec,
+        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+      )
     } catch (e: CancellationException) {
       throw createHttpDataSourceException(
         e,
@@ -185,20 +201,26 @@ private constructor(
         val contentRange = httpResponse.headers[HttpHeaders.CONTENT_RANGE]
         val documentSize = HttpUtil.getDocumentSize(contentRange)
         if (dataSpec.position == documentSize) {
+          redirectedUriCache.onOpenSuccess(dataSpec, httpResponse.request.url.toString())
           connectionEstablished = true
           transferStarted(dataSpec)
           return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else 0
         }
       }
 
+      val headers = getResponseHeaders()
       val errorResponseBody: ByteArray =
         try {
           runBlocking {
             val ch = responseChannel ?: return@runBlocking Util.EMPTY_BYTE_ARRAY
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
-            while (!ch.isClosedForRead) {
-              val read = ch.readAvailable(buffer, 0, buffer.size)
+            while (!ch.isClosedForRead && output.size() < HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES) {
+              val remaining = HttpUtil.MAX_ERROR_RESPONSE_BODY_BYTES - output.size()
+              val read = ch.readAvailable(buffer, 0, min(buffer.size, remaining))
+              if (read < 0) {
+                break
+              }
               if (read > 0) {
                 output.write(buffer, 0, read)
               }
@@ -208,10 +230,9 @@ private constructor(
           }
         } catch (_: Exception) {
           Util.EMPTY_BYTE_ARRAY
+        } finally {
+          closeConnectionQuietly()
         }
-
-      val headers = getResponseHeaders()
-      closeConnectionQuietly()
 
       val cause: IOException? =
         if (responseCode == 416) {
@@ -259,6 +280,14 @@ private constructor(
     } catch (e: HttpDataSource.HttpDataSourceException) {
       closeConnectionQuietly()
       throw e
+    } catch (e: InterruptedException) {
+      closeConnectionQuietly()
+      Thread.currentThread().interrupt()
+      throw createHttpDataSourceException(
+        e,
+        dataSpec,
+        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+      )
     } catch (e: CancellationException) {
       closeConnectionQuietly()
       throw createHttpDataSourceException(
@@ -268,6 +297,8 @@ private constructor(
       )
     }
 
+    redirectedUriCache.onOpenSuccess(dataSpec, httpResponse.request.url.toString())
+
     return bytesToRead
   }
 
@@ -276,11 +307,17 @@ private constructor(
     return try {
       runBlocking { readInternal(buffer, offset, length) }
     } catch (e: Exception) {
-      throw createHttpDataSourceException(
-        e,
-        dataSpec!!,
-        HttpDataSource.HttpDataSourceException.TYPE_READ,
-      )
+      if (e is InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+      val exception =
+        createHttpDataSourceException(
+          e,
+          dataSpec!!,
+          HttpDataSource.HttpDataSourceException.TYPE_READ,
+        )
+      redirectedUriCache.onReadFailure(/* hasReadBytes= */ bytesRead > 0, exception)
+      throw exception
     }
   }
 
@@ -290,6 +327,7 @@ private constructor(
       transferEnded()
       closeConnectionQuietly()
     }
+    redirectedUriCache.onClose()
     response = null
     dataSpec = null
   }
@@ -348,11 +386,10 @@ private constructor(
       is IOException ->
         HttpDataSource.HttpDataSourceException.createForIOException(cause, dataSpec, type)
       else ->
-        if (e is CancellationException) {
-          HttpDataSource.HttpDataSourceException(
+        if (e is CancellationException || e is InterruptedException) {
+          HttpDataSource.HttpDataSourceException.createForIOException(
             InterruptedIOException(e.message).apply { initCause(e) },
             dataSpec,
-            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             type,
           )
         } else {
@@ -404,6 +441,14 @@ private constructor(
     responseChannel = null
   }
 
+  private fun buildRequestHeaders(dataSpec: DataSpec): Map<String, String> {
+    val requestHeaders = HashMap<String, String>()
+    defaultRequestProperties?.snapshot?.let { properties -> requestHeaders.putAll(properties) }
+    requestHeaders.putAll(requestProperties.snapshot)
+    requestHeaders.putAll(dataSpec.httpRequestHeaders)
+    return requestHeaders
+  }
+
   /**
    * [androidx.media3.datasource.DataSource.Factory] for [KtorDataSource] instances.
    *
@@ -415,12 +460,44 @@ private constructor(
    *   [KtorDataSource.open].
    * @param transferListener An optional transfer listener. See
    *   [androidx.media3.datasource.DataSource.addTransferListener].
+   * @param reuseRedirectedUri Whether each [KtorDataSource] instance created by this factory should
+   *   remember the resolved redirected [Uri] from a successful `GET` or `HEAD` request and reuse it
+   *   on immediately following [KtorDataSource.open] calls for the same original [Uri]. This avoids
+   *   repeating redirect hops on consecutive requests for the same resource (for example, range
+   *   requests or seeks within a media item), which can otherwise add latency or resolve to a
+   *   different target resource mid-playback (such as with dynamic ad insertion or session-based
+   *   redirects):
+   *     - State is scoped strictly to each [KtorDataSource] instance (not shared across instances
+   *       created by this factory), and is cleared when opening a different original [Uri] with
+   *       `GET` or `HEAD`.
+   *     - Only applies to [DataSpec.HTTP_METHOD_GET] and [DataSpec.HTTP_METHOD_HEAD] requests;
+   *       requests using other HTTP methods neither reuse, clear, nor update the cached redirected
+   *       [Uri].
+   *     - Cross-origin redirects are not cached or reused when the request includes sensitive
+   *       headers (`Authorization`, `Proxy-Authorization`, `Cookie`, or `Host`), so requests use
+   *       normal redirect handling on the original [Uri].
+   *     - If opening the reused redirected [Uri] fails (unless interrupted), the cached redirect is
+   *       cleared and the failure is thrown so subsequent retries use the original [Uri].
+   *     - If a non-interruption failure occurs while reading, the cached redirect is cleared if no
+   *       bytes have been read yet, whereas read failures after bytes have been read preserve it.
+   *     - Reusing the final [Uri] directly bypasses intermediate redirect servers, so per-request
+   *       CDN steering, redirect-time token refreshes, or `Set-Cookie` headers on intermediate
+   *       redirects will not run until the cached redirect is cleared (for example, on failure or
+   *       when opening a different original [Uri]).
+   *     - Do not share a factory with this enabled across adaptive HLS/DASH manifest requests (for
+   *       example, via `DefaultMediaSourceFactory`), because those components reuse a
+   *       [androidx.media3.datasource.DataSource] for periodic playlist reloads and may rely on
+   *       temporary redirects for CDN steering or failover.
+   *     - The default is `false`.
    */
-  class Factory(
+  class Factory
+  @JvmOverloads
+  constructor(
     private val httpClient: HttpClient,
     private val userAgent: String? = null,
     private val contentTypePredicate: Predicate<String>? = null,
     private val transferListener: TransferListener? = null,
+    private val reuseRedirectedUri: Boolean = false,
   ) : HttpDataSource.Factory {
 
     private val defaultRequestProperties = HttpDataSource.RequestProperties()
@@ -442,6 +519,7 @@ private constructor(
           defaultRequestProperties,
           contentTypePredicate,
           HttpDataSource.RequestProperties(),
+          reuseRedirectedUri,
         )
       transferListener?.let { dataSource.addTransferListener(it) }
       return dataSource

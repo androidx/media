@@ -22,6 +22,5 @@ dependencies {
   androidTestImplementation(project(":test-utils"))
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.okhttp.mockwebserver)
-  androidTestImplementation(libs.okhttp.urlconnection)
   api(libs.okhttp)
 }

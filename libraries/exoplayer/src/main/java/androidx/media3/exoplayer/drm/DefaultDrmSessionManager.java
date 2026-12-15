@@ -885,7 +885,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
 
     @Override
-    public void onProvisionError(Exception error, boolean thrownByExoMediaDrm) {
+    public void onProvisionError(Throwable error, boolean thrownByExoMediaDrm) {
       provisioningSession = null;
       ImmutableList<DefaultDrmSession> sessionsToNotify =
           ImmutableList.copyOf(sessionsAwaitingProvisioning);

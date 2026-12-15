@@ -304,6 +304,14 @@ public class MediaCodecVideoRendererTest {
 
   @After
   public void cleanUp() {
+    if (mediaCodecVideoRenderer.getState() == Renderer.STATE_STARTED) {
+      mediaCodecVideoRenderer.stop();
+    }
+    if (mediaCodecVideoRenderer.getState() == Renderer.STATE_ENABLED) {
+      mediaCodecVideoRenderer.disable();
+    }
+    mediaCodecVideoRenderer.reset();
+    mediaCodecVideoRenderer.release();
     surface.release();
   }
 
@@ -910,15 +918,15 @@ public class MediaCodecVideoRendererTest {
     // Seek to time after samples.
     fakeSampleStream.seekToUs(30_000, /* allowTimeBeyondBuffer= */ true);
     mediaCodecVideoRenderer =
-        new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(/* bufferLimit= */ 3),
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            /* eventListener= */ eventListener,
-            /* maxDroppedFramesToNotify= */ 1);
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 3))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     mediaCodecVideoRenderer.enable(
@@ -972,15 +980,15 @@ public class MediaCodecVideoRendererTest {
     // Seek to time after samples.
     fakeSampleStream.seekToUs(30_000, /* allowTimeBeyondBuffer= */ true);
     mediaCodecVideoRenderer =
-        new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(/* bufferLimit= */ 3),
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            eventListener,
-            /* maxDroppedFramesToNotify= */ 1);
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 3))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeTimeline fakeTimeline = new FakeTimeline();
@@ -1026,8 +1034,7 @@ public class MediaCodecVideoRendererTest {
         ArgumentCaptor.forClass(DecoderCounters.class);
     FakeTimeline fakeTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ false, /* durationUs= */ 30_000));
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(30_000).build());
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -1050,15 +1057,15 @@ public class MediaCodecVideoRendererTest {
     // Seek to time after samples.
     fakeSampleStream.seekToUs(30_000, /* allowTimeBeyondBuffer= */ true);
     mediaCodecVideoRenderer =
-        new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(/* bufferLimit= */ 5),
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            /* eventListener= */ eventListener,
-            /* maxDroppedFramesToNotify= */ 1);
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 5))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     mediaCodecVideoRenderer.setTimeline(fakeTimeline);
@@ -1161,15 +1168,15 @@ public class MediaCodecVideoRendererTest {
         /* positionUs= */ 100);
     clippingMediaPeriod.readDiscontinuity();
     mediaCodecVideoRenderer =
-        new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(/* bufferLimit= */ 3),
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            /* eventListener= */ eventListener,
-            /* maxDroppedFramesToNotify= */ 1);
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 3))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     mediaCodecVideoRenderer.enable(
@@ -1267,15 +1274,15 @@ public class MediaCodecVideoRendererTest {
         /* positionUs= */ 100);
     clippingMediaPeriod.readDiscontinuity();
     mediaCodecVideoRenderer =
-        new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(/* bufferLimit= */ 3),
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            /* eventListener= */ eventListener,
-            /* maxDroppedFramesToNotify= */ 1);
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 3))
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     mediaCodecVideoRenderer.enable(
@@ -1808,8 +1815,7 @@ public class MediaCodecVideoRendererTest {
   public void render_withLateBufferWithoutDependencies_dropsInputBuffers() throws Exception {
     FakeTimeline fakeTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ false, /* durationUs= */ 1_000_000));
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build());
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -1913,8 +1919,7 @@ public class MediaCodecVideoRendererTest {
             0x20, 0x80, 0x20, 0x00, 0x00, 0x01, 0x8B, 0x7A, 0x87, 0xF9, 0xAA, 0x2D, 0x0F, 0x2C);
     FakeTimeline fakeTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ false, /* durationUs= */ 1_000_000));
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build());
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -2003,8 +2008,7 @@ public class MediaCodecVideoRendererTest {
   public void render_afterVeryLateBuffer_doesNotDropInputBuffers() throws Exception {
     FakeTimeline fakeTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ false, /* durationUs= */ 2_000_000));
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build());
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -2091,8 +2095,7 @@ public class MediaCodecVideoRendererTest {
   public void render_afterVeryLateBuffer_countsDroppedInputBuffersCorrectly() throws Exception {
     FakeTimeline fakeTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ false, /* durationUs= */ 3_000_000));
+            new FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(3_000_000).build());
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
             new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
@@ -5805,15 +5808,13 @@ public class MediaCodecVideoRendererTest {
             };
     MediaCodecVideoRenderer mediaCodecVideoRenderer =
         new MediaCodecVideoRenderer(
-            ApplicationProvider.getApplicationContext(),
-            codecAdapterFactory,
-            mediaCodecSelector,
-            /* allowedJoiningTimeMs= */ 0,
-            /* enableDecoderFallback= */ false,
-            /* eventHandler= */ new Handler(testMainLooper),
-            /* eventListener= */ eventListener,
-            /* maxDroppedFramesToNotify= */ 1,
-            /* assumedMinimumCodecOperatingRate= */ 30) {
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(codecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setEventHandler(new Handler(testMainLooper))
+                .setEventListener(eventListener)
+                .setMaxDroppedFramesToNotify(1)
+                .setAssumedMinimumCodecOperatingRate(30)) {
           @Override
           protected @Capabilities int supportsFormat(
               MediaCodecSelector mediaCodecSelector, Format format) {
@@ -5849,9 +5850,13 @@ public class MediaCodecVideoRendererTest {
     mediaCodecVideoRenderer.render(/* positionUs= */ 0, SystemClock.elapsedRealtime() * 1000);
 
     Surface newSurface = new Surface(new SurfaceTexture(/* texName= */ 0));
-    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, newSurface);
+    try {
+      mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, newSurface);
 
-    assertThat(surfacesSet).containsExactly(newSurface);
+      assertThat(surfacesSet).containsExactly(newSurface);
+    } finally {
+      newSurface.release();
+    }
   }
 
   @Test
@@ -6424,7 +6429,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -6537,7 +6541,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -6755,7 +6758,6 @@ public class MediaCodecVideoRendererTest {
           }
         };
     mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         new FakeSampleStream(
@@ -8915,7 +8917,6 @@ public class MediaCodecVideoRendererTest {
                 .setMediaCodecSelector(mediaCodecSelector));
     FakeClock fakeClock = new FakeClock(/* initialTimeMs= */ 0);
     renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
-    Surface surface = new Surface(new SurfaceTexture(0));
     renderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
     FakeSampleStream fakeSampleStream =
         createFakeSampleStream(

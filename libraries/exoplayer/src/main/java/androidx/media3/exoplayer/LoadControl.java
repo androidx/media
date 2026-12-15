@@ -260,11 +260,12 @@ public interface LoadControl {
    * Returns the duration of media to retain in the buffer prior to the current playback position,
    * for fast backward seeking.
    *
-   * <p>Note: If {@link #retainBackBufferFromKeyframe()} is false then seeking in the back-buffer
-   * will only be fast if the back-buffer contains a keyframe prior to the seek position.
+   * <p>Note: If {@link #retainBackBufferFromKeyframe(PlayerId)} is false then seeking in the
+   * back-buffer will only be fast if the back-buffer contains a keyframe prior to the seek
+   * position.
    *
-   * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
-   * not currently supported.
+   * <p>Note: This method is called repeatedly on the playback thread, so implementations should be
+   * lightweight and thread-safe if the returned value can change dynamically from another thread.
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that requests the back buffer
    *     duration.
@@ -284,8 +285,8 @@ public interface LoadControl {
    * #getBackBufferDurationUs(PlayerId)} by as much as the maximum duration between adjacent
    * keyframes in the media.
    *
-   * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
-   * not currently supported.
+   * <p>Note: This method is called repeatedly on the playback thread, so implementations should be
+   * lightweight and thread-safe if the returned value can change dynamically from another thread.
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that requests whether to retain the
    *     back buffer from key frame.

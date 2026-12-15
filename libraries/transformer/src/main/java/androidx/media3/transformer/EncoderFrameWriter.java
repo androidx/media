@@ -196,7 +196,7 @@ public class EncoderFrameWriter implements FrameWriter {
     if (writeCompleteFence != null) {
       try {
         image.setFence(writeCompleteFence.asSyncFence());
-      } catch (IOException e) {
+      } catch (IOException | IllegalStateException e) {
         image.close();
         listenerExecutor.execute(() -> listener.onError(VideoFrameProcessingException.from(e)));
         return;

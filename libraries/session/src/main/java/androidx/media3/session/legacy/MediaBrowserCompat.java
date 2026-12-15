@@ -71,6 +71,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.collection.ArrayMap;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.legacy.MediaControllerCompat.TransportControls;
 import java.lang.annotation.Retention;
@@ -1360,7 +1361,9 @@ public final class MediaBrowserCompat {
                   callbacksMessenger,
                   data.getString(DATA_MEDIA_ITEM_ID),
                   LegacyParcelableUtil.convertList(
-                      data.getParcelableArrayList(DATA_MEDIA_ITEM_LIST), MediaItem.CREATOR),
+                      BundleCollectionUtil.getParcelableArrayList(
+                          data, DATA_MEDIA_ITEM_LIST, Parcelable.class),
+                      MediaItem.CREATOR),
                   options,
                   notifyChildrenChangedOptions);
               break;
@@ -1509,7 +1512,8 @@ public final class MediaBrowserCompat {
         }
         item =
             LegacyParcelableUtil.convert(
-                resultData.getParcelable(MediaBrowserServiceCompat.KEY_MEDIA_ITEM),
+                BundleCollectionUtil.getParcelable(
+                    resultData, MediaBrowserServiceCompat.KEY_MEDIA_ITEM, Parcelable.class),
                 MediaItem.CREATOR);
       } catch (RuntimeException e) {
         Log.w(TAG, "Failed to retrieve media item from parcelable", e);
@@ -1547,7 +1551,9 @@ public final class MediaBrowserCompat {
           callback.onError(query, extras);
           return;
         }
-        items = resultData.getParcelableArray(MediaBrowserServiceCompat.KEY_SEARCH_RESULTS);
+        items =
+            BundleCollectionUtil.getParcelableArray(
+                resultData, MediaBrowserServiceCompat.KEY_SEARCH_RESULTS, Parcelable.class);
       } catch (RuntimeException e) {
         Log.w(TAG, "Failed to retrieve search results from parcelable", e);
         callback.onError(query, extras);

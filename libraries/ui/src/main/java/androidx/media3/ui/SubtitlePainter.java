@@ -114,6 +114,9 @@ import org.jspecify.annotations.Nullable;
     shadowOffset = twoDpInPx;
 
     textPaint = new TextPaint();
+    // Needed for spans with sizes in dp, such as AbsoluteSizeSpan(size, /* dip= */ true), which
+    // multiply their size by this density.
+    textPaint.density = displayMetrics.density;
     textPaint.setAntiAlias(true);
     textPaint.setSubpixelText(true);
 

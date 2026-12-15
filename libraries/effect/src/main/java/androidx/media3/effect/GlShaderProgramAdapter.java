@@ -26,10 +26,8 @@ import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.effect.GlShaderProgram.InputListener;
 import androidx.media3.effect.GlShaderProgram.OutputListener;
 import com.google.common.collect.ImmutableMap;
-import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Queue;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import org.checkerframework.checker.initialization.qual.Initialized;
@@ -50,8 +48,6 @@ import org.jspecify.annotations.Nullable;
   private final GlShaderProgram glShaderProgram;
   private final GlObjectsProvider glObjectsProvider;
   private final Map<Integer, GlTextureFrame> inFlightFrames;
-  private final Queue<GlTextureFrame> pendingOutputFrames;
-  private final Executor glExecutor;
   private final ColorInfo outputColorInfo;
 
   private @Nullable ImmutableMap<String, Object> lastQueuedMetadata;
@@ -59,14 +55,15 @@ import org.jspecify.annotations.Nullable;
   private @Nullable Format currentFormat;
   private boolean inputStreamEnded;
   private boolean hasSignaledEosToWrappedShader;
-  private boolean receivedEosSignalFromWrappedShader;
+  private boolean isQueueingFrame;
+  private boolean wakeupRequestedDuringQueue;
 
   /**
    * Creates an instance.
    *
    * @param glShaderProgram The {@link GlShaderProgram} to wrap.
    * @param glObjectsProvider The {@link GlObjectsProvider}.
-   * @param glExecutor The {@link Executor} to run GL operations on.
+   * @param glExecutor The {@link Executor} to run GL operations on. Must not be a direct executor.
    * @param outputColorInfo The {@link ColorInfo} to propagate to output frames.
    * @param errorConsumerExecutor The {@link Executor} on which {@code errorConsumer} is invoked.
    * @param errorConsumer The {@link Consumer} to report errors to.
@@ -78,13 +75,11 @@ import org.jspecify.annotations.Nullable;
       ColorInfo outputColorInfo,
       Executor errorConsumerExecutor,
       Consumer<VideoFrameProcessingException> errorConsumer) {
-    super(errorConsumerExecutor, errorConsumer);
+    super(glExecutor, errorConsumerExecutor, errorConsumer);
     this.glShaderProgram = glShaderProgram;
     this.glObjectsProvider = glObjectsProvider;
-    this.glExecutor = glExecutor;
     this.outputColorInfo = outputColorInfo;
     inFlightFrames = new HashMap<>();
-    pendingOutputFrames = new ArrayDeque<>();
     @SuppressWarnings("nullness:assignment")
     @Initialized
     GlShaderProgramAdapter thisRef = this;
@@ -96,7 +91,7 @@ import org.jspecify.annotations.Nullable;
   @Override
   public void onReadyToAcceptInputFrame() {
     shaderInputCapacity++;
-    maybeInvokePendingWakeupListener();
+    notifyWakeupListener();
   }
 
   @Override
@@ -127,17 +122,17 @@ import org.jspecify.annotations.Nullable;
             .setMetadata(checkNotNull(lastQueuedMetadata))
             .build();
 
-    pendingOutputFrames.add(outputGlTextureFrame);
-    tryQueueFramesDownstream();
+    queueOutputFrame(outputGlTextureFrame);
   }
 
   @Override
   public void onCurrentOutputStreamEnded() {
-    receivedEosSignalFromWrappedShader = true;
     currentFormat = null;
-    // Attempts to drain the output queue and sends EOS downstream if there's no frame pending.
-    tryQueueFramesDownstream();
-    maybeInvokePendingWakeupListener();
+    if (inputStreamEnded) {
+      super.onEndOfStream();
+    }
+    // Wake up the caller if a format-changing frame was rejected while waiting for EOS.
+    notifyWakeupListener();
   }
 
   @Override
@@ -151,41 +146,45 @@ import org.jspecify.annotations.Nullable;
     releasePendingFrames();
     glShaderProgram.flush();
     hasSignaledEosToWrappedShader = false;
-    receivedEosSignalFromWrappedShader = false;
   }
 
   @Override
-  protected boolean onQueueFrame(
-      GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener) {
-    if (currentFormat == null) {
-      // currentFormat is set to null after the wrapped shader has processed the EOS
-      currentFormat = frame.format;
-      // Resets pending EOS signal from format transition to prevent prematurely signaling EOS to
-      // downstreamConsumer if the upstream signals EOS.
-      receivedEosSignalFromWrappedShader = false;
-      hasSignaledEosToWrappedShader = false;
-    }
-    if (!frame.format.equals(currentFormat)) {
-      setPendingWakeupListener(listenerExecutor, wakeupListener);
-      // TODO: b/524240959 - Don't use format change to signal EOS.
-      if (!hasSignaledEosToWrappedShader) {
-        hasSignaledEosToWrappedShader = true;
-        glShaderProgram.signalEndOfCurrentInputStream();
+  protected @QueueResult int onQueueFrame(GlTextureFrame frame) {
+    isQueueingFrame = true;
+    wakeupRequestedDuringQueue = false;
+    try {
+      if (currentFormat == null) {
+        // currentFormat is set to null after the wrapped shader has processed the EOS.
+        currentFormat = frame.format;
+        hasSignaledEosToWrappedShader = false;
       }
-      return false;
-    }
-
-    if (shaderInputCapacity > 0) {
-      shaderInputCapacity--;
-      inFlightFrames.put(frame.glTextureInfo.texId, frame);
-      lastQueuedMetadata = frame.getMetadata();
-      glShaderProgram.queueInputFrame(
-          glObjectsProvider, frame.glTextureInfo, frame.presentationTimeUs);
-      return true;
-    } else {
-      // We keep only the last wakeup, if queue() is called repetitively
-      setPendingWakeupListener(listenerExecutor, wakeupListener);
-      return false;
+      if (!frame.format.equals(currentFormat)) {
+        // TODO: b/524240959 - Don't use format change to signal EOS.
+        if (!hasSignaledEosToWrappedShader) {
+          hasSignaledEosToWrappedShader = true;
+          glShaderProgram.signalEndOfCurrentInputStream();
+        }
+        // signalEndOfCurrentInputStream() may synchronously invoke onCurrentOutputStreamEnded()
+        // before BaseGlTextureFrameProcessor caches this rejected frame's wakeup listener on
+        // TRY_AGAIN_LATER. Because glExecutor is guaranteed not to be a direct executor (checked
+        // in the constructor), posting defers maybeInvokePendingWakeupListener() until after
+        // queue() finishes caching this frame's wakeup listener.
+        if (wakeupRequestedDuringQueue) {
+          glExecutor.execute(this::maybeInvokePendingWakeupListener);
+        }
+        return TRY_AGAIN_LATER;
+      }
+      if (shaderInputCapacity > 0) {
+        shaderInputCapacity--;
+        inFlightFrames.put(frame.glTextureInfo.texId, frame);
+        lastQueuedMetadata = frame.getMetadata();
+        glShaderProgram.queueInputFrame(
+            glObjectsProvider, frame.glTextureInfo, frame.presentationTimeUs);
+        return ACCEPTED;
+      }
+      return TRY_AGAIN_LATER;
+    } finally {
+      isQueueingFrame = false;
     }
   }
 
@@ -196,6 +195,9 @@ import org.jspecify.annotations.Nullable;
       if (!hasSignaledEosToWrappedShader) {
         hasSignaledEosToWrappedShader = true;
         glShaderProgram.signalEndOfCurrentInputStream();
+      } else if (currentFormat == null) {
+        // A format-change EOS already drained the wrapped shader.
+        super.onEndOfStream();
       }
     }
   }
@@ -206,7 +208,15 @@ import org.jspecify.annotations.Nullable;
       glShaderProgram.release();
     } finally {
       releasePendingFrames();
-      receivedEosSignalFromWrappedShader = false;
+      hasSignaledEosToWrappedShader = false;
+    }
+  }
+
+  private void notifyWakeupListener() {
+    if (isQueueingFrame) {
+      wakeupRequestedDuringQueue = true;
+    } else {
+      maybeInvokePendingWakeupListener();
     }
   }
 
@@ -217,38 +227,8 @@ import org.jspecify.annotations.Nullable;
       }
       inFlightFrames.clear();
     }
-    while (!pendingOutputFrames.isEmpty()) {
-      pendingOutputFrames.remove().release(/* releaseFence= */ null);
-    }
     currentFormat = null;
     inputStreamEnded = false;
     lastQueuedMetadata = null;
-  }
-
-  /** Called on the GL thread. */
-  private void tryQueueFramesDownstream() {
-    checkNotNull(downstreamConsumer);
-    while (!pendingOutputFrames.isEmpty()) {
-      GlTextureFrame frame = checkNotNull(pendingOutputFrames.peek());
-      try {
-        boolean queued =
-            downstreamConsumer.queue(
-                frame, glExecutor, /* wakeupListener= */ this::tryQueueFramesDownstream);
-        if (queued) {
-          pendingOutputFrames.remove();
-        } else {
-          break;
-        }
-      } catch (RuntimeException | VideoFrameProcessingException e) {
-        onError(e);
-        return;
-      }
-    }
-    if (pendingOutputFrames.isEmpty() && receivedEosSignalFromWrappedShader) {
-      receivedEosSignalFromWrappedShader = false;
-      if (inputStreamEnded) {
-        downstreamConsumer.signalEndOfStream();
-      }
-    }
   }
 }

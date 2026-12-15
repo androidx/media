@@ -557,8 +557,10 @@ public final class DownloadHelper {
             : (mediaSource instanceof ProgressiveMediaSource)
                 ? MODE_PREPARE_PROGRESSIVE_SOURCE
                 : MODE_PREPARE_NON_PROGRESSIVE_SOURCE_AND_SELECT_TRACKS;
-    this.trackSelector =
+    @SuppressWarnings("deprecation") // DownloadHelper has no Context for DefaultTrackSelector.
+    DefaultTrackSelector trackSelector =
         new DefaultTrackSelector(trackSelectionParameters, new DownloadTrackSelection.Factory());
+    this.trackSelector = trackSelector;
     this.rendererCapabilities = rendererCapabilities;
     this.debugLoggingEnabled = debugLoggingEnabled;
     this.scratchSet = new SparseIntArray();
@@ -835,6 +837,7 @@ public final class DownloadHelper {
    * @param overrides A list of {@link SelectionOverride SelectionOverrides} to apply to the {@code
    *     trackSelectorParameters}. If empty, {@code trackSelectorParameters} are used as they are.
    */
+  @SuppressWarnings("deprecation") // Applying the given renderer-specific SelectionOverrides.
   public void addTrackSelectionForSingleRenderer(
       int periodIndex,
       int rendererIndex,

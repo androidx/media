@@ -254,7 +254,8 @@ public class TrackSelectionParameters {
           bundle.getBoolean(
               FIELD_FORCE_HIGHEST_SUPPORTED_BITRATE, DEFAULT.forceHighestSupportedBitrate);
       @Nullable List<Bundle> overrideBundleList =
-          bundle.getParcelableArrayList(FIELD_SELECTION_OVERRIDES);
+          BundleCollectionUtil.getParcelableArrayList(
+              bundle, FIELD_SELECTION_OVERRIDES, Bundle.class);
       List<TrackSelectionOverride> overrideList =
           overrideBundleList == null
               ? ImmutableList.of()

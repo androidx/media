@@ -3177,7 +3177,7 @@ public class MediaControllerTest {
     MediaMetadata testMediaMetadata =
         new MediaMetadata.Builder()
             .setArtist("artist")
-            .setArtworkData(new byte[] {1, 2, 3, 4})
+            .setArtworkData(new byte[] {1, 2, 3, 4}, /* artworkDataType= */ null)
             .setSubtitle("subtitle")
             .setTitle("title")
             .setUserRating(new StarRating(/* maxStars= */ 5, /* starRating= */ 1))

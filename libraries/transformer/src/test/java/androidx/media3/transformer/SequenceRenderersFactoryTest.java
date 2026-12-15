@@ -89,6 +89,8 @@ public final class SequenceRenderersFactoryTest {
       ShadowMediaCodecConfig.withCodecs(
           /* decoders= */ ImmutableList.of(CODEC_INFO_AVC), /* encoders= */ ImmutableList.of());
 
+  private final List<SequenceFrameReader> createdFrameReaders = new ArrayList<>();
+  private final List<AsyncFrame> createdFrames = new ArrayList<>();
   private HandlerThread handlerThread;
 
   @Before
@@ -99,6 +101,15 @@ public final class SequenceRenderersFactoryTest {
 
   @After
   public void tearDown() {
+    for (SequenceFrameReader frameReader : createdFrameReaders) {
+      frameReader.release();
+    }
+    createdFrameReaders.clear();
+    for (AsyncFrame frame : createdFrames) {
+      releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
+    createdFrames.clear();
+    shadowOf(handlerThread.getLooper()).idle();
     handlerThread.quitSafely();
   }
 
@@ -387,13 +398,13 @@ public final class SequenceRenderersFactoryTest {
     return withVideoFrom(ImmutableList.of(editedMediaItem));
   }
 
-  private static SequenceFrameReader createSequenceFrameReader(
+  private SequenceFrameReader createSequenceFrameReader(
       EditedMediaItemSequence sequence, List<AsyncFrame> receivedFrames, Looper looper) {
     return createSequenceFrameReader(
         sequence, receivedFrames, looper, new DefaultImageReaderAdapter.Factory());
   }
 
-  private static SequenceFrameReader createSequenceFrameReader(
+  private SequenceFrameReader createSequenceFrameReader(
       EditedMediaItemSequence sequence,
       List<AsyncFrame> receivedFrames,
       Looper looper,
@@ -401,17 +412,24 @@ public final class SequenceRenderersFactoryTest {
     Composition composition = new Composition.Builder(sequence, createSequence()).build();
     HardwareBufferJniWrapper mockJniWrapper = mock(HardwareBufferJniWrapper.class);
     when(mockJniWrapper.nativeCopyBitmapToHardwareBuffer(any(), any())).thenReturn(true);
-    return new SequenceFrameReader.Builder()
-        .setComposition(composition)
-        .setSequenceIndex(0)
-        .setFrameConsumer(receivedFrames::add)
-        .setPlaybackLooper(looper)
-        .setImageReaderAdapterFactory(imageReaderAdapterFactory)
-        .setListener(
-            e -> {},
-            SystemClock.DEFAULT.createHandler(Util.getCurrentOrMainLooper(), /* callback= */ null))
-        .setHardwareBufferJniWrapper(mockJniWrapper)
-        .build();
+    SequenceFrameReader frameReader =
+        new SequenceFrameReader.Builder()
+            .setComposition(composition)
+            .setSequenceIndex(0)
+            .setFrameConsumer(frame -> {
+              createdFrames.add(frame);
+              receivedFrames.add(frame);
+            })
+            .setPlaybackLooper(looper)
+            .setImageReaderAdapterFactory(imageReaderAdapterFactory)
+            .setListener(
+                e -> {},
+                SystemClock.DEFAULT.createHandler(
+                    Util.getCurrentOrMainLooper(), /* callback= */ null))
+            .setHardwareBufferJniWrapper(mockJniWrapper)
+            .build();
+    createdFrameReaders.add(frameReader);
+    return frameReader;
   }
 
   private static void enableRenderer(Renderer renderer, Timeline timeline)

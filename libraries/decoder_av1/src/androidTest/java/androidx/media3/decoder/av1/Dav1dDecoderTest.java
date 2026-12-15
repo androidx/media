@@ -16,6 +16,7 @@
 package androidx.media3.decoder.av1;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -23,6 +24,7 @@ import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.os.Parcel;
 import android.os.SystemClock;
 import android.view.Surface;
 import androidx.media3.common.C;
@@ -30,7 +32,7 @@ import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.decoder.Decoder;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.VideoDecoderOutputBuffer;
-import androidx.media3.exoplayer.video.PlaceholderSurface;
+import androidx.media3.exoplayer.video.PlaceholderSurfaceInterface;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.FakeExtractorOutput;
@@ -89,6 +91,7 @@ public final class Dav1dDecoderTest {
   private static FakeTrackOutput hdr10BitVideoTrack;
 
   private @Nullable Dav1dDecoder decoder;
+  private @Nullable PlaceholderSurfaceInterface placeholderSurface;
   private @Nullable Surface surface;
   private @Nullable SurfaceTexture surfaceTexture;
 
@@ -114,14 +117,21 @@ public final class Dav1dDecoderTest {
       }
     } finally {
       try {
-        if (surface != null) {
-          surface.release();
-          surface = null;
+        if (placeholderSurface != null) {
+          placeholderSurface.release();
+          placeholderSurface = null;
         }
       } finally {
-        if (surfaceTexture != null) {
-          surfaceTexture.release();
-          surfaceTexture = null;
+        try {
+          if (surface != null) {
+            surface.release();
+            surface = null;
+          }
+        } finally {
+          if (surfaceTexture != null) {
+            surfaceTexture.release();
+            surfaceTexture = null;
+          }
         }
       }
     }
@@ -320,7 +330,65 @@ public final class Dav1dDecoderTest {
   }
 
   /**
-   * Tests end-to-end stream decoding and surface presentation on a {@link PlaceholderSurface}.
+   * Tests rendering after a {@link Surface} replaces its underlying native window in-place while
+   * keeping the same Java {@link Surface} instance (as {@code SurfaceView} does across
+   * destroy/recreate cycles).
+   *
+   * <p>Ensures that {@link Dav1dDecoder} acquires the new {@code ANativeWindow} instead of reusing
+   * a stale cached window based on Java {@link Surface} object identity.
+   */
+  @Test(timeout = 10_000)
+  @SdkSuppress(minSdkVersion = MIN_API_FOR_SURFACE_RENDERING)
+  public void renderToSurface_afterNativeSurfaceReplacedInPlace_rendersFrame() throws Exception {
+    // Given a decoder that has rendered a frame to a Surface whose underlying native window is
+    // then abandoned and replaced in-place on the same Java Surface instance.
+    surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+    surfaceTexture.setDefaultBufferSize(1080, 720);
+    surface = new Surface(surfaceTexture);
+    decoder.setOutputMode(C.VIDEO_OUTPUT_MODE_SURFACE_YUV);
+    VideoDecoderOutputBuffer firstBuffer = feedSamplesUntilOutputBuffer(decoder, sdr8BitVideoTrack);
+    try {
+      decoder.renderToSurface(firstBuffer, surface);
+    } finally {
+      firstBuffer.release();
+    }
+    // Abandon the first BufferQueue so that locking a stale ANativeWindow would fail.
+    surfaceTexture.release();
+    surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+    surfaceTexture.setDefaultBufferSize(1080, 720);
+    Surface replacementSurface = new Surface(surfaceTexture);
+    Parcel parcel = Parcel.obtain();
+    try {
+      replacementSurface.writeToParcel(parcel, /* flags= */ 0);
+      parcel.setDataPosition(0);
+      surface.readFromParcel(parcel);
+    } finally {
+      parcel.recycle();
+      replacementSurface.release();
+    }
+    checkState(surface.isValid(), "Expected replaced surface to be valid");
+    VideoDecoderOutputBuffer secondBuffer =
+        feedSamplesUntilOutputBuffer(decoder, sdr8BitVideoTrack);
+    long decoderPrivateAfterRender;
+    try {
+      checkState(
+          secondBuffer.decoderPrivate != 0,
+          "Expected decoded surface buffer to hold a picture handle");
+
+      // When rendering a subsequent frame to the same Java Surface instance.
+      decoder.renderToSurface(secondBuffer, surface);
+      decoderPrivateAfterRender = secondBuffer.decoderPrivate;
+    } finally {
+      secondBuffer.release();
+    }
+
+    // Then the decoder rendered to the new native window and cleared the picture handle.
+    assertThat(decoderPrivateAfterRender).isEqualTo(0);
+  }
+
+  /**
+   * Tests end-to-end stream decoding and surface presentation on a {@link
+   * PlaceholderSurfaceInterface}.
    *
    * <p>Ensures that all frames in an AV1 stream cycle through allocation, decode, surface render,
    * and release repeatedly without buffer pool starvation, deadlocks, or leaks.
@@ -330,12 +398,15 @@ public final class Dav1dDecoderTest {
   public void decodeEntireStream_surfaceYuvOutputMode_rendersAndReleasesEveryFrame()
       throws Exception {
     // Given a self-consuming placeholder surface and a surface-mode decoder.
-    surface = PlaceholderSurface.newInstance(ApplicationProvider.getApplicationContext(), false);
+    placeholderSurface =
+        PlaceholderSurfaceInterface.newInstance(
+            ApplicationProvider.getApplicationContext(), /* secure= */ false);
     decoder.setOutputMode(C.VIDEO_OUTPUT_MODE_SURFACE_YUV);
 
     // When decoding the whole stream, rendering and releasing every output buffer so that each
     // of the NUM_OUTPUT_BUFFERS buffers is recycled multiple times.
-    int renderedFrameCount = feedAndDrainEntireStream(decoder, sdr8BitVideoTrack, surface);
+    int renderedFrameCount =
+        feedAndDrainEntireStream(decoder, sdr8BitVideoTrack, placeholderSurface.getSurface());
 
     // Then every emitted frame was rendered without native errors or double frees.
     assertThat(renderedFrameCount).isEqualTo(sdr8BitVideoTrack.getSampleCount());

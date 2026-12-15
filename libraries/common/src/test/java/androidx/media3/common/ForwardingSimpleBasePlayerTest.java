@@ -51,6 +51,7 @@ import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.shadows.ShadowLooper;
@@ -59,6 +60,15 @@ import org.robolectric.shadows.ShadowSurfaceView;
 /** Unit test for {@link ForwardingSimpleBasePlayer}. */
 @RunWith(AndroidJUnit4.class)
 public final class ForwardingSimpleBasePlayerTest {
+
+  private @Nullable Surface surface;
+
+  @After
+  public void tearDown() {
+    if (surface != null) {
+      surface.release();
+    }
+  }
 
   @Test
   public void forwardingSimpleBasePlayer_overridesAllSimpleBasePlayerMethods() throws Exception {
@@ -993,7 +1003,7 @@ public final class ForwardingSimpleBasePlayerTest {
                   }
                 }));
     Player forwardingPlayer = new ForwardingSimpleBasePlayer(wrappedPlayer);
-    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 0));
+    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     TextureView textureView = new TextureView(ApplicationProvider.getApplicationContext());
     SurfaceView surfaceView = new SurfaceView(ApplicationProvider.getApplicationContext());
     ShadowSurfaceView.FakeSurfaceHolder surfaceHolder = new ShadowSurfaceView.FakeSurfaceHolder();
@@ -1031,7 +1041,7 @@ public final class ForwardingSimpleBasePlayerTest {
                   }
                 }));
     Player forwardingPlayer = new ForwardingSimpleBasePlayer(wrappedPlayer);
-    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 0));
+    surface = new Surface(new SurfaceTexture(/* texName= */ 0));
     TextureView textureView = new TextureView(ApplicationProvider.getApplicationContext());
     SurfaceView surfaceView = new SurfaceView(ApplicationProvider.getApplicationContext());
     ShadowSurfaceView.FakeSurfaceHolder surfaceHolder = new ShadowSurfaceView.FakeSurfaceHolder();

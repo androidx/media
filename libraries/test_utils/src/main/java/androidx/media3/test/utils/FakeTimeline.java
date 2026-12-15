@@ -766,7 +766,8 @@ public final class FakeTimeline extends Timeline {
         periodDurationUs,
         positionInWindowUs,
         adPlaybackState,
-        windowDefinition.isPlaceholder);
+        windowDefinition.isPlaceholder,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 
