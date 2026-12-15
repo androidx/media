@@ -15,6 +15,8 @@
         timeout messages queued on the application `Looper` when pending player
         events were flushed during listener removal, retaining
         `StuckPlayerDetector` and the `Player` until the timeout elapsed.
+    *   Add an `AudioBecomingNoisyManager` constructor taking a `Player` and a
+        `release()` method so it automatically observes player state.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -92,6 +94,10 @@
     *   Work around a memory leak on Fire TV Stick 4K 2nd gen (`AFTKM`) when
         switching from a `PlaceholderSurface` to a video `Surface`
         ([#3634](https://github.com/androidx/media/issues/3634)).
+    *   Limit automatic audio becoming noisy handling to active playback. This
+        is guarded by
+        `Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING`, which is
+        enabled in canary mode.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

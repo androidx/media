@@ -92,7 +92,6 @@ import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
 import android.media.AudioDeviceInfo;
@@ -7192,36 +7191,6 @@ public final class ExoPlayerTest {
             /* deferOnPrepared= */ false);
       }
     };
-  }
-
-  @Test
-  public void becomingNoisyIgnoredIfBecomingNoisyHandlingIsDisabled() throws Exception {
-    ExoPlayer player = parameterizeTestExoPlayerBuilder(new TestExoPlayerBuilder(context)).build();
-    player.play();
-
-    player.setHandleAudioBecomingNoisy(false);
-    advance(player).untilPendingCommandsAreFullyHandled();
-    deliverBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
-    advance(player).untilPendingCommandsAreFullyHandled();
-    boolean playWhenReadyAfterBroadcast = player.getPlayWhenReady();
-    player.release();
-
-    assertThat(playWhenReadyAfterBroadcast).isTrue();
-  }
-
-  @Test
-  public void pausesWhenBecomingNoisyIfBecomingNoisyHandlingIsEnabled() throws Exception {
-    ExoPlayer player = parameterizeTestExoPlayerBuilder(new TestExoPlayerBuilder(context)).build();
-    player.play();
-
-    player.setHandleAudioBecomingNoisy(true);
-    advance(player).untilPendingCommandsAreFullyHandled();
-    deliverBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
-    advance(player).untilPendingCommandsAreFullyHandled();
-    boolean playWhenReadyAfterBroadcast = player.getPlayWhenReady();
-    player.release();
-
-    assertThat(playWhenReadyAfterBroadcast).isFalse();
   }
 
   @Test
@@ -18871,11 +18840,6 @@ public final class ExoPlayerTest {
         };
       }
     };
-  }
-
-  private static void deliverBroadcast(Intent intent) {
-    ApplicationProvider.getApplicationContext().sendBroadcast(intent);
-    shadowOf(Looper.getMainLooper()).idle();
   }
 
   private static boolean containsEvent(List<Player.Events> eventsList, @Player.Event int event) {

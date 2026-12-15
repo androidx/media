@@ -146,6 +146,7 @@ public final class Flags {
    *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
    *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
    *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
+   *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
    * </ul>
    */
   @Documented
@@ -185,6 +186,7 @@ public final class Flags {
         FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
         FLAG_MATCH_DASH_PERIODS_BY_ID,
         FLAG_STOP_PREEMPTED_PRELOADING,
+        FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
       })
   public @interface Flag {}
 
@@ -541,7 +543,21 @@ public final class Flags {
   @ExperimentalApi // TODO(b/582297652): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_STOP_PREEMPTED_PRELOADING = 31;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 32;
+  /**
+   * Flag to limit audio becoming noisy handling in {@link
+   * androidx.media3.common.audio.AudioBecomingNoisyManager} to active playback.
+   *
+   * <p>When enabled, {@link androidx.media3.common.audio.AudioBecomingNoisyManager} (when
+   * constructed with a {@link Player}) only registers for and handles {@link
+   * android.media.AudioManager#ACTION_AUDIO_BECOMING_NOISY} while {@code playWhenReady} is {@code
+   * true} and the playback state is {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING}.
+   * When disabled, handling stays active whenever enabled via {@link
+   * androidx.media3.common.audio.AudioBecomingNoisyManager#setEnabled(boolean)}.
+   */
+  @ExperimentalApi // TODO(b/449706805): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING = 32;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 33;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
