@@ -1122,10 +1122,12 @@ public final class DefaultAudioSink implements AudioSink {
       if (configuration.isPcm()) {
         submittedPcmBytes += buffer.remaining();
       } else {
-        inputBufferEncodedFrames =
+        int dtsHdFrames =
             configuration.outputConfig.shouldParseDtsHdSampleCount(encodedAccessUnitCount)
                 ? DtsUtil.parseDtsHdAudioSampleCount(buffer, configuration.inputFormat.sampleRate)
-                : (long) framesPerEncodedSample * encodedAccessUnitCount;
+                : 0;
+        inputBufferEncodedFrames =
+            dtsHdFrames != 0 ? dtsHdFrames : (long) framesPerEncodedSample * encodedAccessUnitCount;
         submittedEncodedFrames += inputBufferEncodedFrames;
       }
 
