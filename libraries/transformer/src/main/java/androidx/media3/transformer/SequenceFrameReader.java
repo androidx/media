@@ -41,7 +41,6 @@ import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.TimestampIterator;
-import androidx.media3.common.util.Util;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
@@ -884,12 +883,7 @@ import org.jspecify.annotations.Nullable;
 
     @Override
     public BitmapToFrameConverter<?> createBitmapToFrameConverter() {
-      return new BitmapToHardwareBufferConverter(
-          hardwareBufferJniWrapper,
-          /* internalExecutor= */ Util.newSingleThreadExecutor(
-              "BitmapToHardwareBufferConverter::Thread"),
-          /* errorExecutor= */ playbackExecutor,
-          /* errorCallback= */ listener::onError);
+      return new BitmapToHardwareBufferConverter(hardwareBufferJniWrapper);
     }
   }
 
