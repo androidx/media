@@ -305,20 +305,26 @@ import org.jspecify.annotations.Nullable;
    */
   public long applyTrackSelection(
       TrackSelectorResult trackSelectorResult, long positionUs, boolean forceRecreateStreams) {
+    boolean[] forceRecreateStreamFlags = new boolean[rendererCapabilities.length];
+    if (forceRecreateStreams) {
+      Arrays.fill(forceRecreateStreamFlags, true);
+    }
     return applyTrackSelection(
         trackSelectorResult,
         positionUs,
-        forceRecreateStreams,
+        forceRecreateStreamFlags,
         new boolean[rendererCapabilities.length]);
   }
 
   /**
-   * Applies a {@link TrackSelectorResult} to the period.
+   * Applies a {@link TrackSelectorResult} to the period, allowing stream recreation to be forced on
+   * a per-renderer basis.
    *
    * @param newTrackSelectorResult The {@link TrackSelectorResult} to apply.
    * @param positionUs The position relative to the start of the period at which to apply the new
    *     track selections, in microseconds.
-   * @param forceRecreateStreams Whether all streams are forced to be recreated.
+   * @param forceRecreateStreamFlags Per-renderer flags indicating whether existing streams must be
+   *     recreated even if the renderer's selection is equivalent.
    * @param streamResetFlags Will be populated to indicate which streams have been reset or were
    *     newly created.
    * @return The actual position relative to the start of the period at which the new track
@@ -327,11 +333,12 @@ import org.jspecify.annotations.Nullable;
   public long applyTrackSelection(
       TrackSelectorResult newTrackSelectorResult,
       long positionUs,
-      boolean forceRecreateStreams,
+      boolean[] forceRecreateStreamFlags,
       boolean[] streamResetFlags) {
     for (int i = 0; i < newTrackSelectorResult.length; i++) {
       mayRetainStreamFlags[i] =
-          !forceRecreateStreams && newTrackSelectorResult.isEquivalent(trackSelectorResult, i);
+          !forceRecreateStreamFlags[i]
+              && newTrackSelectorResult.isEquivalent(trackSelectorResult, i);
     }
 
     // Undo the effect of previous call to associate no-sample renderers with empty tracks

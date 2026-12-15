@@ -43,7 +43,8 @@ public class TimelineTest {
 
   @Test
   public void singlePeriodTimeline() {
-    Timeline timeline = new FakeTimeline(new TimelineWindowDefinition(1, 111));
+    Timeline timeline =
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setUid(111).build());
     TimelineAsserts.assertWindowTags(timeline, 111);
     TimelineAsserts.assertPeriodCounts(timeline, 1);
     TimelineAsserts.assertPreviousWindowIndices(
@@ -57,7 +58,9 @@ public class TimelineTest {
 
   @Test
   public void multiPeriodTimeline() {
-    Timeline timeline = new FakeTimeline(new TimelineWindowDefinition(5, 111));
+    Timeline timeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder().setPeriodCount(5).setUid(111).build());
     TimelineAsserts.assertWindowTags(timeline, 111);
     TimelineAsserts.assertPeriodCounts(timeline, 5);
     TimelineAsserts.assertPreviousWindowIndices(
@@ -73,9 +76,9 @@ public class TimelineTest {
   public void timelineEquals() {
     ImmutableList<TimelineWindowDefinition> timelineWindowDefinitions =
         ImmutableList.of(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 111),
-            new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 222),
-            new TimelineWindowDefinition(/* periodCount= */ 3, /* id= */ 333));
+            new TimelineWindowDefinition.Builder().setUid(111).build(),
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(222).build(),
+            new TimelineWindowDefinition.Builder().setPeriodCount(3).setUid(333).build());
     Timeline timeline1 =
         new FakeTimeline(timelineWindowDefinitions.toArray(new TimelineWindowDefinition[0]));
     Timeline timeline2 =
@@ -89,9 +92,9 @@ public class TimelineTest {
   public void timelineEquals_includesShuffleOrder() {
     ImmutableList<TimelineWindowDefinition> timelineWindowDefinitions =
         ImmutableList.of(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 111),
-            new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 222),
-            new TimelineWindowDefinition(/* periodCount= */ 3, /* id= */ 333));
+            new TimelineWindowDefinition.Builder().setUid(111).build(),
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(222).build(),
+            new TimelineWindowDefinition.Builder().setPeriodCount(3).setUid(333).build());
     Timeline timeline =
         new FakeTimeline(
             new Object[0],
@@ -275,34 +278,33 @@ public class TimelineTest {
 
   @Test
   public void roundTripViaBundle_ofTimeline_yieldsEqualInstanceExceptIdsAndManifest() {
+    AdPlaybackState adPlaybackState =
+        new AdPlaybackState(/* adsId= */ null, /* adGroupTimesUs...= */ 10_000, 20_000);
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 2,
-                /* id= */ new Object(),
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 2,
-                /* defaultPositionUs= */ 22,
-                /* windowOffsetInFirstPeriodUs= */ 222,
-                ImmutableList.of(
-                    new AdPlaybackState(
-                        /* adsId= */ null, /* adGroupTimesUs...= */ 10_000, 20_000)),
-                new MediaItem.Builder().setMediaId("mediaId2").build()),
-            new TimelineWindowDefinition(
-                /* periodCount= */ 3,
-                /* id= */ new Object(),
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 3,
-                /* defaultPositionUs= */ 33,
-                /* windowOffsetInFirstPeriodUs= */ 333,
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder().setMediaId("mediaId3").build()));
+            new TimelineWindowDefinition.Builder()
+                .setPeriodCount(2)
+                .setUid(new Object())
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(2)
+                .setDefaultPositionUs(22)
+                .setWindowStartTimeUs(222)
+                .setWindowPositionInFirstPeriodUs(222)
+                .setAdPlaybackStates(ImmutableList.of(adPlaybackState, adPlaybackState))
+                .setMediaItem(new MediaItem.Builder().setMediaId("mediaId2").build())
+                .build(),
+            new TimelineWindowDefinition.Builder()
+                .setPeriodCount(3)
+                .setUid(new Object())
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(3)
+                .setDefaultPositionUs(33)
+                .setWindowStartTimeUs(333)
+                .setWindowPositionInFirstPeriodUs(333)
+                .setMediaItem(new MediaItem.Builder().setMediaId("mediaId3").build())
+                .build());
 
     Timeline restoredTimeline =
         Timeline.fromBundle(

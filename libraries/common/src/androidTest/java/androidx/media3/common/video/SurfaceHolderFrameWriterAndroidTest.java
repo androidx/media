@@ -21,26 +21,38 @@ import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
 import android.os.Handler;
 import android.os.HandlerThread;
+import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.Util;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.media3.test.utils.FakeHardwareBufferNativeHelpers;
 import androidx.media3.test.utils.ImageReaderSurfaceHolder;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -64,7 +76,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   private FakeListener listener;
   private SurfaceHolderFrameWriter frameWriter;
   private ExecutorService surfaceHolderExecutor;
-  private FakeHardwareBufferNativeHelpers nativeHelpers;
+  private CapturingHardwareBufferNativeHelpers nativeHelpers;
   private HandlerThread callbackThread;
   private Handler callbackHandler;
 
@@ -76,7 +88,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     surfaceHolder = new ImageReaderSurfaceHolder(callbackHandler);
     listener = new FakeListener();
     surfaceHolderExecutor = Util.newSingleThreadExecutor("SurfaceHolderThread");
-    nativeHelpers = new FakeHardwareBufferNativeHelpers();
+    nativeHelpers = new CapturingHardwareBufferNativeHelpers();
     frameWriter =
         SurfaceHolderFrameWriter.create(
             surfaceHolder, surfaceHolderExecutor, listener, directExecutor(), nativeHelpers);
@@ -544,40 +556,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   @Test
   @SdkSuppress(minSdkVersion = 33)
   public void surfaceChanged_afterQueueInputFrame_rendersLastFrame() throws Exception {
-    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
-    CountDownLatch wakeupLatch = new CountDownLatch(1);
-    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
-    Format format =
-        new Format.Builder()
-            .setWidth(WIDTH)
-            .setHeight(HEIGHT)
-            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
-            .build();
-    Future<?> unused =
-        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
-    frameWriter.configure(format, /* usage= */ 0);
-
-    AsyncFrame asyncFrame =
-        frameWriter.dequeueInputFrame(
-            /* wakeupExecutor= */ directExecutor(),
-            /* wakeupListener= */ () -> {
-              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-              wakeupLatch.countDown();
-            });
-
-    assertThat(asyncFrame).isNull();
-
-    allowSurfaceHolderExecution.open();
-    assertThat(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    frameWriter.queueInputFrame(asyncFrameRef.get().frame, /* writeCompleteFence= */ null);
-    waitHandlerIdle(callbackHandler);
-    waitExecutorIdle(surfaceHolderExecutor);
-
-    surfaceHolder.drainSurface();
-
-    frameWriter.surfaceDestroyed(surfaceHolder);
-
-    // Set listener to wait for restored frame
+    queueFrameAndDestroySurface();
     CountDownLatch imageLatch = new CountDownLatch(1);
     surfaceHolder.imageReader.setOnImageAvailableListener(
         reader -> imageLatch.countDown(), callbackHandler);
@@ -585,10 +564,35 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
 
     assertThat(imageLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-
     try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
       assertThat(image).isNotNull();
     }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_afterQueueInputFrame_closesRestoredFrameHardwareBuffer()
+      throws Exception {
+    queueFrameAndDestroySurface();
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    HardwareBuffer restoredFrameHardwareBuffer = nativeHelpers.lastCopyDestination;
+    assertThat(restoredFrameHardwareBuffer).isNotNull();
+    assertThat(restoredFrameHardwareBuffer.isClosed()).isTrue();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_nativeCopyFails_closesRestoredHardwareBuffer() throws Exception {
+    queueFrameAndDestroySurface();
+    nativeHelpers.shouldSucceed = false;
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    HardwareBuffer restoredFrameHardwareBuffer = nativeHelpers.lastCopyDestination;
+    assertThat(restoredFrameHardwareBuffer).isNotNull();
+    assertThat(restoredFrameHardwareBuffer.isClosed()).isTrue();
   }
 
   @Test
@@ -608,8 +612,8 @@ public final class SurfaceHolderFrameWriterAndroidTest {
 
     frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
 
-    // The writer owns the fence and closes it when it drops the stale frame.
-    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // frameWriter closes writeCompleteFence when dropping the stale frame (without duplicating it).
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
     // The dropped frame is never rendered, so the latch isn't counted down.
     assertThat(listener.renderedLatch.getCount()).isEqualTo(1);
   }
@@ -629,8 +633,186 @@ public final class SurfaceHolderFrameWriterAndroidTest {
 
     frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
 
-    // The image holds its own duplicate of the fence, so the writer closes the fence it was given.
-    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // frameWriter duplicates the fence as a native fd and closes writeCompleteFence.
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 32)
+  public void queueInputFrame_fenceBelowApi33_awaitsAndClosesBeforeCopy() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_KHR_fence_sync"));
+    frameWriter.close();
+    List<String> events = new ArrayList<>();
+    HardwareBufferNativeHelpers trackingNativeHelpers =
+        new HardwareBufferNativeHelpers() {
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(bitmap, hb);
+          }
+
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyHardwareBufferToHardwareBuffer(
+              HardwareBuffer srcHb, HardwareBuffer dstHb) {
+            events.add("copy");
+            return HardwareBufferJni.INSTANCE.nativeCopyHardwareBufferToHardwareBuffer(
+                srcHb, dstHb);
+          }
+
+          @Override
+          public long nativeCreateEglSyncFence(long displayHandle) {
+            return HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+          }
+
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            boolean waited =
+                HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+                    displayHandle, eglSyncHandle, timeoutNs);
+            events.add(waited ? "wait" : "waitFailed");
+            return waited;
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+          }
+
+          @Override
+          public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+            events.add("destroy");
+            HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+          }
+        };
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface placeholderSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    @Nullable SyncFenceWrapper writeCompleteFence = null;
+    try {
+      frameWriter =
+          SurfaceHolderFrameWriter.create(
+              surfaceHolder,
+              surfaceHolderExecutor,
+              listener,
+              directExecutor(),
+              trackingNativeHelpers);
+      Format format =
+          new Format.Builder()
+              .setWidth(WIDTH)
+              .setHeight(HEIGHT)
+              .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+              .build();
+      frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+      AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+      ImmutableList<SyncFenceWrapper> syncFences =
+          GlUtil.createSyncFences(/* count= */ 1, trackingNativeHelpers);
+      assertThat(syncFences).hasSize(1);
+      writeCompleteFence = syncFences.get(0);
+
+      frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+      assertThat(events).containsExactly("wait", "destroy", "copy").inOrder();
+    } finally {
+      if (writeCompleteFence != null) {
+        writeCompleteFence.close();
+      }
+      GlUtil.destroyEglSurface(eglDisplay, placeholderSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 32)
+  public void queueInputFrame_fenceBelowApi33WaitFails_dropsFrameWithoutCopy() throws Exception {
+    EGLDisplay eglDisplay = GlUtil.getDefaultEglDisplay();
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_KHR_fence_sync"));
+    frameWriter.close();
+    List<String> events = new ArrayList<>();
+    HardwareBufferNativeHelpers trackingNativeHelpers =
+        new HardwareBufferNativeHelpers() {
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyBitmapToHardwareBuffer(Bitmap bitmap, HardwareBuffer hb) {
+            return HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(bitmap, hb);
+          }
+
+          @RequiresApi(26)
+          @Override
+          public boolean nativeCopyHardwareBufferToHardwareBuffer(
+              HardwareBuffer srcHb, HardwareBuffer dstHb) {
+            events.add("copy");
+            return HardwareBufferJni.INSTANCE.nativeCopyHardwareBufferToHardwareBuffer(
+                srcHb, dstHb);
+          }
+
+          @Override
+          public long nativeCreateEglSyncFence(long displayHandle) {
+            return HardwareBufferJni.INSTANCE.nativeCreateEglSyncFence(displayHandle);
+          }
+
+          @Override
+          public boolean nativeClientWaitEglSync(
+              long displayHandle, long eglSyncHandle, long timeoutNs) {
+            boolean unused =
+                HardwareBufferJni.INSTANCE.nativeClientWaitEglSync(
+                    displayHandle, eglSyncHandle, timeoutNs);
+            events.add("wait");
+            return false;
+          }
+
+          @Override
+          public boolean nativeWaitEglSync(long displayHandle, long eglSyncHandle) {
+            return HardwareBufferJni.INSTANCE.nativeWaitEglSync(displayHandle, eglSyncHandle);
+          }
+
+          @Override
+          public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+            events.add("destroy");
+            HardwareBufferJni.INSTANCE.nativeDestroyEglSync(displayHandle, eglSyncHandle);
+          }
+        };
+    EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
+    EGLSurface placeholderSurface =
+        GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
+    @Nullable SyncFenceWrapper writeCompleteFence = null;
+    try {
+      frameWriter =
+          SurfaceHolderFrameWriter.create(
+              surfaceHolder,
+              surfaceHolderExecutor,
+              listener,
+              directExecutor(),
+              trackingNativeHelpers);
+      Format format =
+          new Format.Builder()
+              .setWidth(WIDTH)
+              .setHeight(HEIGHT)
+              .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+              .build();
+      frameWriter.configure(format, /* usage= */ Frame.USAGE_GPU_SAMPLED_IMAGE);
+      AsyncFrame asyncFrame = dequeueInputFrameWithTimeout(frameWriter);
+      ImmutableList<SyncFenceWrapper> syncFences =
+          GlUtil.createSyncFences(/* count= */ 1, trackingNativeHelpers);
+      assertThat(syncFences).hasSize(1);
+      writeCompleteFence = syncFences.get(0);
+
+      frameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
+
+      assertThat(events).containsExactly("wait", "destroy").inOrder();
+      assertThat(listener.renderedLatch.getCount()).isEqualTo(1);
+      assertThat(listener.lastException).isNull();
+    } finally {
+      if (writeCompleteFence != null) {
+        writeCompleteFence.close();
+      }
+      GlUtil.destroyEglSurface(eglDisplay, placeholderSurface);
+      GlUtil.destroyEglContext(eglDisplay, eglContext);
+    }
   }
 
   @SuppressWarnings("PatternMatchingInstanceof") // TODO(b/561916275): Remove when issue is fixed.
@@ -649,6 +831,40 @@ public final class SurfaceHolderFrameWriterAndroidTest {
           .build();
     }
     throw new IllegalArgumentException("Unsupported frame type: " + frame.getClass());
+  }
+
+  /**
+   * Queues a frame, drains it from the {@link #surfaceHolder} and destroys the surface, so that the
+   * next surface change restores the last queued frame.
+   */
+  private void queueFrameAndDestroySurface() throws Exception {
+    AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
+    CountDownLatch wakeupLatch = new CountDownLatch(1);
+    ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+    Future<?> unused =
+        surfaceHolderExecutor.submit(() -> allowSurfaceHolderExecution.block(TEST_TIMEOUT_MS));
+    frameWriter.configure(format, /* usage= */ 0);
+    AsyncFrame asyncFrame =
+        frameWriter.dequeueInputFrame(
+            /* wakeupExecutor= */ directExecutor(),
+            /* wakeupListener= */ () -> {
+              asyncFrameRef.set(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
+              wakeupLatch.countDown();
+            });
+    checkState(asyncFrame == null);
+    allowSurfaceHolderExecution.open();
+    checkState(wakeupLatch.await(TEST_TIMEOUT_MS, MILLISECONDS));
+    frameWriter.queueInputFrame(asyncFrameRef.get().frame, /* writeCompleteFence= */ null);
+    waitHandlerIdle(callbackHandler);
+    waitExecutorIdle(surfaceHolderExecutor);
+    surfaceHolder.drainSurface();
+    frameWriter.surfaceDestroyed(surfaceHolder);
   }
 
   private AsyncFrame dequeueInputFrameWithTimeout(SurfaceHolderFrameWriter frameWriter)
@@ -679,6 +895,22 @@ public final class SurfaceHolderFrameWriterAndroidTest {
   private void waitExecutorIdle(ExecutorService executor) throws Exception {
     Future<?> future = executor.submit(() -> {});
     future.get(TEST_TIMEOUT_MS, MILLISECONDS);
+  }
+
+  /**
+   * A {@link FakeHardwareBufferNativeHelpers} that records the destination of the last {@link
+   * HardwareBuffer} copy.
+   */
+  private static final class CapturingHardwareBufferNativeHelpers
+      extends FakeHardwareBufferNativeHelpers {
+    private volatile @Nullable HardwareBuffer lastCopyDestination;
+
+    @Override
+    public boolean nativeCopyHardwareBufferToHardwareBuffer(
+        HardwareBuffer srcHb, HardwareBuffer dstHb) {
+      lastCopyDestination = dstHb;
+      return super.nativeCopyHardwareBufferToHardwareBuffer(srcHb, dstHb);
+    }
   }
 
   private static class FakeListener implements SurfaceHolderFrameWriter.Listener {

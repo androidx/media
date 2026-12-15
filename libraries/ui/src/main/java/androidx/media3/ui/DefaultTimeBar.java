@@ -382,7 +382,7 @@ public class DefaultTimeBar extends View implements TimeBar {
     scrubberScalingAnimator = new ValueAnimator();
     scrubberScalingAnimator.addUpdateListener(animation -> {
       scrubberScale = (float) animation.getAnimatedValue();
-      invalidate(seekBounds);
+      invalidate();
     });
     duration = C.TIME_UNSET;
     keyTimeIncrement = C.TIME_UNSET;
@@ -400,7 +400,7 @@ public class DefaultTimeBar extends View implements TimeBar {
     }
     scrubberPaddingDisabled = false;
     scrubberScale = 1;
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -425,7 +425,7 @@ public class DefaultTimeBar extends View implements TimeBar {
     }
     scrubberPaddingDisabled = disableScrubberPadding;
     scrubberScale = 0;
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -450,7 +450,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setPlayedColor(@ColorInt int playedColor) {
     playedPaint.setColor(playedColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -460,7 +460,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setScrubberColor(@ColorInt int scrubberColor) {
     scrubberPaint.setColor(scrubberColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -472,7 +472,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setBufferedColor(@ColorInt int bufferedColor) {
     bufferedPaint.setColor(bufferedColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -483,7 +483,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setUnplayedColor(@ColorInt int unplayedColor) {
     unplayedPaint.setColor(unplayedColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -493,7 +493,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setAdMarkerColor(@ColorInt int adMarkerColor) {
     adMarkerPaint.setColor(adMarkerColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   /**
@@ -503,7 +503,7 @@ public class DefaultTimeBar extends View implements TimeBar {
    */
   public void setPlayedAdMarkerColor(@ColorInt int playedAdMarkerColor) {
     playedAdMarkerPaint.setColor(playedAdMarkerColor);
-    invalidate(seekBounds);
+    invalidate();
   }
 
   // TimeBar implementation.
@@ -878,7 +878,7 @@ public class DefaultTimeBar extends View implements TimeBar {
       bufferedBar.right = progressBar.left;
       scrubberBar.right = progressBar.left;
     }
-    invalidate(seekBounds);
+    invalidate();
   }
 
   private void positionScrubber(float xPosition) {

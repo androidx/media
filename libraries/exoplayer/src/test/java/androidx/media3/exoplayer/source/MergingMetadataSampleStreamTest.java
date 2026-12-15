@@ -21,6 +21,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import androidx.media3.common.Format;
@@ -242,6 +243,19 @@ public final class MergingMetadataSampleStreamTest {
     MergingMetadataSampleStream stream =
         new MergingMetadataSampleStream(videoStream, metadataStream, VIDEO_FORMAT);
     assertThat(stream.getMetadataStream()).isSameInstanceAs(metadataStream);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_forwardsToVideoStream() {
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+    when(videoStream.requestSampleAvailableNotification(listener)).thenReturn(true);
+    MergingMetadataSampleStream stream =
+        new MergingMetadataSampleStream(videoStream, metadataStream, VIDEO_FORMAT);
+
+    boolean registered = stream.requestSampleAvailableNotification(listener);
+
+    assertThat(registered).isTrue();
+    verify(videoStream).requestSampleAvailableNotification(listener);
   }
 
   // -- Helpers --

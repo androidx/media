@@ -175,8 +175,35 @@ public class IndexSeekerTest {
   }
 
   @Test
-  public void seeking_headerlessVbrWithDisableCbrAssumption_seeksAccurately() throws Exception {
+  public void seeking_headerlessVbr_seeksAccurately() throws Exception {
     String fileName = "media/mp3/bear-vbr-no-seek-table.mp3";
+    Uri fileUri = TestUtil.buildAssetUri(fileName);
+    SeekMap seekMap = TestUtil.extractSeekMap(extractor, extractorOutput, dataSource, fileUri);
+    FakeTrackOutput trackOutput = extractorOutput.trackOutputs.get(0);
+
+    long firstSeekTimeUs = 1_234_000;
+    int firstExtractedIndex =
+        TestUtil.seekToTimeUs(
+            extractor, seekMap, firstSeekTimeUs, dataSource, trackOutput, fileUri);
+    long secondSeekTimeUs = 500_000;
+    int secondExtractedIndex =
+        TestUtil.seekToTimeUs(
+            extractor, seekMap, secondSeekTimeUs, dataSource, trackOutput, fileUri);
+
+    assertThat(seekMap).isInstanceOf(IndexSeeker.class);
+    assertThat(firstExtractedIndex).isNotEqualTo(C.INDEX_UNSET);
+    assertFirstFrameAfterSeekIsWithinMinDifference(
+        fileName, trackOutput, firstSeekTimeUs, firstExtractedIndex);
+    assertFirstFrameAfterSeekHasCorrectData(fileName, trackOutput, firstExtractedIndex);
+    assertThat(secondExtractedIndex).isNotEqualTo(C.INDEX_UNSET);
+    assertFirstFrameAfterSeekIsWithinMinDifference(
+        fileName, trackOutput, secondSeekTimeUs, secondExtractedIndex);
+    assertFirstFrameAfterSeekHasCorrectData(fileName, trackOutput, secondExtractedIndex);
+  }
+
+  @Test
+  public void seeking_headerlessCbrWithDisableCbrAssumption_seeksAccurately() throws Exception {
+    String fileName = "media/mp3/bear-cbr-constant-frame-size-no-seek-table.mp3";
     Uri fileUri = TestUtil.buildAssetUri(fileName);
     Mp3Extractor headerlessExtractor =
         new Mp3Extractor(FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION | FLAG_ENABLE_INDEX_SEEKING);

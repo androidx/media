@@ -34,8 +34,8 @@ import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeMediaChunk;
 import androidx.media3.test.utils.FakeTimeline;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -47,9 +47,10 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link AdaptiveTrackSelection}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class AdaptiveTrackSelectionTest {
 
   private static final long TEST_CHUNK_DURATION_US = 2_000_000;
@@ -109,6 +110,53 @@ public final class AdaptiveTrackSelectionTest {
 
     assertThat(adaptiveTrackSelection.getSelectedFormat()).isEqualTo(format2);
     assertThat(adaptiveTrackSelection.getSelectionReason()).isEqualTo(C.SELECTION_REASON_INITIAL);
+  }
+
+  @Test
+  public void initial_updateSelectedTrack_nonPositiveChunkDuration_ignoresTimeToFirstByte(
+      @TestParameter({"0", "-1000000"}) long chunkDurationUs,
+      @TestParameter({"0", "1000000"}) long timeToFirstByteUs) {
+    Format format1 = videoFormat(/* bitrate= */ 500, /* width= */ 320, /* height= */ 240);
+    Format format2 = videoFormat(/* bitrate= */ 1000, /* width= */ 640, /* height= */ 480);
+    Format format3 = videoFormat(/* bitrate= */ 2000, /* width= */ 960, /* height= */ 720);
+    TrackGroup trackGroup = new TrackGroup(format1, format2, format3);
+    when(mockBandwidthMeter.getBitrateEstimate()).thenReturn(2000L);
+    when(mockBandwidthMeter.getTimeToFirstByteEstimateUs()).thenReturn(timeToFirstByteUs);
+    AdaptiveTrackSelection adaptiveTrackSelection =
+        createAdaptiveTrackSelectionWithBandwidthFraction(trackGroup, /* bandwidthFraction= */ 1f);
+    adaptiveTrackSelection.enable();
+
+    adaptiveTrackSelection.updateSelectedTrack(
+        /* playbackPositionUs= */ 0,
+        /* bufferedDurationUs= */ 0,
+        /* availableDurationUs= */ C.TIME_UNSET,
+        /* queue= */ ImmutableList.of(),
+        createMediaChunkIterators(trackGroup, chunkDurationUs));
+
+    assertThat(adaptiveTrackSelection.getSelectedFormat()).isEqualTo(format3);
+    assertThat(adaptiveTrackSelection.getSelectionReason()).isEqualTo(C.SELECTION_REASON_INITIAL);
+  }
+
+  @Test
+  public void updateSelectedTrack_zeroChunkDuration_ignoresTimeToFirstByte() {
+    Format format1 = videoFormat(/* bitrate= */ 500, /* width= */ 320, /* height= */ 240);
+    Format format2 = videoFormat(/* bitrate= */ 1000, /* width= */ 640, /* height= */ 480);
+    Format format3 = videoFormat(/* bitrate= */ 2000, /* width= */ 960, /* height= */ 720);
+    TrackGroup trackGroup = new TrackGroup(format1, format2, format3);
+    when(mockBandwidthMeter.getBitrateEstimate()).thenReturn(2000L);
+    when(mockBandwidthMeter.getTimeToFirstByteEstimateUs()).thenReturn(1_000_000L);
+    AdaptiveTrackSelection adaptiveTrackSelection =
+        prepareAdaptiveTrackSelectionWithBandwidthFraction(trackGroup, /* bandwidthFraction= */ 1f);
+
+    adaptiveTrackSelection.updateSelectedTrack(
+        /* playbackPositionUs= */ 0,
+        /* bufferedDurationUs= */ 10_000_000,
+        /* availableDurationUs= */ C.TIME_UNSET,
+        /* queue= */ ImmutableList.of(),
+        createMediaChunkIterators(trackGroup, /* chunkDurationUs= */ 0));
+
+    assertThat(adaptiveTrackSelection.getSelectedFormat()).isEqualTo(format3);
+    assertThat(adaptiveTrackSelection.getSelectionReason()).isEqualTo(C.SELECTION_REASON_ADAPTIVE);
   }
 
   @Test
@@ -450,6 +498,30 @@ public final class AdaptiveTrackSelectionTest {
     // In this case, only chunks less than or equal to width = 320 and height = 240 are discarded.
     int newSize = adaptiveTrackSelection.evaluateQueueSize(/* playbackPositionUs= */ 0, queue);
     assertThat(newSize).isEqualTo(4);
+  }
+
+  @Test
+  public void evaluateQueueSize_zeroDurationLastChunk_ignoresTimeToFirstByte() {
+    Format format1 = videoFormat(/* bitrate= */ 500, /* width= */ 320, /* height= */ 240);
+    Format format2 = videoFormat(/* bitrate= */ 1000, /* width= */ 640, /* height= */ 480);
+    Format format3 = videoFormat(/* bitrate= */ 2000, /* width= */ 960, /* height= */ 720);
+    TrackGroup trackGroup = new TrackGroup(format1, format2, format3);
+    FakeMediaChunk chunk1 =
+        new FakeMediaChunk(format2, /* startTimeUs= */ 0, /* endTimeUs= */ 10_000_000);
+    FakeMediaChunk chunk2 =
+        new FakeMediaChunk(format2, /* startTimeUs= */ 10_000_000, /* endTimeUs= */ 20_000_000);
+    FakeMediaChunk chunk3 =
+        new FakeMediaChunk(format2, /* startTimeUs= */ 20_000_000, /* endTimeUs= */ 20_000_000);
+    ImmutableList<FakeMediaChunk> queue = ImmutableList.of(chunk1, chunk2, chunk3);
+    when(mockBandwidthMeter.getBitrateEstimate()).thenReturn(2000L);
+    when(mockBandwidthMeter.getTimeToFirstByteEstimateUs()).thenReturn(1_000_000L);
+    AdaptiveTrackSelection adaptiveTrackSelection =
+        prepareAdaptiveTrackSelectionWithMinTimeBetweenBufferReevaluationMs(
+            trackGroup, /* durationToRetainAfterDiscardMs= */ 15_000);
+
+    int queueSize = adaptiveTrackSelection.evaluateQueueSize(/* playbackPositionUs= */ 0, queue);
+
+    assertThat(queueSize).isEqualTo(2);
   }
 
   @Test
@@ -980,20 +1052,25 @@ public final class AdaptiveTrackSelectionTest {
   private AdaptiveTrackSelection prepareAdaptiveTrackSelectionWithBandwidthFraction(
       TrackGroup trackGroup, float bandwidthFraction) {
     return prepareTrackSelection(
-        new AdaptiveTrackSelection(
-            trackGroup,
-            selectedAllTracksInGroup(trackGroup),
-            TrackSelection.TYPE_UNSET,
-            mockBandwidthMeter,
-            AdaptiveTrackSelection.DEFAULT_MIN_DURATION_FOR_QUALITY_INCREASE_MS,
-            AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
-            AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
-            AdaptiveTrackSelection.DEFAULT_MAX_WIDTH_TO_DISCARD,
-            AdaptiveTrackSelection.DEFAULT_MAX_HEIGHT_TO_DISCARD,
-            bandwidthFraction,
-            AdaptiveTrackSelection.DEFAULT_BUFFERED_FRACTION_TO_LIVE_EDGE_FOR_QUALITY_INCREASE,
-            /* adaptationCheckpoints= */ ImmutableList.of(),
-            fakeClock));
+        createAdaptiveTrackSelectionWithBandwidthFraction(trackGroup, bandwidthFraction));
+  }
+
+  private AdaptiveTrackSelection createAdaptiveTrackSelectionWithBandwidthFraction(
+      TrackGroup trackGroup, float bandwidthFraction) {
+    return new AdaptiveTrackSelection(
+        trackGroup,
+        selectedAllTracksInGroup(trackGroup),
+        TrackSelection.TYPE_UNSET,
+        mockBandwidthMeter,
+        AdaptiveTrackSelection.DEFAULT_MIN_DURATION_FOR_QUALITY_INCREASE_MS,
+        AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+        AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+        AdaptiveTrackSelection.DEFAULT_MAX_WIDTH_TO_DISCARD,
+        AdaptiveTrackSelection.DEFAULT_MAX_HEIGHT_TO_DISCARD,
+        bandwidthFraction,
+        AdaptiveTrackSelection.DEFAULT_BUFFERED_FRACTION_TO_LIVE_EDGE_FOR_QUALITY_INCREASE,
+        /* adaptationCheckpoints= */ ImmutableList.of(),
+        fakeClock);
   }
 
   private AdaptiveTrackSelection prepareAdaptiveTrackSelectionWithMinDurationForQualityIncreaseMs(

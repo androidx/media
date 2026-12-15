@@ -55,6 +55,7 @@ import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.SampleStream;
+import androidx.media3.exoplayer.source.TimelineWithUpdatedMediaItem;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
@@ -121,6 +122,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   private ImmutableMap<Object, AdPlaybackState> adPlaybackStates;
   private Timeline sourceTimeline;
   private Timeline splitTimeline;
+  private @Nullable MediaItem updatedMediaItem;
 
   /**
    * Creates the media source.
@@ -223,7 +225,10 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
               lastUsedMediaPeriod.updateAdPlaybackState(splitTimeline, adPlaybackState, period);
             }
           }
-          refreshSourceInfo(splitTimeline);
+          refreshSourceInfo(
+              updatedMediaItem != null
+                  ? TimelineWithUpdatedMediaItem.create(splitTimeline, updatedMediaItem)
+                  : splitTimeline);
         });
   }
 
@@ -237,9 +242,15 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
     return mediaSource.canUpdateMediaItem(mediaItem);
   }
 
+  @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
+    Timeline oldSourceTimeline = sourceTimeline;
     mediaSource.updateMediaItem(mediaItem);
+    if (!sourceTimeline.isEmpty() && sourceTimeline == oldSourceTimeline) {
+      updatedMediaItem = mediaItem;
+    }
   }
 
   @Override
@@ -272,6 +283,7 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
   @Override
   public void onSourceInfoRefreshed(MediaSource source, Timeline timeline) {
     sourceTimeline = timeline;
+    updatedMediaItem = null;
     if ((adPlaybackStateUpdater == null
             || !adPlaybackStateUpdater.onAdPlaybackStateUpdateRequested(timeline))
         && !adPlaybackStates.isEmpty()) {
@@ -285,6 +297,9 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
     synchronized (this) {
       playbackHandler = null;
     }
+    sourceTimeline = Timeline.EMPTY;
+    splitTimeline = Timeline.EMPTY;
+    updatedMediaItem = null;
     mediaSource.releaseSource(/* caller= */ this);
     mediaSource.removeEventListener(/* eventListener= */ this);
     mediaSource.removeDrmEventListener(/* eventListener= */ this);
@@ -649,6 +664,8 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
 
   private static final class SharedMediaPeriod implements MediaPeriod.Callback {
 
+    private static final SampleStream.Listener NO_OP_LISTENER = () -> {};
+
     private final MediaPeriod actualMediaPeriod;
     private final List<MediaPeriodImpl> mediaPeriods;
     private final Map<Long, Pair<LoadEventInfo, MediaLoadData>> activeLoads;
@@ -907,6 +924,19 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
         }
       }
       return positionUs;
+    }
+
+    private boolean requestSampleAvailableNotification(
+        MediaPeriodImpl mediaPeriod, int streamIndex, SampleStream.Listener listener) {
+      @Nullable SampleStream childStream = sampleStreams[streamIndex];
+      if (childStream == null) {
+        return false;
+      }
+      if (getBufferedPositionUs(mediaPeriod) == C.TIME_END_OF_SOURCE) {
+        boolean unused = childStream.requestSampleAvailableNotification(NO_OP_LISTENER);
+        return false;
+      }
+      return childStream.requestSampleAvailableNotification(listener);
     }
 
     public @SampleStream.ReadDataResult int readData(
@@ -1314,6 +1344,12 @@ public final class ServerSideAdInsertionMediaSource extends BaseMediaSource
       this.mediaPeriod = mediaPeriod;
       this.streamIndex = streamIndex;
       this.isReusedStream = isReusedStream;
+    }
+
+    @Override
+    public boolean requestSampleAvailableNotification(Listener listener) {
+      return mediaPeriod.sharedPeriod.requestSampleAvailableNotification(
+          mediaPeriod, streamIndex, listener);
     }
 
     @Override

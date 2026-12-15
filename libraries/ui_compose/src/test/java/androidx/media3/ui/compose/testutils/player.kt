@@ -36,11 +36,20 @@ internal fun createReadyPlayerWithTwoItems(): FakePlayer =
       ),
   )
 
-internal fun createReadyPlayerWithSingleItem(durationUs: Long = 10_000_000L): FakePlayer =
+internal fun createReadyPlayerWithSingleItem(
+  durationUs: Long = 10_000_000L,
+  isSeekable: Boolean = false,
+): FakePlayer =
   FakePlayer(
     playbackState = STATE_READY,
     playWhenReady = true,
-    playlist = listOf(MediaItemData.Builder("SingleItem").setDurationUs(durationUs).build()),
+    playlist =
+      listOf(
+        MediaItemData.Builder("SingleItem")
+          .setDurationUs(durationUs)
+          .setIsSeekable(isSeekable)
+          .build()
+      ),
   )
 
 internal fun createPlayerWithTracks(
@@ -58,6 +67,8 @@ internal fun createReadyPlayerWithClippedItem(
   originalDurationUs: Long = 10_000_000L,
   clipStartUs: Long = 2_000_000L,
   clipEndUs: Long = 7_000_000L,
+  isSeekable: Boolean = false,
+  adPlaybackState: AdPlaybackState = AdPlaybackState.NONE,
 ): FakePlayer {
   require(clipStartUs >= 0 && clipEndUs >= clipStartUs && originalDurationUs >= clipEndUs) {
     "Invalid clipping boundaries"
@@ -75,11 +86,13 @@ internal fun createReadyPlayerWithClippedItem(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(windowDurationUs)
           .setPositionInFirstPeriodUs(positionInFirstPeriodUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(
             listOf(
               PeriodData.Builder("Period")
                 .setDurationUs(periodDurationUs)
                 .setOriginalDurationUs(originalDurationUs)
+                .setAdPlaybackState(adPlaybackState)
                 .build()
             )
           )
@@ -89,12 +102,15 @@ internal fun createReadyPlayerWithClippedItem(
 }
 
 /**
- * Creates a ready player with a single 90s media item made of two periods of 30s and 60s by
- * default.
+ * Creates a ready player with a single 90s media item made of two periods of 30s and 60s, without
+ * ads, by default.
  */
 internal fun createReadyPlayerWithMultiPeriodItem(
   period0DurationUs: Long = 30_000_000L,
   period1DurationUs: Long = 60_000_000L,
+  isSeekable: Boolean = false,
+  period0AdPlaybackState: AdPlaybackState = AdPlaybackState.NONE,
+  period1AdPlaybackState: AdPlaybackState = AdPlaybackState.NONE,
 ): FakePlayer {
   val totalDurationUs = period0DurationUs + period1DurationUs
 
@@ -105,10 +121,17 @@ internal fun createReadyPlayerWithMultiPeriodItem(
       listOf(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(totalDurationUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(
             listOf(
-              PeriodData.Builder("Period0").setDurationUs(period0DurationUs).build(),
-              PeriodData.Builder("Period1").setDurationUs(period1DurationUs).build(),
+              PeriodData.Builder("Period0")
+                .setDurationUs(period0DurationUs)
+                .setAdPlaybackState(period0AdPlaybackState)
+                .build(),
+              PeriodData.Builder("Period1")
+                .setDurationUs(period1DurationUs)
+                .setAdPlaybackState(period1AdPlaybackState)
+                .build(),
             )
           )
           .build()
@@ -117,11 +140,52 @@ internal fun createReadyPlayerWithMultiPeriodItem(
 }
 
 /**
+ * Creates a ready player with a single media item, 10s by default, whose only period has the
+ * [adPlaybackState] and the same duration as the media item by default.
+ */
+internal fun createReadyPlayerWithAds(
+  adPlaybackState: AdPlaybackState,
+  durationUs: Long = 10_000_000L,
+  periodDurationUs: Long = durationUs,
+): FakePlayer =
+  FakePlayer(
+    playbackState = STATE_READY,
+    playWhenReady = true,
+    playlist =
+      listOf(
+        createMediaItemDataWithAds("SingleItem", adPlaybackState, durationUs, periodDurationUs)
+      ),
+  )
+
+/**
+ * Creates a media item, 10s by default, whose only period has the [adPlaybackState] and the same
+ * duration as the media item by default.
+ */
+internal fun createMediaItemDataWithAds(
+  uid: Any,
+  adPlaybackState: AdPlaybackState,
+  durationUs: Long = 10_000_000L,
+  periodDurationUs: Long = durationUs,
+): MediaItemData =
+  MediaItemData.Builder(uid)
+    .setDurationUs(durationUs)
+    .setPeriods(
+      listOf(
+        PeriodData.Builder("Period")
+          .setDurationUs(periodDurationUs)
+          .setAdPlaybackState(adPlaybackState)
+          .build()
+      )
+    )
+    .build()
+
+/**
  * Creates a ready player with a single media item, 10s by default, whose only period has an unknown
  * duration.
  */
 internal fun createReadyPlayerWithUnknownPeriodDuration(
-  durationUs: Long = 10_000_000L
+  durationUs: Long = 10_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer =
   FakePlayer(
     playbackState = STATE_READY,
@@ -130,6 +194,7 @@ internal fun createReadyPlayerWithUnknownPeriodDuration(
       listOf(
         MediaItemData.Builder("SingleItem")
           .setDurationUs(durationUs)
+          .setIsSeekable(isSeekable)
           .setPeriods(listOf(PeriodData.Builder("Period").setDurationUs(C.TIME_UNSET).build()))
           .build()
       ),
@@ -144,6 +209,7 @@ internal fun createReadyPlayerPlayingAd(
   clipStartUs: Long = 2_000_000L,
   clipEndUs: Long = 7_000_000L,
   adDurationUs: Long = 1_000_000L,
+  isSeekable: Boolean = false,
 ): FakePlayer {
   require(
     clipStartUs >= 0 &&
@@ -166,6 +232,7 @@ internal fun createReadyPlayerPlayingAd(
           MediaItemData.Builder("SingleItem")
             .setDurationUs(windowDurationUs)
             .setPositionInFirstPeriodUs(positionInFirstPeriodUs)
+            .setIsSeekable(isSeekable)
             .setPeriods(
               listOf(
                 PeriodData.Builder("Period")

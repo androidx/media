@@ -228,8 +228,8 @@ public class EncoderFrameWriterAndroidTest {
 
     encoderFrameWriter.queueInputFrame(asyncFrame.frame, writeCompleteFence);
 
-    // The image holds its own duplicate of the fence, so the writer closes the fence it was given.
-    assertThat(writeCompleteFence.asSyncFence().isValid()).isFalse();
+    // encoderFrameWriter duplicates the fence as a native fd and closes writeCompleteFence.
+    assertThrows(IllegalStateException.class, writeCompleteFence::asSyncFence);
     assertThat(errorException.get()).isNull();
   }
 }

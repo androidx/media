@@ -15,9 +15,8 @@
  */
 package androidx.media3.datasource.cronet;
 
-import androidx.media3.datasource.DataSource;
-import androidx.media3.test.utils.DataSourceContractTest;
-import androidx.media3.test.utils.HttpDataSourceTestEnv;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.test.utils.HttpDataSourceContractTest;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -27,15 +26,31 @@ import java.util.concurrent.Executors;
 import org.chromium.net.CronetEngine;
 import org.chromium.net.CronetProvider;
 import org.junit.After;
-import org.junit.Rule;
+import org.junit.BeforeClass;
 import org.junit.runner.RunWith;
 
-/** {@link DataSource} contract tests for {@link CronetDataSource}. */
+/** {@link HttpDataSource} contract tests for {@link CronetDataSource}. */
 @RunWith(AndroidJUnit4.class)
-public class CronetDataSourceContractTest extends DataSourceContractTest {
+public class CronetDataSourceContractTest extends HttpDataSourceContractTest {
 
-  @Rule public HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+  private static ImmutableList<CronetEngine> cronetEngines = ImmutableList.of();
+
   private final ExecutorService executorService = Executors.newSingleThreadExecutor();
+
+  @BeforeClass
+  public static void setUpClass() {
+    List<CronetProvider> cronetProviders =
+        CronetProvider.getAllProviders(ApplicationProvider.getApplicationContext());
+    ImmutableList.Builder<CronetEngine> engines = ImmutableList.builder();
+    for (int i = 0; i < cronetProviders.size(); i++) {
+      CronetProvider provider = cronetProviders.get(i);
+      if (!provider.isEnabled()) {
+        continue;
+      }
+      engines.add(provider.createBuilder().setUserAgent("test-agent").build());
+    }
+    cronetEngines = engines.build();
+  }
 
   @After
   public void tearDown() {
@@ -43,33 +58,14 @@ public class CronetDataSourceContractTest extends DataSourceContractTest {
   }
 
   @Override
-  protected List<DataSource> createDataSources() {
-    List<CronetProvider> cronetProviders =
-        CronetProvider.getAllProviders(ApplicationProvider.getApplicationContext());
-    ImmutableList.Builder<DataSource> dataSources = ImmutableList.builder();
-    for (int i = 0; i < cronetProviders.size(); i++) {
-      CronetProvider provider = cronetProviders.get(i);
-      if (!provider.isEnabled()) {
-        continue;
-      }
-      CronetEngine cronetEngine = provider.createBuilder().setUserAgent("test-agent").build();
-      dataSources.add(
-          new CronetDataSource.Factory(cronetEngine, executorService)
+  protected List<HttpDataSource.Factory> createHttpDataSourceFactories() {
+    ImmutableList.Builder<HttpDataSource.Factory> factories = ImmutableList.builder();
+    for (int i = 0; i < cronetEngines.size(); i++) {
+      factories.add(
+          new CronetDataSource.Factory(cronetEngines.get(i), executorService)
               // Ensure that 'resource not found' tests fail fast (b/403179253).
-              .setConnectionTimeoutMs(800)
-              .setReadTimeoutMs(800)
-              .createDataSource());
+              .setConnectionTimeoutMs(800));
     }
-    return dataSources.build();
-  }
-
-  @Override
-  protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
-  }
-
-  @Override
-  protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+    return factories.build();
   }
 }

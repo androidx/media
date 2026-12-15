@@ -331,6 +331,12 @@ public class PlayerInfoTest {
 
   @Test
   public void toBundleFromBundle_withoutCommandGetTimeline_filtersInformation() {
+    FakeTimeline.TimelineWindowDefinition windowDefinition =
+        new FakeTimeline.TimelineWindowDefinition.Builder()
+            .setDynamic(true)
+            .setLive(true)
+            .setDurationUs(1000)
+            .build();
     PlayerInfo playerInfo =
         new PlayerInfo.Builder(PlayerInfo.DEFAULT)
             .setOldPositionInfo(
@@ -378,30 +384,22 @@ public class PlayerInfoTest {
                     /* contentBufferedPositionMs= */ 15000))
             .setTimeline(
                 new FakeTimeline(
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* periodCount= */ 2,
-                        /* id= */ new Object(),
-                        /* isSeekable= */ true,
-                        /* isDynamic= */ true,
-                        /* durationUs= */ 5000),
-                    new FakeTimeline.TimelineWindowDefinition(
-                        /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 1000)))
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    windowDefinition,
+                    new FakeTimeline.TimelineWindowDefinition.Builder()
+                        .setPeriodCount(2)
+                        .setUid(new Object())
+                        .setDynamic(true)
+                        .setLive(true)
+                        .setDurationUs(5000)
+                        .build(),
+                    windowDefinition))
             .build();
 
     PlayerInfo infoAfterBundling =

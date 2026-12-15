@@ -18,6 +18,7 @@ package androidx.media3.common.util;
 import static android.app.Service.STOP_FOREGROUND_DETACH;
 import static android.app.Service.STOP_FOREGROUND_REMOVE;
 import static android.content.Context.UI_MODE_SERVICE;
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_INVERSE;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_METADATA;
@@ -92,7 +93,10 @@ import android.view.SurfaceView;
 import android.view.WindowManager;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntRange;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.C.ContentType;
@@ -209,8 +213,8 @@ public final class Util {
               + "([Zz]|((\\+|\\-)(\\d?\\d):?(\\d\\d)?))?");
   private static final Pattern XS_DURATION_PATTERN =
       Pattern.compile(
-          "^(-)?P(([0-9]*)Y)?(([0-9]*)M)?(([0-9]*)D)?"
-              + "(T(([0-9]*)H)?(([0-9]*)M)?(([0-9.]*)S)?)?$");
+          "^(-)?P(?:([0-9]*)Y)?(?:([0-9]*)M)?(?:([0-9]*)D)?"
+              + "(?:T(?:([0-9]*)H)?(?:([0-9]*)M)?(?:([0-9.]*)S)?)?$");
   private static final Pattern ESCAPED_CHARACTER_PATTERN = Pattern.compile("%([A-Fa-f0-9]{2})");
 
   // https://docs.microsoft.com/en-us/azure/media-services/previous/media-services-deliver-content-overview#URLs
@@ -220,6 +224,9 @@ public final class Util {
   private static final String ISM_DASH_FORMAT_EXTENSION = "format=mpd-time-csf";
 
   private static final int ZLIB_INFLATE_HEADER = 0x78;
+
+  @VisibleForTesting /* package */
+  static final int MAX_INFLATE_OUTPUT_SIZE_BYTES = 10 * 1024 * 1024;
 
   private static final String ANDROID_ASSET_PATH_PREFIX = "/android_asset/";
 
@@ -1138,6 +1145,37 @@ public final class Util {
   }
 
   /**
+   * Returns a 3-letter ISO 639-2/T language code for the given normalized IETF BCP 47 {@code
+   * languageTag}, or {@code languageTag} unchanged if no 3-letter code is available (for example,
+   * {@code "und"} or an unrecognized tag).
+   *
+   * <p>Callers should pass a tag already normalized with {@link #normalizeLanguageCode(String)}
+   * (such as {@link Format#language}); 3-letter primary language subtags are returned lowercased
+   * unchanged without ISO 639-2/B remapping. When a 3-letter code is available, subtags such as
+   * script or region (for example, {@code "zh-Hans-CN"}) are dropped, while extended language
+   * subtags (for example, {@code "ms-ind"}) resolve to their 3-letter individual language code.
+   *
+   * @param languageTag A normalized BCP 47 language tag, or {@code null}.
+   * @return The 3-letter ISO 639-2/T (or ISO 639-3 extlang) code, {@code languageTag} if no
+   *     3-letter code is available, or {@code null} if {@code languageTag} is {@code null}.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static @PolyNull String bcp47LanguageTagToIso3(@PolyNull String languageTag) {
+    if (languageTag == null) {
+      return null;
+    }
+    try {
+      String iso3Language = Locale.forLanguageTag(languageTag).getISO3Language();
+      if (!iso3Language.isEmpty()) {
+        return iso3Language;
+      }
+    } catch (MissingResourceException e) {
+      // Ignore and fall back to the original language tag.
+    }
+    return languageTag;
+  }
+
+  /**
    * Loads a file from the assets folder.
    *
    * <p>This should only be used for known-small files. Generally, loading assets should be done
@@ -1837,33 +1875,103 @@ public final class Util {
   /**
    * Parses an xs:duration attribute value, returning the parsed duration in milliseconds.
    *
+   * <p>Plain decimal numbers without a {@code P} prefix are interpreted as hours. Sub-millisecond
+   * precision is truncated toward zero, and values overflowing a signed 64-bit {@code long}
+   * saturate at {@link Long#MAX_VALUE} or {@link Long#MIN_VALUE}.
+   *
    * @param value The attribute value to decode.
    * @return The parsed duration in milliseconds.
+   * @throws NumberFormatException If {@code value} cannot be parsed.
    */
   @UnstableApi
   public static long parseXsDuration(String value) {
     Matcher matcher = XS_DURATION_PATTERN.matcher(value);
     if (matcher.matches()) {
-      boolean negated = !TextUtils.isEmpty(matcher.group(1));
+      long sign = matcher.start(1) != -1 ? -1 : 1;
       // Durations containing years and months aren't completely defined. We assume there are
       // 30.4368 days in a month, and 365.242 days in a year.
-      String years = matcher.group(3);
-      double durationSeconds = (years != null) ? Double.parseDouble(years) * 31556908 : 0;
-      String months = matcher.group(5);
-      durationSeconds += (months != null) ? Double.parseDouble(months) * 2629739 : 0;
-      String days = matcher.group(7);
-      durationSeconds += (days != null) ? Double.parseDouble(days) * 86400 : 0;
-      String hours = matcher.group(10);
-      durationSeconds += (hours != null) ? Double.parseDouble(hours) * 3600 : 0;
-      String minutes = matcher.group(12);
-      durationSeconds += (minutes != null) ? Double.parseDouble(minutes) * 60 : 0;
-      String seconds = matcher.group(14);
-      durationSeconds += (seconds != null) ? Double.parseDouble(seconds) : 0;
-      long durationMillis = (long) (durationSeconds * 1000);
-      return negated ? -durationMillis : durationMillis;
-    } else {
-      return (long) (Double.parseDouble(value) * 3600 * 1000);
+      long durationMs =
+          parseDurationGroupMs(value, matcher, /* group= */ 2, sign * 31_556_908_000L);
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs,
+              parseDurationGroupMs(value, matcher, /* group= */ 3, sign * 2_629_739_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 4, sign * 86_400_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 5, sign * 3_600_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 6, sign * 60_000L));
+      durationMs =
+          LongMath.saturatedAdd(
+              durationMs, parseDurationGroupMs(value, matcher, /* group= */ 7, sign * 1_000L));
+      return durationMs;
     }
+    int start = 0;
+    int end = value.length();
+    while (start < end && value.charAt(start) <= ' ') {
+      start++;
+    }
+    while (end > start && value.charAt(end - 1) <= ' ') {
+      end--;
+    }
+    if (start == end) {
+      throw new NumberFormatException(value);
+    }
+    long signedHourMs = 3_600_000L;
+    char firstChar = value.charAt(start);
+    if (firstChar == '-') {
+      signedHourMs = -3_600_000L;
+      start++;
+    } else if (firstChar == '+') {
+      start++;
+    }
+    return parseDecimalDurationMs(value, start, end, signedHourMs);
+  }
+
+  private static long parseDurationGroupMs(
+      String value, Matcher matcher, int group, long signedUnitMs) {
+    int start = matcher.start(group);
+    return start == -1 ? 0 : parseDecimalDurationMs(value, start, matcher.end(group), signedUnitMs);
+  }
+
+  private static long parseDecimalDurationMs(String value, int start, int end, long signedUnitMs) {
+    long wholeUnits = 0;
+    int dotIndex = -1;
+    boolean hasDigits = false;
+    for (int i = start; i < end; i++) {
+      char c = value.charAt(i);
+      if (c == '.') {
+        if (dotIndex != -1) {
+          throw new NumberFormatException(value);
+        }
+        dotIndex = i;
+      } else if (c >= '0' && c <= '9') {
+        hasDigits = true;
+        if (dotIndex == -1) {
+          wholeUnits = LongMath.saturatedAdd(LongMath.saturatedMultiply(wholeUnits, 10), c - '0');
+        }
+      } else {
+        throw new NumberFormatException(value);
+      }
+    }
+    if (!hasDigits) {
+      throw new NumberFormatException(value);
+    }
+    long fractionalMs = 0;
+    if (dotIndex != -1) {
+      // Evaluate right-to-left: repeated / 10 preserves exact truncation toward zero because
+      // (digit * signedUnitMs) is an integer with the same sign as fractionalMs, and cannot
+      // overflow since |signedUnitMs| <= 31_556_908_000L.
+      for (int i = end - 1; i > dotIndex; i--) {
+        fractionalMs = ((value.charAt(i) - '0') * signedUnitMs + fractionalMs) / 10;
+      }
+    }
+    return LongMath.saturatedAdd(
+        LongMath.saturatedMultiply(wholeUnits, signedUnitMs), fractionalMs);
   }
 
   /**
@@ -3668,64 +3776,112 @@ public final class Util {
   }
 
   /**
-   * Uncompresses the data in {@code input}.
+   * Uncompresses the data in {@code input}, capped at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
-   * @param inflater If not null, used to uncompressed the input. Otherwise a new {@link Inflater}
-   *     is created.
-   * @return Whether the input is uncompressed successfully.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean inflate(
       ParsableByteArray input, ParsableByteArray output, @Nullable Inflater inflater) {
+    return inflate(input, output, inflater, MAX_INFLATE_OUTPUT_SIZE_BYTES);
+  }
+
+  /**
+   * Uncompresses the data in {@code input}, capped at {@code maxOutputSizeBytes}.
+   *
+   * @param input Wraps the compressed input data.
+   * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
+   * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
+   *     created.
+   * @param maxOutputSizeBytes The maximum allowed uncompressed output size, in bytes. Must be at
+   *     least 0 and less than {@link Integer#MAX_VALUE}.
+   * @return Whether the input is uncompressed successfully within {@code maxOutputSizeBytes}.
+   * @throws IllegalArgumentException If {@code maxOutputSizeBytes} is negative or {@link
+   *     Integer#MAX_VALUE}.
+   */
+  @UnstableApi
+  public static boolean inflate(
+      ParsableByteArray input,
+      ParsableByteArray output,
+      @Nullable Inflater inflater,
+      @IntRange(from = 0, to = Integer.MAX_VALUE - 1) int maxOutputSizeBytes) {
+    checkArgument(maxOutputSizeBytes >= 0 && maxOutputSizeBytes < Integer.MAX_VALUE);
     if (input.bytesLeft() == 0) {
       return false;
     }
+    int maxBufferCapacity = maxOutputSizeBytes + 1;
     if (output.capacity() < input.bytesLeft()) {
-      output.ensureCapacity(2 * input.bytesLeft());
+      output.ensureCapacity((int) min(input.bytesLeft() * 2L, maxBufferCapacity));
     }
+    boolean createdInflater = inflater == null;
     if (inflater == null) {
       inflater = new Inflater();
     }
-    inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
+    boolean inflated = false;
     try {
+      inflater.setInput(input.getData(), input.getPosition(), input.bytesLeft());
       int outputSize = 0;
       while (true) {
-        outputSize +=
-            inflater.inflate(output.getData(), outputSize, output.capacity() - outputSize);
+        int availableSpace = min(output.capacity(), maxBufferCapacity) - outputSize;
+        int inflatedBytes = inflater.inflate(output.getData(), outputSize, availableSpace);
+        outputSize += inflatedBytes;
+        if (outputSize > maxOutputSizeBytes) {
+          return false;
+        }
         if (inflater.finished()) {
+          output.setPosition(0);
           output.setLimit(outputSize);
+          inflated = true;
           return true;
         }
-        if (inflater.needsDictionary() || inflater.needsInput()) {
+        if (inflater.needsDictionary() || inflater.needsInput() || inflatedBytes == 0) {
           return false;
         }
         if (outputSize == output.capacity()) {
-          output.ensureCapacity(output.capacity() * 2);
+          output.ensureCapacity((int) min(output.capacity() * 2L, maxBufferCapacity));
         }
       }
     } catch (DataFormatException e) {
       return false;
     } finally {
-      inflater.reset();
+      if (!inflated) {
+        output.reset(EMPTY_BYTE_ARRAY);
+      }
+      if (createdInflater) {
+        inflater.end();
+      } else {
+        inflater.reset();
+      }
     }
   }
 
   /**
-   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}.
+   * Uncompresses the data in {@code input} if it starts with the zlib marker {@code 0x78}, capped
+   * at a default maximum output size of 10 MiB.
    *
    * @param input Wraps the compressed input data.
    * @param output Wraps an output buffer to be used to store the uncompressed data. If {@code
-   *     output.data} isn't big enough to hold the uncompressed data, a new array is created. If
-   *     {@code true} is returned then the output's position will be set to 0 and its limit will be
-   *     set to the length of the uncompressed data.
+   *     output.getData()} isn't big enough to hold the uncompressed data, a new array is created.
+   *     If {@code true} is returned then the output's position will be set to 0 and its limit will
+   *     be set to the length of the uncompressed data. If {@code false} is returned then the output
+   *     buffer may be reset to empty.
    * @param inflater If not null, used to uncompress the input. Otherwise a new {@link Inflater} is
    *     created.
-   * @return Whether the input is uncompressed successfully.
+   * @return Whether the input is uncompressed successfully within the maximum supported output
+   *     size.
    */
   @UnstableApi
   public static boolean maybeInflate(
@@ -3785,6 +3941,7 @@ public final class Util {
    * @return The size of the current mode, in pixels.
    */
   @UnstableApi
+  @SuppressWarnings("deprecation") // Using WindowManager.getDefaultDisplay() only as a fallback.
   public static Point getCurrentDisplayModeSize(Context context) {
     @Nullable Display defaultDisplay = null;
     @Nullable DisplayManager displayManager =
@@ -4502,7 +4659,7 @@ public final class Util {
     for (String iso2 : iso2Languages) {
       try {
         // This returns the ISO 639-2/T code for the language.
-        String iso3 = new Locale(iso2).getISO3Language();
+        String iso3 = Locale.forLanguageTag(iso2).getISO3Language();
         if (!TextUtils.isEmpty(iso3)) {
           replacedLanguages.put(iso3, iso2);
         }

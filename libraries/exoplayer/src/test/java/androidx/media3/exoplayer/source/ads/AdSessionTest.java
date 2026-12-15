@@ -23,6 +23,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -30,7 +31,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import androidx.media3.common.AdPlaybackState;
+import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.Metadata;
 import androidx.media3.common.Player;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.IOException;
@@ -49,6 +53,8 @@ import org.mockito.junit.MockitoRule;
 /** Unit tests for {@link AdSession}, independent of a {@link Player}. */
 @RunWith(AndroidJUnit4.class)
 public final class AdSessionTest {
+
+  private static final AdViewProvider AD_VIEW_PROVIDER = () -> null;
 
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
 
@@ -565,6 +571,165 @@ public final class AdSessionTest {
   }
 
   @Test
+  public void setIsDynamic_afterDynamicToStatic_notifiesAllAdsCompleted() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+    session.setAdPlaybackState(initialState.withAdDurationsUs(/* adGroupIndex= */ 0, 1L, 2L));
+    verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
+
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, session.getAdPlaybackState());
+  }
+
+  @Test
+  public void setIsDynamic_falseWithoutPriorTrueCall_notifiesAllAdsCompleted() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, initialState);
+  }
+
+  @Test
+  public void setIsDynamic_onlyLivePostrollPlaceholder_doesNotNotifyAllAdsCompleted() {
+    AdPlaybackState initialState =
+        new AdPlaybackState(ADS_ID)
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false);
+    AdSession session = createSession(initialState);
+
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
+  }
+
+  @Test
+  public void setIsDynamic_falseWhileInAdGroup_defersAllAdsCompletedUntilAdGroupEnded() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    AdSession session = createSession(initialState);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 1,
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+        /* playWhenReady= */ true);
+
+    session.setIsDynamic(false);
+    verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
+    // Only when the ad group is ended, the all ads completed event is notified.
+    session.endAdGroup();
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder.verify(mockSdkBridge).onAdGroupEnded(ADS_ID, /* adGroupIndex= */ 0);
+    inOrder.verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, session.getAdPlaybackState());
+  }
+
+  @Test
+  public void setIsDynamic_afterStop_doesNotNotifyAllAdsCompleted() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+    session.stop();
+
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
+  }
+
+  @Test
+  public void setIsDynamic_falseCalledTwice_notifiesAllAdsCompletedOnce() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+
+    session.setIsDynamic(false);
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, initialState);
+  }
+
+  @Test
+  public void setIsDynamic_revertedToTrueWithNewAdGroup_notifiesAgainWhenStatic() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+    session.setIsDynamic(false);
+    AdPlaybackState stateWithNewAdGroup =
+        initialState
+            .withNewAdGroup(/* adGroupIndex= */ 1, /* adGroupTimeUs= */ 10 * C.MICROS_PER_SECOND)
+            .withAdCount(/* adGroupIndex= */ 1, /* adCount= */ 1)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0, AD_MEDIA_ITEM_1);
+    AdPlaybackState stateWithSecondPlayedAdGroup =
+        stateWithNewAdGroup.withPlayedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0);
+    session.setIsDynamic(true);
+    session.setAdPlaybackState(stateWithNewAdGroup);
+    session.setAdPlaybackState(stateWithSecondPlayedAdGroup);
+    verify(mockSdkBridge).onAllAdsCompleted(eq(ADS_ID), any());
+
+    session.setIsDynamic(false);
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder.verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, initialState);
+    inOrder.verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, stateWithSecondPlayedAdGroup);
+  }
+
+  @Test
+  public void setIsDynamic_roundTripWithoutNewAds_notifiesAllAdsCompletedOnce() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+    session.setIsDynamic(false);
+    session.setIsDynamic(true);
+    session.setAdPlaybackState(initialState.withAdDurationsUs(/* adGroupIndex= */ 0, 1L, 2L));
+
+    session.setIsDynamic(false);
+
+    verify(mockSdkBridge).onAllAdsCompleted(ADS_ID, initialState);
+    verify(mockSdkBridge).onAllAdsCompleted(eq(ADS_ID), any());
+  }
+
+  @Test
+  public void resetAllAds_staticWithLivePostrollPlaceholder_resetsAllAdsCompletedFlag() {
+    AdPlaybackState initialState =
+        createTwoAdState()
+            .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    AdSession session = createSession(initialState);
+    session.setIsDynamic(false);
+
+    session.resetAllAds(/* resetErrorAds= */ true);
+    session.setAdPlaybackState(initialState);
+
+    verify(mockSdkBridge, times(2)).onAllAdsCompleted(ADS_ID, initialState);
+  }
+
+  @Test
   public void setAdPlaybackState_reactivatingEndedAd_removesFromEndedAdsAndResetsCompletionFlags() {
     AdPlaybackState initialState =
         new AdPlaybackState(ADS_ID, /* adGroupTimesUs...= */ 0L)
@@ -971,6 +1136,420 @@ public final class AdSessionTest {
   }
 
   @Test
+  public void notifyAdMetadata_matchesPlayingAd_notifiesAdMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+  }
+
+  @Test
+  public void notifyAdMetadata_differentAdPlaying_isIgnored() {
+    AdSession session = createSession(createTwoAdState());
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, metadata);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_noActiveAdAndUnsetIndices_isIgnored() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata pendingMetadata = new Metadata(/* presentationTimeUs= */ 0L);
+    Metadata ignoredMetadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, pendingMetadata);
+
+    session.notifyAdMetadata(C.INDEX_UNSET, C.INDEX_UNSET, ignoredMetadata);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, pendingMetadata);
+    verify(mockSdkBridge).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_noActiveAdAndOutOfRangeIndex_isIgnored() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 2, metadata);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 2, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 2);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_noActiveAdAndPlayedAd_isIgnored() {
+    AdSession session =
+        createSession(
+            createTwoAdState().withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0));
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_afterStop_isIgnored() {
+    AdSession session = createSession(createTwoAdState());
+    session.stop();
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 1_000_000L);
+
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_beforeStartAd_defersUntilStartAdInOrder() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata firstMetadata = new Metadata(/* presentationTimeUs= */ 0L);
+    Metadata secondMetadata = new Metadata(/* presentationTimeUs= */ 1L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, firstMetadata);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, secondMetadata);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder.verify(mockSdkBridge).onAdGroupStarted(ADS_ID, /* adGroupIndex= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, firstMetadata);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, secondMetadata);
+  }
+
+  @Test
+  public void notifyAdMetadata_beforeStartAdOfDifferentAd_isDiscarded() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_differentUnplayedAdBeforeStart_replacesPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata firstAdMetadata = new Metadata(/* presentationTimeUs= */ 0L);
+    Metadata secondAdMetadata = new Metadata(/* presentationTimeUs= */ 1L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, firstAdMetadata);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, secondAdMetadata);
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, secondAdMetadata);
+    verify(mockSdkBridge).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_beforeStartAdWhenSkippedBeforeReady_isDiscarded() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.skipAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+        /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_beforeStartAdWhenErrorBeforeReady_isDiscarded() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.handlePrepareError(
+        /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, new IOException("prepare error"));
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void handleAdPreempted_matchingAd_discardsPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, metadata);
+
+    session.handleAdPreempted(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void handleAdPreempted_differentAd_preservesPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.handleAdPreempted(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+  }
+
+  @Test
+  public void handleAdPreempted_activeAd_clearsActiveAdAndBuffersPreemptingAdMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+
+    session.handleAdPreempted(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    session.setPlayWhenReady(false);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    assertThat(session.isInAdGroup()).isTrue();
+    assertThat(session.isPlayingAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)).isTrue();
+    verify(mockSdkBridge, never()).onAdPaused(any(), anyInt(), anyInt());
+    verify(mockSdkBridge, never()).onAdGroupEnded(any(), anyInt());
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder.verify(mockSdkBridge).onAdGroupStarted(ADS_ID, /* adGroupIndex= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+  }
+
+  @Test
+  public void handleAdEnded_autoTransitionWithPendingMetadata_flushesMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+        /* playWhenReady= */ true);
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdCompleted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+  }
+
+  @Test
+  public void handleAdEnded_seekReason_discardsPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        Player.DISCONTINUITY_REASON_SEEK,
+        /* playWhenReady= */ true);
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void handlePlayerDetached_inAdGroup_endsAdGroupAndDiscardsPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+        /* playWhenReady= */ true);
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 1,
+        new Metadata(/* presentationTimeUs= */ 0L));
+
+    session.handlePlayerDetached();
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdGroupEnded(ADS_ID, /* adGroupIndex= */ 0);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void handlePlayerDetached_notInAdGroup_discardsPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
+
+    session.handlePlayerDetached();
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdGroupEnded(any(), anyInt());
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void handlePlayerDetached_notInAdGroupWithAllAdsPlayed_doesNotNotifyAllAdsCompleted() {
+    AdSession session =
+        createSession(
+            createTwoAdState()
+                .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+                .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1));
+
+    session.handlePlayerDetached();
+
+    verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
+  }
+
+  @Test
+  public void notifyAdMetadata_beforeStartAdWhenOnAdStartedStopsSession_isNotDelivered() {
+    AdSession[] sessionHolder = new AdSession[1];
+    doAnswer(invocation -> {
+          sessionHolder[0].stop();
+          return null;
+        })
+        .when(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    AdSession session = createSession(createTwoAdState());
+    sessionHolder[0] = session;
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void startAd_afterSkipAdGroup_doesNotDeliverPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
+    session.skipAdGroup(/* adGroupIndex= */ 0);
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void startAd_afterResetAllAds_deliversPendingMetadata() {
+    AdSession session =
+        createSession(
+            createTwoAdState()
+                .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1)
+                .withAdResumePositionUs(5_000_000L));
+    Metadata metadata = new Metadata(/* presentationTimeUs= */ 0L);
+    session.notifyAdMetadata(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+    session.resetAllAds(/* resetErrorAds= */ true);
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    inOrder
+        .verify(mockSdkBridge)
+        .onAdMetadata(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, metadata);
+  }
+
+  @Test
+  public void startAd_afterSetAdPlaybackStatePlayed_doesNotDeliverPendingMetadata() {
+    AdPlaybackState initialState = createTwoAdState();
+    AdSession session = createSession(initialState);
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
+    session.setAdPlaybackState(
+        initialState.withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0));
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void startAd_afterSetAdPlaybackStateError_doesNotDeliverPendingMetadata() {
+    AdPlaybackState initialState = createTwoAdState();
+    AdSession session = createSession(initialState);
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
+    session.setAdPlaybackState(
+        initialState.withAdLoadError(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0));
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
+  public void startAd_afterEndAdGroup_doesNotDeliverPendingMetadata() {
+    AdSession session = createSession(createTwoAdState());
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
+    session.handleAdEnded(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+        /* playWhenReady= */ true);
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 1,
+        new Metadata(/* presentationTimeUs= */ 0L));
+    session.endAdGroup();
+
+    session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, /* playWhenReady= */ true);
+
+    verify(mockSdkBridge).onAdStarted(ADS_ID, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    verify(mockSdkBridge, never()).onAdMetadata(any(), anyInt(), anyInt(), any());
+  }
+
+  @Test
   public void notifyContentCompleted_calledTwice_notifiesOnce() {
     AdSession session = createSession(createTwoAdState());
 
@@ -983,6 +1562,7 @@ public final class AdSessionTest {
   @Test
   public void stop_activeSession_notifiesSessionStoppedWithFinalState() {
     AdSession session = createSession(createTwoAdState());
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
     session.skipAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
 
     session.stop();
@@ -991,14 +1571,28 @@ public final class AdSessionTest {
   }
 
   @Test
+  public void stop_beforeStart_doesNotNotifySessionStopped() {
+    AdSession session = createSession(createTwoAdState());
+
+    session.stop();
+
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
   public void stop_whilePlayingAd_resetsActiveAd() {
     AdSession session = createSession(createTwoAdState());
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
     session.startAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, /* playWhenReady= */ true);
 
     session.stop();
     session.setPlayWhenReady(false);
     session.setPlayWhenReady(true);
     session.notifyAdBuffering(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    session.notifyAdMetadata(
+        /* adGroupIndex= */ 0,
+        /* adIndexInAdGroup= */ 0,
+        new Metadata(/* presentationTimeUs= */ 0L));
     session.handleAdEnded(
         /* adGroupIndex= */ 0,
         /* adIndexInAdGroup= */ 0,
@@ -1019,6 +1613,9 @@ public final class AdSessionTest {
     assertThat(session.isInAdGroup()).isFalse();
     assertThat(session.isPlayingAd()).isFalse();
     InOrder inOrder = inOrder(mockSdkBridge);
+    inOrder
+        .verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 1f);
     inOrder.verify(mockSdkBridge).onAdGroupStarted(ADS_ID, /* adGroupIndex= */ 0);
     inOrder
         .verify(mockSdkBridge)
@@ -1041,7 +1638,96 @@ public final class AdSessionTest {
     verify(mockSdkBridge, never()).onAllAdsCompleted(any(), any());
   }
 
+  @Test
+  public void start_afterSetVolume_passesLatestVolumeToOnSessionStarted() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+    session.setVolume(0.5f);
+
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+
+    verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 0.5f);
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void start_calledTwice_notifiesOnSessionStartedOnce() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+
+    verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 1f);
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void start_afterStop_doesNotNotifyOnSessionStarted() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+    session.stop();
+
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void setVolume_beforeStart_doesNotNotifyOnVolumeChanged() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+
+    session.setVolume(0.5f);
+
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void setVolume_whenVolumeChanges_notifiesOnVolumeChanged() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+
+    session.setVolume(0.5f);
+
+    verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 1f);
+    verify(mockSdkBridge).onVolumeChanged(ADS_ID, /* volume= */ 0.5f);
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void setVolume_whenVolumeMatchesLastReported_doesNotNotifyAgain() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 0.5f);
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+    session.setVolume(0.5f);
+    session.setVolume(0.25f);
+
+    session.setVolume(0.25f);
+
+    verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 0.5f);
+    verify(mockSdkBridge).onVolumeChanged(ADS_ID, /* volume= */ 0.25f);
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
+  @Test
+  public void setVolume_afterStop_doesNotNotifyOnVolumeChanged() {
+    AdSession session = createSession(createTwoAdState(), /* initialVolume= */ 1f);
+    session.start(MediaItem.EMPTY, AD_VIEW_PROVIDER);
+    session.stop();
+
+    session.setVolume(0.25f);
+
+    verify(mockSdkBridge)
+        .onSessionStarted(ADS_ID, MediaItem.EMPTY, AD_VIEW_PROVIDER, /* volume= */ 1f);
+    verify(mockSdkBridge).onSessionStopped(ADS_ID, session.getAdPlaybackState());
+    verifyNoMoreInteractions(mockSdkBridge);
+  }
+
   private AdSession createSession(AdPlaybackState initialAdPlaybackState) {
+    return createSession(initialAdPlaybackState, /* initialVolume= */ 1f);
+  }
+
+  private AdSession createSession(AdPlaybackState initialAdPlaybackState, float initialVolume) {
     AdsLoader.EventListener eventListener =
         new AdsLoader.EventListener() {
           @Override
@@ -1049,7 +1735,7 @@ public final class AdSessionTest {
             eventListenerStates.add(adPlaybackState);
           }
         };
-    return new AdSession(eventListener, initialAdPlaybackState, callback);
+    return new AdSession(eventListener, initialAdPlaybackState, callback, initialVolume);
   }
 
   /** Returns a state with a single preroll ad group containing two available ads. */

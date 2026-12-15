@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import androidx.media3.common.video.SyncFenceWrapper;
+import androidx.media3.test.utils.FakeHardwareBufferNativeHelpers;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
@@ -30,18 +31,20 @@ public final class GlUtilTest {
 
   @Test
   public void createSyncFences_withoutNativeFenceSupport_returnsEmptyList() throws Exception {
-    // Returns an empty list in unit tests because:
-    // - On SDK < 33, native sync fences are unsupported by the platform.
-    // - On SDK >= 33, Robolectric's shadow EGL does not report the EGL_ANDROID_native_fence_sync
-    //   extension.
-    // The successful creation path on supported hardware is verified in GlUtilAndroidTest.
-    ImmutableList<SyncFenceWrapper> syncFences = GlUtil.createSyncFences(/* count= */ 1);
+    // Returns an empty list in unit tests because Robolectric's shadow EGL does not provide a
+    // current display or native fence extensions. The successful creation paths on supported
+    // hardware are verified in GlUtilAndroidTest and HardwareBufferJniTest.
+    ImmutableList<SyncFenceWrapper> syncFences =
+        GlUtil.createSyncFences(/* count= */ 1, new FakeHardwareBufferNativeHelpers());
 
     assertThat(syncFences).isEmpty();
   }
 
   @Test
   public void createSyncFences_countZero_throwsIllegalArgumentException() throws Exception {
-    assertThrows(IllegalArgumentException.class, () -> GlUtil.createSyncFences(/* count= */ 0));
+    FakeHardwareBufferNativeHelpers nativeHelpers = new FakeHardwareBufferNativeHelpers();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> GlUtil.createSyncFences(/* count= */ 0, nativeHelpers));
   }
 }

@@ -32,6 +32,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.TraceUtil;
 import androidx.media3.decoder.CryptoInfo;
@@ -161,6 +162,8 @@ import org.jspecify.annotations.Nullable;
   private static final int STATE_CREATED = 0;
   private static final int STATE_INITIALIZED = 1;
   private static final int STATE_SHUT_DOWN = 2;
+
+  private static final String TAG = "AsyncMediaCodecAdapter";
 
   private final MediaCodec codec;
   private final AsynchronousMediaCodecCallback asynchronousMediaCodecCallback;
@@ -303,6 +306,10 @@ import org.jspecify.annotations.Nullable;
             if (SDK_INT >= 30 && SDK_INT < 33) {
               codec.stop();
             }
+          } catch (IllegalStateException e) {
+            // Stopping is best-effort so release() can still complete (for example, when the codec
+            // is already in an error or reclaimed state).
+            Log.w(TAG, "Failed to stop MediaCodec before release.", e);
           } finally {
             if (SDK_INT >= 35 && loudnessCodecController != null) {
               loudnessCodecController.removeMediaCodec(codec);

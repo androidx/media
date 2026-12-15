@@ -47,6 +47,7 @@ public class SpeedChangeEffectTest {
   private static final String IMAGE_PATH =
       "test-generated-goldens/sample_mp4_first_frame/electrical_colors/original.png";
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void increaseSpeed_outputsFramesAtTheCorrectPresentationTimesUs() throws Exception {
     List<Long> outputPresentationTimesUs = new ArrayList<>();
@@ -66,6 +67,7 @@ public class SpeedChangeEffectTest {
         .inOrder();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void decreaseSpeed_outputsFramesAtTheCorrectPresentationTimesUs() throws Exception {
     List<Long> outputPresentationTimesUs = new ArrayList<>();
@@ -85,6 +87,7 @@ public class SpeedChangeEffectTest {
         .inOrder();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void variableSpeedChange_outputsFramesAtTheCorrectPresentationTimesUs() throws Exception {
     SpeedProvider speedProvider =
@@ -124,6 +127,7 @@ public class SpeedChangeEffectTest {
         .inOrder();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void
       variableSpeedChange_multipleSpeedChangesBetweenFrames_outputsFramesAtTheCorrectPresentationTimesUs()

@@ -82,6 +82,7 @@ public final class RequirementsWatcher {
    *
    * @return Initial {@link Requirements.RequirementFlags RequirementFlags} that are not met, or 0.
    */
+  @SuppressWarnings("deprecation") // No replacement for detecting low storage.
   public @Requirements.RequirementFlags int start() {
     notMetRequirements = requirements.getNotMetRequirements(context);
 

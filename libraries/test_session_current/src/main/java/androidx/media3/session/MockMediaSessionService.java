@@ -177,7 +177,9 @@ public class MockMediaSessionService extends MediaSessionService {
           handler.postDelayed(
               () -> {
                 future.set(
-                    new MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    new MediaSession.ConnectionResult.AcceptedResultBuilder()
+                        .setAvailableSessionCommands(ConnectionResult.DEFAULT_SESSION_COMMANDS)
+                        .setAvailablePlayerCommands(ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                         .setSessionExtras(bundle)
                         .build());
               },

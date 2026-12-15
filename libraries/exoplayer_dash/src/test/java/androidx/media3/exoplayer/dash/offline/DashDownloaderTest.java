@@ -497,11 +497,10 @@ public class DashDownloaderTest {
           // check when the DataSource throws the PriorityTooLowException exactly, we need to
           // use an arbitrary delay.
           priorityTaskManager.add(C.PRIORITY_PLAYBACK);
-          new Thread(
-                  () -> {
-                    sleepUninterruptibly(Duration.ofMillis(200));
-                    priorityTaskManager.remove(C.PRIORITY_PLAYBACK);
-                  })
+          new Thread(() -> {
+                sleepUninterruptibly(Duration.ofMillis(200));
+                priorityTaskManager.remove(C.PRIORITY_PLAYBACK);
+              })
               .start();
         };
     // Insert blocked priority in manifest load, index load and one segment load.

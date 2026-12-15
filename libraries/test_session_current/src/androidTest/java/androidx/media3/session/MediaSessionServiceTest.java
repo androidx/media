@@ -322,6 +322,7 @@ public class MediaSessionServiceTest {
     service.blockUntilAllControllersUnbind(TIMEOUT_MS);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated customLayout
   @Test
   public void onCreate_withCustomLayout_correctSessionStateFromOnConnect() throws Exception {
     SessionCommand command1 = new SessionCommand("command1", Bundle.EMPTY);
@@ -1318,6 +1319,7 @@ public class MediaSessionServiceTest {
 
   /** Regression test for https://github.com/androidx/media/issues/3118. */
   @Test
+  @SuppressWarnings("deprecation") // Matching the display size used by the API 29 workaround.
   public void playbackWithArtworkOneSixthOfDisplaySize_doesNotCrashDevice() throws Exception {
     // Create compressed Bitmap of exactly 1/6 of the larger display size.
     Point displaySize = new Point();

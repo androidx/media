@@ -22,6 +22,7 @@ import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import androidx.annotation.IntDef;
 import androidx.media3.common.C;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -74,9 +75,23 @@ import java.lang.annotation.Target;
   private static final int FAST_POLL_INTERVAL_US = 10_000;
 
   /**
+   * The polling interval in {@link #STATE_TIMESTAMP_ADVANCING} while waiting for an expected
+   * timestamp frame position reset.
+   */
+  private static final int RESET_POLL_INTERVAL_US = 30_000;
+
+  /**
    * The polling interval for {@link #STATE_TIMESTAMP_ADVANCING} and {@link #STATE_NO_TIMESTAMP}.
    */
   private static final int SLOW_POLL_INTERVAL_US = 10_000_000;
+
+  /**
+   * The maximum duration in system time (excluding paused intervals) to keep polling at {@link
+   * #RESET_POLL_INTERVAL_US} while waiting for an expected timestamp frame position reset before
+   * returning to {@link #SLOW_POLL_INTERVAL_US}. Chosen to cover a typical 50 seconds offload
+   * buffer duration with some headroom.
+   */
+  private static final long MAX_DURATION_FOR_TIMESTAMP_RESET_US = 60_000_000;
 
   /** The polling interval for {@link #STATE_ERROR}. */
   private static final int ERROR_POLL_INTERVAL_US = 500_000;
@@ -110,6 +125,7 @@ import java.lang.annotation.Target;
   private final AudioTimestampWrapper audioTimestamp;
   private final int sampleRate;
   private final AudioTrackPositionTracker.Listener errorListener;
+  private final Clock clock;
 
   private @State int state;
   private long initializeSystemTimeUs;
@@ -117,18 +133,22 @@ import java.lang.annotation.Target;
   private long lastTimestampSampleTimeUs;
   private long initialTimestampPositionFrames;
   private long initialTimestampSystemTimeUs;
+  private long remainingResetPollDurationUs;
+  private long lastResetPollSystemTimeUs;
 
   /**
    * Creates a new audio timestamp poller.
    *
    * @param audioTrack The audio track that will provide timestamps.
    * @param errorListener The {@link AudioTrackPositionTracker.Listener} for timestamp errors.
+   * @param clock The {@link Clock}.
    */
   public AudioTimestampPoller(
-      AudioTrack audioTrack, AudioTrackPositionTracker.Listener errorListener) {
+      AudioTrack audioTrack, AudioTrackPositionTracker.Listener errorListener, Clock clock) {
     this.audioTimestamp = new AudioTimestampWrapper(audioTrack);
     this.sampleRate = audioTrack.getSampleRate();
     this.errorListener = errorListener;
+    this.clock = clock;
     reset();
   }
 
@@ -196,6 +216,11 @@ import java.lang.annotation.Target;
         if (!updatedTimestamp) {
           // The audio route may have changed, so reset polling.
           reset();
+        } else {
+          // Keep a faster polling rate (RESET_POLL_INTERVAL_US) while waiting for the expected
+          // HAL reset; return to SLOW_POLL_INTERVAL_US once the reset is observed or timed out.
+          sampleIntervalUs =
+              updateResetPollTimer(systemTimeUs) ? RESET_POLL_INTERVAL_US : SLOW_POLL_INTERVAL_US;
         }
         break;
       case STATE_NO_TIMESTAMP:
@@ -251,6 +276,14 @@ import java.lang.annotation.Target;
    */
   public void expectTimestampFramePositionReset() {
     audioTimestamp.expectTimestampFramePositionReset();
+    remainingResetPollDurationUs = MAX_DURATION_FOR_TIMESTAMP_RESET_US;
+    lastResetPollSystemTimeUs = C.TIME_UNSET;
+    if (state == STATE_TIMESTAMP_ADVANCING) {
+      // Poll frequently until the expected frame position reset is observed so that the cached
+      // frame position accumulated at the clip boundary is not stale by up to
+      // SLOW_POLL_INTERVAL_US.
+      sampleIntervalUs = RESET_POLL_INTERVAL_US;
+    }
   }
 
   private void updateState(@State int state) {
@@ -261,13 +294,17 @@ import java.lang.annotation.Target;
         lastTimestampSampleTimeUs = 0;
         initialTimestampPositionFrames = C.INDEX_UNSET;
         initialTimestampSystemTimeUs = C.TIME_UNSET;
-        initializeSystemTimeUs = System.nanoTime() / 1000;
+        initializeSystemTimeUs = clock.nanoTime() / 1000;
+        lastResetPollSystemTimeUs = C.TIME_UNSET;
         sampleIntervalUs = FAST_POLL_INTERVAL_US;
         break;
       case STATE_TIMESTAMP:
         sampleIntervalUs = FAST_POLL_INTERVAL_US;
         break;
       case STATE_TIMESTAMP_ADVANCING:
+        sampleIntervalUs =
+            shouldUseResetPollInterval() ? RESET_POLL_INTERVAL_US : SLOW_POLL_INTERVAL_US;
+        break;
       case STATE_NO_TIMESTAMP:
         sampleIntervalUs = SLOW_POLL_INTERVAL_US;
         break;
@@ -277,6 +314,36 @@ import java.lang.annotation.Target;
       default:
         throw new IllegalStateException();
     }
+  }
+
+  private boolean shouldUseResetPollInterval() {
+    return audioTimestamp.isExpectingTimestampFramePositionReset()
+        && remainingResetPollDurationUs > 0;
+  }
+
+  /**
+   * Updates the reset-poll timer while waiting for an expected frame position reset.
+   *
+   * @param systemTimeUs The current system time, in microseconds.
+   * @return {@code true} if a reset is still expected and timer budget remains so {@link
+   *     #RESET_POLL_INTERVAL_US} should continue to be used, or {@code false} if no reset is
+   *     expected or the timer has expired.
+   */
+  private boolean updateResetPollTimer(long systemTimeUs) {
+    if (!shouldUseResetPollInterval()) {
+      remainingResetPollDurationUs = 0;
+      lastResetPollSystemTimeUs = C.TIME_UNSET;
+      return false;
+    }
+    if (lastResetPollSystemTimeUs != C.TIME_UNSET) {
+      long elapsedUs = systemTimeUs - lastResetPollSystemTimeUs;
+      if (elapsedUs > 0) {
+        remainingResetPollDurationUs = Math.max(0L, remainingResetPollDurationUs - elapsedUs);
+      }
+    }
+    boolean hasRemainingDuration = remainingResetPollDurationUs > 0;
+    lastResetPollSystemTimeUs = hasRemainingDuration ? systemTimeUs : C.TIME_UNSET;
+    return hasRemainingDuration;
   }
 
   private boolean isTimestampAdvancingFromInitialTimestamp(
@@ -411,6 +478,10 @@ import java.lang.annotation.Target;
 
     public void expectTimestampFramePositionReset() {
       expectTimestampFramePositionReset = true;
+    }
+
+    private boolean isExpectingTimestampFramePositionReset() {
+      return expectTimestampFramePositionReset;
     }
   }
 }

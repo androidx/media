@@ -286,18 +286,16 @@ public class ForwardingExoPlayerTest {
 
     private FakeExoPlayer() {
       this(mock(AnalyticsCollector.class));
-      doAnswer(
-              invocation -> {
-                analyticsListeners.add(invocation.getArgument(0));
-                return null;
-              })
+      doAnswer(invocation -> {
+            analyticsListeners.add(invocation.getArgument(0));
+            return null;
+          })
           .when(analyticsCollector)
           .addListener(any());
-      doAnswer(
-              invocation -> {
-                analyticsListeners.remove(invocation.getArgument(0));
-                return null;
-              })
+      doAnswer(invocation -> {
+            analyticsListeners.remove(invocation.getArgument(0));
+            return null;
+          })
           .when(analyticsCollector)
           .removeListener(any());
     }

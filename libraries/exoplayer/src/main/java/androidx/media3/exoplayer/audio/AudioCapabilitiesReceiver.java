@@ -71,15 +71,6 @@ public final class AudioCapabilitiesReceiver {
   private boolean registered;
 
   /**
-   * @deprecated Use {@link #AudioCapabilitiesReceiver(Context, Listener, AudioAttributes,
-   *     AudioDeviceInfo)} instead.
-   */
-  @Deprecated
-  public AudioCapabilitiesReceiver(Context context, Listener listener) {
-    this(context, listener, AudioAttributes.DEFAULT, /* routedDevice= */ null);
-  }
-
-  /**
    * @param context A context for registering the receiver.
    * @param listener The listener to notify when audio capabilities change.
    * @param audioAttributes The {@link AudioAttributes}.

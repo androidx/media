@@ -17,17 +17,17 @@ package androidx.media3.exoplayer.drm;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.util.concurrent.Futures.immediateCancelledFuture;
+import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.lang.Math.min;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
-import android.annotation.SuppressLint;
 import android.media.NotProvisionedException;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
-import android.os.Message;
 import android.os.SystemClock;
 import android.util.Pair;
-import androidx.annotation.GuardedBy;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData.SchemeData;
 import androidx.media3.common.util.CopyOnWriteMultiset;
@@ -41,6 +41,12 @@ import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
+import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.FutureCallback;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.ListeningScheduledExecutorService;
+import com.google.common.util.concurrent.MoreExecutors;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,6 +54,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -85,7 +93,7 @@ import org.jspecify.annotations.Nullable;
      * @param thrownByExoMediaDrm Whether the error originated in an {@link ExoMediaDrm} operation.
      *     False when the error originated in the provisioning request.
      */
-    void onProvisionError(Exception error, boolean thrownByExoMediaDrm);
+    void onProvisionError(Throwable error, boolean thrownByExoMediaDrm);
 
     /** Called by a session when it successfully completes a provisioning operation. */
     void onProvisionCompleted();
@@ -115,8 +123,6 @@ import org.jspecify.annotations.Nullable;
 
   private static final String TAG = "DefaultDrmSession";
 
-  private static final int MSG_PROVISION = 1;
-  private static final int MSG_KEYS = 2;
   private static final int MAX_LICENSE_DURATION_TO_RENEW_SECONDS = 60;
 
   /** The DRM scheme datas, or null if this session uses offline keys. */
@@ -136,24 +142,17 @@ import org.jspecify.annotations.Nullable;
   private final MediaDrmCallback callback;
   private final UUID uuid;
   private final Looper playbackLooper;
-  private final ResponseHandler responseHandler;
-  private final Object keyRequestInfoLock;
+  private final Handler responseHandler;
+  private final ListeningScheduledExecutorService requestExecutorService;
 
   private @DrmSession.State int state;
   private int referenceCount;
-  private @Nullable HandlerThread requestHandlerThread;
-  private @Nullable RequestHandler requestHandler;
   private @Nullable CryptoConfig cryptoConfig;
   private @Nullable DrmSessionException lastException;
   private byte @Nullable [] sessionId;
   private byte @MonotonicNonNull [] offlineLicenseKeySetId;
-
-  private @Nullable KeyRequest currentKeyRequest;
-
-  @GuardedBy("keyRequestInfoLock")
-  private KeyRequestInfo.@Nullable Builder currentKeyRequestInfo;
-
-  private @Nullable ProvisionRequest currentProvisionRequest;
+  private @Nullable ListenableFuture<ResponseAndLoadInfos> currentKeyRequestFuture;
+  private @Nullable ListenableFuture<ResponseAndLoadInfos> currentProvisionRequestFuture;
 
   /**
    * Instantiates a new DRM session.
@@ -213,8 +212,10 @@ import org.jspecify.annotations.Nullable;
     this.playerId = playerId;
     state = STATE_OPENING;
     this.playbackLooper = playbackLooper;
-    responseHandler = new ResponseHandler(playbackLooper);
-    keyRequestInfoLock = new Object();
+    responseHandler = new Handler(playbackLooper);
+    requestExecutorService =
+        MoreExecutors.listeningDecorator(
+            Util.newSingleThreadScheduledExecutor("ExoPlayer:DrmRequestHandler"));
   }
 
   public boolean hasSessionId(byte[] sessionId) {
@@ -235,9 +236,41 @@ import org.jspecify.annotations.Nullable;
   // Provisioning implementation.
 
   /* package */ void provision() {
-    currentProvisionRequest = mediaDrm.getProvisionRequest();
-    Util.castNonNull(requestHandler)
-        .post(MSG_PROVISION, checkNotNull(currentProvisionRequest), /* allowRetry= */ true);
+    if (currentProvisionRequestFuture != null) {
+      currentProvisionRequestFuture.cancel(/* mayInterruptIfRunning= */ false);
+      currentProvisionRequestFuture = null;
+    }
+    ProvisionRequest provisionRequest = mediaDrm.getProvisionRequest();
+    ListenableFuture<ResponseAndLoadInfos> future =
+        executeRequest(
+            /* allowRetry= */ true, () -> callback.executeProvisionRequest(uuid, provisionRequest));
+    currentProvisionRequestFuture = future;
+    Futures.addCallback(
+        future,
+        new FutureCallback<ResponseAndLoadInfos>() {
+          @Override
+          @SuppressWarnings("ReferenceEquality") // Intentional check for future identity.
+          public void onSuccess(ResponseAndLoadInfos result) {
+            if (future != currentProvisionRequestFuture) {
+              // This event is stale.
+              return;
+            }
+            currentProvisionRequestFuture = null;
+            onProvisionResponse(result.response);
+          }
+
+          @Override
+          @SuppressWarnings("ReferenceEquality") // Intentional check for future identity.
+          public void onFailure(Throwable error) {
+            if (future != currentProvisionRequestFuture || (state != STATE_OPENING && !isOpen())) {
+              // This event is stale.
+              return;
+            }
+            currentProvisionRequestFuture = null;
+            provisioningManager.onProvisionError(error, /* thrownByExoMediaDrm= */ false);
+          }
+        },
+        responseHandler::post);
   }
 
   /* package */ void onProvisionCompleted() {
@@ -246,7 +279,7 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
-  /* package */ void onProvisionError(Exception error, boolean thrownByExoMediaDrm) {
+  /* package */ void onProvisionError(Throwable error, boolean thrownByExoMediaDrm) {
     onError(
         error,
         thrownByExoMediaDrm
@@ -316,9 +349,6 @@ import org.jspecify.annotations.Nullable;
     }
     if (++referenceCount == 1) {
       checkState(state == STATE_OPENING);
-      requestHandlerThread = new HandlerThread("ExoPlayer:DrmRequestHandler");
-      requestHandlerThread.start();
-      requestHandler = new RequestHandler(requestHandlerThread.getLooper());
       if (openInternal()) {
         doLicense(true);
       }
@@ -342,18 +372,18 @@ import org.jspecify.annotations.Nullable;
     if (--referenceCount == 0) {
       // Assigning null to various non-null variables for clean-up.
       state = STATE_RELEASED;
-      Util.castNonNull(responseHandler).removeCallbacksAndMessages(null);
-      Util.castNonNull(requestHandler).release();
-      requestHandler = null;
-      Util.castNonNull(requestHandlerThread).quit();
-      requestHandlerThread = null;
+      if (currentKeyRequestFuture != null) {
+        currentKeyRequestFuture.cancel(/* mayInterruptIfRunning= */ false);
+        currentKeyRequestFuture = null;
+      }
+      if (currentProvisionRequestFuture != null) {
+        currentProvisionRequestFuture.cancel(/* mayInterruptIfRunning= */ false);
+        currentProvisionRequestFuture = null;
+      }
+      responseHandler.removeCallbacksAndMessages(null);
+      requestExecutorService.shutdown();
       cryptoConfig = null;
       lastException = null;
-      currentKeyRequest = null;
-      synchronized (keyRequestInfoLock) {
-        currentKeyRequestInfo = null;
-      }
-      currentProvisionRequest = null;
       if (sessionId != null) {
         mediaDrm.closeSession(sessionId);
         sessionId = null;
@@ -407,20 +437,14 @@ import org.jspecify.annotations.Nullable;
     return false;
   }
 
-  private void onProvisionResponse(Object request, Object response) {
-    if (request != currentProvisionRequest || (state != STATE_OPENING && !isOpen())) {
+  private void onProvisionResponse(MediaDrmCallback.Response response) {
+    if (state != STATE_OPENING && !isOpen()) {
       // This event is stale.
-      return;
-    }
-    currentProvisionRequest = null;
-
-    if (response instanceof Exception) {
-      provisioningManager.onProvisionError((Exception) response, /* thrownByExoMediaDrm= */ false);
       return;
     }
 
     try {
-      mediaDrm.provideProvisionResponse(((MediaDrmCallback.Response) response).data);
+      mediaDrm.provideProvisionResponse(response.data);
     } catch (Exception e) {
       provisioningManager.onProvisionError(e, /* thrownByExoMediaDrm= */ true);
       return;
@@ -439,7 +463,7 @@ import org.jspecify.annotations.Nullable;
       case DefaultDrmSessionManager.MODE_PLAYBACK:
       case DefaultDrmSessionManager.MODE_QUERY:
         if (offlineLicenseKeySetId == null) {
-          postKeyRequest(sessionId, ExoMediaDrm.KEY_TYPE_STREAMING, allowRetry);
+          requestKeys(sessionId, ExoMediaDrm.KEY_TYPE_STREAMING, allowRetry);
         } else if (state == STATE_OPENED_WITH_KEYS || restoreKeys()) {
           long licenseDurationRemainingSec = getLicenseDurationRemainingSec();
           if (mode == DefaultDrmSessionManager.MODE_PLAYBACK
@@ -449,7 +473,7 @@ import org.jspecify.annotations.Nullable;
                 "Offline license has expired or will expire soon. "
                     + "Remaining seconds: "
                     + licenseDurationRemainingSec);
-            postKeyRequest(sessionId, ExoMediaDrm.KEY_TYPE_OFFLINE, allowRetry);
+            requestKeys(sessionId, ExoMediaDrm.KEY_TYPE_OFFLINE, allowRetry);
           } else if (licenseDurationRemainingSec <= 0) {
             onError(new KeysExpiredException(), DrmUtil.ERROR_SOURCE_LICENSE_ACQUISITION);
           } else {
@@ -460,13 +484,13 @@ import org.jspecify.annotations.Nullable;
         break;
       case DefaultDrmSessionManager.MODE_DOWNLOAD:
         if (offlineLicenseKeySetId == null || restoreKeys()) {
-          postKeyRequest(sessionId, ExoMediaDrm.KEY_TYPE_OFFLINE, allowRetry);
+          requestKeys(sessionId, ExoMediaDrm.KEY_TYPE_OFFLINE, allowRetry);
         }
         break;
       case DefaultDrmSessionManager.MODE_RELEASE:
         checkNotNull(offlineLicenseKeySetId);
         checkNotNull(this.sessionId);
-        postKeyRequest(offlineLicenseKeySetId, ExoMediaDrm.KEY_TYPE_RELEASE, allowRetry);
+        requestKeys(offlineLicenseKeySetId, ExoMediaDrm.KEY_TYPE_RELEASE, allowRetry);
         break;
       default:
         break;
@@ -492,42 +516,56 @@ import org.jspecify.annotations.Nullable;
     return min(pair.first, pair.second);
   }
 
-  private void postKeyRequest(byte[] scope, int type, boolean allowRetry) {
+  private void requestKeys(byte[] scope, int type, boolean allowRetry) {
+    if (currentKeyRequestFuture != null) {
+      currentKeyRequestFuture.cancel(/* mayInterruptIfRunning= */ false);
+      currentKeyRequestFuture = null;
+    }
     try {
-      synchronized (keyRequestInfoLock) {
-        currentKeyRequestInfo = new KeyRequestInfo.Builder();
-        if (schemeDatas != null) {
-          currentKeyRequestInfo.setSchemeDatas(schemeDatas);
-        }
-      }
-      currentKeyRequest = mediaDrm.getKeyRequest(scope, schemeDatas, type, keyRequestParameters);
-      Util.castNonNull(requestHandler).post(MSG_KEYS, checkNotNull(currentKeyRequest), allowRetry);
+      KeyRequest keyRequest =
+          mediaDrm.getKeyRequest(scope, schemeDatas, type, keyRequestParameters);
+      ListenableFuture<ResponseAndLoadInfos> future =
+          executeRequest(allowRetry, () -> callback.executeKeyRequest(uuid, keyRequest));
+      currentKeyRequestFuture = future;
+      Futures.addCallback(
+          future,
+          new FutureCallback<ResponseAndLoadInfos>() {
+            @Override
+            @SuppressWarnings("ReferenceEquality") // Intentional check for future identity.
+            public void onSuccess(ResponseAndLoadInfos result) {
+              if (future != currentKeyRequestFuture) {
+                // This event is stale.
+                return;
+              }
+              currentKeyRequestFuture = null;
+              onKeyResponse(result);
+            }
+
+            @Override
+            @SuppressWarnings("ReferenceEquality") // Intentional check for future identity.
+            public void onFailure(Throwable error) {
+              if (future != currentKeyRequestFuture || !isOpen()) {
+                // This event is stale.
+                return;
+              }
+              currentKeyRequestFuture = null;
+              onKeysError(error, /* thrownByExoMediaDrm= */ false);
+            }
+          },
+          responseHandler::post);
     } catch (Exception | NoSuchMethodError e) {
       onKeysError(e, /* thrownByExoMediaDrm= */ true);
     }
   }
 
-  private void onKeyResponse(Object request, Object response) {
-    if (request != currentKeyRequest || !isOpen()) {
+  private void onKeyResponse(ResponseAndLoadInfos result) {
+    if (!isOpen()) {
       // This event is stale.
-      return;
-    }
-    currentKeyRequest = null;
-    KeyRequestInfo keyRequestInfo;
-    synchronized (keyRequestInfoLock) {
-      // currentKeyRequest and currentKeyRequestInfo are assigned together, and nulled-out together,
-      // so it must be non-null here.
-      keyRequestInfo = checkNotNull(currentKeyRequestInfo).build();
-      currentKeyRequestInfo = null;
-    }
-
-    if (response instanceof Exception || response instanceof NoSuchMethodError) {
-      onKeysError((Throwable) response, /* thrownByExoMediaDrm= */ false);
       return;
     }
 
     try {
-      byte[] responseData = ((MediaDrmCallback.Response) response).data;
+      byte[] responseData = result.response.data;
 
       if (mode == DefaultDrmSessionManager.MODE_RELEASE) {
         mediaDrm.provideKeyResponse(Util.castNonNull(offlineLicenseKeySetId), responseData);
@@ -544,6 +582,14 @@ import org.jspecify.annotations.Nullable;
           offlineLicenseKeySetId = keySetId;
         }
         state = STATE_OPENED_WITH_KEYS;
+        KeyRequestInfo.Builder keyRequestInfoBuilder = new KeyRequestInfo.Builder();
+        if (schemeDatas != null) {
+          keyRequestInfoBuilder.setSchemeDatas(schemeDatas);
+        }
+        for (LoadEventInfo loadInfo : result.loadInfos) {
+          keyRequestInfoBuilder.addLoadInfo(loadInfo);
+        }
+        KeyRequestInfo keyRequestInfo = keyRequestInfoBuilder.build();
         dispatchEvent(eventDispatcher -> eventDispatcher.drmKeysLoaded(keyRequestInfo));
       }
     } catch (Exception | NoSuchMethodError e) {
@@ -621,166 +667,136 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
+  private ListenableFuture<ResponseAndLoadInfos> executeRequest(
+      boolean allowRetry, Callable<MediaDrmCallback.Response> request) {
+    long taskId = LoadEventInfo.getNewId();
+    long startTimeMs = SystemClock.elapsedRealtime();
+    ListenableFuture<ResponseAndLoadInfos> future =
+        scheduleRequestWithRetry(
+            /* delayMs= */ 0,
+            taskId,
+            allowRetry,
+            startTimeMs,
+            /* errorCount= */ 0,
+            /* loadInfos= */ ImmutableList.builder(),
+            request);
+    future.addListener(
+        () -> loadErrorHandlingPolicy.onLoadTaskConcluded(taskId),
+        // Every completion/cancellation path of future (including catchingAsync) runs on
+        // playbackLooper; directExecutor() keeps onLoadTaskConcluded on playbackLooper and runs
+        // it synchronously on cancel before release() clears responseHandler messages.
+        directExecutor());
+    return future;
+  }
+
+  private ListenableFuture<ResponseAndLoadInfos> scheduleRequestWithRetry(
+      long delayMs,
+      long taskId,
+      boolean allowRetry,
+      long startTimeMs,
+      int errorCount,
+      ImmutableList.Builder<LoadEventInfo> loadInfos,
+      Callable<MediaDrmCallback.Response> request) {
+    ListenableFuture<ResponseAndLoadInfos> attempt;
+    try {
+      attempt =
+          requestExecutorService.schedule(
+              () -> {
+                MediaDrmCallback.Response response = request.call();
+                if (response.loadEventInfo != null) {
+                  loadInfos.add(
+                      response
+                          .loadEventInfo
+                          .buildUpon()
+                          .setLoadTaskId(taskId)
+                          .setLoadDurationMs(SystemClock.elapsedRealtime() - startTimeMs)
+                          .build());
+                }
+                return new ResponseAndLoadInfos(response, loadInfos.build());
+              },
+              delayMs,
+              MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      return immediateCancelledFuture();
+    }
+    return Futures.catchingAsync(
+        attempt,
+        Throwable.class,
+        throwable -> {
+          if (!(throwable instanceof MediaDrmCallbackException)) {
+            Log.w(
+                TAG,
+                "Key/provisioning request produced an unexpected exception. Not retrying.",
+                throwable);
+            return immediateFailedFuture(throwable);
+          }
+          long retryDelayMs =
+              allowRetry
+                  ? getRetryDelayMs(
+                      taskId,
+                      startTimeMs,
+                      errorCount + 1,
+                      loadInfos::add,
+                      (MediaDrmCallbackException) throwable)
+                  : C.TIME_UNSET;
+          if (retryDelayMs == C.TIME_UNSET) {
+            return immediateFailedFuture(throwable);
+          }
+          return scheduleRequestWithRetry(
+              retryDelayMs,
+              taskId,
+              /* allowRetry= */ true,
+              startTimeMs,
+              errorCount + 1,
+              loadInfos,
+              request);
+        },
+        responseHandler::post);
+  }
+
+  private long getRetryDelayMs(
+      long taskId,
+      long startTimeMs,
+      int errorCount,
+      Consumer<LoadEventInfo> retryLoadInfoConsumer,
+      MediaDrmCallbackException exception) {
+    if (errorCount > loadErrorHandlingPolicy.getMinimumLoadableRetryCount(C.DATA_TYPE_DRM)) {
+      return C.TIME_UNSET;
+    }
+    LoadEventInfo loadEventInfo =
+        new LoadEventInfo.Builder(taskId, exception.dataSpec, SystemClock.elapsedRealtime())
+            .setUri(exception.uriAfterRedirects)
+            .setResponseHeaders(exception.responseHeaders)
+            .setLoadDurationMs(SystemClock.elapsedRealtime() - startTimeMs)
+            .setBytesLoaded(exception.bytesLoaded)
+            .build();
+    MediaLoadData mediaLoadData = new MediaLoadData(C.DATA_TYPE_DRM);
+    IOException loadErrorCause =
+        exception.getCause() instanceof IOException
+            ? (IOException) exception.getCause()
+            : new UnexpectedDrmSessionException(exception.getCause());
+    long retryDelayMs =
+        loadErrorHandlingPolicy.getRetryDelayMsFor(
+            new LoadErrorInfo(loadEventInfo, mediaLoadData, loadErrorCause, errorCount));
+    if (retryDelayMs == C.TIME_UNSET) {
+      // The error is fatal.
+      return C.TIME_UNSET;
+    }
+    retryLoadInfoConsumer.accept(loadEventInfo);
+    return retryDelayMs;
+  }
+
   // Internal classes.
 
-  @SuppressLint("HandlerLeak")
-  private class ResponseHandler extends Handler {
+  private static final class ResponseAndLoadInfos {
 
-    public ResponseHandler(Looper looper) {
-      super(looper);
-    }
+    final MediaDrmCallback.Response response;
+    final ImmutableList<LoadEventInfo> loadInfos;
 
-    @Override
-    @SuppressWarnings("unchecked")
-    public void handleMessage(Message msg) {
-      Pair<Object, Object> requestAndResponse = (Pair<Object, Object>) msg.obj;
-      Object request = requestAndResponse.first;
-      Object response = requestAndResponse.second;
-      switch (msg.what) {
-        case MSG_PROVISION:
-          onProvisionResponse(request, response);
-          break;
-        case MSG_KEYS:
-          onKeyResponse(request, response);
-          break;
-        default:
-          break;
-      }
-    }
-  }
-
-  @SuppressLint("HandlerLeak")
-  private class RequestHandler extends Handler {
-
-    @GuardedBy("this")
-    private boolean isReleased;
-
-    public RequestHandler(Looper backgroundLooper) {
-      super(backgroundLooper);
-    }
-
-    void post(int what, Object request, boolean allowRetry) {
-      RequestTask requestTask =
-          new RequestTask(
-              LoadEventInfo.getNewId(),
-              allowRetry,
-              /* startTimeMs= */ SystemClock.elapsedRealtime(),
-              request);
-      obtainMessage(what, requestTask).sendToTarget();
-    }
-
-    @Override
-    public void handleMessage(Message msg) {
-      RequestTask requestTask = (RequestTask) msg.obj;
-      Object response;
-      try {
-        switch (msg.what) {
-          case MSG_PROVISION:
-            response =
-                callback.executeProvisionRequest(uuid, (ProvisionRequest) requestTask.request);
-            break;
-          case MSG_KEYS:
-            MediaDrmCallback.Response keyResponse =
-                callback.executeKeyRequest(uuid, (KeyRequest) requestTask.request);
-            response = keyResponse;
-            synchronized (keyRequestInfoLock) {
-              if (currentKeyRequestInfo != null && keyResponse.loadEventInfo != null) {
-                currentKeyRequestInfo.addLoadInfo(
-                    keyResponse
-                        .loadEventInfo
-                        .buildUpon()
-                        .setLoadTaskId(requestTask.taskId)
-                        .setLoadDurationMs(SystemClock.elapsedRealtime() - requestTask.startTimeMs)
-                        .build());
-              }
-            }
-            break;
-          default:
-            throw new RuntimeException();
-        }
-      } catch (MediaDrmCallbackException e) {
-        if (maybeRetryRequest(msg, e)) {
-          return;
-        }
-        response = e;
-      } catch (Exception e) {
-        Log.w(TAG, "Key/provisioning request produced an unexpected exception. Not retrying.", e);
-        response = e;
-      }
-      loadErrorHandlingPolicy.onLoadTaskConcluded(requestTask.taskId);
-      synchronized (this) {
-        if (!isReleased) {
-          responseHandler
-              .obtainMessage(msg.what, Pair.create(requestTask.request, response))
-              .sendToTarget();
-        }
-      }
-    }
-
-    private boolean maybeRetryRequest(Message originalMsg, MediaDrmCallbackException exception) {
-      RequestTask requestTask = (RequestTask) originalMsg.obj;
-      if (!requestTask.allowRetry) {
-        return false;
-      }
-      requestTask.errorCount++;
-      if (requestTask.errorCount
-          > loadErrorHandlingPolicy.getMinimumLoadableRetryCount(C.DATA_TYPE_DRM)) {
-        return false;
-      }
-      LoadEventInfo loadEventInfo =
-          new LoadEventInfo.Builder(
-                  requestTask.taskId, exception.dataSpec, SystemClock.elapsedRealtime())
-              .setUri(exception.uriAfterRedirects)
-              .setResponseHeaders(exception.responseHeaders)
-              .setLoadDurationMs(SystemClock.elapsedRealtime() - requestTask.startTimeMs)
-              .setBytesLoaded(exception.bytesLoaded)
-              .build();
-      MediaLoadData mediaLoadData = new MediaLoadData(C.DATA_TYPE_DRM);
-      IOException loadErrorCause =
-          exception.getCause() instanceof IOException
-              ? (IOException) exception.getCause()
-              : new UnexpectedDrmSessionException(exception.getCause());
-      long retryDelayMs =
-          loadErrorHandlingPolicy.getRetryDelayMsFor(
-              new LoadErrorInfo(
-                  loadEventInfo, mediaLoadData, loadErrorCause, requestTask.errorCount));
-      if (retryDelayMs == C.TIME_UNSET) {
-        // The error is fatal.
-        return false;
-      }
-      synchronized (keyRequestInfoLock) {
-        if (currentKeyRequestInfo != null) {
-          currentKeyRequestInfo.addLoadInfo(loadEventInfo);
-        }
-      }
-      synchronized (this) {
-        if (!isReleased) {
-          sendMessageDelayed(Message.obtain(originalMsg), retryDelayMs);
-          return true;
-        }
-      }
-      return false;
-    }
-
-    public synchronized void release() {
-      removeCallbacksAndMessages(/* token= */ null);
-      isReleased = true;
-    }
-  }
-
-  private static final class RequestTask {
-
-    public final long taskId;
-    public final boolean allowRetry;
-    public final long startTimeMs;
-    public final Object request;
-    public int errorCount;
-
-    public RequestTask(long taskId, boolean allowRetry, long startTimeMs, Object request) {
-      this.taskId = taskId;
-      this.allowRetry = allowRetry;
-      this.startTimeMs = startTimeMs;
-      this.request = request;
+    ResponseAndLoadInfos(
+        MediaDrmCallback.Response response, ImmutableList<LoadEventInfo> loadInfos) {
+      this.response = response;
+      this.loadInfos = loadInfos;
     }
   }
 }

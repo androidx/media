@@ -81,8 +81,13 @@ public interface AudioSink {
   interface Listener {
 
     /**
-     * Called when the audio sink handles a buffer whose timestamp is discontinuous with the last
-     * buffer handled since it was reset.
+     * Called when the audio sink's playout reaches a buffer whose timestamp is discontinuous with
+     * the previous buffer handled since it was flushed or reset.
+     *
+     * <p>Implementations must call this callback synchronously (for example, during {@link
+     * #getCurrentPositionUs(boolean)}) before {@link #getCurrentPositionUs(boolean)} first returns
+     * a position at or after the discontinuous buffer, and not while {@link
+     * #getCurrentPositionUs(boolean)} is still returning positions from earlier buffers.
      */
     void onPositionDiscontinuity();
 
@@ -713,6 +718,9 @@ public interface AudioSink {
    * Returns the playback position in the stream starting at zero, in microseconds, or {@link
    * #CURRENT_POSITION_NOT_SET} if it is not yet available.
    *
+   * <p>If playout has reached a buffer with a timestamp discontinuity, this method may
+   * synchronously call {@link Listener#onPositionDiscontinuity()} before returning.
+   *
    * @param sourceEnded Specify {@code true} if no more input buffers will be provided.
    * @return The playback position relative to the start of playback, in microseconds.
    */
@@ -757,8 +765,9 @@ public interface AudioSink {
   /**
    * Attempts to process data from a {@link ByteBuffer}, starting from its current position and
    * ending at its limit (exclusive). The position of the {@link ByteBuffer} is advanced by the
-   * number of bytes that were handled. {@link Listener#onPositionDiscontinuity()} will be called if
-   * {@code presentationTimeUs} is discontinuous with the last buffer handled since the last reset.
+   * number of bytes that were handled. {@link Listener#onPositionDiscontinuity()} will be called
+   * when playout reaches the buffer if {@code presentationTimeUs} is discontinuous with the last
+   * buffer handled since the last flush or reset.
    *
    * <p>Returns whether the data was handled in full. If the data was not handled in full then the
    * same {@link ByteBuffer} must be provided to subsequent calls until it has been fully consumed,

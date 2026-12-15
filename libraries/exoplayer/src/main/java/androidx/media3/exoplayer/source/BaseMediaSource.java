@@ -20,6 +20,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Handler;
 import android.os.Looper;
+import androidx.annotation.CallSuper;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.TransferListener;
@@ -47,6 +49,7 @@ public abstract class BaseMediaSource implements MediaSource {
 
   private @Nullable Looper looper;
   private @Nullable Timeline timeline;
+  private @Nullable MediaItem updatedMediaItem;
   private @Nullable PlayerId playerId;
   private @Nullable BandwidthMeter bandwidthMeter;
 
@@ -92,6 +95,7 @@ public abstract class BaseMediaSource implements MediaSource {
    */
   protected final void refreshSourceInfo(Timeline timeline) {
     this.timeline = timeline;
+    this.updatedMediaItem = null;
     for (MediaSourceCaller caller : mediaSourceCallers) {
       caller.onSourceInfoRefreshed(/* source= */ this, timeline);
     }
@@ -248,6 +252,15 @@ public abstract class BaseMediaSource implements MediaSource {
   }
 
   @UnstableApi
+  @CallSuper
+  @Override
+  public void updateMediaItem(MediaItem mediaItem) {
+    if (timeline != null) {
+      updatedMediaItem = mediaItem;
+    }
+  }
+
+  @UnstableApi
   @Override
   public final void prepareSource(
       MediaSourceCaller caller, PlayerId playerId, BandwidthMeter bandwidthMeter) {
@@ -256,6 +269,7 @@ public abstract class BaseMediaSource implements MediaSource {
     this.playerId = playerId;
     this.bandwidthMeter = bandwidthMeter;
     @Nullable Timeline timeline = this.timeline;
+    @Nullable MediaItem updatedMediaItem = this.updatedMediaItem;
     mediaSourceCallers.add(caller);
     if (this.looper == null) {
       this.looper = looper;
@@ -263,7 +277,11 @@ public abstract class BaseMediaSource implements MediaSource {
       prepareSourceInternal(bandwidthMeter.getTransferListener());
     } else if (timeline != null) {
       enable(caller);
-      caller.onSourceInfoRefreshed(/* source= */ this, timeline);
+      caller.onSourceInfoRefreshed(
+          /* source= */ this,
+          updatedMediaItem != null && !timeline.isEmpty()
+              ? TimelineWithUpdatedMediaItem.create(timeline, updatedMediaItem)
+              : timeline);
     }
   }
 
@@ -295,6 +313,7 @@ public abstract class BaseMediaSource implements MediaSource {
     if (mediaSourceCallers.isEmpty()) {
       looper = null;
       timeline = null;
+      updatedMediaItem = null;
       playerId = null;
       enabledMediaSourceCallers.clear();
       releaseSourceInternal();

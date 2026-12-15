@@ -42,6 +42,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import org.junit.Test;
@@ -88,7 +89,9 @@ public class PlaybackPendingIntentBuilderTest {
             .build();
 
     Intent intent = shadowOf(pendingIntent).getSavedIntent();
-    KeyEvent keyEvent = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    KeyEvent keyEvent =
+        BundleCollectionUtil.getParcelable(
+            intent.getExtras(), Intent.EXTRA_KEY_EVENT, KeyEvent.class);
     assertThat(keyEvent.getAction()).isEqualTo(KeyEvent.ACTION_DOWN);
     assertThat(keyEvent.getKeyCode()).isEqualTo(scenario.keyCode);
     assertThat(intent.getAction()).isEqualTo(Intent.ACTION_MEDIA_BUTTON);
@@ -179,7 +182,9 @@ public class PlaybackPendingIntentBuilderTest {
             "test_session_id",
             MediaLibraryService.class);
 
-    KeyEvent keyEvent = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    KeyEvent keyEvent =
+        BundleCollectionUtil.getParcelable(
+            intent.getExtras(), Intent.EXTRA_KEY_EVENT, KeyEvent.class);
     assertThat(keyEvent.getAction()).isEqualTo(KeyEvent.ACTION_DOWN);
     assertThat(keyEvent.getKeyCode()).isEqualTo(KEYCODE_MEDIA_REWIND);
     assertThat(intent.getAction()).isEqualTo(Intent.ACTION_MEDIA_BUTTON);

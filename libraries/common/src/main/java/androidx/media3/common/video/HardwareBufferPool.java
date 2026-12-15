@@ -17,6 +17,7 @@ package androidx.media3.common.video;
 
 import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.hardware.HardwareBuffer;
@@ -35,6 +36,18 @@ import org.jspecify.annotations.Nullable;
  * <p>This class manages a fixed-capacity pool of {@link HardwareBuffer}s that can be dequeued with
  * a specific {@link Format} and usage flags. Dequeued buffers should be returned to the pool using
  * {@link #recycle(HardwareBuffer, SyncFenceWrapper)} for reuse.
+ *
+ * <p><b>Fence ownership lifecycle:</b>
+ *
+ * <ul>
+ *   <li>{@link #get} transfers ownership of {@link HardwareBufferWithFence#acquireFence} to the
+ *       caller ({@code null} for newly allocated or unfenced buffers), which must wait on and close
+ *       it before writing.
+ *   <li>{@link #recycle} takes ownership of {@code fence} without waiting on it, storing it as the
+ *       buffer's next {@code acquireFence}.
+ *   <li>The pool never waits on or clears stored fences; it closes them only when discarding a
+ *       buffer (format mismatch, re-recycling an already-pooled buffer, or {@link #release()}).
+ * </ul>
  *
  * <p>Methods can be called from any thread.
  */
@@ -107,16 +120,12 @@ public final class HardwareBufferPool {
       if (isReleased) {
         return null;
       }
-      @Nullable HardwareBufferWithFence hardwareBufferWithFence;
-      while ((hardwareBufferWithFence = pool.poll()) != null) {
-        HardwareBuffer buffer = hardwareBufferWithFence.hardwareBuffer;
-        if (isCompatible(buffer, format, usageFlags)) {
-          return hardwareBufferWithFence;
-        } else {
-          buffer.close();
-          closeFence(hardwareBufferWithFence.acquireFence);
-          allocatedBufferCount--;
-        }
+      evictIncompatibleBuffersFromFront(format, usageFlags);
+      @Nullable HardwareBufferWithFence next = pool.peek();
+      // An unfenced buffer is already idle; once at capacity, reuse the oldest fenced buffer in
+      // FIFO order so the caller receives its acquireFence (stored in recycle()).
+      if (next != null && (next.acquireFence == null || allocatedBufferCount >= capacity)) {
+        return pool.poll();
       }
       if (allocatedBufferCount >= capacity) {
         this.wakeupListener = wakeupListener;
@@ -130,6 +139,10 @@ public final class HardwareBufferPool {
   /**
    * Returns a {@link HardwareBuffer} to the pool.
    *
+   * <p>This method does not wait on {@code fence}; it takes ownership of {@code fence} and stores
+   * it as the {@link HardwareBufferWithFence#acquireFence} to be waited on when the buffer is next
+   * dequeued via {@link #get}.
+   *
    * @param buffer The {@link HardwareBuffer} to return.
    * @param fence An optional {@link SyncFenceWrapper} that must be reached before the buffer can be
    *     reused.
@@ -139,9 +152,6 @@ public final class HardwareBufferPool {
   public void recycle(HardwareBuffer buffer, @Nullable SyncFenceWrapper fence) {
     checkArgument(!buffer.isClosed());
     @Nullable Runnable listenerToRun = null;
-    // TODO: b/479415385 - Do not close the fence here, reuse it as the acquire fence for this
-    // buffer.
-    closeFence(fence);
     synchronized (lock) {
       if (isReleased) {
         buffer.close();
@@ -150,13 +160,15 @@ public final class HardwareBufferPool {
       }
       // Ensure the same buffer is not added to the pool multiple times.
       if (!poolContainsBuffer(buffer)) {
-        // TODO: b/479415385 - Handle combining fences if the same buffer is returned multiple
-        // times.
-        pool.add(new HardwareBufferWithFence(buffer, /* acquireFence= */ null));
+        pool.add(new HardwareBufferWithFence(buffer, fence));
         if (wakeupListener != null) {
           listenerToRun = wakeupListener;
           wakeupListener = null;
         }
+      } else {
+        // TODO: b/479415385 - Handle combining fences if the same buffer is returned multiple
+        // times.
+        closeFence(fence);
       }
     }
     if (listenerToRun != null) {
@@ -181,6 +193,17 @@ public final class HardwareBufferPool {
         hardwareBufferWithFence.hardwareBuffer.close();
         closeFence(hardwareBufferWithFence.acquireFence);
       }
+    }
+  }
+
+  @GuardedBy("lock")
+  private void evictIncompatibleBuffersFromFront(Format format, @Frame.Usage long usageFlags) {
+    while (!pool.isEmpty()
+        && !isCompatible(checkNotNull(pool.peek()).hardwareBuffer, format, usageFlags)) {
+      HardwareBufferWithFence evicted = checkNotNull(pool.poll());
+      evicted.hardwareBuffer.close();
+      closeFence(evicted.acquireFence);
+      allocatedBufferCount--;
     }
   }
 

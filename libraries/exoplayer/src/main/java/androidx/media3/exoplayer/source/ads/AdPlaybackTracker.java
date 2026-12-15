@@ -30,6 +30,7 @@ import androidx.media3.common.Metadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.Log;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -100,12 +101,21 @@ public final class AdPlaybackTracker {
     /**
      * Called when an {@link AdsMediaSource} session starts for the given {@code adsId}.
      *
+     * <p>Not called if the session is stopped before starting completes (for example, from {@link
+     * AdsLoader.EventListener#onAdPlaybackState} while publishing the initial {@link
+     * AdPlaybackState} in {@link #startSession}); in that case, {@link #onSessionStopped} is not
+     * called either.
+     *
      * @param adsId The session identifier.
      * @param contentMediaItem The content {@link MediaItem} for the session.
      * @param adViewProvider The {@link AdViewProvider} for the session.
+     * @param volume The initial player volume, with 0 being silence and 1 being unity gain (or when
+     *     {@link Player#COMMAND_GET_VOLUME} is unavailable, {@code 1f} if {@link
+     *     Player#COMMAND_GET_TRACKS} is available and an audio track is selected, and {@code 0f}
+     *     otherwise).
      */
     default void onSessionStarted(
-        Object adsId, MediaItem contentMediaItem, AdViewProvider adViewProvider) {}
+        Object adsId, MediaItem contentMediaItem, AdViewProvider adViewProvider, float volume) {}
 
     /**
      * Called when an ad period completes preparation in {@link AdsMediaSource}.
@@ -164,6 +174,19 @@ public final class AdPlaybackTracker {
     /**
      * Called when timed {@link Metadata} is emitted while playing the specified ad.
      *
+     * <p>Metadata emitted while an ad is buffering before {@link #onAdStarted} (for example, at
+     * presentation time {@code 0} of a pre-roll ad) is deferred and delivered immediately after
+     * {@link #onAdStarted} once playback of the ad starts. Deferred metadata is discarded if the ad
+     * does not start (for example, if the ad is skipped or errors, an {@link AdPlaybackState}
+     * update marks it as no longer unplayed, playback moves away from the ad, or the player or
+     * session changes).
+     *
+     * <p>Note: Because {@link Player.Listener#onMetadata} does not identify the owning period,
+     * timed metadata emitted at the start of a newly entered period before {@link
+     * Player.Listener#onPositionDiscontinuity} updates the player's current period (such as at
+     * presentation time {@code 0} when transitioning from content to a mid-roll ad or between ads
+     * in an ad pod) may be dropped or attributed to the preceding ad.
+     *
      * @param adsId The session identifier.
      * @param adGroupIndex The ad group index.
      * @param adIndexInAdGroup The ad index in the ad group.
@@ -211,6 +234,11 @@ public final class AdPlaybackTracker {
     /**
      * Called when all scheduled ads for {@code adsId} have completed, skipped, or errored.
      *
+     * <p>When {@code adPlaybackState} {@linkplain AdPlaybackState#endsWithLivePostrollPlaceHolder()
+     * ends with a live postroll placeholder}, this callback is withheld while the content is
+     * dynamic (meaning new ad groups may still arrive) and fires once the stream becomes static
+     * (and no ad group is active).
+     *
      * @param adsId The session identifier.
      * @param adPlaybackState The current {@link AdPlaybackState}.
      */
@@ -224,15 +252,24 @@ public final class AdPlaybackTracker {
     default void onContentCompleted(Object adsId) {}
 
     /**
-     * Called when the player volume changes for an active session.
+     * Called for every active session whose effective player volume changes (via {@link
+     * Player.Listener#onVolumeChanged}, {@link Player.Listener#onTracksChanged}, {@link
+     * Player.Listener#onAvailableCommandsChanged}, or when attaching a {@link Player} with a
+     * different volume in {@link #setPlayer}), including sessions whose window is not currently
+     * playing.
      *
      * @param adsId The session identifier.
-     * @param volumePercent The updated player volume as a percentage in {@code [0, 100]}.
+     * @param volume The updated player volume, with 0 being silence and 1 being unity gain (or when
+     *     {@link Player#COMMAND_GET_VOLUME} is unavailable, {@code 1f} if {@link
+     *     Player#COMMAND_GET_TRACKS} is available and an audio track is selected, and {@code 0f}
+     *     otherwise).
      */
-    default void onVolumeChanged(Object adsId, int volumePercent) {}
+    default void onVolumeChanged(Object adsId, float volume) {}
 
     /**
      * Called when the {@link AdsMediaSource} session for {@code adsId} is stopped.
+     *
+     * <p>Only called for sessions that were announced with {@link #onSessionStarted}.
      *
      * @param adsId The session identifier.
      * @param finalAdPlaybackState The final {@link AdPlaybackState} of the session.
@@ -315,16 +352,22 @@ public final class AdPlaybackTracker {
    * Sets the active {@link Player} and registers or unregisters the internal listener.
    *
    * <p>Setting a new player or {@code null} ends any active ad group on ongoing {@link
-   * AdsMediaSource} sessions.
+   * AdsMediaSource} sessions. Attaching a player with a different effective volume notifies {@link
+   * SdkBridge#onVolumeChanged} for all started sessions, whereas detaching ({@code null}) keeps the
+   * last reported volume.
    *
    * <p>Must be called on this tracker's {@link Looper} thread.
    *
    * @param player The {@link Player} to observe, or {@code null} to detach. If non-null, its {@link
-   *     Player#getApplicationLooper()} must match this tracker's {@link Looper}.
+   *     Player#getApplicationLooper()} must match this tracker's {@link Looper}, and both {@link
+   *     Player#COMMAND_GET_TIMELINE} and {@link Player#COMMAND_GET_CURRENT_MEDIA_ITEM} must be
+   *     available and remain available while attached.
    * @throws IllegalStateException If called on a thread other than this tracker's {@link Looper}
    *     thread or after {@link #release()}.
    * @throws IllegalArgumentException If {@code player} is non-null and its {@link
-   *     Player#getApplicationLooper()} does not match this tracker's {@link Looper}.
+   *     Player#getApplicationLooper()} does not match this tracker's {@link Looper}, or if {@link
+   *     Player#COMMAND_GET_TIMELINE} or {@link Player#COMMAND_GET_CURRENT_MEDIA_ITEM} is not
+   *     available.
    */
   public void setPlayer(@Nullable Player player) {
     verifyLooperThread();
@@ -513,7 +556,9 @@ public final class AdPlaybackTracker {
   /**
    * Registers an active {@link AdsMediaSource} session for {@code initialAdPlaybackState.adsId},
    * publishes {@code initialAdPlaybackState} to {@code eventListener}, and notifies {@link
-   * SdkBridge#onSessionStarted}.
+   * SdkBridge#onSessionStarted} (unless the session was stopped while publishing {@code
+   * initialAdPlaybackState}, in which case neither {@link SdkBridge#onSessionStarted} nor {@link
+   * SdkBridge#onSessionStopped} is called).
    *
    * <p>The {@code contentMediaItem} must have a non-null {@link MediaItem.AdsConfiguration} with an
    * {@link MediaItem.AdsConfiguration#adsId} equal to {@code initialAdPlaybackState.adsId}.
@@ -538,7 +583,8 @@ public final class AdPlaybackTracker {
       AdPlaybackState initialAdPlaybackState) {
     verifyLooperThread();
     Object adsId = checkNotNull(initialAdPlaybackState.adsId);
-    if (isReleased || player == null) {
+    @Nullable Player currentPlayer = this.player;
+    if (isReleased || currentPlayer == null) {
       // Run without ads after release or when no player is attached so that a still-active
       // AdsMediaSource is not stuck waiting for an initial AdPlaybackState.
       eventListener.onAdPlaybackState(new AdPlaybackState(adsId));
@@ -555,12 +601,15 @@ public final class AdPlaybackTracker {
         adsId);
     checkArgument(
         !sessionsByAdsId.containsKey(adsId), "Session already active for adsId: %s", adsId);
-    AdSession session = new AdSession(eventListener, initialAdPlaybackState, sessionCallback);
+    AdSession session =
+        new AdSession(
+            eventListener, initialAdPlaybackState, sessionCallback, getPlayerVolume(currentPlayer));
     sessionsByAdsId.put(adsId, session);
     // Publish before notifying the bridge so that a re-entrant updateAdPlaybackState() from
-    // onSessionStarted() is not overwritten by the initial state.
+    // onSessionStarted() is not overwritten by the initial state. The session reports its latest
+    // volume when started, so that a volume change during publishing is not lost.
     session.publishAdPlaybackState();
-    notifyBridge(bridge -> bridge.onSessionStarted(adsId, contentMediaItem, adViewProvider));
+    session.start(contentMediaItem, adViewProvider);
   }
 
   /**
@@ -620,8 +669,9 @@ public final class AdPlaybackTracker {
 
   /**
    * Unregisters the {@link AdsMediaSource} session for {@code adsId}, notifies {@link
-   * SdkBridge#onSessionStopped}, and returns the final {@link AdPlaybackState} (or {@code null} if
-   * this tracker is released or has no active session for {@code adsId}).
+   * SdkBridge#onSessionStopped} if {@link SdkBridge#onSessionStarted} was called for the session,
+   * and returns the final {@link AdPlaybackState} (or {@code null} if this tracker is released or
+   * has no active session for {@code adsId}).
    *
    * <p>The returned instance is a {@linkplain AdPlaybackState#copy() copy} of the session's final
    * state.
@@ -675,6 +725,7 @@ public final class AdPlaybackTracker {
 
   // Internal methods.
 
+  @SuppressWarnings("ReferenceEquality")
   private void setPlayerInternal(@Nullable Player player) {
     if (this.player == player) {
       return;
@@ -685,21 +736,53 @@ public final class AdPlaybackTracker {
           "Player application looper (%s) must match tracker looper (%s)",
           player.getApplicationLooper(),
           looper);
+      checkArgument(
+          player.isCommandAvailable(Player.COMMAND_GET_TIMELINE),
+          "Player must support Player.COMMAND_GET_TIMELINE");
+      checkArgument(
+          player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM),
+          "Player must support Player.COMMAND_GET_CURRENT_MEDIA_ITEM");
     }
     if (this.player != null) {
       this.player.removeListener(playerListener);
     }
     for (AdSession session : ImmutableList.copyOf(sessionsByAdsId.values())) {
-      // End the ad group for any active sessions when the player listener is removed.
-      if (session.isInAdGroup()) {
-        session.endAdGroup();
-      }
+      // End the ad group and discard pending metadata for active sessions when detaching.
+      session.handlePlayerDetached();
     }
     this.player = player;
     if (player != null) {
       player.addListener(playerListener);
     }
     notifyBridge(bridge -> bridge.onPlayerChanged(player));
+    if (player != null && this.player == player) {
+      syncVolume();
+      if (this.player == player) {
+        playerListener.updateCurrentSessionDynamicState(player);
+      }
+    }
+  }
+
+  private static float getPlayerVolume(Player player) {
+    if (player.isCommandAvailable(Player.COMMAND_GET_VOLUME)) {
+      return player.getVolume();
+    }
+    return player.isCommandAvailable(Player.COMMAND_GET_TRACKS)
+            && player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)
+        ? 1f
+        : 0f;
+  }
+
+  private void syncVolume() {
+    for (AdSession session : ImmutableList.copyOf(sessionsByAdsId.values())) {
+      // Re-read the player and its volume for every session: an SdkBridge may change the volume
+      // from onVolumeChanged, and a value captured before the loop would overwrite the newer one.
+      @Nullable Player currentPlayer = player;
+      if (currentPlayer == null) {
+        return;
+      }
+      session.setVolume(getPlayerVolume(currentPlayer));
+    }
   }
 
   private void stopSession(AdSession session) {
@@ -814,21 +897,72 @@ public final class AdPlaybackTracker {
   private final class PlayerListener implements Player.Listener {
 
     private final Timeline.Period scratchPeriod = new Timeline.Period();
+    private final Timeline.Window scratchWindow = new Timeline.Window();
 
     @Override
     public void onTimelineChanged(Timeline timeline, @Player.TimelineChangeReason int reason) {
       @Nullable Player currentPlayer = player;
-      if (currentPlayer == null || timeline.isEmpty()) {
+      if (currentPlayer == null || sessionsByAdsId.isEmpty()) {
+        return;
+      }
+      Timeline currentTimeline = currentPlayer.getCurrentTimeline();
+      if (currentTimeline.isEmpty()) {
         return;
       }
       @Nullable AdSession currentSession = getCurrentSession(currentPlayer, scratchPeriod);
-      if (currentSession == null) {
+      if (currentSession != null) {
+        updateSessionDynamicState(currentSession, currentPlayer, currentTimeline);
+        currentSession.reconcileActiveAd(
+            currentPlayer.isPlayingAd(),
+            currentPlayer.getCurrentAdGroupIndex(),
+            currentPlayer.getCurrentAdIndexInAdGroup());
+      }
+    }
+
+    @Override
+    public void onMediaItemTransition(
+        @Nullable MediaItem mediaItem, @Player.MediaItemTransitionReason int reason) {
+      @Nullable Player currentPlayer = player;
+      if (currentPlayer == null) {
         return;
       }
-      currentSession.reconcileActiveAd(
-          currentPlayer.isPlayingAd(),
-          currentPlayer.getCurrentAdGroupIndex(),
-          currentPlayer.getCurrentAdIndexInAdGroup());
+      updateCurrentSessionDynamicState(currentPlayer);
+    }
+
+    private void updateCurrentSessionDynamicState(Player currentPlayer) {
+      if (sessionsByAdsId.isEmpty()) {
+        return;
+      }
+      Timeline timeline = currentPlayer.getCurrentTimeline();
+      if (timeline.isEmpty()) {
+        return;
+      }
+      @Nullable AdSession currentSession = getCurrentSession(currentPlayer, scratchPeriod);
+      if (currentSession != null) {
+        updateSessionDynamicState(currentSession, currentPlayer, timeline);
+      }
+    }
+
+    private void updateSessionDynamicState(
+        AdSession currentSession, Player currentPlayer, Timeline timeline) {
+      int windowIndex = currentPlayer.getCurrentMediaItemIndex();
+      if (windowIndex >= 0 && windowIndex < timeline.getWindowCount()) {
+        currentSession.setIsDynamic(isContentDynamic(timeline, windowIndex));
+      }
+    }
+
+    private boolean isContentDynamic(Timeline timeline, int windowIndex) {
+      timeline.getWindow(windowIndex, scratchWindow);
+      // A placeholder window doesn't hold the real window information yet, so it's unknown whether
+      // the content is static.
+      if (scratchWindow.isDynamic || scratchWindow.isPlaceholder) {
+        return true;
+      }
+      if (!scratchWindow.isLive()) {
+        return false;
+      }
+      timeline.getPeriod(scratchWindow.lastPeriodIndex, scratchPeriod);
+      return scratchPeriod.durationUs == C.TIME_UNSET;
     }
 
     @Override
@@ -899,9 +1033,15 @@ public final class AdPlaybackTracker {
                     || reason == Player.DISCONTINUITY_REASON_SKIP)
                 && newPosition.adIndexInAdGroup != C.INDEX_UNSET
                 && newPosition.adIndexInAdGroup < oldPosition.adIndexInAdGroup;
-        if (!stayedOnSameAd && !preemptedByEarlierAdInSameGroup) {
-          oldSession.handleAdEnded(
-              oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup, reason, playWhenReady);
+        if (!stayedOnSameAd) {
+          if (preemptedByEarlierAdInSameGroup) {
+            // Covers the case when an earlier ad is re-enabled by the user and immediately
+            // promoted to play after the timeline refresh.
+            oldSession.handleAdPreempted(oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup);
+          } else {
+            oldSession.handleAdEnded(
+                oldPosition.adGroupIndex, oldPosition.adIndexInAdGroup, reason, playWhenReady);
+          }
         }
         if (!stayedInSameAdGroup) {
           oldSession.endAdGroup();
@@ -917,6 +1057,44 @@ public final class AdPlaybackTracker {
       if (newSession != null && currentPlayer.getPlaybackState() == Player.STATE_READY) {
         newSession.startAd(newPosition.adGroupIndex, newPosition.adIndexInAdGroup, playWhenReady);
       }
+    }
+
+    @Override
+    public void onTracksChanged(Tracks tracks) {
+      syncVolume();
+    }
+
+    @Override
+    public void onAvailableCommandsChanged(Player.Commands availableCommands) {
+      syncVolume();
+    }
+
+    // TODO(b/591868826): Remove the period-transition ordering caveat on SdkBridge.onAdMetadata
+    // once ExoPlayer orders timeUs = 0 metadata after onPositionDiscontinuity.
+    @Override
+    public void onMetadata(Metadata metadata) {
+      @Nullable Player currentPlayer = player;
+      if (currentPlayer == null || !currentPlayer.isPlayingAd()) {
+        return;
+      }
+      @Nullable AdSession session = getCurrentSession(currentPlayer, scratchPeriod);
+      if (session == null) {
+        return;
+      }
+      int adGroupIndex = currentPlayer.getCurrentAdGroupIndex();
+      int adIndexInAdGroup = currentPlayer.getCurrentAdIndexInAdGroup();
+      // Forward immediately if the ad has started, or allow AdSession to buffer metadata emitted
+      // while the player is still in STATE_BUFFERING waiting to start the ad (ignoring unstarted
+      // ads when already in another state, such as a player attached mid-ad).
+      if (session.isPlayingAd(adGroupIndex, adIndexInAdGroup)
+          || currentPlayer.getPlaybackState() == Player.STATE_BUFFERING) {
+        session.notifyAdMetadata(adGroupIndex, adIndexInAdGroup, metadata);
+      }
+    }
+
+    @Override
+    public void onVolumeChanged(float volume) {
+      syncVolume();
     }
 
     @Override

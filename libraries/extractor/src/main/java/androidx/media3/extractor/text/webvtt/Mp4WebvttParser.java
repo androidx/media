@@ -96,7 +96,7 @@ public final class Mp4WebvttParser implements SubtitleParser {
   }
 
   private static Cue parseVttCueBox(ParsableByteArray sampleData, int remainingCueBoxBytes) {
-    Cue.@Nullable Builder cueBuilder = null;
+    @Nullable String cueSettings = null;
     @Nullable CharSequence cueText = null;
     while (remainingCueBoxBytes > 0) {
       checkArgument(
@@ -110,7 +110,7 @@ public final class Mp4WebvttParser implements SubtitleParser {
       sampleData.skipBytes(payloadLength);
       remainingCueBoxBytes -= payloadLength;
       if (boxType == TYPE_sttg) {
-        cueBuilder = WebvttCueParser.parseCueSettingsList(boxPayload);
+        cueSettings = boxPayload;
       } else if (boxType == TYPE_payl) {
         cueText =
             WebvttCueParser.parseCueText(
@@ -122,8 +122,8 @@ public final class Mp4WebvttParser implements SubtitleParser {
     if (cueText == null) {
       cueText = "";
     }
-    return cueBuilder != null
-        ? cueBuilder.setText(cueText).build()
+    return cueSettings != null
+        ? WebvttCueParser.parseCueWithSettings(cueSettings, cueText)
         : WebvttCueParser.newCueForText(cueText);
   }
 }

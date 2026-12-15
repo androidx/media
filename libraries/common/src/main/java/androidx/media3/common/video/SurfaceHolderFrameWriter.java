@@ -24,7 +24,6 @@ import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
-import android.hardware.DataSpace;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageWriter;
@@ -77,6 +76,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
   private static final String TAG = "SHFrameWriter";
 
   private static final int CAPACITY = 2;
+  private static final long FENCE_WAIT_TIMEOUT_MS = 500;
 
   private final Object lock;
 
@@ -405,6 +405,23 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     ImageWriter imageWriterFromFrame = internalImage.imageWriter;
     long releaseTimeNs;
 
+    if (writeCompleteFence != null && SDK_INT < 33) {
+      boolean fenceSignaled;
+      try {
+        fenceSignaled = writeCompleteFence.awaitMs(FENCE_WAIT_TIMEOUT_MS);
+      } finally {
+        writeCompleteFence.close();
+      }
+      writeCompleteFence = null;
+      if (!fenceSignaled) {
+        Log.w(TAG, "Failed to wait for fence; dropping frame.");
+        synchronized (lock) {
+          releaseFrameResources(frame);
+        }
+        return;
+      }
+    }
+
     synchronized (lock) {
       if (this.imageWriter != imageWriterFromFrame) {
         // The ImageWriter has changed since this frame was dequeued. The previous writer was
@@ -419,12 +436,12 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       if (writeCompleteFence != null && SDK_INT >= 33) {
         try {
           image.setFence(writeCompleteFence.asSyncFence());
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
           listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
           releaseFrameResources(frame);
           return;
         } finally {
-          // The image holds its own duplicate of the fence file descriptor.
+          // On API 33+, the image holds its own duplicate of the fence file descriptor.
           writeCompleteFence.close();
         }
       }
@@ -593,12 +610,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
                 .setMaxImages(CAPACITY)
                 .setUsage(usage)
                 .setHardwareBufferFormat(expectedPixelFormat)
-                .setDataSpace(
-                    DataSpace.pack(
-                        colorSpaceToDataSpaceStandard(
-                            checkNotNull(currentFormat.colorInfo).colorSpace),
-                        colorTransferToDataSpaceTransfer(currentFormat.colorInfo.colorTransfer),
-                        colorRangeToDataSpaceRange(currentFormat.colorInfo.colorRange)))
+                .setDataSpace(checkNotNull(currentFormat.colorInfo).toDataSpace())
                 .build();
       } else {
         imageWriter = ImageWriter.newInstance(holder.getSurface(), CAPACITY);
@@ -652,9 +664,11 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     }
     try {
       if (hardwareBufferNativeHelpers != null) {
-        checkState(
-            hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
-                lastQueuedHardwareBuffer, checkNotNull(image.getHardwareBuffer())));
+        try (HardwareBuffer destinationHardwareBuffer = checkNotNull(image.getHardwareBuffer())) {
+          checkState(
+              hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
+                  lastQueuedHardwareBuffer, destinationHardwareBuffer));
+        }
       } else if (SDK_INT >= 29) {
         Bitmap bitmap =
             checkNotNull(
@@ -692,55 +706,6 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       this.image = image;
       this.imageWriter = imageWriter;
       this.needsCopy = needsCopy;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorSpaceToDataSpaceStandard(@C.ColorSpace int colorSpace) {
-    switch (colorSpace) {
-      case C.COLOR_SPACE_BT709:
-        return DataSpace.STANDARD_BT709;
-      case C.COLOR_SPACE_BT601:
-        return DataSpace.STANDARD_BT601_625;
-      case C.COLOR_SPACE_BT2020:
-        return DataSpace.STANDARD_BT2020;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.STANDARD_UNSPECIFIED;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorTransferToDataSpaceTransfer(@C.ColorTransfer int colorTransfer) {
-    switch (colorTransfer) {
-      case C.COLOR_TRANSFER_ST2084:
-        return DataSpace.TRANSFER_ST2084;
-      case C.COLOR_TRANSFER_HLG:
-        return DataSpace.TRANSFER_HLG;
-      case C.COLOR_TRANSFER_SDR:
-        return DataSpace.TRANSFER_SMPTE_170M;
-      case C.COLOR_TRANSFER_SRGB:
-        return DataSpace.TRANSFER_SRGB;
-      case C.COLOR_TRANSFER_GAMMA_2_2:
-        return DataSpace.TRANSFER_GAMMA2_2;
-      case C.COLOR_TRANSFER_LINEAR:
-        return DataSpace.TRANSFER_LINEAR;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.TRANSFER_UNSPECIFIED;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorRangeToDataSpaceRange(@C.ColorRange int colorRange) {
-    switch (colorRange) {
-      case C.COLOR_RANGE_FULL:
-        return DataSpace.RANGE_FULL;
-      case C.COLOR_RANGE_LIMITED:
-        return DataSpace.RANGE_LIMITED;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.RANGE_UNSPECIFIED;
     }
   }
 

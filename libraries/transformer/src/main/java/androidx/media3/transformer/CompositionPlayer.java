@@ -15,7 +15,6 @@
  */
 package androidx.media3.transformer;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
 import static androidx.media3.common.util.Util.usToMs;
 import static androidx.media3.effect.DebugTraceUtil.COMPONENT_COMPOSITION_PLAYER;
@@ -49,7 +48,6 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import androidx.annotation.IntRange;
-import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -467,18 +465,16 @@ public final class CompositionPlayer extends SimpleBasePlayer {
 
     /**
      * Sets the {@link FrameProcessor.Factory} to be used to create {@link FrameProcessor} instances
-     * that are used to process {@link androidx.media3.common.video.HardwareBufferFrame}s.
+     * that are used to process {@link Frame}s.
      *
      * <p>If a {@link FrameProcessor.Factory} is not set, a {@link SingleInputVideoGraph.Factory} is
-     * used and {@link CompositionPlayer} will not process {@link
-     * androidx.media3.common.video.HardwareBufferFrame}s.
+     * used and {@link CompositionPlayer} will not use the {@link FrameProcessor}-based pipeline.
      *
      * @param frameProcessorFactory The {@link FrameProcessor.Factory}.
      * @return This builder.
      * @throws IllegalStateException if a {@linkplain #setVideoGraphFactory videoGraphFactory} is
      *     set.
      */
-    @RequiresApi(28)
     @CanIgnoreReturnValue
     @ExperimentalApi // TODO: b/449956776 - Remove once FrameConsumer API is finalized.
     public Builder setFrameProcessorFactory(FrameProcessor.Factory frameProcessorFactory) {
@@ -572,7 +568,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
                 .build();
         videoGraphFactory = new SingleInputVideoGraph.Factory(videoFrameProcessorFactory);
       }
-      if (SDK_INT >= 28 && frameProcessorFactory != null && hardwareBufferJniWrapper == null) {
+      if (frameProcessorFactory != null && hardwareBufferJniWrapper == null) {
         hardwareBufferJniWrapper = HardwareBufferJni.INSTANCE;
       }
       CompositionPlayer compositionPlayer = new CompositionPlayer(this);
@@ -631,19 +627,9 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   private final long lateThresholdToDropInputUs;
   private final AudioFocusManager audioFocusManager;
   private final InternalListener internalListener;
-  private final @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl;
-
-  /**
-   * The frame processor used to process video frames.
-   *
-   * <p>All interactions with this processor (including creation, queueing, and releasing) and its
-   * listener callbacks must be executed on the {@link #playbackThread}.
-   */
-  private final @Nullable FrameProcessor frameProcessor;
+  private final FrameProcessor.@Nullable Factory frameProcessorFactory;
 
   private final ImageReaderAdapter.Factory imageReaderAdapterFactory;
-
-  private final @Nullable SurfaceHolderFrameWriter surfaceHolderFrameWriter;
   private final @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
 
   private final HandlerThread playbackThread;
@@ -663,6 +649,17 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   private @MonotonicNonNull PlaybackVideoGraphWrapper playbackVideoGraphWrapper;
   private PlaybackAudioGraphWrapper playbackAudioGraphWrapper;
   private @MonotonicNonNull VideoFrameMetadataListener videoFrameMetadataListener;
+  private @MonotonicNonNull CompositionVideoPacketReleaseControl videoPacketReleaseControl;
+  private @MonotonicNonNull SurfaceHolderFrameWriter surfaceHolderFrameWriter;
+
+  /**
+   * The frame processor used to process video frames.
+   *
+   * <p>After creation, all interactions with this processor (including queueing and closing) and
+   * its listener callbacks must be executed on the {@link #playbackThread}.
+   */
+  private @MonotonicNonNull FrameProcessor frameProcessor;
+
   private @MonotonicNonNull FrameAggregator frameAggregator;
 
   private long compositionDurationUs;
@@ -731,52 +728,12 @@ public final class CompositionPlayer extends SimpleBasePlayer {
             context, applicationHandler.getLooper(), /* playerControl= */ internalListener);
     playbackAudioGraphWrapper = new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink);
     hardwareBufferJniWrapper = builder.hardwareBufferJniWrapper;
-    FrameProcessor.@Nullable Factory frameProcessorFactory = builder.frameProcessorFactory;
+    frameProcessorFactory = builder.frameProcessorFactory;
     playbackThread =
         new HandlerThread(/* name= */ "CompositionPlaybackThread", Process.THREAD_PRIORITY_AUDIO);
     try {
       playbackThread.start();
       playbackThreadHandler = clock.createHandler(playbackThread.getLooper(), /* callback= */ null);
-      if (SDK_INT >= 28 && frameProcessorFactory != null) {
-        Executor playbackThreadExecutor =
-            new HandlerExecutor(playbackThreadHandler, internalListener);
-        Executor applicationThreadExecutor =
-            new HandlerExecutor(applicationHandler, internalListener);
-        surfaceHolderFrameWriter =
-            SurfaceHolderFrameWriter.create(
-                /* surfaceHolder= */ null,
-                /* surfaceHolderExecutor= */ applicationThreadExecutor,
-                internalListener,
-                applicationThreadExecutor,
-                checkNotNull(hardwareBufferJniWrapper));
-        frameProcessor =
-            frameProcessorFactory.create(
-                surfaceHolderFrameWriter,
-                /* listenerExecutor= */ playbackThreadExecutor,
-                /* listener= */ internalListener);
-
-        VideoFrameReleaseControl videoFrameReleaseControl =
-            new VideoFrameReleaseControl(
-                this.context,
-                /* frameTimingEvaluator= */ frameTimingEvaluator != null
-                    ? frameTimingEvaluator
-                    : new CompositionFrameTimingEvaluator(
-                        // Convert lateThresholdToDropInputUs to early time.
-                        lateThresholdToDropInputUs != C.TIME_UNSET
-                            ? -lateThresholdToDropInputUs
-                            : C.TIME_UNSET),
-                /* allowedJoiningTimeMs= */ 0,
-                /* skipBuffersWithIdenticalReleaseTime= */ false);
-        videoFrameReleaseControl.setClock(clock);
-        videoPacketReleaseControl =
-            new CompositionVideoPacketReleaseControl(
-                videoFrameReleaseControl, frameProcessor, internalListener);
-      } else {
-        frameProcessor = null;
-        surfaceHolderFrameWriter = null;
-        frameAggregator = null;
-        videoPacketReleaseControl = null;
-      }
       analyticsCollector = new DefaultAnalyticsCollector(clock);
       analyticsCollector.setPlayer(this, builder.looper);
       analyticsCollector.addListener(new EventLogger(TAG));
@@ -827,7 +784,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     composition = applyPreProcessingEffects(composition);
 
     if (composition.sequences.size() > 1
-        && frameProcessor == null
+        && frameProcessorFactory == null
         && !videoGraphFactory.supportsMultipleInputs()) {
       Log.w(TAG, "Setting multi-sequence Composition with single input video graph.");
     }
@@ -1065,15 +1022,11 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     waitingForFrameAfterSeek = false;
     pendingSeekPositionMs = C.TIME_UNSET;
     removeSurfaceCallbacks();
-    // TODO: b/518679527 - Move close calls of frameAggregator and frameProcessor to the
-    // playback thread.
+    // TODO(b/518679527): Move close call of frameAggregator to the playback thread.
     if (frameAggregator != null) {
       frameAggregator.close();
     }
-    if (frameProcessor != null) {
-      frameProcessor.close();
-    }
-    if (SDK_INT >= 28 && surfaceHolderFrameWriter != null) {
+    if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.close();
     }
     // Remove any queued callback from the internal player.
@@ -1192,12 +1145,18 @@ public final class CompositionPlayer extends SimpleBasePlayer {
 
   /** Sets the {@link VideoFrameMetadataListener}. */
   public void setVideoFrameMetadataListener(VideoFrameMetadataListener videoFrameMetadataListener) {
+    @Nullable VideoFrameMetadataListener previousVideoFrameMetadataListener =
+        this.videoFrameMetadataListener;
     this.videoFrameMetadataListener = videoFrameMetadataListener;
     if (playerHolders.isEmpty()) {
       return;
     }
     if (frameProcessor == null) {
-      playerHolders.get(0).player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+      ExoPlayer player = playerHolders.get(0).player;
+      if (previousVideoFrameMetadataListener != null) {
+        player.removeVideoFrameMetadataListener(previousVideoFrameMetadataListener);
+      }
+      player.addVideoFrameMetadataListener(videoFrameMetadataListener);
     }
   }
 
@@ -1478,50 +1437,101 @@ public final class CompositionPlayer extends SimpleBasePlayer {
         && this.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
   }
 
-  private void prepareCompositionPlayerInternal() {
-    // PlaybackAudioGraphWrapper needs to be recreated everytime a new composition is set.
+  private void prepareCompositionPlayerInternal(Composition composition) {
     if (compositionPlayerInternalPrepared) {
+      // PlaybackAudioGraphWrapper needs to be recreated every time a new composition is set.
       playbackAudioGraphWrapper = new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink);
       checkNotNull(compositionPlayerInternal)
           .replacePlaybackAudioGraphWrapper(playbackAudioGraphWrapper);
-      return;
+    } else {
+      setAudioAttributesInternal(audioAttributes, handleAudioFocus);
+
+      // Once this method returns, further access to the audio and video graph wrappers, and the
+      // frame processor pipeline, must be done on the playback thread only, to ensure related
+      // components are accessed from one thread only.
+      VideoFrameReleaseControl videoFrameReleaseControl =
+          new VideoFrameReleaseControl(
+              context,
+              /* frameTimingEvaluator= */ frameTimingEvaluator != null
+                  ? frameTimingEvaluator
+                  : new CompositionFrameTimingEvaluator(
+                      CompositionFrameTimingEvaluator.DEFAULT_FRAME_LATE_THRESHOLD_US),
+              /* allowedJoiningTimeMs= */ 0,
+              /* skipBuffersWithIdenticalReleaseTime= */ false);
+      playbackVideoGraphWrapper =
+          new PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
+              .setVideoGraphFactory(checkNotNull(videoGraphFactory))
+              .setClock(clock)
+              .setEnableReplayableCache(enableReplayableCache)
+              .experimentalSetLateThresholdToDropInputUs(lateThresholdToDropInputUs)
+              .build();
+      playbackVideoGraphWrapper.addListener(internalListener);
+
+      if (frameProcessorFactory != null) {
+        Executor playbackThreadExecutor =
+            new HandlerExecutor(playbackThreadHandler, internalListener);
+        Executor applicationThreadExecutor =
+            new HandlerExecutor(applicationHandler, internalListener);
+        surfaceHolderFrameWriter =
+            SurfaceHolderFrameWriter.create(
+                /* surfaceHolder= */ null,
+                /* surfaceHolderExecutor= */ applicationThreadExecutor,
+                internalListener,
+                applicationThreadExecutor,
+                checkNotNull(hardwareBufferJniWrapper));
+        frameProcessor =
+            frameProcessorFactory.create(
+                surfaceHolderFrameWriter,
+                /* listenerExecutor= */ playbackThreadExecutor,
+                /* listener= */ internalListener);
+
+        VideoFrameReleaseControl packetVideoFrameReleaseControl =
+            new VideoFrameReleaseControl(
+                context,
+                /* frameTimingEvaluator= */ frameTimingEvaluator != null
+                    ? frameTimingEvaluator
+                    : new CompositionFrameTimingEvaluator(
+                        // Convert lateThresholdToDropInputUs to early time.
+                        lateThresholdToDropInputUs != C.TIME_UNSET
+                            ? -lateThresholdToDropInputUs
+                            : C.TIME_UNSET),
+                /* allowedJoiningTimeMs= */ 0,
+                /* skipBuffersWithIdenticalReleaseTime= */ false);
+        packetVideoFrameReleaseControl.setClock(clock);
+        videoPacketReleaseControl =
+            new CompositionVideoPacketReleaseControl(
+                packetVideoFrameReleaseControl, frameProcessor, internalListener);
+      }
+
+      // From here after, composition player accessed the audio and video pipelines via the
+      // internal player. The internal player ensures access to the components is done on the
+      // playback thread.
+      compositionPlayerInternal =
+          new CompositionPlayerInternal(
+              playbackThread.getLooper(),
+              clock,
+              playbackAudioGraphWrapper,
+              playbackVideoGraphWrapper,
+              internalListener,
+              compositionInternalListenerHandler,
+              videoPacketReleaseControl,
+              frameProcessor);
+      setVolumeInternal(volume);
+      compositionPlayerInternalPrepared = true;
     }
 
-    setAudioAttributesInternal(audioAttributes, handleAudioFocus);
-
-    // Once this method returns, further access to the audio and video graph wrappers must done on
-    // the playback thread only, to ensure related components are accessed from one thread only.
-    VideoFrameReleaseControl videoFrameReleaseControl =
-        new VideoFrameReleaseControl(
-            context,
-            /* frameTimingEvaluator= */ frameTimingEvaluator != null
-                ? frameTimingEvaluator
-                : new CompositionFrameTimingEvaluator(
-                    CompositionFrameTimingEvaluator.DEFAULT_FRAME_LATE_THRESHOLD_US),
-            /* allowedJoiningTimeMs= */ 0,
-            /* skipBuffersWithIdenticalReleaseTime= */ false);
-    playbackVideoGraphWrapper =
-        new PlaybackVideoGraphWrapper.Builder(context, videoFrameReleaseControl)
-            .setVideoGraphFactory(checkNotNull(videoGraphFactory))
-            .setClock(clock)
-            .setEnableReplayableCache(enableReplayableCache)
-            .experimentalSetLateThresholdToDropInputUs(lateThresholdToDropInputUs)
-            .build();
-    playbackVideoGraphWrapper.addListener(internalListener);
-
-    // From here after, composition player accessed the audio and video pipelines via the internal
-    // player. The internal player ensures access to the components is done on the playback thread.
-    compositionPlayerInternal =
-        new CompositionPlayerInternal(
-            playbackThread.getLooper(),
-            clock,
-            playbackAudioGraphWrapper,
-            playbackVideoGraphWrapper,
-            internalListener,
-            compositionInternalListenerHandler,
-            videoPacketReleaseControl);
-    setVolumeInternal(volume);
-    compositionPlayerInternalPrepared = true;
+    if (frameProcessor != null) {
+      // FrameAggregator needs to be recreated every time a new composition is set.
+      if (frameAggregator != null) {
+        frameAggregator.close();
+      }
+      frameAggregator =
+          new FrameAggregator(
+              composition.sequences.size(),
+              composition.videoFrameAggregationParameters.frameRate,
+              checkNotNull(videoPacketReleaseControl)::queue,
+              checkNotNull(videoPacketReleaseControl)::flush);
+    }
   }
 
   private void setCompositionInternal(Composition composition, long startPositionMs) {
@@ -1533,19 +1543,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     }
     playerHolders.clear();
 
-    if (SDK_INT >= 26 && frameProcessor != null) {
-      if (frameAggregator != null) {
-        frameAggregator.close();
-      }
-      frameAggregator =
-          new FrameAggregator(
-              composition.sequences.size(),
-              composition.videoFrameAggregationParameters.frameRate,
-              checkNotNull(videoPacketReleaseControl)::queue,
-              checkNotNull(videoPacketReleaseControl)::flush);
-    }
-
-    prepareCompositionPlayerInternal();
+    prepareCompositionPlayerInternal(composition);
     CompositionPlayerInternal compositionPlayerInternal =
         checkNotNull(this.compositionPlayerInternal);
     compositionDurationUs = getCompositionDurationUs(composition);
@@ -1593,7 +1591,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
           createPrimarySequenceMediaSource(sequence, mediaSourceFactory, shouldGenerateBlankFrames),
           startPositionMs);
       if (videoFrameMetadataListener != null && frameProcessor == null) {
-        player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+        player.addVideoFrameMetadataListener(videoFrameMetadataListener);
       }
     } else {
       player.setMediaSource(
@@ -2018,7 +2016,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   }
 
   private void setVideoSurfaceHolderInternal(SurfaceHolder surfaceHolder) {
-    if (SDK_INT >= 28 && surfaceHolderFrameWriter != null) {
+    if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.setSurfaceHolder(surfaceHolder);
       return;
     }
@@ -2055,7 +2053,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
    */
   private void clearVideoSurfaceInternal() {
     displaySurface = null;
-    if (SDK_INT >= 28 && surfaceHolderFrameWriter != null) {
+    if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.setSurfaceHolder(null);
     }
     if (compositionPlayerInternal != null) {
@@ -2398,16 +2396,13 @@ public final class CompositionPlayer extends SimpleBasePlayer {
       if (format != null
           && format.sampleMimeType != null
           && format.sampleMimeType.equals(BLANK_FRAMES_MEDIA_SOURCE_TYPE)) {
-        return new ExternallyLoadedImageDecoder.Factory(
-                request -> {
-                  Bitmap bitmap =
-                      Bitmap.createBitmap(
-                          BLANK_IMAGE_BITMAP_WIDTH,
-                          BLANK_IMAGE_BITMAP_HEIGHT,
-                          Bitmap.Config.ARGB_8888);
-                  bitmap.eraseColor(Color.BLACK);
-                  return immediateFuture(bitmap);
-                })
+        return new ExternallyLoadedImageDecoder.Factory(request -> {
+              Bitmap bitmap =
+                  Bitmap.createBitmap(
+                      BLANK_IMAGE_BITMAP_WIDTH, BLANK_IMAGE_BITMAP_HEIGHT, Bitmap.Config.ARGB_8888);
+              bitmap.eraseColor(Color.BLACK);
+              return immediateFuture(bitmap);
+            })
             .createImageDecoder();
       }
       return imageDecoderFactory.createImageDecoder();
@@ -2557,7 +2552,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
 
     @Override
     public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper onCompleteFence) {
-      if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+      if (videoPacketReleaseControl != null) {
         videoPacketReleaseControl.onFrameProcessed(frame, onCompleteFence);
       }
     }

@@ -18,7 +18,6 @@ package androidx.media3.ui.compose.material3.text
 
 import android.text.Spanned
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
@@ -38,7 +37,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -53,7 +53,7 @@ import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueUtil
@@ -70,14 +70,25 @@ private const val DEFAULT_Y_FRACTION = 1 - CueUtil.DEFAULT_BOTTOM_PADDING_FRACTI
 private val EDGE_SIZE = 2.dp
 
 /**
+ * The height of the first line of a [TextCue], in pixels.
+ *
+ * [Cue.LINE_TYPE_NUMBER] positions are multiples of this height. It's absent until the text has
+ * been laid out.
+ */
+internal val FirstLineHeight = HorizontalAlignmentLine(merger = { old, _ -> old })
+
+/**
  * Renders a text subtitle cue (i.e., [Cue.text]) using a [Text] composable.
  *
- * This component sizes and places the text within the given [viewport] using a custom layout,
- * taking into account text alignment and text size, and styles it using [subtitleStyle].
+ * This component sizes the text box relative to the given [viewportSize], taking into account text
+ * alignment and text size, and styles it using [subtitleStyle]. It doesn't position the box within
+ * the viewport, which is done by the parent layout (for example with [getTextCueOffset]). The box
+ * provides its [FirstLineHeight].
  *
- * @param cue The text [Cue] to render. If [Cue.text] is null, this composable renders nothing.
- * @param viewport The [IntRect] bounds representing the video frame surface. The cue's size and
- *   offsets are calculated relative to this rectangle.
+ * @param cue The text [Cue] to render. If [Cue.text] is null or empty, this composable renders
+ *   nothing.
+ * @param viewportSize The size of the video frame surface. The cue's size is calculated relative to
+ *   it.
  * @param modifier The [Modifier] to be applied to the component.
  * @param subtitleStyle The [SubtitleStyle] used to style the text. [Cue.windowColor] takes
  *   precedence over [SubtitleStyle.windowColor] if set.
@@ -87,12 +98,13 @@ private val EDGE_SIZE = 2.dp
 @Composable
 internal fun TextCue(
   cue: Cue,
-  viewport: IntRect,
+  viewportSize: IntSize,
   modifier: Modifier = Modifier,
   subtitleStyle: SubtitleStyle = SubtitleStyle.DEFAULT,
   defaultTextSizeFraction: Float = CueUtil.DEFAULT_TEXT_SIZE_FRACTION,
 ) {
-  val text = cue.text ?: return
+  val text = cue.text
+  if (text.isNullOrEmpty()) return
 
   if (cue.verticalType != Cue.TYPE_UNSET) {
     // TODO(b/384925883): Render vertical text, e.g. with androidx.text:text-vertical once stable.
@@ -126,56 +138,52 @@ internal fun TextCue(
     }
   val textMeasurer = rememberTextMeasurer()
 
-  Layout(
-    modifier = Modifier.offset { IntOffset(viewport.left, viewport.top) },
-    content = {
-      Text(
-        text = annotatedText,
-        modifier =
-          modifier
-            .resizeTextCueBox(cue, viewport.width, density)
-            // Hide text until initial layout completes to prevent initial flash
-            .graphicsLayer { alpha = if (textLayoutResult != null) 1f else 0f }
-            .background(Color(windowColor))
-            .drawBehind {
-              textLayoutResult?.let { layoutResult ->
-                val outlineLayoutResult =
-                  if (outlineText === annotatedText) {
-                    layoutResult
-                  } else {
-                    textMeasurer.measureLike(layoutResult, outlineText)
-                  }
-                drawBackgroundAndEdge(layoutResult, outlineLayoutResult, subtitleStyle, edgeSizePx)
+  Text(
+    text = annotatedText,
+    modifier =
+      modifier
+        .layout { measurable, _ ->
+          // The box is sized relative to the viewport by resizeTextCueBox, not by the parent.
+          val placeable = measurable.measure(Constraints())
+          val firstLineHeight = textLayoutResult?.let {
+            (it.getLineBottom(0) - it.getLineTop(0)).roundToInt()
+          }
+          layout(
+            placeable.width,
+            placeable.height,
+            alignmentLines =
+              if (firstLineHeight != null) mapOf(FirstLineHeight to firstLineHeight) else emptyMap(),
+          ) {
+            placeable.place(0, 0)
+          }
+        }
+        .resizeTextCueBox(cue, viewportSize.width, density)
+        // Hide text until initial layout completes to prevent initial flash
+        .graphicsLayer { alpha = if (textLayoutResult != null) 1f else 0f }
+        .background(Color(windowColor))
+        .drawBehind {
+          textLayoutResult?.let { layoutResult ->
+            val outlineLayoutResult =
+              if (outlineText === annotatedText) {
+                layoutResult
+              } else {
+                textMeasurer.measureLike(layoutResult, outlineText)
               }
-            },
-        style =
-          createTextStyle(
-            cue,
-            viewport.height,
-            density,
-            subtitleStyle,
-            fontFamily,
-            defaultTextSizeFraction,
-            edgeSizePx,
-          ),
-        onTextLayout = { layoutResult -> textLayoutResult = layoutResult },
-      )
-    },
-  ) { measurables, _ ->
-    val placeable = measurables[0].measure(Constraints())
-
-    val offset =
-      getOffset(
-        cue = cue,
-        viewWidth = viewport.width,
-        viewHeight = viewport.height,
-        textWidth = placeable.width,
-        textHeight = placeable.height,
-        textLayoutResult = textLayoutResult,
-      )
-
-    layout(viewport.width, viewport.height) { placeable.place(offset) }
-  }
+            drawBackgroundAndEdge(layoutResult, outlineLayoutResult, subtitleStyle, edgeSizePx)
+          }
+        },
+    style =
+      createTextStyle(
+        cue,
+        viewportSize.height,
+        density,
+        subtitleStyle,
+        fontFamily,
+        defaultTextSizeFraction,
+        edgeSizePx,
+      ),
+    onTextLayout = { layoutResult -> textLayoutResult = layoutResult },
+  )
 }
 
 private fun createTextStyle(
@@ -308,7 +316,7 @@ private fun TextMeasurer.measureLike(
 private fun Modifier.resizeTextCueBox(cue: Cue, viewWidth: Int, density: Density): Modifier {
   // Cap the width so the cue stays inside the viewport without moving its anchor (as in WebVTT).
   // At position 0 or 1, some anchors would leave no room at all, so those cases fall back to the
-  // full width and rely on the clamping in getOffset.
+  // full width and rely on the clamping in getTextCueOffset.
   val maxWidthFraction =
     if (cue.position > 0f && cue.position < 1f) {
       when (cue.positionAnchor) {
@@ -327,13 +335,19 @@ private fun Modifier.resizeTextCueBox(cue: Cue, viewWidth: Int, density: Density
   }
 }
 
-private fun getOffset(
+/**
+ * Returns the position of a [TextCue] box of the given size within the viewport, clamped so the box
+ * stays inside it.
+ *
+ * @param firstLineHeight The [FirstLineHeight] of the box, or null if it isn't known yet.
+ */
+internal fun getTextCueOffset(
   cue: Cue,
   viewWidth: Int,
   viewHeight: Int,
   textWidth: Int,
   textHeight: Int,
-  textLayoutResult: TextLayoutResult?,
+  firstLineHeight: Int?,
 ): IntOffset {
   val offsetX = CueUtil.resolveAnchorOffset(cue.position, cue.positionAnchor, textWidth, viewWidth)
 
@@ -341,10 +355,9 @@ private fun getOffset(
     if (cue.line == Cue.DIMEN_UNSET) {
       viewHeight * DEFAULT_Y_FRACTION - textHeight
     } else if (cue.lineType == Cue.LINE_TYPE_NUMBER) {
-      if (textLayoutResult == null || textHeight == 0) {
+      if (firstLineHeight == null || textHeight == 0) {
         viewHeight * DEFAULT_Y_FRACTION - textHeight
       } else {
-        val firstLineHeight = textLayoutResult.getLineBottom(0) - textLayoutResult.getLineTop(0)
         if (cue.line >= 0) {
           cue.line * firstLineHeight
         } else {

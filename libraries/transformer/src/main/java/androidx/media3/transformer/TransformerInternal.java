@@ -279,7 +279,11 @@ import org.jspecify.annotations.Nullable;
               sequence,
               assetLoaderFactory,
               new CompositionSettings(
-                  transformationRequest.hdrMode, composition.retainHdrFromUltraHdrImage),
+                  transformationRequest.hdrMode,
+                  composition.retainHdrFromUltraHdrImage,
+                  // Below API 28, FrameProcessor reads decoded video from a YUV_420_888
+                  // ImageReader surface.
+                  /* decodeVideoToYuv420= */ SDK_INT < 28 && frameProcessorFactory != null),
               sequenceAssetLoaderListener,
               clock,
               internalLooper));
@@ -768,10 +772,6 @@ import org.jspecify.annotations.Nullable;
                   logSessionId));
         } else {
           Looper internalLooper = internalHandlerThread.getLooper();
-          if (SDK_INT < 26) {
-            throw new IllegalStateException(
-                "API 26+ required to use PacketProcessor in Transformer");
-          }
           PacketConsumerVideoSampleExporter videoSampleExporter =
               new PacketConsumerVideoSampleExporter(
                   context,
@@ -784,6 +784,7 @@ import org.jspecify.annotations.Nullable;
                   muxerWrapper,
                   /* errorConsumer= */ this::onError,
                   fallbackListener,
+                  /* initialTimestampOffsetUs= */ videoSampleTimestampOffsetUs,
                   allowedEncodingRotationDegrees,
                   logSessionId,
                   internalLooper,

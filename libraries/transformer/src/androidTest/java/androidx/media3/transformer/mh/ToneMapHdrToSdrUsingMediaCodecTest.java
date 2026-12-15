@@ -17,6 +17,7 @@ package androidx.media3.transformer.mh;
 
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_1080P_5_SECOND_HLG10;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_720P_4_SECOND_HDR10;
+import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_DOLBY_VISION_HDR;
 import static androidx.media3.test.utils.FormatSupportAssumptions.assumeFormatsSupported;
 import static androidx.media3.test.utils.TestUtil.retrieveTrackFormat;
 import static androidx.media3.transformer.AndroidTestUtil.FORCE_TRANSCODE_VIDEO_EFFECTS;
@@ -26,6 +27,7 @@ import android.content.Context;
 import android.net.Uri;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.test.utils.AssetInfo;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
@@ -288,6 +290,77 @@ public class ToneMapHdrToSdrUsingMediaCodecTest {
           new TransformerAndroidTestRunner.Builder(context, transformer)
               .build()
               .run(testId, composition);
+      @C.ColorTransfer
+      int actualColorTransfer =
+          retrieveTrackFormat(context, exportTestResult.filePath, C.TRACK_TYPE_VIDEO)
+              .colorInfo
+              .colorTransfer;
+      assertThat(actualColorTransfer).isEqualTo(C.COLOR_TRANSFER_SDR);
+    } catch (ExportException exception) {
+      if (exception.getCause() != null
+          && (Objects.equals(
+                  exception.getCause().getMessage(),
+                  "Tone-mapping HDR is not supported on this device.")
+              || Objects.equals(
+                  exception.getCause().getMessage(),
+                  "Tone-mapping requested but not supported by the decoder."))) {
+        // Expected on devices without a tone-mapping plugin for this codec.
+        return;
+      }
+      throw exception;
+    }
+  }
+
+  @Test
+  public void export_toneMapNoRequestedTranscode_dolbyVisionFile_toneMapsOrThrows()
+      throws Exception {
+    exportAndVerifyToneMapping(MP4_ASSET_DOLBY_VISION_HDR, /* forceTranscode= */ false);
+  }
+
+  @Test
+  public void export_toneMapAndTranscode_dolbyVisionFile_toneMapsOrThrows() throws Exception {
+    exportAndVerifyToneMapping(MP4_ASSET_DOLBY_VISION_HDR, /* forceTranscode= */ true);
+  }
+
+  private void exportAndVerifyToneMapping(AssetInfo assetInfo, boolean forceTranscode)
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    assumeFormatsSupported(
+        context, testId, /* inputFormat= */ assetInfo.videoFormat, /* outputFormat= */ null);
+    Transformer transformer =
+        new Transformer.Builder(context)
+            .addListener(
+                new Transformer.Listener() {
+                  @Override
+                  public void onFallbackApplied(
+                      Composition composition,
+                      TransformationRequest originalTransformationRequest,
+                      TransformationRequest fallbackTransformationRequest) {
+                    // Tone mapping flag shouldn't change in fallback when tone mapping is
+                    // requested.
+                    assertThat(originalTransformationRequest.hdrMode)
+                        .isEqualTo(fallbackTransformationRequest.hdrMode);
+                  }
+                })
+            .build();
+    EditedMediaItem.Builder editedMediaItemBuilder =
+        new EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(assetInfo.uri)));
+    if (forceTranscode) {
+      editedMediaItemBuilder.setEffects(FORCE_TRANSCODE_VIDEO_EFFECTS);
+    }
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(editedMediaItemBuilder.build())))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC)
+            .build();
+
+    try {
+      ExportTestResult exportTestResult =
+          new TransformerAndroidTestRunner.Builder(context, transformer)
+              .build()
+              .run(testId, composition);
+
       @C.ColorTransfer
       int actualColorTransfer =
           retrieveTrackFormat(context, exportTestResult.filePath, C.TRACK_TYPE_VIDEO)

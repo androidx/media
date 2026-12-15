@@ -29,6 +29,7 @@ import android.text.TextUtils;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.BitmapLoader;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaLibraryService.LibraryParams;
 import androidx.media3.session.legacy.MediaBrowserCompat;
@@ -89,6 +90,7 @@ import org.jspecify.annotations.Nullable;
       browserCompat.disconnect();
     }
     browserCompats.clear();
+    subscribeCallbacks.clear();
     // Ensure that MediaController.Listener#onDisconnected() is called by super.release().
     super.release();
   }
@@ -184,7 +186,7 @@ import org.jspecify.annotations.Nullable;
     }
     // Note: don't use MediaBrowserCompat#unsubscribe(String) here, to keep the subscription
     // callback for getChildren.
-    List<SubscribeCallback> list = subscribeCallbacks.get(parentId);
+    List<SubscribeCallback> list = subscribeCallbacks.remove(parentId);
     if (list == null) {
       return Futures.immediateFuture(LibraryResult.ofError(ERROR_BAD_VALUE));
     }
@@ -476,8 +478,10 @@ import org.jspecify.annotations.Nullable;
           ArrayList<Bundle> parcelableArrayList = null;
           try {
             parcelableArrayList =
-                extras.getParcelableArrayList(
-                    BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST);
+                BundleCollectionUtil.getParcelableArrayList(
+                    extras,
+                    BROWSER_SERVICE_EXTRAS_KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST,
+                    Bundle.class);
           } catch (RuntimeException e) {
             Log.w(TAG, "Failed to get custom browser action root list", e);
           }

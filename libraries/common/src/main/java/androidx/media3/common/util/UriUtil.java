@@ -150,7 +150,7 @@ public final class UriUtil {
     }
   }
 
-  /** Returns true if the URI is starting with a scheme component, false otherwise. */
+  /** Returns true if the URI starts with a valid RFC 3986 scheme component, false otherwise. */
   public static boolean isAbsolute(@Nullable String uri) {
     return uri != null && getUriIndices(uri)[SCHEME_COLON] != -1;
   }
@@ -254,15 +254,9 @@ public final class UriUtil {
       // '#' before '?': '?' is within the fragment.
       queryIndex = fragmentIndex;
     }
-    // Slashes are allowed only in hier-part so any colon after the first slash is part of the
-    // hier-part, not the scheme colon separator.
-    int schemeIndexLimit = uriString.indexOf('/');
-    if (schemeIndexLimit == -1 || schemeIndexLimit > queryIndex) {
-      schemeIndexLimit = queryIndex;
-    }
     int schemeIndex = uriString.indexOf(':');
-    if (schemeIndex > schemeIndexLimit) {
-      // '/' before ':'
+    if (schemeIndex != -1 && !isValidScheme(uriString, schemeIndex)) {
+      // Invalid RFC 3986 scheme (including '/', '?', or '#' before ':').
       schemeIndex = -1;
     }
 
@@ -287,6 +281,32 @@ public final class UriUtil {
     indices[QUERY] = queryIndex;
     indices[FRAGMENT] = fragmentIndex;
     return indices;
+  }
+
+  /**
+   * Returns whether {@code uriString.substring(0, schemeEndIndex)} is a valid RFC 3986 section 3.1
+   * scheme ({@code ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )}).
+   */
+  private static boolean isValidScheme(String uriString, int schemeEndIndex) {
+    if (schemeEndIndex <= 0) {
+      return false;
+    }
+    char first = uriString.charAt(0);
+    if (!Ascii.isLowerCase(first) && !Ascii.isUpperCase(first)) {
+      return false;
+    }
+    for (int i = 1; i < schemeEndIndex; i++) {
+      char c = uriString.charAt(i);
+      if (!Ascii.isLowerCase(c)
+          && !Ascii.isUpperCase(c)
+          && (c < '0' || c > '9')
+          && c != '+'
+          && c != '-'
+          && c != '.') {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

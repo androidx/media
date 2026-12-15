@@ -33,6 +33,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,26 +48,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Player.EVENT_AVAILABLE_COMMANDS_CHANGED
 import androidx.media3.common.listen
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.compose.Artwork
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SurfaceType
 import androidx.media3.ui.compose.buttons.PlayPauseButton
 import androidx.media3.ui.compose.material3.Player
 import androidx.media3.ui.compose.material3.PlayerDefaults
-import androidx.media3.ui.compose.material3.R
 import androidx.media3.ui.compose.material3.buttons.NextButton
-import androidx.media3.ui.compose.material3.buttons.PlayPauseButton as Material3PlayPauseButton
 import androidx.media3.ui.compose.material3.buttons.PreviousButton
 import androidx.media3.ui.compose.modifiers.resizeWithContentScale
 import androidx.media3.ui.compose.state.TRACK_FILTER_LANGUAGE
@@ -109,7 +112,7 @@ class SomeButtonState(private val player: Player) {
 
 // [END android_compose_some_button_state]
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalApi::class)
 class ComposeCustomization {
 
   @Composable
@@ -117,13 +120,18 @@ class ComposeCustomization {
     // [START android_compose_custom_play_pause_button]
     val state = rememberPlayPauseButtonState(player)
 
-    IconButton(onClick = state::onClick, modifier = modifier, enabled = state.isEnabled) {
-      Icon(
-        imageVector = if (state.showPlay) Icons.Default.PlayArrow else Icons.Default.Pause,
-        contentDescription =
-          if (state.showPlay) stringResource(R.string.playpause_button_play)
-          else stringResource(R.string.playpause_button_pause),
-      )
+    Box(contentAlignment = Alignment.Center) {
+      if (state.showBuffering) {
+        CircularProgressIndicator()
+      }
+      IconButton(onClick = state::onClick, modifier = modifier, enabled = state.isEnabled) {
+        when {
+          state.showRetry -> Icon(Icons.Default.Refresh, contentDescription = "Retry")
+          state.showReplay -> Icon(Icons.Default.Replay, contentDescription = "Replay")
+          state.showPlay -> Icon(Icons.Default.PlayArrow, contentDescription = "Play")
+          else -> Icon(Icons.Default.Pause, contentDescription = "Pause")
+        }
+      }
     }
     // [END android_compose_custom_play_pause_button]
   }
@@ -135,21 +143,43 @@ class ComposeCustomization {
     modifier: Modifier = Modifier,
     surfaceType: @SurfaceType Int = SURFACE_TYPE_SURFACE_VIEW,
     contentScale: ContentScale = ContentScale.Fit,
+    alignment: Alignment = Alignment.Center,
     keepContentOnReset: Boolean = false,
+    artwork: (@Composable () -> Unit)? = {
+      Artwork(
+        player,
+        modifier = Modifier.fillMaxSize(),
+        alignment = alignment,
+        contentScale = contentScale,
+      )
+    },
+    subtitles: @Composable () -> Unit = {},
     shutter: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Color.Black)) },
   ) {
     val presentationState = rememberPresentationState(player, keepContentOnReset)
     val scaledModifier =
-      modifier.resizeWithContentScale(contentScale, presentationState.videoAspectRatio)
+      Modifier.resizeWithContentScale(contentScale, presentationState.videoAspectRatio, alignment)
 
-    // Always leave PlayerSurface to be part of the Compose tree because it will be initialized in
-    // the process. If this composable is guarded by some condition, it might never become visible
-    // because the Player won't emit the relevant event, e.g. the first frame being ready.
-    PlayerSurface(player, scaledModifier, surfaceType)
+    Box(modifier.clipToBounds()) {
+      Box(scaledModifier) {
+        // Always leave PlayerSurface to be part of the Compose tree because it will be initialized
+        // in the process. If this composable is guarded by some condition, it might never become
+        // visible because the Player won't emit the relevant event, e.g. the first frame being
+        // ready.
+        PlayerSurface(player, Modifier.fillMaxSize(), surfaceType)
+      }
 
-    if (presentationState.coverSurface) {
-      // Cover the surface that is being prepared with a shutter
-      shutter()
+      if (presentationState.coverSurface) {
+        // Cover the surface that is being prepared with a shutter
+        shutter()
+      }
+
+      if (presentationState.showArtwork) {
+        artwork?.invoke()
+      }
+
+      // Draw subtitles last, so that they aren't hidden by the shutter or artwork
+      Box(scaledModifier.fillMaxSize()) { subtitles() }
     }
   }
 
@@ -200,7 +230,10 @@ class ComposeCustomization {
           player = player,
           central = {
             // A custom play/pause button
-            Material3PlayPauseButton(player, modifier = Modifier.size(64.dp))
+            androidx.media3.ui.compose.material3.buttons.PlayPauseButton(
+              player,
+              modifier = Modifier.size(64.dp),
+            )
           },
         )
       },

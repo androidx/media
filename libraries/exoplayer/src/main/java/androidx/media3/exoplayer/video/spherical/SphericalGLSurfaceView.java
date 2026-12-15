@@ -118,6 +118,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
 
     touchTracker = new TouchTracker(context, renderer, PX_PER_DEGREES);
     WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+    @SuppressWarnings("deprecation") // Context.getDisplay() throws for non-visual contexts.
     Display display = checkNotNull(windowManager).getDefaultDisplay();
     orientationListener = new OrientationListener(display, touchTracker, renderer);
     useSensorRotation = true;

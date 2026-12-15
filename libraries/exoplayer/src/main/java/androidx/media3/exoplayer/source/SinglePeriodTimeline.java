@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.source;
 import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import android.net.Uri;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -31,8 +30,6 @@ import org.jspecify.annotations.Nullable;
 public final class SinglePeriodTimeline extends Timeline {
 
   private static final Object UID = new Object();
-  private static final MediaItem MEDIA_ITEM =
-      new MediaItem.Builder().setMediaId("SinglePeriodTimeline").setUri(Uri.EMPTY).build();
 
   private final long presentationStartTimeMs;
   private final long windowStartTimeMs;
@@ -47,32 +44,6 @@ public final class SinglePeriodTimeline extends Timeline {
   private final @Nullable Object manifest;
   private final @Nullable MediaItem mediaItem;
   private final MediaItem.@Nullable LiveConfiguration liveConfiguration;
-
-  /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, boolean, boolean, boolean, Object,
-   *     MediaItem)} instead.
-   */
-  // Provide backwards compatibility.
-  @SuppressWarnings("deprecation")
-  @Deprecated
-  public SinglePeriodTimeline(
-      long durationUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        durationUs,
-        durationUs,
-        /* windowPositionInPeriodUs= */ 0,
-        /* windowDefaultStartPositionUs= */ 0,
-        isSeekable,
-        isDynamic,
-        isLive,
-        manifest,
-        tag);
-  }
 
   /**
    * Creates a timeline containing a single period and a window that spans it.
@@ -102,38 +73,6 @@ public final class SinglePeriodTimeline extends Timeline {
         useLiveConfiguration,
         manifest,
         mediaItem);
-  }
-
-  /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, long, long, long, boolean, boolean, boolean,
-   *     Object, MediaItem)} instead.
-   */
-  // Provide backwards compatibility.
-  @SuppressWarnings("deprecation")
-  @Deprecated
-  public SinglePeriodTimeline(
-      long periodDurationUs,
-      long windowDurationUs,
-      long windowPositionInPeriodUs,
-      long windowDefaultStartPositionUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        /* presentationStartTimeMs= */ C.TIME_UNSET,
-        /* windowStartTimeMs= */ C.TIME_UNSET,
-        /* elapsedRealtimeEpochOffsetMs= */ C.TIME_UNSET,
-        periodDurationUs,
-        windowDurationUs,
-        windowPositionInPeriodUs,
-        windowDefaultStartPositionUs,
-        isSeekable,
-        isDynamic,
-        isLive,
-        manifest,
-        tag);
   }
 
   /**
@@ -177,40 +116,6 @@ public final class SinglePeriodTimeline extends Timeline {
         manifest,
         mediaItem,
         useLiveConfiguration ? mediaItem.liveConfiguration : null);
-  }
-
-  /**
-   * @deprecated Use {@link #SinglePeriodTimeline(long, long, long, long, long, long, long, boolean,
-   *     boolean, boolean, Object, MediaItem, MediaItem.LiveConfiguration)} instead.
-   */
-  @Deprecated
-  public SinglePeriodTimeline(
-      long presentationStartTimeMs,
-      long windowStartTimeMs,
-      long elapsedRealtimeEpochOffsetMs,
-      long periodDurationUs,
-      long windowDurationUs,
-      long windowPositionInPeriodUs,
-      long windowDefaultStartPositionUs,
-      boolean isSeekable,
-      boolean isDynamic,
-      boolean isLive,
-      @Nullable Object manifest,
-      @Nullable Object tag) {
-    this(
-        presentationStartTimeMs,
-        windowStartTimeMs,
-        elapsedRealtimeEpochOffsetMs,
-        periodDurationUs,
-        windowDurationUs,
-        windowPositionInPeriodUs,
-        windowDefaultStartPositionUs,
-        isSeekable,
-        isDynamic,
-        /* suppressPositionProjection= */ false,
-        manifest,
-        MEDIA_ITEM.buildUpon().setTag(tag).build(),
-        isLive ? MEDIA_ITEM.liveConfiguration : null);
   }
 
   /**
@@ -358,7 +263,8 @@ public final class SinglePeriodTimeline extends Timeline {
         periodDurationUs,
         /* positionInWindowUs= */ -windowPositionInPeriodUs,
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
   }
 
   @Override

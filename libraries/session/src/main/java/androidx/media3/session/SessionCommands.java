@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.os.Bundle;
 import androidx.core.util.ObjectsCompat;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -280,7 +281,7 @@ public final class SessionCommands {
   @UnstableApi
   public static SessionCommands fromBundle(Bundle bundle) {
     @Nullable ArrayList<Bundle> sessionCommandBundleList =
-        bundle.getParcelableArrayList(FIELD_SESSION_COMMANDS);
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_SESSION_COMMANDS, Bundle.class);
     if (sessionCommandBundleList == null) {
       Log.w(TAG, "Missing commands. Creating an empty SessionCommands");
       return SessionCommands.EMPTY;

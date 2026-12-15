@@ -1396,6 +1396,12 @@ import org.jspecify.annotations.Nullable;
     public @Flags int getFlags() {
       return hasPreroll ? FLAG_HAS_PREROLL : 0;
     }
+
+    @Override
+    public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+      return sampleQueues[track].requestSampleAvailableNotification(
+          listener, loadingStateMachine.isFinished());
+    }
   }
 
   /** Loads the media stream and extracts sample data from it. */

@@ -28,6 +28,7 @@ import android.os.PersistableBundle;
 import android.view.Surface;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.TraceUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.decoder.CryptoInfo;
@@ -84,6 +85,8 @@ public final class SynchronousMediaCodecAdapter implements MediaCodecAdapter {
     }
   }
 
+  private static final String TAG = "SyncMediaCodecAdapter";
+
   private final MediaCodec codec;
   private final @Nullable LoudnessCodecController loudnessCodecController;
 
@@ -107,6 +110,7 @@ public final class SynchronousMediaCodecAdapter implements MediaCodecAdapter {
   }
 
   @Override
+  @SuppressWarnings("deprecation") // dequeueOutputBuffer can still return this value.
   public int dequeueOutputBufferIndex(MediaCodec.BufferInfo bufferInfo) {
     int index;
     do {
@@ -169,6 +173,10 @@ public final class SynchronousMediaCodecAdapter implements MediaCodecAdapter {
         // https://github.com/google/ExoPlayer/issues/8696 and b/191966399.
         codec.stop();
       }
+    } catch (IllegalStateException e) {
+      // Stopping is best-effort so release() can still complete (for example, when the codec is
+      // already in an error or reclaimed state).
+      Log.w(TAG, "Failed to stop MediaCodec before release.", e);
     } finally {
       if (SDK_INT >= 35 && loudnessCodecController != null) {
         loudnessCodecController.removeMediaCodec(codec);

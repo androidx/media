@@ -23,7 +23,10 @@ import static java.lang.Math.max;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.ImageFormat;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo.CodecCapabilities;
+import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.os.Build;
@@ -32,6 +35,7 @@ import android.view.Surface;
 import androidx.annotation.IntRange;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.CodecSpecificDataUtil;
@@ -47,6 +51,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -201,6 +206,14 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
         logSessionId);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>{@link Format#pixelFormat} is normally {@link Format#NO_VALUE} for encoded video; if the
+   * caller sets it to {@link ImageFormat#YUV_420_888} (for example, when {@code outputSurface} is a
+   * {@link ImageFormat#YUV_420_888} {@link android.media.ImageReader} surface), this method
+   * configures the decoder with {@link CodecCapabilities#COLOR_FormatYUV420Flexible}.
+   */
   @SuppressLint("InlinedApi")
   @Override
   public DefaultCodec createForVideoDecoding(
@@ -239,6 +252,13 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
     }
 
     MediaFormat mediaFormat = createMediaFormatFromFormat(format);
+    if (format.pixelFormat == ImageFormat.YUV_420_888) {
+      // Default COLOR_FormatSurface should match outputSurface, but some decoders still output
+      // tiled layouts to a YUV_420_888 ImageReader and crash Image.getPlanes(). Only set when
+      // targeting YUV_420_888, as it slows down decoding to opaque surfaces.
+      mediaFormat.setInteger(
+          MediaFormat.KEY_COLOR_FORMAT, CodecCapabilities.COLOR_FormatYUV420Flexible);
+    }
     if (decoderSupportsKeyAllowFrameDrop(context)) {
       // This key ensures no frame dropping when the decoder's output surface is full. This allows
       // transformer to decode as many frames as possible in one render cycle.
@@ -274,15 +294,7 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
     List<MediaCodecInfo> decoderInfos = ImmutableList.of();
     checkNotNull(format.sampleMimeType);
     try {
-      decoderInfos =
-          MediaCodecUtil.getDecoderInfosSortedByFullFormatSupport(
-              context,
-              MediaCodecUtil.getDecoderInfosSoftMatch(
-                  mediaCodecSelector,
-                  format,
-                  /* requiresSecureDecoder= */ false,
-                  /* requiresTunnelingDecoder= */ false),
-              format);
+      decoderInfos = getDecoderInfosSortedByPreference(context, mediaCodecSelector, format);
     } catch (MediaCodecUtil.DecoderQueryException e) {
       Log.e(TAG, "Error querying decoders", e);
       throw createExportException(format, /* reason= */ "Querying codecs failed");
@@ -303,12 +315,6 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
       }
     }
 
-    // MediaFormat#KEY_COLOR_TRANSFER_REQUEST is available from API 31.
-    if (SDK_INT >= 31 && decoderInfos.get(0).codecMimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)) {
-      // Ignore the dolby vision dynamic metadata.
-      mediaFormat.setInteger(
-          MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_HLG);
-    }
     if (SDK_INT >= 35 && logSessionId != null) {
       TransformerUtil.Api35.setLogSessionIdToMediaCodecFormat(mediaFormat, logSessionId);
     }
@@ -333,12 +339,24 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
       @Nullable Surface outputSurface,
       List<ExportException> codecInitExceptions)
       throws ExportException {
+    boolean hasColorTransferRequest =
+        SDK_INT >= 31 && mediaFormat.containsKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
     for (MediaCodecInfo decoderInfo : decoderInfos) {
       String codecMimeType = decoderInfo.codecMimeType;
       // Does not alter format.sampleMimeType to keep the original MimeType.
       // The MIME type of the selected decoder may differ from Format.sampleMimeType, for example,
       // video/hevc is used instead of video/dolby-vision for some specific DolbyVision videos.
       mediaFormat.setString(MediaFormat.KEY_MIME, codecMimeType);
+      // MediaFormat#KEY_COLOR_TRANSFER_REQUEST is available from API 31.
+      if (SDK_INT >= 31 && !hasColorTransferRequest) {
+        if (codecMimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)) {
+          // Ignore the dolby vision dynamic metadata, unless SDR tone-mapping was requested.
+          mediaFormat.setInteger(
+              MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_HLG);
+        } else {
+          mediaFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
+        }
+      }
       if (shouldConfigureOperatingRate) {
         configureOperatingRate(
             mediaFormat, decoderInfo.getMaxSupportedFrameRate(format.width, format.height));
@@ -353,6 +371,59 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
 
     // All codecs failed to be initialized, throw the first codec init error out.
     throw codecInitExceptions.get(0);
+  }
+
+  @RequiresNonNull("#3.sampleMimeType")
+  private static List<MediaCodecInfo> getDecoderInfosSortedByPreference(
+      Context context, MediaCodecSelector mediaCodecSelector, Format format)
+      throws MediaCodecUtil.DecoderQueryException {
+    List<MediaCodecInfo> softMatchDecoders =
+        MediaCodecUtil.getDecoderInfosSoftMatch(
+            mediaCodecSelector,
+            format,
+            /* requiresSecureDecoder= */ false,
+            /* requiresTunnelingDecoder= */ false);
+    if (!shouldPreferBaseLayerDecoderForDolbyVision(format)) {
+      return MediaCodecUtil.getDecoderInfosSortedByFullFormatSupport(
+          context, softMatchDecoders, format);
+    }
+    // Transformer ignores Dolby Vision dynamic metadata and decodes into an offscreen Surface
+    // rather than a Dolby Vision display. Place functionally supported hardware base-layer decoders
+    // (HEVC Main10 for Profile 8, AVC High for Profile 9) ahead of video/dolby-vision decoders
+    // before sorting by full format support to avoid vendor Dolby decoders applying
+    // display-targeted post-processing, while still preferring hardware and resolution-supported
+    // decoders and retaining fallback order.
+    List<MediaCodecInfo> preferredBaseLayerDecoders = new ArrayList<>();
+    List<MediaCodecInfo> remainingDecoders = new ArrayList<>();
+    for (int i = 0; i < softMatchDecoders.size(); i++) {
+      MediaCodecInfo decoderInfo = softMatchDecoders.get(i);
+      if (!decoderInfo.mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION)
+          && decoderInfo.hardwareAccelerated
+          && decoderInfo.isFormatFunctionallySupported(context, format)) {
+        preferredBaseLayerDecoders.add(decoderInfo);
+      } else {
+        remainingDecoders.add(decoderInfo);
+      }
+    }
+    preferredBaseLayerDecoders.addAll(remainingDecoders);
+    return MediaCodecUtil.getDecoderInfosSortedByFullFormatSupport(
+        context, preferredBaseLayerDecoders, format);
+  }
+
+  @SuppressLint("InlinedApi")
+  private static boolean shouldPreferBaseLayerDecoderForDolbyVision(Format format) {
+    if (!Flags.isEnabled(Flags.FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER)
+        || !Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
+      return false;
+    }
+    @Nullable Pair<Integer, Integer> codecProfileAndLevel =
+        CodecSpecificDataUtil.getCodecProfileAndLevel(format);
+    if (codecProfileAndLevel == null) {
+      return false;
+    }
+    int profile = codecProfileAndLevel.first;
+    return profile == CodecProfileLevel.DolbyVisionProfileDvheSt
+        || profile == CodecProfileLevel.DolbyVisionProfileDvavSe;
   }
 
   private static void configureOperatingRate(MediaFormat mediaFormat, float maxSupportedFrameRate) {

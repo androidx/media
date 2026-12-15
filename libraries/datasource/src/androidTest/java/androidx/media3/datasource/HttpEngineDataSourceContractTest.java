@@ -21,31 +21,39 @@ import android.net.http.HttpEngine;
 import android.os.Build;
 import android.os.ext.SdkExtensions;
 import androidx.annotation.RequiresExtension;
-import androidx.media3.test.utils.DataSourceContractTest;
-import androidx.media3.test.utils.HttpDataSourceTestEnv;
+import androidx.media3.test.utils.HttpDataSourceContractTest;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
-import com.google.common.collect.ImmutableList;
-import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Rule;
+import org.junit.BeforeClass;
 import org.junit.runner.RunWith;
 
-/** {@link DataSource} contract tests for {@link HttpEngineDataSource}. */
+/** {@link HttpDataSource} contract tests for {@link HttpEngineDataSource}. */
 // @SdkSuppress doesn't support extensions but lint doesn't understand that, so have to use
 // @RequiresExtension: https://issuetracker.google.com/382043552
 @SuppressWarnings("UseSdkSuppress")
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
 @RequiresExtension(extension = Build.VERSION_CODES.S, version = 7)
 @RunWith(AndroidJUnit4.class)
-public class HttpEngineDataSourceContractTest extends DataSourceContractTest {
+public class HttpEngineDataSourceContractTest extends HttpDataSourceContractTest {
 
-  @Rule public HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+  private static @Nullable HttpEngine httpEngine;
+
   private final ExecutorService executorService = Executors.newSingleThreadExecutor();
+
+  @BeforeClass
+  public static void setUpClass() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 7) {
+      httpEngine = new HttpEngine.Builder(ApplicationProvider.getApplicationContext()).build();
+    }
+  }
 
   @Before
   public void before() {
@@ -58,23 +66,9 @@ public class HttpEngineDataSourceContractTest extends DataSourceContractTest {
   }
 
   @Override
-  protected DataSource createDataSource() {
-    HttpEngine httpEngine =
-        new HttpEngine.Builder(ApplicationProvider.getApplicationContext()).build();
-    return new HttpEngineDataSource.Factory(httpEngine, executorService)
+  protected HttpDataSource.Factory createHttpDataSourceFactory() {
+    return new HttpEngineDataSource.Factory(Objects.requireNonNull(httpEngine), executorService)
         // Ensure that 'resource not found' tests fail fast (b/403179253).
-        .setConnectionTimeoutMs(400)
-        .setReadTimeoutMs(400)
-        .createDataSource();
-  }
-
-  @Override
-  protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
-  }
-
-  @Override
-  protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+        .setConnectionTimeoutMs(400);
   }
 }

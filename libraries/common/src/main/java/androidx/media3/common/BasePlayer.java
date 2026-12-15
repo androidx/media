@@ -251,15 +251,6 @@ public abstract class BasePlayer implements Player {
     return getCurrentMediaItemIndex();
   }
 
-  /**
-   * @deprecated Use {@link #getNextMediaItemIndex()} instead.
-   */
-  @Deprecated
-  @Override
-  public final int getNextWindowIndex() {
-    return getNextMediaItemIndex();
-  }
-
   @Override
   public final int getNextMediaItemIndex() {
     Timeline timeline = getCurrentTimeline();

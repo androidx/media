@@ -21,6 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.text.Cue;
@@ -57,13 +58,12 @@ public final class VobsubParser implements SubtitleParser {
           ImmutableList.of(), /* startTimeUs= */ C.TIME_UNSET, /* durationUs= */ C.TIME_UNSET);
 
   private final ParsableByteArray scratch;
-  private final ParsableByteArray inflatedScratch;
   private final CueBuilder cueBuilder;
+  private @MonotonicNonNull ParsableByteArray inflatedScratch;
   private @Nullable Inflater inflater;
 
   public VobsubParser(List<byte[]> initializationData) {
     scratch = new ParsableByteArray();
-    inflatedScratch = new ParsableByteArray();
     cueBuilder = new CueBuilder();
     cueBuilder.parseIdx(new String(initializationData.get(0), UTF_8));
   }
@@ -86,11 +86,16 @@ public final class VobsubParser implements SubtitleParser {
   }
 
   private CuesWithTiming parse() {
-    if (inflater == null) {
-      inflater = new Inflater();
-    }
-    if (Util.maybeInflate(scratch, inflatedScratch, inflater)) {
-      scratch.reset(inflatedScratch.getData(), inflatedScratch.limit());
+    if (!Flags.isEnabled(Flags.FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION)) {
+      if (inflatedScratch == null) {
+        inflatedScratch = new ParsableByteArray();
+      }
+      if (inflater == null) {
+        inflater = new Inflater();
+      }
+      if (Util.maybeInflate(scratch, inflatedScratch, inflater)) {
+        scratch.reset(inflatedScratch.getData(), inflatedScratch.limit());
+      }
     }
     cueBuilder.reset();
     int bytesLeft = scratch.bytesLeft();

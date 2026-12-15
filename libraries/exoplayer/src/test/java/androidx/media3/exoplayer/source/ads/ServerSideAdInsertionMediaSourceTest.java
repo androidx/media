@@ -97,7 +97,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import org.junit.Assert;
 import org.junit.Rule;
@@ -420,6 +422,172 @@ public final class ServerSideAdInsertionMediaSourceTest {
                 },
                 PlayerId.UNSET,
                 BandwidthMeter.NO_OP));
+  }
+
+  @Test
+  public void updateMediaItem_thenSetAdPlaybackStates_preservesAdAndMediaItem() throws Exception {
+    FakeMediaSource childSource = new FakeMediaSource();
+    childSource.setCanUpdateMediaItems(true);
+    AtomicReference<Timeline> updaterTimelineRef = new AtomicReference<>();
+    ServerSideAdInsertionMediaSource mediaSource =
+        new ServerSideAdInsertionMediaSource(
+            childSource,
+            contentTimeline -> {
+              updaterTimelineRef.set(contentTimeline);
+              return true;
+            });
+    List<Timeline> publishedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> publishedTimelines.add(timeline);
+    mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> updaterTimelineRef.get() != null);
+    Timeline originalContentTimeline = updaterTimelineRef.get();
+    Object periodUid =
+        checkNotNull(
+            originalContentTimeline.getPeriod(
+                    /* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true)
+                .uid);
+    AdPlaybackState firstAdPlaybackState =
+        addAdGroupToAdPlaybackState(
+            new AdPlaybackState("adsId"),
+            /* fromPositionUs= */ 0,
+            /* contentResumeOffsetUs= */ 0,
+            /* adDurationsUs...= */ 100_000);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(periodUid, firstAdPlaybackState), originalContentTimeline);
+    runMainLooperUntil(() -> publishedTimelines.size() == 1);
+    MediaItem updatedItem1 =
+        new MediaItem.Builder().setUri("https://test1.test").setTag("updatedTag1").build();
+    MediaItem updatedItem2 =
+        new MediaItem.Builder().setUri("https://test2.test").setTag("updatedTag2").build();
+
+    mediaSource.updateMediaItem(updatedItem1);
+    mediaSource.updateMediaItem(updatedItem2);
+    AdPlaybackState secondAdPlaybackState =
+        addAdGroupToAdPlaybackState(
+            firstAdPlaybackState,
+            /* fromPositionUs= */ 500_000,
+            /* contentResumeOffsetUs= */ 0,
+            /* adDurationsUs...= */ 200_000);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(periodUid, secondAdPlaybackState), originalContentTimeline);
+    runMainLooperUntil(() -> publishedTimelines.size() == 2);
+
+    Timeline latestTimeline = publishedTimelines.get(1);
+    assertThat(
+            latestTimeline.getPeriod(/* periodIndex= */ 0, new Timeline.Period()).getAdGroupCount())
+        .isEqualTo(2);
+    Timeline.Window window = latestTimeline.getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(updatedItem2);
+    mediaSource.releaseSource(caller);
+  }
+
+  @Test
+  public void updateMediaItem_followedByChildRefresh_clearsPendingUpdatedItem() throws Exception {
+    FakeMediaSource childSource = new FakeMediaSource();
+    childSource.setCanUpdateMediaItems(true);
+    AtomicReference<Timeline> updaterTimelineRef = new AtomicReference<>();
+    ServerSideAdInsertionMediaSource mediaSource =
+        new ServerSideAdInsertionMediaSource(
+            childSource,
+            contentTimeline -> {
+              updaterTimelineRef.set(contentTimeline);
+              return true;
+            });
+    List<Timeline> publishedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> publishedTimelines.add(timeline);
+    mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> updaterTimelineRef.get() != null);
+    Timeline originalContentTimeline = updaterTimelineRef.get();
+    Object originalPeriodUid =
+        checkNotNull(
+            originalContentTimeline.getPeriod(
+                    /* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true)
+                .uid);
+    AdPlaybackState adPlaybackState =
+        addAdGroupToAdPlaybackState(
+            new AdPlaybackState("adsId"),
+            /* fromPositionUs= */ 0,
+            /* contentResumeOffsetUs= */ 0,
+            /* adDurationsUs...= */ 100_000);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(originalPeriodUid, adPlaybackState), originalContentTimeline);
+    runMainLooperUntil(() -> publishedTimelines.size() == 1);
+    mediaSource.updateMediaItem(
+        new MediaItem.Builder().setUri("https://stale.test").setTag("staleTag").build());
+
+    MediaItem freshItem =
+        new MediaItem.Builder().setUri("https://fresh.test").setTag("freshTag").build();
+    Timeline freshContentTimeline =
+        new SinglePeriodTimeline(
+            /* durationUs= */ 10_000_000L,
+            /* isSeekable= */ true,
+            /* isDynamic= */ false,
+            /* useLiveConfiguration= */ false,
+            /* manifest= */ null,
+            freshItem);
+    childSource.setNewSourceInfo(freshContentTimeline);
+    runMainLooperUntil(() -> freshContentTimeline.equals(updaterTimelineRef.get()));
+    Object freshPeriodUid =
+        checkNotNull(
+            freshContentTimeline.getPeriod(
+                    /* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true)
+                .uid);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(freshPeriodUid, adPlaybackState), freshContentTimeline);
+    runMainLooperUntil(() -> publishedTimelines.size() == 2);
+
+    Timeline.Window window =
+        publishedTimelines.get(1).getWindow(/* windowIndex= */ 0, new Timeline.Window());
+    assertThat(window.mediaItem).isEqualTo(freshItem);
+    mediaSource.releaseSource(caller);
+  }
+
+  @Test
+  public void prepareSource_afterRelease_ignoresStaleAdPlaybackStates() throws Exception {
+    FakeMediaSource childSource = new FakeMediaSource();
+    AtomicReference<Timeline> updaterTimelineRef = new AtomicReference<>();
+    ServerSideAdInsertionMediaSource mediaSource =
+        new ServerSideAdInsertionMediaSource(
+            childSource,
+            contentTimeline -> {
+              updaterTimelineRef.set(contentTimeline);
+              return true;
+            });
+    List<Timeline> publishedTimelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller caller = (source, timeline) -> publishedTimelines.add(timeline);
+    mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> updaterTimelineRef.get() != null);
+    Timeline originalContentTimeline = updaterTimelineRef.get();
+    Object originalPeriodUid =
+        checkNotNull(
+            originalContentTimeline.getPeriod(
+                    /* periodIndex= */ 0, new Timeline.Period(), /* setIds= */ true)
+                .uid);
+    AdPlaybackState firstAdPlaybackState =
+        addAdGroupToAdPlaybackState(
+            new AdPlaybackState("adsId"),
+            /* fromPositionUs= */ 0,
+            /* contentResumeOffsetUs= */ 0,
+            /* adDurationsUs...= */ 100_000);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(originalPeriodUid, firstAdPlaybackState), originalContentTimeline);
+    runMainLooperUntil(() -> publishedTimelines.size() == 1);
+    mediaSource.releaseSource(caller);
+    childSource.setAllowPreparation(false);
+
+    mediaSource.prepareSource(caller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    AdPlaybackState secondAdPlaybackState =
+        addAdGroupToAdPlaybackState(
+            firstAdPlaybackState,
+            /* fromPositionUs= */ 500_000,
+            /* contentResumeOffsetUs= */ 0,
+            /* adDurationsUs...= */ 200_000);
+    mediaSource.setAdPlaybackStates(
+        ImmutableMap.of(originalPeriodUid, secondAdPlaybackState), originalContentTimeline);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(publishedTimelines).hasSize(1);
+    mediaSource.releaseSource(caller);
   }
 
   @Test
@@ -1433,28 +1601,7 @@ public final class ServerSideAdInsertionMediaSourceTest {
             return sampleStream;
           }
         };
-    FakeMediaSource childMediaSource =
-        new FakeMediaSource(timeline) {
-          @Override
-          protected MediaPeriod createMediaPeriod(
-              MediaPeriodId id,
-              TrackGroupArray trackGroupArray,
-              Allocator allocator,
-              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
-              DrmSessionManager drmSessionManager,
-              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
-              @Nullable TransferListener transferListener) {
-            return childMediaPeriod;
-          }
-        };
-    ServerSideAdInsertionMediaSource mediaSource =
-        new ServerSideAdInsertionMediaSource(childMediaSource, /* adPlaybackStateUpdater= */ null);
-    mediaSource.setAdPlaybackStates(ImmutableMap.of(periodUid, adPlaybackState), timeline);
-    AtomicBoolean sourcePrepared = new AtomicBoolean();
-    mediaSource.prepareSource(
-        (source, newTimeline) -> sourcePrepared.set(true), PlayerId.UNSET, BandwidthMeter.NO_OP);
-    RobolectricUtil.runMainLooperUntil(sourcePrepared::get);
-    return mediaSource;
+    return prepareSourceWithChildPeriod(timeline, periodUid, adPlaybackState, childMediaPeriod);
   }
 
   private static void prepareMediaPeriod(MediaPeriod mediaPeriod, long positionUs)
@@ -1667,6 +1814,176 @@ public final class ServerSideAdInsertionMediaSourceTest {
     assertThat(newPosition.adGroupIndex).isEqualTo(C.INDEX_UNSET);
     assertThat(newPosition.positionMs).isEqualTo(723);
     assertThat(newPosition.contentPositionMs).isEqualTo(723);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_emptyChild_notifiesOnWrite() throws Exception {
+    TrackGroup trackGroup = new TrackGroup(new Format.Builder().build());
+    DefaultAllocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024);
+    FakeMediaPeriod childMediaPeriod =
+        createFakeChildMediaPeriod(
+            trackGroup,
+            allocator,
+            ImmutableList.of(oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME)),
+            /* bufferedPositionUs= */ C.TIME_UNSET);
+    Pair<ServerSideAdInsertionMediaSource, MediaPeriod> sourceAndAdPeriod =
+        preparePrerollAdPeriod(childMediaPeriod, allocator);
+    SampleStream[] streams =
+        selectSingleTrack(sourceAndAdPeriod.second, trackGroup, /* positionUs= */ 0);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = streams[0].requestSampleAvailableNotification(listener);
+    boolean unusedContinue =
+        sourceAndAdPeriod.second.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    sourceAndAdPeriod.first.releasePeriod(sourceAndAdPeriod.second);
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_bufferedPastEnd_returnsFalse() throws Exception {
+    TrackGroup trackGroup = new TrackGroup(new Format.Builder().build());
+    DefaultAllocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024);
+    FakeMediaPeriod childMediaPeriod =
+        createFakeChildMediaPeriod(
+            trackGroup, allocator, ImmutableList.of(), /* bufferedPositionUs= */ 1_000_000L);
+    Pair<ServerSideAdInsertionMediaSource, MediaPeriod> sourceAndAdPeriod =
+        preparePrerollAdPeriod(childMediaPeriod, allocator);
+    SampleStream[] streams =
+        selectSingleTrack(sourceAndAdPeriod.second, trackGroup, /* positionUs= */ 0);
+
+    boolean registered = streams[0].requestSampleAvailableNotification(() -> {});
+    sourceAndAdPeriod.first.releasePeriod(sourceAndAdPeriod.second);
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_bufferedPastEnd_clearsPendingListener()
+      throws Exception {
+    TrackGroup trackGroup = new TrackGroup(new Format.Builder().build());
+    DefaultAllocator allocator =
+        new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024);
+    AtomicLong bufferedPositionUs = new AtomicLong(0);
+    FakeMediaPeriod childMediaPeriod =
+        createFakeChildMediaPeriod(
+            trackGroup,
+            allocator,
+            ImmutableList.of(oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME)),
+            bufferedPositionUs::get);
+    Pair<ServerSideAdInsertionMediaSource, MediaPeriod> sourceAndAdPeriod =
+        preparePrerollAdPeriod(childMediaPeriod, allocator);
+    SampleStream[] streams =
+        selectSingleTrack(sourceAndAdPeriod.second, trackGroup, /* positionUs= */ 0);
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    boolean firstRegistered = streams[0].requestSampleAvailableNotification(firstListener);
+    bufferedPositionUs.set(1_000_000L);
+
+    boolean secondRegistered = streams[0].requestSampleAvailableNotification(() -> {});
+    boolean unusedContinue =
+        sourceAndAdPeriod.second.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    sourceAndAdPeriod.first.releasePeriod(sourceAndAdPeriod.second);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isFalse();
+    verify(firstListener, never()).onSampleAvailable();
+  }
+
+  private static FakeMediaPeriod createFakeChildMediaPeriod(
+      TrackGroup trackGroup,
+      Allocator allocator,
+      ImmutableList<FakeSampleStream.FakeSampleStreamItem> sampleStreamItems,
+      long bufferedPositionUs) {
+    return createFakeChildMediaPeriod(
+        trackGroup, allocator, sampleStreamItems, () -> bufferedPositionUs);
+  }
+
+  private static FakeMediaPeriod createFakeChildMediaPeriod(
+      TrackGroup trackGroup,
+      Allocator allocator,
+      ImmutableList<FakeSampleStream.FakeSampleStreamItem> sampleStreamItems,
+      LongSupplier bufferedPositionUsSupplier) {
+    return new FakeMediaPeriod(
+        new TrackGroupArray(trackGroup),
+        allocator,
+        /* trackDataFactory= */ (format, mediaPeriodId) -> sampleStreamItems,
+        new MediaSourceEventListener.EventDispatcher()
+            .withParameters(
+                /* windowIndex= */ 0, new MediaSource.MediaPeriodId(/* periodUid= */ new Object())),
+        DrmSessionManager.DRM_UNSUPPORTED,
+        new DrmSessionEventListener.EventDispatcher(),
+        /* deferOnPrepared= */ false) {
+      @Override
+      public long getBufferedPositionUs() {
+        long bufferedPositionUs = bufferedPositionUsSupplier.getAsLong();
+        return bufferedPositionUs != C.TIME_UNSET
+            ? bufferedPositionUs
+            : super.getBufferedPositionUs();
+      }
+    };
+  }
+
+  private static Pair<ServerSideAdInsertionMediaSource, MediaPeriod> preparePrerollAdPeriod(
+      MediaPeriod childMediaPeriod, Allocator allocator) throws Exception {
+    FakeTimeline timeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setDurationUs(1_000_000L)
+                .setWindowPositionInFirstPeriodUs(0L)
+                .build());
+    Object periodUid = timeline.getUidOfPeriod(/* periodIndex= */ 0);
+    ServerSideAdInsertionMediaSource mediaSource =
+        prepareSourceWithChildPeriod(
+            timeline,
+            periodUid,
+            createAdPlaybackStateWithPrerollAndMidroll(/* adsId= */ new Object()),
+            childMediaPeriod);
+    MediaPeriod adPeriod =
+        mediaSource.createPeriod(
+            new MediaSource.MediaPeriodId(
+                periodUid,
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 0,
+                /* windowSequenceNumber= */ 0),
+            allocator,
+            /* startPositionUs= */ 0);
+    prepareMediaPeriod(adPeriod, /* positionUs= */ 0);
+    return Pair.create(mediaSource, adPeriod);
+  }
+
+  private static ServerSideAdInsertionMediaSource prepareSourceWithChildPeriod(
+      Timeline timeline,
+      Object periodUid,
+      AdPlaybackState adPlaybackState,
+      MediaPeriod childMediaPeriod)
+      throws Exception {
+    FakeMediaSource childMediaSource =
+        new FakeMediaSource(timeline) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return childMediaPeriod;
+          }
+        };
+    ServerSideAdInsertionMediaSource mediaSource =
+        new ServerSideAdInsertionMediaSource(childMediaSource, /* adPlaybackStateUpdater= */ null);
+    mediaSource.setAdPlaybackStates(ImmutableMap.of(periodUid, adPlaybackState), timeline);
+    AtomicBoolean sourcePrepared = new AtomicBoolean();
+    mediaSource.prepareSource(
+        (source, newTimeline) -> sourcePrepared.set(true), PlayerId.UNSET, BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(sourcePrepared::get);
+    return mediaSource;
   }
 
   private static final class DiscontinuitySkippingCapturingAudioSink extends CapturingAudioSink {

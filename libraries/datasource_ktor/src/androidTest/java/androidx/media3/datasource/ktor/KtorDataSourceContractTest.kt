@@ -15,23 +15,18 @@
  */
 package androidx.media3.datasource.ktor
 
-import androidx.media3.datasource.DataSource
-import androidx.media3.test.utils.DataSourceContractTest
-import androidx.media3.test.utils.HttpDataSourceTestEnv
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.test.utils.HttpDataSourceContractTest
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.common.collect.ImmutableList
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import org.junit.After
-import org.junit.Rule
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class KtorDataSourceContractTest : DataSourceContractTest() {
-
-  @JvmField @Rule var httpDataSourceTestEnv = HttpDataSourceTestEnv()
+class KtorDataSourceContractTest : HttpDataSourceContractTest() {
 
   private val httpClients =
     listOf(Android, OkHttp).map { engineFactory ->
@@ -46,15 +41,7 @@ class KtorDataSourceContractTest : DataSourceContractTest() {
     httpClients.forEach(HttpClient::close)
   }
 
-  override fun createDataSources(): List<DataSource> {
-    return httpClients.map { KtorDataSource.Factory(it).createDataSource() }
-  }
-
-  override fun getTestResources(): ImmutableList<TestResource> {
-    return httpDataSourceTestEnv.servedResources
-  }
-
-  override fun getNotFoundResources(): MutableList<TestResource> {
-    return httpDataSourceTestEnv.notFoundResources
+  override fun createHttpDataSourceFactories(): List<HttpDataSource.Factory> {
+    return httpClients.map { KtorDataSource.Factory(it) }
   }
 }

@@ -15,13 +15,7 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-  <uses-sdk/>
-
   <application android:allowBackup="false">
   </application>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.effect.playservices.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
 
 </manifest>

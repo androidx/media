@@ -17,7 +17,11 @@ package androidx.media3.exoplayer;
 
 import static androidx.media3.common.C.TRACK_TYPE_METADATA;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import android.util.Pair;
 import androidx.media3.common.AdPlaybackState;
@@ -25,6 +29,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -34,6 +39,7 @@ import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -276,6 +282,65 @@ public class BaseRendererTest {
     assertThat(renderer.getStreamEndPositionUsForUnitTest()).isEqualTo(8_000L);
   }
 
+  @Test
+  public void requestSampleStreamWakeup_wakeupListenerSet_registersAndNotifiesOnWrite()
+      throws Exception {
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    TestBaseRenderer renderer = new TestBaseRenderer();
+    FakeSampleStream fakeSampleStream = createFakeSampleStream(ImmutableList.of());
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {EMSG_FORMAT},
+        fakeSampleStream,
+        /* positionUs= */ 0L,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0L,
+        /* offsetUs= */ 0L,
+        new MediaSource.MediaPeriodId(new Object()));
+    boolean registeredWithoutListener = renderer.requestSampleStreamWakeupForUnitTest();
+
+    renderer.registerSampleStreamWakeupListenerForUnitTest(wakeupListener);
+    boolean registeredWithListener = renderer.requestSampleStreamWakeupForUnitTest();
+    fakeSampleStream.append(
+        ImmutableList.of(oneByteSample(/* timeUs= */ 100_000L, C.BUFFER_FLAG_KEY_FRAME)));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderer.registerSampleStreamWakeupListenerForUnitTest(/* wakeupListener= */ null);
+    boolean registeredAfterClear = renderer.requestSampleStreamWakeupForUnitTest();
+
+    assertThat(registeredWithoutListener).isFalse();
+    assertThat(registeredWithListener).isTrue();
+    assertThat(registeredAfterClear).isFalse();
+    verify(wakeupListener).onWakeup();
+  }
+
+  @Test
+  public void requestSampleStreamWakeup_afterReadStreamToEnd_returnsFalse() throws Exception {
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    TestBaseRenderer renderer = new TestBaseRenderer();
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(ImmutableList.of(END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {EMSG_FORMAT},
+        fakeSampleStream,
+        /* positionUs= */ 0L,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0L,
+        /* offsetUs= */ 0L,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.registerSampleStreamWakeupListenerForUnitTest(wakeupListener);
+    renderer.readSourceToEndForUnitTest();
+
+    boolean registered = renderer.requestSampleStreamWakeupForUnitTest();
+
+    assertThat(registered).isFalse();
+    verify(wakeupListener, never()).onWakeup();
+  }
+
   private static FakeSampleStream createFakeSampleStream(
       ImmutableList<FakeSampleStream.FakeSampleStreamItem> samples) {
     return new FakeSampleStream(
@@ -317,6 +382,23 @@ public class BaseRendererTest {
 
     long getStreamEndPositionUsForUnitTest() {
       return super.getStreamEndPositionUs();
+    }
+
+    private void registerSampleStreamWakeupListenerForUnitTest(
+        @Nullable WakeupListener wakeupListener) {
+      super.registerSampleStreamWakeupListener(wakeupListener);
+    }
+
+    private boolean requestSampleStreamWakeupForUnitTest() {
+      return super.requestSampleStreamWakeup();
+    }
+
+    private void readSourceToEndForUnitTest() {
+      int unusedResult =
+          readSource(
+              getFormatHolder(),
+              new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_DISABLED),
+              /* readFlags= */ 0);
     }
   }
 }

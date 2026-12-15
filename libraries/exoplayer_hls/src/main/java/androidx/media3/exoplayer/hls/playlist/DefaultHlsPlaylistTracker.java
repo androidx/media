@@ -659,31 +659,36 @@ public final class DefaultHlsPlaylistTracker
         return oldPlaylist;
       }
     }
-    long startTimeUs = getLoadedPlaylistStartTimeUs(oldPlaylist, loadedPlaylist);
     int discontinuitySequence = getLoadedPlaylistDiscontinuitySequence(oldPlaylist, loadedPlaylist);
-    return loadedPlaylist.copyWith(startTimeUs, discontinuitySequence);
-  }
-
-  private long getLoadedPlaylistStartTimeUs(
-      @Nullable HlsMediaPlaylist oldPlaylist, HlsMediaPlaylist loadedPlaylist) {
     if (loadedPlaylist.hasProgramDateTime) {
-      return loadedPlaylist.startTimeUs;
+      return loadedPlaylist.copyWith(
+          loadedPlaylist.startTimeUs, discontinuitySequence, /* hasProgramDateTime= */ true);
     }
-    long primarySnapshotStartTimeUs =
-        primaryMediaPlaylistSnapshot != null ? primaryMediaPlaylistSnapshot.startTimeUs : 0;
-    if (oldPlaylist == null) {
-      return primarySnapshotStartTimeUs;
+    long startTimeUs = C.TIME_UNSET;
+    boolean hasProgramDateTime = false;
+    if (oldPlaylist != null) {
+      startTimeUs = oldPlaylist.getAdjustedStartTimeUs(loadedPlaylist.mediaSequence);
+      if (startTimeUs != C.TIME_UNSET) {
+        hasProgramDateTime = oldPlaylist.hasProgramDateTime;
+      }
     }
-    int oldPlaylistSize = oldPlaylist.segments.size();
-    Segment firstOldOverlappingSegment = getFirstOldOverlappingSegment(oldPlaylist, loadedPlaylist);
-    if (firstOldOverlappingSegment != null) {
-      return oldPlaylist.startTimeUs + firstOldOverlappingSegment.relativeStartTimeUs;
-    } else if (oldPlaylistSize == loadedPlaylist.mediaSequence - oldPlaylist.mediaSequence) {
-      return oldPlaylist.getEndTimeUs();
-    } else {
-      // No segments overlap, we assume the new playlist start coincides with the primary playlist.
-      return primarySnapshotStartTimeUs;
+    if (startTimeUs == C.TIME_UNSET) {
+      // No segments overlap or adjoin. Keep startTimeUs aligned with the primary playlist
+      // (matching existing disjoint-gap behavior so primary and non-primary playlists stay aligned
+      // regardless of refresh order), and clear hasProgramDateTime if this playlist itself jumped
+      // across a gap without #EXT-X-PROGRAM-DATE-TIME.
+      if (primaryMediaPlaylistSnapshot != null) {
+        startTimeUs = primaryMediaPlaylistSnapshot.startTimeUs;
+        boolean isLiveDisjointGap =
+            oldPlaylist != null
+                && (oldPlaylist == primaryMediaPlaylistSnapshot
+                    || oldPlaylist.getEndTimeUs() >= primaryMediaPlaylistSnapshot.startTimeUs);
+        hasProgramDateTime = !isLiveDisjointGap && primaryMediaPlaylistSnapshot.hasProgramDateTime;
+      } else {
+        startTimeUs = 0;
+      }
     }
+    return loadedPlaylist.copyWith(startTimeUs, discontinuitySequence, hasProgramDateTime);
   }
 
   private int getLoadedPlaylistDiscontinuitySequence(
@@ -708,11 +713,16 @@ public final class DefaultHlsPlaylistTracker
     return primaryUrlDiscontinuitySequence;
   }
 
-  private static Segment getFirstOldOverlappingSegment(
+  private static @Nullable Segment getFirstOldOverlappingSegment(
       HlsMediaPlaylist oldPlaylist, HlsMediaPlaylist loadedPlaylist) {
-    int mediaSequenceOffset = (int) (loadedPlaylist.mediaSequence - oldPlaylist.mediaSequence);
+    if (loadedPlaylist.segments.isEmpty()) {
+      return null;
+    }
+    long mediaSequenceOffset = loadedPlaylist.mediaSequence - oldPlaylist.mediaSequence;
     List<Segment> oldSegments = oldPlaylist.segments;
-    return mediaSequenceOffset < oldSegments.size() ? oldSegments.get(mediaSequenceOffset) : null;
+    return mediaSequenceOffset >= 0 && mediaSequenceOffset < oldSegments.size()
+        ? oldSegments.get((int) mediaSequenceOffset)
+        : null;
   }
 
   /** Holds all information related to a {@link HlsRedundantGroup}. */

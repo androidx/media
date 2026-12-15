@@ -17,8 +17,14 @@ package androidx.media3.effect;
 
 import static androidx.media3.effect.FrameProcessorUtils.runAllAndAccumulateExceptions;
 import static androidx.media3.effect.FrameProcessorUtils.useHighPrecisionColorComponents;
+import static androidx.media3.effect.FrameProcessorUtils.waitAndCloseFence;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.opengl.EGL14;
 import android.opengl.EGLContext;
@@ -30,6 +36,10 @@ import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.GlUtil.GlException;
+import androidx.media3.common.video.AsyncFrame;
+import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.ImagePlanesFrame;
+import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.util.ArrayList;
 import java.util.List;
@@ -238,6 +248,38 @@ public final class FrameProcessorUtilsTest {
   @Test
   public void useHighPrecisionColorComponents_withNullColorInfo_returnsFalse() {
     assertThat(useHighPrecisionColorComponents(null)).isFalse();
+  }
+
+  @Test
+  public void waitAndCloseFence_nullAcquireFence_returnsTrue() {
+    AsyncFrame asyncFrame =
+        new AsyncFrame(mock(HardwareBufferFrame.class), /* acquireFence= */ null);
+
+    assertThat(waitAndCloseFence(asyncFrame)).isTrue();
+  }
+
+  @Test
+  public void waitAndCloseFence_hardwareBufferFrame_awaitsEglSyncOrCpuAndClosesFence() {
+    SyncFenceWrapper acquireFence = mock(SyncFenceWrapper.class);
+    when(acquireFence.awaitEglSyncOrCpuMs(anyLong())).thenReturn(true);
+    AsyncFrame asyncFrame = new AsyncFrame(mock(HardwareBufferFrame.class), acquireFence);
+
+    assertThat(waitAndCloseFence(asyncFrame)).isTrue();
+    verify(acquireFence).awaitEglSyncOrCpuMs(anyLong());
+    verify(acquireFence, never()).awaitMs(anyLong());
+    verify(acquireFence).close();
+  }
+
+  @Test
+  public void waitAndCloseFence_imagePlanesFrame_awaitsCpuAndClosesFence() {
+    SyncFenceWrapper acquireFence = mock(SyncFenceWrapper.class);
+    when(acquireFence.awaitMs(anyLong())).thenReturn(true);
+    AsyncFrame asyncFrame = new AsyncFrame(mock(ImagePlanesFrame.class), acquireFence);
+
+    assertThat(waitAndCloseFence(asyncFrame)).isTrue();
+    verify(acquireFence).awaitMs(anyLong());
+    verify(acquireFence, never()).awaitEglSyncOrCpuMs(anyLong());
+    verify(acquireFence).close();
   }
 
   private static class TestGlObjectsProvider implements GlObjectsProvider {

@@ -16,6 +16,7 @@
 
 package androidx.media3.test.utils
 
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer.MediaItemData
@@ -24,6 +25,8 @@ import androidx.media3.common.Timeline
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -299,5 +302,135 @@ class FakePlayerTest {
     player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 500L)
 
     assertThat(player.playbackState).isEqualTo(Player.STATE_ENDED)
+  }
+
+  @Test
+  fun pause_whilePlaying_positionStopsAdvancing() {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist = seekablePlaylist,
+        bufferingDelayMs = 0,
+      )
+    player.setPosition(300L)
+    ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+
+    player.pause()
+    ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+    assertThat(player.currentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  fun setPlaybackState_endedWhilePlaying_positionStopsAdvancing() {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist = seekablePlaylist,
+        bufferingDelayMs = 0,
+      )
+    player.setPosition(300L)
+    ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+
+    player.setPlaybackState(Player.STATE_ENDED)
+    ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+    assertThat(player.currentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  fun setPlaybackSuppressionReason_whilePlaying_positionStopsAdvancing() {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist = seekablePlaylist,
+        bufferingDelayMs = 0,
+      )
+    player.setPosition(300L)
+    ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+
+    player.setPlaybackSuppressionReason(
+      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    )
+    ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+    assertThat(player.currentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  fun setCurrentAd_whilePlaying_contentPositionStopsAdvancing() {
+    val adPlaybackState =
+      AdPlaybackState(/* adsId= */ "ads", /* ...adGroupTimesUs= */ 0L)
+        .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+        .withAdDurationsUs(/* adGroupIndex= */ 0, /* ...adDurationsUs= */ 5_000_000L)
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist =
+          listOf(
+            MediaItemData.Builder("item")
+              .setPeriods(
+                listOf(
+                  PeriodData.Builder("period")
+                    .setDurationUs(10_000_000L)
+                    .setAdPlaybackState(adPlaybackState)
+                    .build()
+                )
+              )
+              .build()
+          ),
+        bufferingDelayMs = 0,
+      )
+    player.setPosition(300L)
+    ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+
+    player.setCurrentAd(adGroupIndex = 0, adIndexInAdGroup = 0)
+    ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+    assertThat(player.contentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  fun play_whilePaused_doesNotRestartPositionAdvancing() {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist = seekablePlaylist,
+        bufferingDelayMs = 0,
+      )
+    player.setPosition(300L)
+    ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+    player.pause()
+
+    player.play()
+    ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+    assertThat(player.currentPosition).isEqualTo(400L)
+  }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun pause_withSchedulerDrivenPositionSupplier_positionStopsAdvancing() {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist = seekablePlaylist,
+        bufferingDelayMs = 0,
+      )
+    val testScheduler = TestCoroutineScheduler()
+    player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(testScheduler)
+    testScheduler.advanceTimeBy(100L)
+
+    player.pause()
+    testScheduler.advanceTimeBy(200L)
+
+    assertThat(player.currentPosition).isEqualTo(400L)
   }
 }

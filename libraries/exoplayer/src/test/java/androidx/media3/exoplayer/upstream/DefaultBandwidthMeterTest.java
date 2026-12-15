@@ -15,8 +15,6 @@
  */
 package androidx.media3.exoplayer.upstream;
 
-import static android.net.NetworkInfo.State.CONNECTED;
-import static android.net.NetworkInfo.State.DISCONNECTED;
 import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.truth.Truth.assertThat;
 
@@ -24,7 +22,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
-import android.net.NetworkInfo.DetailedState;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -61,15 +58,30 @@ public final class DefaultBandwidthMeterTest {
 
   private TelephonyManager telephonyManager;
   private ConnectivityManager connectivityManager;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfoOffline;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfoWifi;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfo2g;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfo3g;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfo4g;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfo5gSa;
+
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private NetworkInfo networkInfoEthernet;
 
   @Before
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   public void setUp() {
     NetworkTypeObserver.resetForTests();
     connectivityManager =
@@ -82,53 +94,53 @@ public final class DefaultBandwidthMeterTest {
     Shadows.shadowOf(telephonyManager).setNetworkCountryIso(FAST_COUNTRY_ISO);
     networkInfoOffline =
         ShadowNetworkInfo.newInstance(
-            DetailedState.DISCONNECTED,
+            NetworkInfo.DetailedState.DISCONNECTED,
             ConnectivityManager.TYPE_WIFI,
             /* subType= */ 0,
             /* isAvailable= */ false,
-            DISCONNECTED);
+            NetworkInfo.State.DISCONNECTED);
     networkInfoWifi =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_WIFI,
             /* subType= */ 0,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     networkInfo2g =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_MOBILE,
             TelephonyManager.NETWORK_TYPE_GPRS,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     networkInfo3g =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_MOBILE,
             TelephonyManager.NETWORK_TYPE_HSDPA,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     networkInfo4g =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_MOBILE,
             TelephonyManager.NETWORK_TYPE_LTE,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     networkInfo5gSa =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_MOBILE,
             TelephonyManager.NETWORK_TYPE_NR,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     networkInfoEthernet =
         ShadowNetworkInfo.newInstance(
-            DetailedState.CONNECTED,
+            NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_ETHERNET,
             /* subType= */ 0,
             /* isAvailable= */ true,
-            CONNECTED);
+            NetworkInfo.State.CONNECTED);
     setNetworkCountryIso("non-existent-country-to-force-default-values");
   }
 
@@ -846,12 +858,14 @@ public final class DefaultBandwidthMeterTest {
     assertThat(bitrateEstimateUpdated.get()).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Using deprecated NetworkInfo to simulate network types.
   private void setActiveNetworkInfo(NetworkInfo networkInfo) {
     setActiveNetworkInfo(networkInfo, TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated APIs are needed to simulate network types and connectivity changes.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void setActiveNetworkInfo(NetworkInfo networkInfo, int networkTypeOverride) {
     // Set network info in ConnectivityManager and TelephonyDisplayInfo in TelephonyManager.
     Shadows.shadowOf(connectivityManager).setActiveNetworkInfo(networkInfo);

@@ -25,16 +25,18 @@ import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.CodecSpecificDataUtil.MediaCodecProfileAndLevel;
 import androidx.media3.test.utils.TestUtil;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
 import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link CodecSpecificDataUtil}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class CodecSpecificDataUtilTest {
 
   @Test
@@ -145,6 +147,111 @@ public class CodecSpecificDataUtilTest {
         format,
         MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
         MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+  }
+
+  private enum HevcCodecStringTestCase {
+    // general_profile_idc=0 is reserved/non-conformant per ITU-T H.265 Clause 7.4.4, but we
+    // deliberately resolve the profile from general_profile_compatibility_flags (Annex A.3.2 /
+    // A.3.3). See https://github.com/androidx/media/issues/3568.
+    MAIN_10(
+        "hvc1.0.4.H150.90",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    MAIN_10_ST2084(
+        "hvc1.0.4.H150.90",
+        C.COLOR_TRANSFER_ST2084,
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    MAIN(
+        "hvc1.0.2.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51),
+    MAIN_AND_MAIN_10(
+        "hvc1.0.6.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51),
+    HIGH_BIT_SET(
+        "hvc1.0.80000004.H150.90",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCHighTierLevel5),
+    // Valid Main Still Picture (general_profile_idc=3) compatible with Main (bit 1).
+    MAIN_STILL_COMPAT_MAIN(
+        "hvc1.3.E.L93.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel31),
+    // general_profile_idc=2 takes precedence over compatibility flags (bit 1 is also set).
+    MAIN_10_IDC_PRECEDENCE(
+        "hvc1.2.6.L153.B0",
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51);
+
+    private final String codecs;
+    private final @C.ColorTransfer int colorTransfer;
+    private final int expectedProfile;
+    private final int expectedLevel;
+
+    HevcCodecStringTestCase(String codecs, int expectedProfile, int expectedLevel) {
+      this(codecs, Format.NO_VALUE, expectedProfile, expectedLevel);
+    }
+
+    HevcCodecStringTestCase(
+        String codecs, @C.ColorTransfer int colorTransfer, int expectedProfile, int expectedLevel) {
+      this.codecs = codecs;
+      this.colorTransfer = colorTransfer;
+      this.expectedProfile = expectedProfile;
+      this.expectedLevel = expectedLevel;
+    }
+  }
+
+  @Test
+  public void getCodecProfileAndLevel_hevc_returnsProfileAndLevel(
+      @TestParameter HevcCodecStringTestCase testCase) {
+    Format.Builder formatBuilder =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(testCase.codecs);
+    if (testCase.colorTransfer != Format.NO_VALUE) {
+      formatBuilder.setColorInfo(
+          new ColorInfo.Builder().setColorTransfer(testCase.colorTransfer).build());
+    }
+
+    assertCodecProfileAndLevelForFormat(
+        formatBuilder.build(), testCase.expectedProfile, testCase.expectedLevel);
+  }
+
+  @Test
+  public void getMediaCodecProfileAndLevel_hevcWithUnsupportedProfileOrLevel_returnsUnsupportable(
+      @TestParameter({
+            // general_profile_idc=0 is non-conformant (see
+            // https://github.com/androidx/media/issues/3568); no matching compatibility bits.
+            "hvc1.0.0.H150.90",
+            // RExt profile (general_profile_idc=4) with no Main/Main 10 compatibility bits.
+            "hvc1.4.10.L150.90",
+            // Valid Main 10 profile (general_profile_idc=2), unknown level.
+            "hvc1.2.4.H999.90"
+          })
+          String codecs) {
+    Format format =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(codecs).build();
+
+    MediaCodecProfileAndLevel result = getMediaCodecProfileAndLevel(format);
+
+    assertThat(result).isNotNull();
+    assertThat(result.isSupportableByMediaCodec()).isFalse();
+  }
+
+  @Test
+  public void getMediaCodecProfileAndLevel_hevcMalformed_returnsNull(
+      @TestParameter({
+            "hvc1.99999999999.4.H150.90", // general_profile_idc overflows 32-bit signed int.
+            "hvc1.0..H150.90", // Empty compatibility flags.
+            "hvc1.0.xyz.H150.90", // Non-hex compatibility flags.
+            "hvc1.0.100000000.H150.90", // Overflows 32-bit unsigned int.
+            "hvc1.0.-4.H150.90" // Negative value.
+          })
+          String codecs) {
+    Format format =
+        new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(codecs).build();
+
+    assertThat(getMediaCodecProfileAndLevel(format)).isNull();
   }
 
   @Test

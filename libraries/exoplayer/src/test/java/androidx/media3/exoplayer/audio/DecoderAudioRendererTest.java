@@ -86,11 +86,10 @@ public class DecoderAudioRendererTest {
 
   @Before
   public void setUp() throws Exception {
-    doAnswer(
-            invocation -> {
-              audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
-              return null;
-            })
+    doAnswer(invocation -> {
+          audioSinkListener.set(invocation.getArgument(0, AudioSink.Listener.class));
+          return null;
+        })
         .when(mockAudioSink)
         .setListener(any(AudioSink.Listener.class));
     audioRenderer = createAudioRenderer(mockAudioSink);

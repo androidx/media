@@ -33,6 +33,20 @@ import java.lang.annotation.Target;
 @UnstableApi
 public interface SampleStream {
 
+  /** Listener for events from a {@link SampleStream}. */
+  interface Listener {
+
+    /**
+     * Called when a sample or format change may have become available after a notification was
+     * requested via {@link SampleStream#requestSampleAvailableNotification(Listener)}.
+     *
+     * <p>This method may be called from any thread, must not block, and may be called spuriously or
+     * concurrently with {@link SampleStream#requestSampleAvailableNotification(Listener)}
+     * (including before it returns).
+     */
+    void onSampleAvailable();
+  }
+
   /**
    * Flags that can be specified when calling {@link #readData}. Possible flag values are {@link
    * #FLAG_PEEK}, {@link #FLAG_REQUIRE_FORMAT} and {@link #FLAG_OMIT_SAMPLE_DATA}.
@@ -167,5 +181,31 @@ public interface SampleStream {
    */
   default @Flags int getFlags() {
     return 0;
+  }
+
+  /**
+   * Requests a one-shot {@link Listener#onSampleAvailable()} notification when a sample or format
+   * change may have become available.
+   *
+   * <p>This method must be called on the playback thread. Any previously pending notification
+   * request on this stream is replaced or cleared.
+   *
+   * <p>If this method returns {@code true}, the stream currently has no sample, format change, or
+   * end-of-stream signal present and guarantees that {@link Listener#onSampleAvailable()} will be
+   * called once when a sample or format change may have become available, unless superseded by a
+   * subsequent {@link #readData} or {@code requestSampleAvailableNotification} call, or the stream
+   * is released.
+   *
+   * <p>If this method returns {@code false}, no notification is registered (for example, because
+   * the stream does not support notifications, or data or an end-of-stream signal is already
+   * present).
+   *
+   * <p>The default implementation returns {@code false}.
+   *
+   * @param listener The {@link Listener} to notify once.
+   * @return Whether {@code listener} was registered for a guaranteed one-shot notification.
+   */
+  default boolean requestSampleAvailableNotification(Listener listener) {
+    return false;
   }
 }

@@ -17,15 +17,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-  <uses-sdk/>
-
   <application
       android:allowBackup="false"
       tools:ignore="MissingApplicationIcon,HardcodedDebugMode"
       android:usesCleartextTraffic="true"/>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.extractor.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
 
 </manifest>

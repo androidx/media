@@ -17,6 +17,7 @@ package androidx.media3.cast;
 
 import static androidx.media3.cast.CastTimeline.ItemData.UNKNOWN_CONTENT_ID;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
@@ -28,9 +29,11 @@ import androidx.media3.common.Player;
 import androidx.media3.common.PlayerTransferState;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Util;
+import com.google.android.gms.cast.MediaLiveSeekableRange;
 import com.google.android.gms.cast.MediaLoadRequestData;
 import com.google.android.gms.cast.MediaQueueData;
 import com.google.android.gms.cast.MediaQueueItem;
+import com.google.android.gms.cast.MediaSeekOptions;
 import com.google.android.gms.cast.MediaStatus;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient.MediaChannelResult;
@@ -45,56 +48,6 @@ import org.jspecify.annotations.Nullable;
 
 /** Encapsulates a mutating operation on the Cast media queue or playback position. */
 /* package */ abstract class QueuedOperation {
-
-  /**
-   * Immutable snapshot of the queue state (timeline, current window index, and masked playback
-   * position).
-   */
-  public static final class QueueSnapshot {
-    public static final QueueSnapshot EMPTY =
-        new QueueSnapshot(
-            CastTimeline.EMPTY_CAST_TIMELINE,
-            /* currentWindowIndex= */ 0,
-            /* maskedPositionMs= */ C.TIME_UNSET);
-
-    public final CastTimeline timeline;
-    public final int currentWindowIndex;
-
-    /**
-     * The optimistically masked playback position in milliseconds, or {@link C#TIME_UNSET} if no
-     * operation involved in the creation of this snapshot affects the playback position (in which
-     * case the receiver-reported playback position can be used).
-     */
-    public final long maskedPositionMs;
-
-    public QueueSnapshot(CastTimeline timeline, int currentWindowIndex, long maskedPositionMs) {
-      this.timeline = timeline;
-      this.currentWindowIndex = currentWindowIndex;
-      this.maskedPositionMs = maskedPositionMs;
-    }
-
-    @Override
-    public boolean equals(@Nullable Object obj) {
-      if (this == obj) {
-        return true;
-      }
-      if (!(obj instanceof QueueSnapshot)) {
-        return false;
-      }
-      QueueSnapshot other = (QueueSnapshot) obj;
-      return timeline.equals(other.timeline)
-          && currentWindowIndex == other.currentWindowIndex
-          && maskedPositionMs == other.maskedPositionMs;
-    }
-
-    @Override
-    public int hashCode() {
-      int result = timeline.hashCode();
-      result = 31 * result + currentWindowIndex;
-      result = 31 * result + Long.hashCode(maskedPositionMs);
-      return result;
-    }
-  }
 
   /** Returns a human-readable label for logging. */
   public abstract String getName();
@@ -117,16 +70,24 @@ import org.jspecify.annotations.Nullable;
    * SetMediaItemsOperation}, {@link SeekOperation}, or {@link AddMediaItemsOperation} on an empty
    * timeline) return {@code true}.
    */
-  public boolean shouldReloadOnQueueEnd(QueueSnapshot baseSnapshot) {
+  public boolean shouldReloadOnQueueEnd(CastPlayerStateSnapshot baseSnapshot) {
     return false;
   }
 
   /**
-   * Applies this operation's optimistic changes onto {@code snapshot} and returns the resulting
-   * {@link QueueSnapshot}.
+   * Returns the start position in milliseconds (or {@link C#TIME_UNSET} for the item's default
+   * position) to pass to {@link #executeLoad} when reloading the queue after it has ended.
    */
-  public abstract QueueSnapshot createMaskedSnapshot(
-      QueueSnapshot snapshot, CastTimelineTracker timelineTracker);
+  public long getReloadStartPositionMs() {
+    return C.TIME_UNSET;
+  }
+
+  /**
+   * Applies this operation's optimistic changes onto {@code snapshot} and returns the resulting
+   * {@link CastPlayerStateSnapshot}.
+   */
+  public abstract CastPlayerStateSnapshot createMaskedSnapshot(
+      CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker);
 
   /**
    * Returns whether the operation is ready to be executed.
@@ -158,19 +119,26 @@ import org.jspecify.annotations.Nullable;
       PlayerTransferState playerTransferState,
       int startIndex,
       long startPositionMs) {
+    // Pass PLAY_POSITION_UNASSIGNED for C.TIME_UNSET so the receiver starts at the item's natural
+    // default position (0 for VOD, or the live edge for live streams whose DVR window is not yet
+    // known in the local timeline).
+    long playPositionMs =
+        startPositionMs != C.TIME_UNSET
+            ? startPositionMs
+            : MediaLoadRequestData.PLAY_POSITION_UNASSIGNED;
     MediaQueueData mediaQueueData =
         new MediaQueueData.Builder()
             .setItems(Arrays.asList(queueItems))
             .setStartIndex(startIndex)
             .setRepeatMode(toCastRepeatMode(playerTransferState.getRepeatMode()))
-            .setStartTime(startPositionMs)
+            .setStartTime(playPositionMs)
             .build();
     MediaLoadRequestData loadRequestData =
         new MediaLoadRequestData.Builder()
             .setAutoplay(playerTransferState.getPlayWhenReady())
             .setMediaInfo(queueItems[startIndex].getMedia())
             .setQueueData(mediaQueueData)
-            .setCurrentTime(startPositionMs)
+            .setCurrentTime(playPositionMs)
             .setPlaybackRate(playerTransferState.getPlaybackParameters().speed)
             .build();
     return remoteMediaClient.load(loadRequestData);
@@ -312,17 +280,35 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public boolean shouldReloadOnQueueEnd(QueueSnapshot baseSnapshot) {
+    public boolean shouldReloadOnQueueEnd(CastPlayerStateSnapshot baseSnapshot) {
       return true;
     }
 
     @Override
-    public QueueSnapshot createMaskedSnapshot(
-        QueueSnapshot snapshot, CastTimelineTracker timelineTracker) {
+    public long getReloadStartPositionMs() {
+      return startPositionMs;
+    }
+
+    @Override
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       CastTimeline maskedTimeline =
           registerAndCreateMaskingTimeline(
               CastTimeline.EMPTY_CAST_TIMELINE, /* index= */ 0, timelineTracker);
-      return new QueueSnapshot(maskedTimeline, startIndex, startPositionMs);
+      long maskedPositionMs =
+          startPositionMs != C.TIME_UNSET
+              ? startPositionMs
+              : maskedTimeline.isEmpty()
+                  ? 0L
+                  : maskedTimeline
+                      .getWindow(startIndex, new Timeline.Window())
+                      .getDefaultPositionMs();
+      return snapshot
+          .buildUpon()
+          .setTimeline(maskedTimeline)
+          .setCurrentWindowIndex(startIndex)
+          .setMaskedPositionMs(maskedPositionMs)
+          .build();
     }
 
     @Override
@@ -357,13 +343,13 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public boolean shouldReloadOnQueueEnd(QueueSnapshot baseSnapshot) {
+    public boolean shouldReloadOnQueueEnd(CastPlayerStateSnapshot baseSnapshot) {
       return baseSnapshot.timeline.isEmpty();
     }
 
     @Override
-    public QueueSnapshot createMaskedSnapshot(
-        QueueSnapshot snapshot, CastTimelineTracker timelineTracker) {
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       CastTimeline currentTimeline = snapshot.timeline;
       int effectiveIndex;
       if (currentTimeline.isEmpty()) {
@@ -391,7 +377,16 @@ import org.jspecify.annotations.Nullable;
         int idx = newTimeline.getIndexOfPeriod(playingUid);
         newWindowIndex = idx != C.INDEX_UNSET ? idx : 0;
       }
-      return new QueueSnapshot(newTimeline, newWindowIndex, snapshot.maskedPositionMs);
+      long maskedPositionMs =
+          currentTimeline.isEmpty()
+              ? newTimeline.getWindow(0, window).getDefaultPositionMs()
+              : snapshot.maskedPositionMs;
+      return snapshot
+          .buildUpon()
+          .setTimeline(newTimeline)
+          .setCurrentWindowIndex(newWindowIndex)
+          .setMaskedPositionMs(maskedPositionMs)
+          .build();
     }
 
     @Override
@@ -418,7 +413,7 @@ import org.jspecify.annotations.Nullable;
             queueItems,
             playerTransferState,
             /* startIndex= */ 0,
-            /* startPositionMs= */ 0);
+            /* startPositionMs= */ C.TIME_UNSET);
       }
       int insertBeforeItemId =
           insertBeforePeriodUid != null
@@ -451,8 +446,8 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public QueueSnapshot createMaskedSnapshot(
-        QueueSnapshot snapshot, CastTimelineTracker timelineTracker) {
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       CastTimeline currentTimeline = snapshot.timeline;
       int playlistSize = currentTimeline.getWindowCount();
       if (playlistSize == 0 || uidsToMove.isEmpty()) {
@@ -513,7 +508,11 @@ import org.jspecify.annotations.Nullable;
       CastTimeline newTimeline = new CastTimeline(remainingUids, newItemIdToData);
       int idx = newTimeline.getIndexOfPeriod(playingUid);
       int newWindowIndex = idx != C.INDEX_UNSET ? idx : 0;
-      return new QueueSnapshot(newTimeline, newWindowIndex, snapshot.maskedPositionMs);
+      return snapshot
+          .buildUpon()
+          .setTimeline(newTimeline)
+          .setCurrentWindowIndex(newWindowIndex)
+          .build();
     }
 
     @Override
@@ -567,8 +566,8 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public QueueSnapshot createMaskedSnapshot(
-        QueueSnapshot snapshot, CastTimelineTracker timelineTracker) {
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       CastTimeline currentTimeline = snapshot.timeline;
       if (currentTimeline.isEmpty() || uidsToRemove.isEmpty()) {
         return snapshot;
@@ -623,7 +622,12 @@ import org.jspecify.annotations.Nullable;
                   ? newTimeline.getWindow(newWindowIndex, window).getDefaultPositionMs()
                   : 0L)
               : snapshot.maskedPositionMs;
-      return new QueueSnapshot(newTimeline, newWindowIndex, newMaskedPositionMs);
+      return snapshot
+          .buildUpon()
+          .setTimeline(newTimeline)
+          .setCurrentWindowIndex(newWindowIndex)
+          .setMaskedPositionMs(newMaskedPositionMs)
+          .build();
     }
 
     @Override
@@ -659,10 +663,17 @@ import org.jspecify.annotations.Nullable;
     private final Object targetPeriodUid;
     private final boolean isWindowChange;
 
+    /**
+     * The target window's default position in milliseconds, populated by {@link
+     * #createMaskedSnapshot} before {@link #execute} is called.
+     */
+    private long resolvedDefaultPositionMs;
+
     public SeekOperation(long positionMs, Object targetPeriodUid, boolean isWindowChange) {
       this.positionMs = positionMs;
       this.targetPeriodUid = targetPeriodUid;
       this.isWindowChange = isWindowChange;
+      this.resolvedDefaultPositionMs = 0L;
     }
 
     @Override
@@ -671,23 +682,38 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public boolean shouldReloadOnQueueEnd(QueueSnapshot baseSnapshot) {
-      return true;
+    public boolean shouldReloadOnQueueEnd(CastPlayerStateSnapshot baseSnapshot) {
+      return baseSnapshot.timeline.getIndexOfPeriod(targetPeriodUid) != C.INDEX_UNSET;
     }
 
     @Override
-    public QueueSnapshot createMaskedSnapshot(
-        QueueSnapshot snapshot, CastTimelineTracker timelineTracker) {
+    public long getReloadStartPositionMs() {
+      return positionMs;
+    }
+
+    @Override
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
+      resolvedDefaultPositionMs = 0L;
       CastTimeline timeline = snapshot.timeline;
       if (timeline.isEmpty()) {
-        return new QueueSnapshot(timeline, /* currentWindowIndex= */ 0, positionMs);
+        return snapshot
+            .buildUpon()
+            .setMaskedPositionMs(positionMs != C.TIME_UNSET ? positionMs : 0L)
+            .build();
       }
       int resolvedIndex = timeline.getIndexOfPeriod(targetPeriodUid);
       if (resolvedIndex != C.INDEX_UNSET) {
-        return new QueueSnapshot(timeline, resolvedIndex, positionMs);
+        resolvedDefaultPositionMs =
+            timeline.getWindow(resolvedIndex, new Timeline.Window()).getDefaultPositionMs();
+        long maskedPositionMs = positionMs != C.TIME_UNSET ? positionMs : resolvedDefaultPositionMs;
+        return snapshot
+            .buildUpon()
+            .setCurrentWindowIndex(resolvedIndex)
+            .setMaskedPositionMs(maskedPositionMs)
+            .build();
       }
-      int fallbackIndex = min(snapshot.currentWindowIndex, timeline.getWindowCount() - 1);
-      return new QueueSnapshot(timeline, fallbackIndex, C.TIME_UNSET);
+      return snapshot.buildUpon().setMaskedPositionMs(C.TIME_UNSET).build();
     }
 
     @Override
@@ -709,15 +735,41 @@ import org.jspecify.annotations.Nullable;
         PlayerTransferState playerTransferState) {
       if (isWindowChange) {
         int receiverItemId = timelineTracker.getReceiverItemId(targetPeriodUid);
+        // Pass PLAY_POSITION_UNASSIGNED for C.TIME_UNSET so the receiver starts at the item's
+        // natural default position (0 for VOD, or the live edge for live streams whose DVR window
+        // is not yet known in the local timeline).
+        long playPositionMs =
+            positionMs != C.TIME_UNSET ? positionMs : MediaLoadRequestData.PLAY_POSITION_UNASSIGNED;
         return remoteMediaClient.queueJumpToItem(
-            receiverItemId, positionMs, /* customData= */ null);
+            receiverItemId, playPositionMs, /* customData= */ null);
       }
+      long windowPositionMs = positionMs != C.TIME_UNSET ? positionMs : resolvedDefaultPositionMs;
       long liveSeekableRangeStartMs = CastUtils.getLiveSeekableRangeStartMs(remoteMediaClient);
-      long seekPositionMs =
-          liveSeekableRangeStartMs != C.TIME_UNSET
-              ? positionMs + liveSeekableRangeStartMs
-              : positionMs;
-      return remoteMediaClient.seek(seekPositionMs);
+      long seekPositionMs;
+      boolean isSeekToInfinite = false;
+      if (liveSeekableRangeStartMs != C.TIME_UNSET) {
+        MediaLiveSeekableRange liveSeekableRange =
+            checkNotNull(remoteMediaClient.getMediaStatus()).getLiveSeekableRange();
+        checkNotNull(liveSeekableRange);
+        // For active seekable live streams, resolvedDefaultPositionMs is the window duration
+        // (endTime - startTime), so adding liveSeekableRangeStartMs targets the live edge; for
+        // finished static live streams, resolvedDefaultPositionMs is 0, targeting
+        // liveSeekableRangeStartMs.
+        seekPositionMs = liveSeekableRangeStartMs + windowPositionMs;
+        // Request seek-to-infinite when seeking to the default position or at/beyond the live edge
+        // of an ongoing live stream so the receiver snaps to the live edge.
+        isSeekToInfinite =
+            !liveSeekableRange.isLiveDone()
+                && (positionMs == C.TIME_UNSET
+                    || seekPositionMs >= remoteMediaClient.getApproximateLiveSeekableRangeEnd());
+      } else {
+        seekPositionMs = windowPositionMs;
+      }
+      return remoteMediaClient.seek(
+          new MediaSeekOptions.Builder()
+              .setPosition(seekPositionMs)
+              .setIsSeekToInfinite(isSeekToInfinite)
+              .build());
     }
   }
 }

@@ -20,7 +20,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
-import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
@@ -32,12 +31,15 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
@@ -130,9 +132,11 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   private int nextSubtitleEventIndex;
 
   // Fields used with both CuesWithTiming and Subtitle objects
-  private final @Nullable Handler outputHandler;
+  private final @Nullable Looper outputLooper;
   private final TextOutput output;
   private final FormatHolder formatHolder;
+
+  private @Nullable HandlerWrapper outputHandler;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
   private @Nullable Format streamFormat;
@@ -167,8 +171,11 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       SubtitleDecoderFactory subtitleDecoderFactory) {
     super(C.TRACK_TYPE_TEXT);
     this.output = checkNotNull(output);
+    this.outputLooper = outputLooper;
     this.outputHandler =
-        outputLooper == null ? null : Util.createHandler(outputLooper, /* callback= */ this);
+        outputLooper == null
+            ? null
+            : Clock.DEFAULT.createHandler(outputLooper, /* callback= */ this);
     this.subtitleDecoderFactory = subtitleDecoderFactory;
     this.cueDecoder = new CueDecoder();
     this.cueDecoderInputBuffer =
@@ -185,6 +192,15 @@ public final class TextRenderer extends BaseRenderer implements Callback {
   @Override
   public String getName() {
     return TAG;
+  }
+
+  @Override
+  protected void onInit() {
+    if (outputLooper != null) {
+      // Replace the default handler created in the constructor so that output messages respect the
+      // player's Clock.
+      outputHandler = getClock().createHandler(outputLooper, /* callback= */ this);
+    }
   }
 
   @Override
@@ -286,10 +302,15 @@ public final class TextRenderer extends BaseRenderer implements Callback {
         targetPositionUs == Long.MAX_VALUE
             ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
             : Util.calculateDurationToProgressUs(positionUs, targetPositionUs, playbackSpeed);
-    // SampleStream cannot be read yet, so cap sleep at the default active rate.
-    return nextSourceReadPositionUs == C.TIME_UNSET
-        ? min(DEFAULT_DURATION_TO_PROGRESS_US, durationUs)
-        : durationUs;
+    if (nextSourceReadPositionUs == C.TIME_UNSET && durationUs > DEFAULT_DURATION_TO_PROGRESS_US) {
+      // SampleStream cannot be read yet, so cap sleep at the default active rate unless the
+      // SampleStream will notify the renderer's wakeup listener when a sample becomes available.
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      if (!wakeupRegistered) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+    }
+    return durationUs;
   }
 
   @Override
@@ -744,6 +765,16 @@ public final class TextRenderer extends BaseRenderer implements Callback {
 
   private void clearOutput() {
     updateOutput(new CueGroup(ImmutableList.of(), getPresentationTimeUs(lastRendererPositionUs)));
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override

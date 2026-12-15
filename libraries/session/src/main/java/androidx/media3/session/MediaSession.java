@@ -736,8 +736,6 @@ public class MediaSession {
      *   <li>The controller is part of the Android system (using {@link
      *       android.os.Process#SYSTEM_UID}).
      *   <li>The controller has been granted {@code android.permission.MEDIA_CONTENT_CONTROL}.
-     *   <li>The controller has been granted {@code android.permission.EXECUTE_APP_FUNCTIONS} (from
-     *       API 36).
      *   <li>The controller has been granted {@code android.permission.STATUS_BAR_SERVICE}.
      *   <li>The controller has an enabled notification listener.
      * </ul>
@@ -2934,6 +2932,7 @@ public class MediaSession {
       bitmapLoader = new CacheBitmapLoader(bitmapLoader);
     }
 
+    @SuppressWarnings("deprecation") // Only called on API 29, before the replacements were added.
     private static ImmutableIntArray getBitmapSizesToAvoidApi29(Context context) {
       // Workaround bug on API 29 where Bitmap size of exactly display size / 6 causes crashes.
       // See https://github.com/androidx/media/issues/3118.

@@ -217,7 +217,7 @@ public final class DefaultPlaybackSessionManagerTest {
   @Test
   public void updateSessions_withOtherMediaPeriodId_ofSameWindow_doesNotCreateNewSession() {
     Timeline timeline =
-        new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 0));
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setPeriodCount(2).build());
     MediaPeriodId mediaPeriodId1 =
         new MediaPeriodId(
             timeline.getUidOfPeriod(/* periodIndex= */ 0), /* windowSequenceNumber= */ 0);
@@ -243,7 +243,7 @@ public final class DefaultPlaybackSessionManagerTest {
   @Test
   public void updateSessions_withAd_ofSameWindow_createsNewSession() {
     Timeline timeline =
-        new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 0));
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setPeriodCount(2).build());
     MediaPeriodId mediaPeriodId1 =
         new MediaPeriodId(
             timeline.getUidOfPeriod(/* periodIndex= */ 0), /* windowSequenceNumber= */ 0);
@@ -730,9 +730,9 @@ public final class DefaultPlaybackSessionManagerTest {
   public void timelineUpdate_resolvesWindowIndices() {
     Timeline initialTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 100),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 200),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 300));
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(100).build(),
+            new TimelineWindowDefinition.Builder().setUid(200).build(),
+            new TimelineWindowDefinition.Builder().setUid(300).build());
     EventTime eventForInitialTimelineId100 =
         createEventTime(
             initialTimeline,
@@ -769,8 +769,8 @@ public final class DefaultPlaybackSessionManagerTest {
 
     Timeline timelineUpdate =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 300),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 100));
+            new TimelineWindowDefinition.Builder().setUid(300).build(),
+            new TimelineWindowDefinition.Builder().setUid(100).build());
     EventTime eventForTimelineUpdateId100 =
         createEventTime(
             timelineUpdate,
@@ -849,9 +849,9 @@ public final class DefaultPlaybackSessionManagerTest {
   public void timelineUpdate_toNewMediaWithWindowIndexOnly_finishesOtherSessions() {
     Timeline firstTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 1000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 2000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 3000));
+            new TimelineWindowDefinition.Builder().setUid(1000).build(),
+            new TimelineWindowDefinition.Builder().setUid(2000).build(),
+            new TimelineWindowDefinition.Builder().setUid(3000).build());
     EventTime eventTimeFirstTimelineWithPeriodId =
         createEventTime(
             firstTimeline,
@@ -864,8 +864,8 @@ public final class DefaultPlaybackSessionManagerTest {
         createEventTime(firstTimeline, /* windowIndex= */ 2, /* mediaPeriodId= */ null);
     Timeline secondTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 2000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 4000));
+            new TimelineWindowDefinition.Builder().setUid(2000).build(),
+            new TimelineWindowDefinition.Builder().setUid(4000).build());
     EventTime eventTimeSecondTimeline =
         createEventTime(secondTimeline, /* windowIndex= */ 0, /* mediaPeriodId= */ null);
     sessionManager.updateSessionsWithTimelineChange(eventTimeFirstTimelineWithPeriodId);
@@ -908,9 +908,9 @@ public final class DefaultPlaybackSessionManagerTest {
   public void timelineUpdate_toNewMediaWithMediaPeriodId_finishesOtherSessions() {
     Timeline firstTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 1000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 2000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 3000));
+            new TimelineWindowDefinition.Builder().setUid(1000).build(),
+            new TimelineWindowDefinition.Builder().setUid(2000).build(),
+            new TimelineWindowDefinition.Builder().setUid(3000).build());
     EventTime eventTimeFirstTimeline1 =
         createEventTime(
             firstTimeline,
@@ -931,9 +931,9 @@ public final class DefaultPlaybackSessionManagerTest {
                 firstTimeline.getUidOfPeriod(/* periodIndex= */ 2), /* windowSequenceNumber= */ 2));
     Timeline secondTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 2000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 1000),
-            new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 3000));
+            new TimelineWindowDefinition.Builder().setUid(2000).build(),
+            new TimelineWindowDefinition.Builder().setUid(1000).build(),
+            new TimelineWindowDefinition.Builder().setUid(3000).build());
     EventTime eventTimeSecondTimeline =
         createEventTime(
             secondTimeline,
@@ -1007,7 +1007,8 @@ public final class DefaultPlaybackSessionManagerTest {
   @Test
   public void positionDiscontinuity_withinWindow_doesNotFinishSession() {
     Timeline timeline =
-        new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 100));
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(100).build());
     EventTime eventTime1 =
         createEventTime(
             timeline,

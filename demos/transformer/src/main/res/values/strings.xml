@@ -14,7 +14,7 @@
      limitations under the License.
 -->
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-  <string name="app_name" translatable="false">Transformer Demo</string>
+  <string name="app_name" translatable="false">M3 Transformer</string>
   <string name="configuration" translatable="false">Configuration</string>
   <string name="select_preset_title" translatable="false">Choose preset input</string>
   <string name="select_local_file_title">Choose local file</string>
@@ -42,7 +42,6 @@
   <string name="enable_mp4_edit_list_trimming" translatable="false">Enable MP4 edit list trimming</string>
   <string name="enable_codecdb_lite" translatable="false">Enable CodecDB Lite</string>
   <string name="error_select_track_type" translatable="false">At least one track must be enabled to start export.</string>
-  <string name="api_28_required_frame_processor" translatable="false">API 28+ required for using FrameProcessor</string>
   <string name="select_audio_effects" translatable="false">Add audio effects</string>
   <string name="select_video_effects" translatable="false">Add video effects</string>
   <string name="periodic_vignette_options" translatable="false">Periodic vignette options</string>

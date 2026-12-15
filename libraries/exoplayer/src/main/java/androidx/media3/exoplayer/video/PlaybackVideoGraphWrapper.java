@@ -690,11 +690,17 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
   }
 
   private void flush(boolean resetPosition) {
+    defaultVideoSink.flush(resetPosition);
+    if (resetPosition) {
+      // If not resetting position, preserve the EOS state, this is necessary in operations like
+      // redraw which relies on flushing, but does not reset position.
+      finalFramePresentationTimeUs = C.TIME_UNSET;
+      hasSignaledEndOfVideoGraphOutputStream = false;
+    }
     if (!isInitialized()) {
       return;
     }
     pendingFlushCount++;
-    defaultVideoSink.flush(resetPosition);
     while (pendingStreamChanges.size() > 1) {
       pendingStreamChanges.pollFirst();
     }
@@ -706,12 +712,6 @@ public final class PlaybackVideoGraphWrapper implements VideoGraph.Listener {
       onOutputStreamChanged();
     }
     lastOutputFramePresentationTimeUs = C.TIME_UNSET;
-    if (resetPosition) {
-      // If not resetting position, preserve the EOS state, this is necessary in operations like
-      // redraw which relies on flushing, but does not reset position.
-      finalFramePresentationTimeUs = C.TIME_UNSET;
-      hasSignaledEndOfVideoGraphOutputStream = false;
-    }
     // Handle pending video graph callbacks to ensure video size changes reach the video render
     // control.
     checkNotNull(handler).post(() -> pendingFlushCount--);

@@ -32,21 +32,25 @@ import androidx.media3.extractor.SeekPoint;
   /**
    * Constructs an instance.
    *
-   * <p>The duration exposed from {@link #getDurationUs()} is computed from {@code inputLength} and
-   * the bitrate of {@code mpegAudioHeader}, or is {@link C#TIME_UNSET} if {@code inputLength} is
-   * unknown.
+   * <p>Uses {@code durationUs} as the duration exposed from {@link #getDurationUs()}, or computes
+   * the duration from {@code inputLength} and the bitrate of {@code mpegAudioHeader} if {@code
+   * durationUs} is {@link C#TIME_UNSET} (yielding {@link C#TIME_UNSET} if {@code inputLength} is
+   * unknown).
    *
    * @param inputLength The length of the stream in bytes, or {@link C#LENGTH_UNSET} if unknown.
    * @param firstFramePosition The position of the first frame in the stream.
    * @param mpegAudioHeader The MPEG audio header associated with the first frame.
    * @param allowSeeksIfLengthUnknown Whether to allow seeking even if the length of the content is
    *     unknown.
+   * @param durationUs The duration in microseconds, or {@link C#TIME_UNSET} to compute it from
+   *     {@code inputLength} and {@code mpegAudioHeader}.
    */
   public ConstantBitrateSeeker(
       long inputLength,
       long firstFramePosition,
       MpegAudioUtil.Header mpegAudioHeader,
-      boolean allowSeeksIfLengthUnknown) {
+      boolean allowSeeksIfLengthUnknown,
+      long durationUs) {
     // Set the seeker frame size to the size of the first frame (even though some constant bitrate
     // streams have variable frame sizes due to padding) to avoid the need to re-synchronize for
     // constant frame size streams.
@@ -56,7 +60,7 @@ import androidx.media3.extractor.SeekPoint;
         mpegAudioHeader.bitrate,
         mpegAudioHeader.frameSize,
         allowSeeksIfLengthUnknown,
-        /* durationUs= */ C.TIME_UNSET);
+        durationUs);
   }
 
   /**

@@ -189,7 +189,8 @@ import org.jspecify.annotations.Nullable;
               /* writesToBoundImage= */ true);
 
       drawFrameToFocusedFramebuffer(inputFrame);
-      ImmutableList<SyncFenceWrapper> fences = GlUtil.createSyncFences(/* count= */ 2);
+      ImmutableList<SyncFenceWrapper> fences =
+          GlUtil.createSyncFences(/* count= */ 2, hardwareBufferJniWrapper);
       if (fences.size() == 2) {
         glReadCompleteFence = fences.get(0);
         glWriteCompleteFence = fences.get(1);

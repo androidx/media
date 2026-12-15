@@ -189,10 +189,9 @@ public class AsynchronousMediaCodecBufferEnqueuerTest {
   @Test
   public void flush_onInterruptedException_throwsIllegalStateException()
       throws InterruptedException {
-    doAnswer(
-            invocation -> {
-              throw new InterruptedException();
-            })
+    doAnswer(invocation -> {
+          throw new InterruptedException();
+        })
         .doNothing()
         .when(mockConditionVariable)
         .block();
@@ -245,10 +244,9 @@ public class AsynchronousMediaCodecBufferEnqueuerTest {
   @Test
   public void shutdown_onInterruptedException_throwsIllegalStateException()
       throws InterruptedException {
-    doAnswer(
-            invocation -> {
-              throw new InterruptedException();
-            })
+    doAnswer(invocation -> {
+          throw new InterruptedException();
+        })
         .doNothing()
         .when(mockConditionVariable)
         .block();

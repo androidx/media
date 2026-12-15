@@ -29,8 +29,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException;
 import androidx.media3.test.utils.ActionSchedule;
 import androidx.media3.test.utils.HostActivity;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import androidx.test.rule.ActivityTestRule;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -125,16 +126,15 @@ public final class DashStreamingTest {
           .seek(120000)
           .build();
 
-  // TODO: b/464266190 - Migrate to ActivityScenarioRule
-  @SuppressWarnings("deprecation")
   @Rule
-  public ActivityTestRule<HostActivity> testRule = new ActivityTestRule<>(HostActivity.class);
+  public ActivityScenarioRule<HostActivity> testRule =
+      new ActivityScenarioRule<>(HostActivity.class);
 
   private DashTestRunner testRunner;
 
   @Before
   public void setUp() {
-    testRunner = new DashTestRunner(TAG, testRule.getActivity());
+    testRule.getScenario().onActivity(activity -> testRunner = new DashTestRunner(TAG, activity));
   }
 
   @After
@@ -375,7 +375,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineH264FixedV18() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_h264_fixed")
@@ -391,7 +391,7 @@ public final class DashStreamingTest {
   @Test
   public void widevineH264AdaptiveV18() throws Exception {
     assumeFalse(shouldSkipAdaptiveTest(MimeTypes.VIDEO_H264));
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_h264_adaptive")
@@ -408,7 +408,7 @@ public final class DashStreamingTest {
   @Test
   public void widevineH264AdaptiveWithSeekingV18() throws Exception {
     assumeFalse(shouldSkipAdaptiveTest(MimeTypes.VIDEO_H264));
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_h264_adaptive_with_seeking")
@@ -426,7 +426,7 @@ public final class DashStreamingTest {
   @Test
   public void widevineH264AdaptiveWithRendererDisablingV18() throws Exception {
     assumeFalse(shouldSkipAdaptiveTest(MimeTypes.VIDEO_H264));
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_h264_adaptive_with_renderer_disabling")
@@ -445,7 +445,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineH265FixedV23() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
     assumeFalse(isPc());
 
     testRunner
@@ -461,7 +461,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineH265AdaptiveV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
     assumeFalse(isPc());
 
     testRunner
@@ -478,7 +478,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineH265AdaptiveWithSeekingV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
     assumeFalse(isPc());
 
     testRunner
@@ -496,7 +496,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineH265AdaptiveWithRendererDisablingV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
     assumeFalse(isPc());
 
     testRunner
@@ -516,7 +516,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineVp9Fixed360pV23() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_vp9_fixed_360p")
@@ -532,7 +532,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineVp9AdaptiveV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_vp9_adaptive")
@@ -548,7 +548,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineVp9AdaptiveWithSeekingV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_vp9_adaptive_with_seeking")
@@ -565,7 +565,7 @@ public final class DashStreamingTest {
 
   @Test
   public void widevineVp9AdaptiveWithRendererDisablingV24() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_vp9_adaptive_with_renderer_disabling")
@@ -585,7 +585,7 @@ public final class DashStreamingTest {
   // 23.976 fps.
   @Test
   public void widevine23FpsH264FixedV23() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_23fps_h264_fixed")
@@ -602,7 +602,7 @@ public final class DashStreamingTest {
   // 24 fps.
   @Test
   public void widevine24FpsH264FixedV23() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_24fps_h264_fixed")
@@ -619,7 +619,7 @@ public final class DashStreamingTest {
   // 29.97 fps.
   @Test
   public void widevine29FpsH264FixedV23() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
     testRunner
         .setStreamName("test_widevine_29fps_h264_fixed")
@@ -670,7 +670,9 @@ public final class DashStreamingTest {
   private boolean isPc() {
     // See [internal b/162990153].
     return SDK_INT >= 27
-        && testRule.getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_PC);
+        && ApplicationProvider.getApplicationContext()
+            .getPackageManager()
+            .hasSystemFeature(PackageManager.FEATURE_PC);
   }
 
   private static boolean shouldSkipAdaptiveTest(String mimeType) throws DecoderQueryException {

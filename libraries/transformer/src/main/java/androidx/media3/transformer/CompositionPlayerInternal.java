@@ -15,7 +15,6 @@
  */
 package androidx.media3.transformer;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -32,6 +31,7 @@ import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.util.Util;
+import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.exoplayer.video.PlaybackVideoGraphWrapper;
 import org.jspecify.annotations.Nullable;
 
@@ -64,8 +64,16 @@ import org.jspecify.annotations.Nullable;
     void onDroppedVideoFrames(int droppedFrameCount, long elapsedMs);
   }
 
-  /** Timeout for {@link #release()}. */
+  /** Timeout for {@link #release()}, in milliseconds. */
   public static final long RELEASE_TIMEOUT_MS = 500;
+
+  /**
+   * Timeout for {@link #release()} when using a {@link FrameProcessor}, in milliseconds.
+   *
+   * <p>Must be large enough to cover {@link FrameProcessor#close()} (which waits for GL release and
+   * executor shutdown).
+   */
+  private static final long FRAME_PROCESSOR_RELEASE_TIMEOUT_MS = 2_000;
 
   private static final String TAG = "CompPlayerInternal";
   private static final int MSG_SET_COMPOSITION = 0;
@@ -94,6 +102,9 @@ import org.jspecify.annotations.Nullable;
   private final HandlerWrapper listenerHandler;
   private final @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl;
 
+  /** Must be accessed on the playback thread only. */
+  private final @Nullable FrameProcessor frameProcessor;
+
   private int droppedFrames;
   private long droppedFrameAccumulationStartTimeMs;
 
@@ -101,7 +112,7 @@ import org.jspecify.annotations.Nullable;
   private boolean released;
 
   /**
-   * Creates a instance.
+   * Creates an instance.
    *
    * @param playbackLooper The playback thread {@link Looper}.
    * @param clock The {@link Clock} used.
@@ -109,6 +120,10 @@ import org.jspecify.annotations.Nullable;
    * @param playbackVideoGraphWrapper The {@link PlaybackVideoGraphWrapper}.
    * @param listener A {@link Listener} to send callbacks back to the player.
    * @param listenerHandler A {@link HandlerWrapper} to dispatch {@link Listener} callbacks.
+   * @param videoPacketReleaseControl The {@link CompositionVideoPacketReleaseControl}, or {@code
+   *     null} if not using the {@link FrameProcessor} pipeline.
+   * @param frameProcessor The {@link FrameProcessor}, or {@code null} if not using the {@link
+   *     FrameProcessor} pipeline.
    */
   public CompositionPlayerInternal(
       Looper playbackLooper,
@@ -117,7 +132,8 @@ import org.jspecify.annotations.Nullable;
       PlaybackVideoGraphWrapper playbackVideoGraphWrapper,
       Listener listener,
       HandlerWrapper listenerHandler,
-      @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl) {
+      @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl,
+      @Nullable FrameProcessor frameProcessor) {
     this.clock = clock;
     this.handler = clock.createHandler(playbackLooper, /* callback= */ this);
     this.playbackAudioGraphWrapper = playbackAudioGraphWrapper;
@@ -125,6 +141,7 @@ import org.jspecify.annotations.Nullable;
     this.listener = listener;
     this.listenerHandler = listenerHandler;
     this.videoPacketReleaseControl = videoPacketReleaseControl;
+    this.frameProcessor = frameProcessor;
     // Allowing replay for the first frame.
     replayAllowed = true;
   }
@@ -180,7 +197,7 @@ import org.jspecify.annotations.Nullable;
 
   /**
    * Releases internal components on the playback thread and blocks the current thread until the
-   * components are released, with a {@linkplain #RELEASE_TIMEOUT_MS timeout}.
+   * components are released, with a timeout.
    *
    * @return Whether the internal components are released correctly before timing out.
    */
@@ -190,7 +207,9 @@ import org.jspecify.annotations.Nullable;
     released = true;
     ConditionVariable conditionVariable = new ConditionVariable(clock);
     handler.obtainMessage(MSG_RELEASE, conditionVariable).sendToTarget();
-    return conditionVariable.blockUninterruptible(RELEASE_TIMEOUT_MS);
+    long releaseTimeoutMs =
+        frameProcessor != null ? FRAME_PROCESSOR_RELEASE_TIMEOUT_MS : RELEASE_TIMEOUT_MS;
+    return conditionVariable.blockUninterruptible(releaseTimeoutMs);
   }
 
   public void setAudioAttributes(AudioAttributes attributes) {
@@ -272,7 +291,7 @@ import org.jspecify.annotations.Nullable;
           playbackAudioGraphWrapper.setAudioAttributes((AudioAttributes) message.obj);
           break;
         case MSG_REDRAW:
-          if (SDK_INT >= 26 && videoPacketReleaseControl != null && replayAllowed) {
+          if (videoPacketReleaseControl != null && replayAllowed) {
             videoPacketReleaseControl.redraw();
           }
           break;
@@ -303,7 +322,7 @@ import org.jspecify.annotations.Nullable;
         composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
     playbackVideoGraphWrapper.setIsInputSdrToneMapped(
         composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC);
-    if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+    if (videoPacketReleaseControl != null) {
       // Flush the primary sequence to reset the state of the release control when a new Composition
       // is set.
       videoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
@@ -312,13 +331,15 @@ import org.jspecify.annotations.Nullable;
 
   private void releaseInternal(ConditionVariable conditionVariable) {
     try {
-      maybeNotifyDroppedFrames();
-      playbackAudioGraphWrapper.release();
-      playbackVideoGraphWrapper.clearOutputSurfaceInfo();
-      playbackVideoGraphWrapper.release();
-      if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
-        videoPacketReleaseControl.close();
-      }
+      runAllAndAccumulateExceptions(
+          this::maybeNotifyDroppedFrames,
+          playbackAudioGraphWrapper::release,
+          playbackVideoGraphWrapper::clearOutputSurfaceInfo,
+          playbackVideoGraphWrapper::release,
+          // Close frameProcessor before videoPacketReleaseControl so in-flight frames are not
+          // released while the FrameProcessor is still reading them.
+          frameProcessor != null ? frameProcessor::close : null,
+          videoPacketReleaseControl != null ? videoPacketReleaseControl::close : null);
     } catch (RuntimeException e) {
       Log.e(TAG, "error while releasing the player", e);
     } finally {
@@ -326,11 +347,32 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
+  private static void runAllAndAccumulateExceptions(@Nullable Runnable... actions) {
+    @Nullable RuntimeException firstException = null;
+    for (@Nullable Runnable action : actions) {
+      if (action == null) {
+        continue;
+      }
+      try {
+        action.run();
+      } catch (RuntimeException e) {
+        if (firstException == null) {
+          firstException = e;
+        } else {
+          firstException.addSuppressed(e);
+        }
+      }
+    }
+    if (firstException != null) {
+      throw firstException;
+    }
+  }
+
   private void startRenderingInternal() {
     droppedFrameAccumulationStartTimeMs = clock.elapsedRealtime();
     playbackAudioGraphWrapper.startRendering();
     playbackVideoGraphWrapper.startRendering();
-    if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+    if (videoPacketReleaseControl != null) {
       videoPacketReleaseControl.onStarted();
     }
   }
@@ -339,7 +381,7 @@ import org.jspecify.annotations.Nullable;
     maybeNotifyDroppedFrames();
     playbackAudioGraphWrapper.stopRendering();
     playbackVideoGraphWrapper.stopRendering();
-    if (SDK_INT >= 26 && videoPacketReleaseControl != null) {
+    if (videoPacketReleaseControl != null) {
       videoPacketReleaseControl.onStopped();
     }
   }

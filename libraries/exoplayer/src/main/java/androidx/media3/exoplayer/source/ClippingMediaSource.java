@@ -66,7 +66,6 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     public Builder(MediaSource mediaSource) {
       this.mediaSource = checkNotNull(mediaSource);
       this.config = new MediaItem.ClippingConfiguration.Builder();
-      enableClippingInMediaPeriod = Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     }
 
     /**
@@ -239,7 +238,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     /**
      * Sets whether to delegate end-position clipping to {@link MediaPeriod} instances.
      *
-     * <p>The default value is determined by {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD}.
+     * <p>The default value is {@code false}. End-position clipping is delegated to {@link
+     * MediaPeriod} instances if either this method is set to {@code true} or {@link
+     * Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD} is enabled.
      *
      * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
      *     MediaPeriod} instances.
@@ -317,7 +318,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   private final Timeline.Window window;
 
   private MediaItem.ClippingConfiguration config;
-  private @Nullable ClippingTimeline clippingTimeline;
+  private @Nullable Timeline childTimeline;
   private @Nullable IllegalClippingException clippingError;
   private long periodStartUs;
   private long periodEndUs;
@@ -364,7 +365,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   private ClippingMediaSource(Builder builder) {
     super(builder.mediaSource);
     this.config = builder.config.build();
-    this.enableClippingInMediaPeriod = builder.enableClippingInMediaPeriod;
+    this.enableClippingInMediaPeriod =
+        builder.enableClippingInMediaPeriod
+            || Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
     mediaPeriods = new ArrayList<>();
     window = new Timeline.Window();
   }
@@ -381,23 +384,31 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    boolean configChanged = false;
     if (enableClippingInMediaPeriod) {
       MediaItem.ClippingConfiguration oldConfig = config;
       config = mediaItem.clippingConfiguration;
-      if (clippingTimeline != null && shouldKeepWindowFixed()) {
+      configChanged = !config.equals(oldConfig);
+      if (configChanged && clippingError == null && shouldKeepWindowFixed()) {
         // If the window is not fixed, refreshClippedTimeline re-calculates the period clipping.
         // If the window is fixed, we need to make adjustments for the new config directly.
         updatePeriodClippingToNewConfig(oldConfig);
       }
     }
-    Timeline oldTimeline = clippingTimeline;
-    // Let the wrapped source update its internal state, which usually triggers a timeline refresh.
+    @Nullable Timeline oldChildTimeline = childTimeline;
+    // Let the wrapped source update its internal state.
     super.updateMediaItem(mediaItem);
-    if (enableClippingInMediaPeriod
-        && clippingTimeline != null
-        && clippingTimeline == oldTimeline) {
-      // If the timeline is unchanged, refresh it manually.
-      refreshClippedTimeline(clippingTimeline.timeline);
+    if (clippingError == null && childTimeline != null && childTimeline == oldChildTimeline) {
+      Timeline updatedChildTimeline = TimelineWithUpdatedMediaItem.create(childTimeline, mediaItem);
+      if (configChanged) {
+        // If the wrapped source did not refresh its timeline, refresh it manually with the updated
+        // media item.
+        refreshClippedTimeline(updatedChildTimeline);
+      } else {
+        // Keep the cached child timeline up to date without emitting an extra refresh so later
+        // refreshes (for example on releasePeriod) do not revert the updated MediaItem.
+        childTimeline = updatedChildTimeline;
+      }
     }
   }
 
@@ -427,7 +438,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     checkState(mediaPeriods.remove(mediaPeriod));
     mediaSource.releasePeriod(((ClippingMediaPeriod) mediaPeriod).mediaPeriod);
     if (mediaPeriods.isEmpty() && !config.relativeToLiveWindow) {
-      refreshClippedTimeline(checkNotNull(clippingTimeline).timeline);
+      refreshClippedTimeline(checkNotNull(childTimeline));
     }
   }
 
@@ -435,7 +446,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
   protected void releaseSourceInternal() {
     super.releaseSourceInternal();
     clippingError = null;
-    clippingTimeline = null;
+    childTimeline = null;
   }
 
   @Override
@@ -478,6 +489,7 @@ public final class ClippingMediaSource extends WrappingMediaSource {
               ? C.TIME_END_OF_SOURCE
               : periodEndUs - windowPositionInPeriodUs;
     }
+    ClippingTimeline clippingTimeline;
     try {
       clippingTimeline =
           new ClippingTimeline(timeline, windowStartUs, windowEndUs, config.allowUnseekableMedia);
@@ -490,13 +502,14 @@ public final class ClippingMediaSource extends WrappingMediaSource {
       }
       return;
     }
+    childTimeline = timeline;
     refreshSourceInfo(clippingTimeline);
   }
 
-  @RequiresNonNull("clippingTimeline")
+  @RequiresNonNull("childTimeline")
   private void updatePeriodClippingToNewConfig(MediaItem.ClippingConfiguration oldConfig) {
     long windowDefaultOffset =
-        clippingTimeline.timeline.getWindow(/* windowIndex= */ 0, window).getDefaultPositionUs();
+        childTimeline.getWindow(/* windowIndex= */ 0, window).getDefaultPositionUs();
     long defaultOffsetChange =
         (oldConfig.relativeToDefaultPosition ? -windowDefaultOffset : 0)
             + (config.relativeToDefaultPosition ? windowDefaultOffset : 0);
@@ -511,9 +524,9 @@ public final class ClippingMediaSource extends WrappingMediaSource {
     }
   }
 
-  @EnsuresNonNullIf(result = true, expression = "clippingTimeline")
+  @EnsuresNonNullIf(result = true, expression = "childTimeline")
   private boolean shouldKeepWindowFixed() {
-    return !mediaPeriods.isEmpty() && clippingTimeline != null && !config.relativeToLiveWindow;
+    return !mediaPeriods.isEmpty() && childTimeline != null && !config.relativeToLiveWindow;
   }
 
   /** Provides a clipped view of a specified timeline. */

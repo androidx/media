@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.hls;
 
 import static androidx.media3.common.AdPlaybackState.AD_STATE_AVAILABLE;
+import static androidx.media3.common.AdPlaybackState.AD_STATE_ERROR;
 import static androidx.media3.common.AdPlaybackState.AD_STATE_SKIPPED;
 import static androidx.media3.common.AdPlaybackState.AD_STATE_UNAVAILABLE;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION;
@@ -28,11 +29,17 @@ import static androidx.media3.exoplayer.hls.HlsInterstitialsTestUtil.getJsonAsse
 import static androidx.media3.exoplayer.hls.HlsInterstitialsTestUtil.getJsonAssetListWithSkipInformation;
 import static androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist.Interstitial.SNAP_TYPE_IN;
 import static androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist.Interstitial.SNAP_TYPE_OUT;
+import static androidx.media3.test.utils.robolectric.RobolectricUtil.DEFAULT_TIMEOUT_MS;
+import static androidx.media3.test.utils.robolectric.RobolectricUtil.createRobolectricConditionVariable;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
+import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
+import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.play;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNotNull;
@@ -41,6 +48,7 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -61,12 +69,17 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Timeline.Window;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.ByteArrayDataSource;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.PlayerMessage;
+import androidx.media3.exoplayer.drm.DrmSessionEventListener;
+import androidx.media3.exoplayer.drm.DrmSessionManager;
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader.AdsMediaSourceSessionManager;
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader.AdsResumptionState;
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader.Asset;
@@ -75,13 +88,24 @@ import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader.Listener;
 import androidx.media3.exoplayer.hls.HlsInterstitialsAdsLoader.PendingSnapInResolution;
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist;
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist.Interstitial;
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist;
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaPeriod;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MediaSourceEventListener;
+import androidx.media3.exoplayer.source.SinglePeriodTimeline;
+import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.source.ads.AdsLoader;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource;
+import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
+import androidx.media3.test.utils.ExoPlayerTestRunner;
+import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
+import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -92,14 +116,18 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -121,9 +149,11 @@ public class HlsInterstitialsAdsLoaderTest {
 
   @Mock private HlsInterstitialsAdsLoader.Listener mockAdsLoaderListener;
   @Mock private AdsLoader.EventListener mockEventListener;
+  // TODO: b/591672679 - Migrate all tests in this class to a real ExoPlayer and remove mockPlayer.
   @Mock private ExoPlayer mockPlayer;
   @Mock private AdViewProvider mockAdViewProvider;
 
+  private JsonUriResolver jsonUriResolver;
   private HlsInterstitialsAdsLoader adsLoader;
   private AssetListLoadingListener assetListLoadingListener;
   private MediaItem.AdsConfiguration adsConfiguration;
@@ -131,11 +161,13 @@ public class HlsInterstitialsAdsLoaderTest {
   private TimelineWindowDefinition contentWindowDefinition;
   private DataSpec adTagDataSpec;
   private AdsMediaSource adsMediaSource;
+  private @Nullable ExoPlayer player;
 
   @Before
   public void setUp() {
     when(mockPlayer.getApplicationLooper()).thenReturn(Looper.myLooper());
-    adsLoader = new HlsInterstitialsAdsLoader(() -> new ByteArrayDataSource(new JsonUriResolver()));
+    jsonUriResolver = new JsonUriResolver();
+    adsLoader = new HlsInterstitialsAdsLoader(() -> new ByteArrayDataSource(jsonUriResolver));
     adsLoader.addListener(mockAdsLoaderListener);
     assetListLoadingListener = new AssetListLoadingListener();
     adsLoader.addListener(assetListLoadingListener);
@@ -162,6 +194,15 @@ public class HlsInterstitialsAdsLoaderTest {
                     mockAdViewProvider,
                     (Context) ApplicationProvider.getApplicationContext())
                 .createMediaSource(contentMediaItem);
+  }
+
+  @After
+  public void tearDown() {
+    jsonUriResolver.allowBlockingLoadToFinish.open();
+    if (player != null) {
+      player.release();
+    }
+    adsLoader.release();
   }
 
   @Test
@@ -7540,6 +7581,773 @@ public class HlsInterstitialsAdsLoaderTest {
   }
 
   @Test
+  public void stop_lastSourceDuringLoad_cancelsLoadAndAllowsRestart() throws Exception {
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\","
+            + "X-ASSET-LIST=\"http://blocking\"\n";
+    String fastPlaylist = blockingPlaylist.replace("http://blocking", "http://fast");
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadStarted::isOpen);
+
+    player.clearMediaItems();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, fastPlaylist));
+    player.setMediaItem(contentMediaItem);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    verify(mockAdsLoaderListener).onStop(eq(contentMediaItem), eq("adsId"), any());
+    verify(mockAdsLoaderListener, never())
+        .onAssetListLoadFailed(any(), any(), anyInt(), anyInt(), any(), anyBoolean());
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void stop_withAnotherActiveSource_keepsInFlightLoadRunning() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\","
+            + "X-ASSET-LIST=\"http://blocking\"\n";
+    String noAdsPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXT-X-ENDLIST\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, noAdsPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            jsonUriResolver.blockingLoadStarted.isOpen()
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+
+    player.removeMediaItem(/* index= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean interruptedBeforeFinish = jsonUriResolver.blockingLoadInterrupted.isOpen();
+    jsonUriResolver.allowBlockingLoadToFinish.open();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    assertThat(interruptedBeforeFinish).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void stop_withAnotherActiveSource_keepsScheduledMessage() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String midrollPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:60,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:30.000Z\",X-ASSET-LIST=\"http://fast\"\n";
+    String noAdsPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, midrollPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, noAdsPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            !player
+                .getCurrentTimeline()
+                .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                .isPlaceholder);
+    advance(player).untilState(STATE_READY);
+
+    player.removeMediaItem(/* index= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    play(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 10_000L);
+    boolean loadStartedBeforeMessageTime = assetListLoadingListener.started();
+    play(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 13_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    verify(mockAdsLoaderListener).onStop(eq(secondMediaItem), eq("adsId2"), any());
+    assertThat(loadStartedBeforeMessageTime).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void stop_loadingSourceWithActiveSibling_cancelsAndResolvesSibling() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\","
+            + "X-ASSET-LIST=\"http://blocking\"\n";
+    String siblingPlaylist = blockingPlaylist.replace("http://blocking", "http://fast");
+    String restartedPlaylist = blockingPlaylist.replace("http://blocking", "http://three-assets");
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, siblingPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadStarted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+    AdPlaybackState siblingState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    advance(player).untilPlayingAdIs(false);
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, restartedPlaylist));
+    player.addMediaItem(contentMediaItem);
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindowCount() == 2
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 0L);
+    advance(player).untilBackgroundThreadCondition(() -> assetListLoadingListener.completed(2));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    InOrder listenerOrder = inOrder(mockAdsLoaderListener);
+    listenerOrder.verify(mockAdsLoaderListener).onStop(eq(contentMediaItem), eq("adsId"), any());
+    listenerOrder
+        .verify(mockAdsLoaderListener)
+        .onAssetListLoadStarted(eq(secondMediaItem), eq("adsId2"), eq(0), eq(0));
+    verify(mockAdsLoaderListener, never())
+        .onAssetListLoadFailed(any(), any(), anyInt(), anyInt(), any(), anyBoolean());
+    assertThat(siblingState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 1).getAdGroup(0).count).isEqualTo(3);
+  }
+
+  @Test
+  public void release_duringAssetListLoad_marksAdErrorWithoutContinuing() throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXTINF:6,\n"
+            + "main1.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\","
+            + "X-ASSET-LIST=\"http://blocking\"\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad1\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-LIST=\"http://fast\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadStarted::isOpen);
+
+    adsLoader.release();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.seekTo(/* positionMs= */ 6_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState stateAfterRelease = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(stateAfterRelease.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_ERROR);
+    assertThat(stateAfterRelease.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+    verify(mockAdsLoaderListener, never())
+        .onAssetListLoadFailed(any(), any(), anyInt(), anyInt(), any(), anyBoolean());
+    verify(mockAdsLoaderListener).onAssetListLoadStarted(any(), any(), anyInt(), anyInt());
+  }
+
+  @Test
+  public void stop_loadingSourceWithSiblingPastAd_resolvesDueSiblingAd() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:43.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    String siblingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:60,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-10s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:10.000Z\",X-ASSET-LIST=\"http://fast\"\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-55s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:55.000Z\",X-ASSET-LIST=\"http://three-assets\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, siblingPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            jsonUriResolver.blockingLoadStarted.isOpen()
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 20_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    AdPlaybackState resolvedState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(resolvedState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+    assertThat(resolvedState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void stop_siblingAtPostroll_resolvesPostrollWithoutMidroll() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:43.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    String siblingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:60,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"midroll\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:10.000Z\",X-ASSET-LIST=\"http://three-assets\"\n"
+            + "#EXT-X-DATERANGE:ID=\"postroll\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:30.000Z\",CUE=\"POST\","
+            + "X-ASSET-LIST=\"http://fast\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, siblingPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            jsonUriResolver.blockingLoadStarted.isOpen()
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 55_000L);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    advance(player).untilPlayingAdIs(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    play(player).untilPlayingAdIs(true);
+    player.pause();
+    boolean resetMidroll = adsLoader.setWithAssetListReset("adsId2", "midroll");
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    AdPlaybackState resolvedState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(resetMidroll).isTrue();
+    assertThat(player.getCurrentAdGroupIndex()).isEqualTo(1);
+    assertThat(assetListLoadingListener.started(3)).isFalse();
+    assertThat(resolvedState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+    assertThat(resolvedState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void stop_clippedPlaceholderSibling_schedulesPostroll() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/clipped.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    String postrollPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:60,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"post\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:30.000Z\",CUE=\"POST\","
+            + "X-ASSET-LIST=\"http://fast\"\n";
+    AtomicBoolean wasPlaceholderAtStop = new AtomicBoolean();
+    adsLoader.addListener(
+        new HlsInterstitialsAdsLoader.Listener() {
+          @Override
+          public void onStop(MediaItem mediaItem, Object adsId, AdPlaybackState adPlaybackState) {
+            if (adsId.equals("adsId")) {
+              wasPlaceholderAtStop.set(
+                  checkNotNull(player)
+                      .getCurrentTimeline()
+                      .getPeriod(/* periodIndex= */ 0, new Timeline.Period())
+                      .isPlaceholder);
+            }
+          }
+        });
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(secondMediaItem, /* timeline= */ null);
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadStarted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    mediaSourceFactory
+        .getCreatedSource(secondMediaItem)
+        .setNewSourceInfo(
+            createVodContentTimeline(
+                secondMediaItem,
+                postrollPlaylist,
+                /* windowPositionInPeriodUs= */ 10_000_000L,
+                /* windowDurationUs= */ 40_000_000L));
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 21_000L);
+    boolean secondLoadStartedBeforeMessageTime = assetListLoadingListener.started(2);
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 23_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(wasPlaceholderAtStop.get()).isTrue();
+    assertThat(secondLoadStartedBeforeMessageTime).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void stop_livePlaceholderSibling_resolvesDefaultPositionAd() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/live.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String blockingPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:12,\nmain0.ts\n"
+            + "#EXTINF:12,\nmain1.ts\n"
+            + "#EXTINF:12,\nmain2.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"live-ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:30.000Z\",X-ASSET-LIST=\"http://fast\"\n";
+    AtomicBoolean wasPlaceholderAtLoadStart = new AtomicBoolean();
+    adsLoader.addListener(
+        new HlsInterstitialsAdsLoader.Listener() {
+          @Override
+          public void onAssetListLoadStarted(
+              MediaItem mediaItem, Object adsId, int adGroupIndex, int adIndexInAdGroup) {
+            if (adsId.equals("adsId2")) {
+              wasPlaceholderAtLoadStart.set(
+                  checkNotNull(player)
+                      .getCurrentTimeline()
+                      .getPeriod(/* periodIndex= */ 0, new Timeline.Period())
+                      .isPlaceholder);
+            }
+          }
+        });
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, blockingPlaylist));
+    mediaSourceFactory.setInitialTimeline(secondMediaItem, /* timeline= */ null);
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadStarted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    mediaSourceFactory
+        .getCreatedSource(secondMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                secondMediaItem,
+                livePlaylist,
+                /* windowPositionInPeriodUs= */ 0L,
+                /* defaultPositionUs= */ 30_000_000L));
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(wasPlaceholderAtLoadStart.get()).isTrue();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void release_afterSkippingInFlightAd_keepsAdSkipped() throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            jsonUriResolver.blockingLoadStarted.isOpen()
+                && getAdPlaybackState(player, /* periodIndex= */ 0).adGroupCount == 1);
+    adsLoader.setWithSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    advance(player).untilState(STATE_READY);
+
+    adsLoader.release();
+    advance(player).untilBackgroundThreadCondition(jsonUriResolver.blockingLoadInterrupted::isOpen);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+  }
+
+  @Test
+  public void stop_afterCompletedLoad_releasesLoaderThread() throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://fast\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilState(STATE_READY);
+    Thread capturedThread = checkNotNull(jsonUriResolver.lastLoaderThread.get());
+
+    player.clearMediaItems();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilBackgroundThreadCondition(() -> !capturedThread.isAlive());
+
+    assertThat(capturedThread.isAlive()).isFalse();
+  }
+
+  @Test
+  public void stop_completedLoadWithNoAssetListSibling_releasesLoaderThread() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String firstPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://fast\"\n";
+    String secondPlaylistWithoutAssetList =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, firstPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, secondPlaylistWithoutAssetList));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilState(STATE_READY);
+    Thread capturedThread = checkNotNull(jsonUriResolver.lastLoaderThread.get());
+
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilBackgroundThreadCondition(() -> !capturedThread.isAlive());
+
+    assertThat(capturedThread.isAlive()).isFalse();
+  }
+
+  @Test
+  public void stop_completedSourceWithUnresolvedSibling_resolvesSibling() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:40.000Z\",X-ASSET-LIST=\"http://fast\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, playlist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            assetListLoadingListener.completed(1)
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+    advance(player).untilState(STATE_READY);
+
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilBackgroundThreadCondition(() -> assetListLoadingListener.completed(2));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_firstLoadDone_resolvesSibling() throws Exception {
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/media2.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String firstPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:43.000Z\",X-ASSET-LIST=\"http://blocking\"\n";
+    String secondPlaylist = firstPlaylist.replace("http://blocking", "http://fast");
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, firstPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, secondPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            jsonUriResolver.blockingLoadStarted.isOpen()
+                && !player
+                    .getCurrentTimeline()
+                    .getPeriod(/* periodIndex= */ 1, new Timeline.Period())
+                    .isPlaceholder);
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 0L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    jsonUriResolver.allowBlockingLoadToFinish.open();
+    advance(player).untilBackgroundThreadCondition(() -> assetListLoadingListener.completed(2));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilState(STATE_READY);
+
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 1).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void addAdResumptionState_nullAdsId_updatesAdsId() throws Exception {
+    AdPlaybackState stateWithoutAdsId =
+        new AdPlaybackState(/* adsId= */ null, /* adGroupTimesUs...= */ 0L)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    String noAdsPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, noAdsPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+
+    adsLoader.addAdResumptionState("adsId", stateWithoutAdsId);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0))
+        .isEqualTo(stateWithoutAdsId.withAdsId("adsId").withContentDurationUs(6_000_000L));
+  }
+
+  @Test
   public void release_neverStarted_playerListenerNotAddedNorRemoved() {
     adsLoader.setPlayer(mockPlayer);
     assertThat(adsLoader.isReleased()).isFalse();
@@ -7987,7 +8795,8 @@ public class HlsInterstitialsAdsLoaderTest {
           .addPendingSnapInResolution(
               /* resumeTimeUs= */ resumeTimesUs[i],
               /* adGroupIndex= */ i,
-              /* interstitial= */ interstitial);
+              /* interstitial= */ interstitial,
+              /* assetListDurationUs= */ C.TIME_UNSET);
     }
     assertThat(holder.getSession("adsId").pendingSnapInResolutions).hasSize(3);
     assertThat(holder.getSession("adsId").pendingSnapInResolutions.keySet())
@@ -8037,12 +8846,18 @@ public class HlsInterstitialsAdsLoaderTest {
     holder
         .getSession("adsId")
         .addPendingSnapInResolution(
-            /* resumeTimeUs= */ 10_000L, /* adGroupIndex= */ 0, interstitial);
+            /* resumeTimeUs= */ 10_000L,
+            /* adGroupIndex= */ 0,
+            interstitial,
+            /* assetListDurationUs= */ C.TIME_UNSET);
 
     holder
         .getSession("adsId")
         .addPendingSnapInResolution(
-            /* resumeTimeUs= */ 20_000L, /* adGroupIndex= */ 0, interstitial);
+            /* resumeTimeUs= */ 20_000L,
+            /* adGroupIndex= */ 0,
+            interstitial,
+            /* assetListDurationUs= */ C.TIME_UNSET);
 
     assertThat(holder.getSession("adsId").pendingSnapInResolutions.keySet())
         .containsExactly(20_000L);
@@ -8116,6 +8931,808 @@ public class HlsInterstitialsAdsLoaderTest {
     sessionManager.getSession("adsId").unresolvedAssetLists.remove(20_000L);
 
     assertThat(sessionManager.getSession("adsId").unresolvedAssetLists).isEmpty();
+  }
+
+  @Test
+  public void setWithAssetListReset_pendingSnapIn_clearsStaleSnapIn() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6.037333,\n"
+            + "main0.ts\n"
+            + "#EXTINF:6.037333,\n"
+            + "main1.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-break-12338\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:17.860Z\","
+            + "X-ASSET-LIST=\"asset-list-two-ads\","
+            + "X-SNAP=\"OUT,IN\"\n"
+            + "#EXTINF:6.037333,\n"
+            + "main2.ts\n"
+            + "#EXTINF:6.037333,\n"
+            + "main3.ts\n";
+    String advancedPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6.037333,\n"
+            + "main0.ts\n"
+            + "#EXTINF:6.037333,\n"
+            + "main1.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-break-12338\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:17.860Z\","
+            + "PLANNED-DURATION=12.074665,"
+            + "X-ASSET-LIST=\"asset-list-two-ads\","
+            + "X-SNAP=\"OUT,IN\"\n"
+            + "#EXTINF:6.037333,\n"
+            + "main2.ts\n"
+            + "#EXTINF:6.037333,\n"
+            + "main3.ts\n"
+            + "#EXTINF:6.037333,\n"
+            + "main4.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilState(STATE_READY);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    player.seekTo(/* positionMs= */ 20_000L);
+    advance(player).untilState(STATE_READY);
+
+    boolean resetResult = adsLoader.setWithAssetListReset("adsId", /* adGroupIndex= */ 0);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    AdPlaybackState stateAfterReset = getAdPlaybackState(player, /* periodIndex= */ 0);
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                advancedPlaylist,
+                /* windowPositionInPeriodUs= */ 0L,
+                /* defaultPositionUs= */ 20_000_000L));
+    advance(player).untilTimelineChanges();
+
+    assertThat(resetResult).isTrue();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0)).isEqualTo(stateAfterReset);
+  }
+
+  @Test
+  public void setWithAssetListReset_afterRelease_returnsFalse() throws Exception {
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main1.0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0-0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:43.000Z\","
+            + "X-ASSET-LIST=\"http://three-assets\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlistString));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilState(STATE_READY);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    player.seekTo(/* positionMs= */ 5_000L);
+    advance(player).untilState(STATE_READY);
+    AdPlaybackState stateBeforeRelease = getAdPlaybackState(player, /* periodIndex= */ 0);
+
+    ListenableFuture<Boolean> asyncResetFuture =
+        adsLoader.setWithAssetListResetAsync(/* adsId= */ "adsId", /* interstitialsId= */ "ad0-0");
+    adsLoader.release();
+    boolean resetByIndex =
+        adsLoader.setWithAssetListReset(/* adsId= */ "adsId", /* adGroupIndex= */ 0);
+    boolean resetById =
+        adsLoader.setWithAssetListReset(/* adsId= */ "adsId", /* interstitialsId= */ "ad0-0");
+    advance(player).untilBackgroundThreadCondition(asyncResetFuture::isDone);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(resetByIndex).isFalse();
+    assertThat(resetById).isFalse();
+    assertThat(asyncResetFuture.get()).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0)).isEqualTo(stateBeforeRelease);
+  }
+
+  @Test
+  public void onPositionDiscontinuity_seekToWindowStart_resolvesBoundaryAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-2s\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:02.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad2.json\"\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXTINF:6,\n"
+            + "main1.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-12s\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:12.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad12.json\"\n"
+            + "#EXTINF:6,\n"
+            + "main2.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-18s\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:18.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad18.m3u8\"\n"
+            + "#EXTINF:6,\n"
+            + "main3.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:12.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main2.ts\n"
+            + "#EXTINF:6,\n"
+            + "main3.ts\n"
+            + "#EXTINF:6,\n"
+            + "main4.ts\n"
+            + "#EXTINF:6,\n"
+            + "main5.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 22_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 22_000L);
+    player.pause();
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 12_000_000L,
+                /* defaultPositionUs= */ 12_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 12_000_000L);
+
+    player.seekTo(/* positionMs= */ 0L);
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_behindLiveWindow_keepsReachableAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main0.ts\n"
+            + "#EXTINF:6,\n"
+            + "main1.ts\n"
+            + "#EXTINF:6,\n"
+            + "main2.ts\n"
+            + "#EXTINF:6,\n"
+            + "main3.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-20s\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:20.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad20.json\"\n"
+            + "#EXTINF:6,\n"
+            + "main4.ts\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad-26s\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:26.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad26.json\"\n"
+            + "#EXTINF:6,\n"
+            + "main5.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:30.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main5.ts\n"
+            + "#EXTINF:6,\n"
+            + "main6.ts\n"
+            + "#EXTINF:6,\n"
+            + "main7.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 30_000_000L,
+                /* defaultPositionUs= */ 9_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 30_000_000L);
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ -27_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_placeholderPeriod_keepsReachableAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-20s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:20.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad20.json\"\n"
+            + "#EXTINF:6,\nmain3.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:24.000Z\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-30s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:30.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad30.json\"\n"
+            + "#EXTINF:6,\nmain5.ts\n"
+            + "#EXTINF:6,\nmain6.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(contentMediaItem, /* timeline= */ null);
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    FakeHlsMediaSource contentSource = mediaSourceFactory.getCreatedSource(contentMediaItem);
+
+    contentSource.setNewSourceInfo(
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+    contentSource.setNewSourceInfo(
+        createLiveContentTimeline(
+            contentMediaItem,
+            slidPlaylist,
+            /* windowPositionInPeriodUs= */ 24_000_000L,
+            /* defaultPositionUs= */ 0L));
+    advance(player).untilBackgroundThreadCondition(() -> assetListLoadingListener.completed(2));
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_pastLiveWindow_prunesUnreachableAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-2s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:02.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad2.json\"\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-8s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:08.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad8.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXTINF:6,\nmain3.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:12.000Z\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXTINF:6,\nmain3.ts\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXTINF:6,\nmain5.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 20_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 20_000L);
+    player.pause();
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 12_000_000L,
+                /* defaultPositionUs= */ 12_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 12_000_000L);
+    player.seekTo(/* positionMs= */ 0L);
+    advance(player).untilState(STATE_READY);
+
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+    verify(mockAdsLoaderListener, never()).onAssetListLoadStarted(any(), any(), anyInt(), anyInt());
+  }
+
+  @Test
+  public void handleContentTimelineChanged_playingAdBehindWindow_keepsLaterAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-2s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:02.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad2.m3u8\"\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXTINF:6,\nmain3.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-24s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:24.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad24.json\"\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-32s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:32.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad32.json\"\n"
+            + "#EXTINF:6,\nmain5.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:28.000Z\n"
+            + "#EXTINF:6,\nmain5.ts\n"
+            + "#EXTINF:6,\nmain6.ts\n"
+            + "#EXTINF:6,\nmain7.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 2_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem, /* startPositionMs= */ 2_000L);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 28_000_000L,
+                /* defaultPositionUs= */ 9_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 28_000_000L);
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ -20_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 2).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_negativeResumeOffset_keepsEarlierAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-10s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:10.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad10.json\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-12s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:12.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad12.m3u8\"\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXTINF:6,\nmain3.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-20s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:20.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad20.json\"\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-26s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:26.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad26.m3u8\","
+            + "X-RESUME-OFFSET=-8.0\n"
+            + "#EXTINF:6,\nmain5.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:30.000Z\n"
+            + "#EXTINF:6,\nmain5.ts\n"
+            + "#EXTINF:6,\nmain6.ts\n"
+            + "#EXTINF:6,\nmain7.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 26_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem, /* startPositionMs= */ 26_000L);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+    player.pause();
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    assertThat(player.isPlayingAd()).isTrue();
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 30_000_000L,
+                /* defaultPositionUs= */ 9_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 30_000_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 2).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_chainedResumeOffsets_keepsEarlierAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-10s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:10.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad10.json\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-12s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:12.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad12.m3u8\"\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-16s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:16.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad16.json\"\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-21s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:21.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad21.m3u8\","
+            + "X-RESUME-OFFSET=-6.0\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-23s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:23.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad23.m3u8\"\n"
+            + "#EXTINF:6,\nmain3.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-26s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:26.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad26.m3u8\","
+            + "X-RESUME-OFFSET=-6.0\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXTINF:6,\nmain5.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:30.000Z\n"
+            + "#EXTINF:6,\nmain5.ts\n"
+            + "#EXTINF:6,\nmain6.ts\n"
+            + "#EXTINF:6,\nmain7.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 24_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem, /* startPositionMs= */ 24_000L);
+    player.prepare();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 24_000L);
+    player.pause();
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 30_000_000L,
+                /* defaultPositionUs= */ 9_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 30_000_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 2).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void handleContentTimelineChanged_slidNegativeOffset_keepsEarlierAd() throws Exception {
+    String initialPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:00.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-10s-a\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:10.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad10a.json\"\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-10s-b\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:10.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad10b.json\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-12s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:12.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad12.m3u8\"\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-16s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:16.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad16.json\"\n"
+            + "#EXTINF:6,\nmain2.ts\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-22s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:22.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad22.m3u8\"\n"
+            + "#EXTINF:6,\nmain3.ts\n"
+            + "#EXTINF:6,\nmain4.ts\n"
+            + "#EXTINF:6,\nmain5.ts\n";
+    String slidPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2026-07-14T08:56:30.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad-32s\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2026-07-14T08:56:32.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad32.m3u8\","
+            + "X-RESUME-OFFSET=-14.0\n"
+            + "#EXTINF:6,\nmain5.ts\n"
+            + "#EXTINF:6,\nmain6.ts\n"
+            + "#EXTINF:6,\nmain7.ts\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem,
+        createLiveContentTimeline(
+            contentMediaItem,
+            initialPlaylist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 28_000_000L));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem, /* startPositionMs= */ 28_000L);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+    player.pause();
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 1);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 3);
+    advance(player).untilPlayingAdIs(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    mediaSourceFactory
+        .getCreatedSource(contentMediaItem)
+        .setNewSourceInfo(
+            createLiveContentTimeline(
+                contentMediaItem,
+                slidPlaylist,
+                /* windowPositionInPeriodUs= */ 30_000_000L,
+                /* defaultPositionUs= */ 9_000_000L));
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            player.getCurrentTimeline().getWindow(0, new Window()).positionInFirstPeriodUs
+                == 30_000_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED, AD_STATE_SKIPPED);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 2).states)
+        .asList()
+        .containsExactly(AD_STATE_UNAVAILABLE);
+  }
+
+  @Test
+  public void setWithSkippedAd_beforeScheduledLoadTime_resolvesNextAd() throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:60,\n"
+            + "main0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"ad0\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:56:04.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad0.json\"\n"
+            + "#EXT-X-DATERANGE:ID=\"ad1\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:56:28.000Z\","
+            + "X-ASSET-LIST=\"http://example.com/ad1.json\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    adsLoader.setWithSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    play(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 10_000L);
+    boolean loadStartedBeforeSecondMessageTime = assetListLoadingListener.started();
+    play(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 31_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(loadStartedBeforeSecondMessageTime).isFalse();
+    verify(mockAdsLoaderListener).onAssetListLoadStarted(any(), any(), anyInt(), anyInt());
+    AdPlaybackState latestState = getAdPlaybackState(player, /* periodIndex= */ 0);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 0).states)
+        .asList()
+        .containsExactly(AD_STATE_SKIPPED);
+    assertThat(latestState.getAdGroup(/* adGroupIndex= */ 1).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
+  }
+
+  @Test
+  public void onPositionDiscontinuity_seekToPostrollItem_schedulesBeforeEnd() throws Exception {
+    MediaItem removedMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/removed.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsIdRemoved").build())
+            .build();
+    MediaItem secondMediaItem =
+        new MediaItem.Builder()
+            .setUri("http://example.com/postroll.m3u8")
+            .setAdsConfiguration(
+                new MediaItem.AdsConfiguration.Builder(Uri.EMPTY).setAdsId("adsId2").build())
+            .build();
+    String noAdsPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n";
+    String postrollPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:00.000Z\n"
+            + "#EXTINF:60,\nmain0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:ID=\"post\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:30.000Z\",CUE=\"POST\","
+            + "X-ASSET-LIST=\"http://fast\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        removedMediaItem, createVodContentTimeline(removedMediaItem, noAdsPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, noAdsPlaylist));
+    mediaSourceFactory.setInitialTimeline(
+        secondMediaItem, createVodContentTimeline(secondMediaItem, postrollPlaylist));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItems(ImmutableList.of(removedMediaItem, contentMediaItem, secondMediaItem));
+    player.prepare();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            !player
+                .getCurrentTimeline()
+                .getPeriod(/* periodIndex= */ 2, new Timeline.Period())
+                .isPlaceholder);
+    advance(player).untilState(STATE_READY);
+    player.removeMediaItem(/* index= */ 0);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 0L);
+    advance(player).untilPosition(/* mediaItemIndex= */ 1, /* positionMs= */ 40_000L);
+    boolean loadStartedBeforeMessageTime = assetListLoadingListener.started();
+    advance(player).untilPosition(/* mediaItemIndex= */ 1, /* positionMs= */ 43_000L);
+    player.pause();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(loadStartedBeforeMessageTime).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 1).getAdGroup(0).states)
+        .asList()
+        .containsExactly(AD_STATE_AVAILABLE);
   }
 
   @Test
@@ -9471,12 +11088,204 @@ public class HlsInterstitialsAdsLoaderTest {
 
   private static void verifyAssetListLoadCompleted(
       InOrder inOrder, ExoPlayer mockPlayer, boolean verifyMessageScheduled) {
-    inOrder.verify(mockPlayer).getCurrentMediaItem();
-    inOrder.verify(mockPlayer).getContentPosition();
+    inOrder.verify(mockPlayer).getPlaybackState();
     inOrder.verify(mockPlayer).getCurrentTimeline();
     inOrder.verify(mockPlayer).getCurrentMediaItemIndex();
+    inOrder.verify(mockPlayer).getContentPosition();
     if (verifyMessageScheduled) {
       inOrder.verify(mockPlayer).createMessage(any());
+    }
+  }
+
+  private ExoPlayer createPlayer(MediaSource.Factory contentMediaSourceFactory) {
+    return new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+        .setMediaSourceFactory(
+            new HlsInterstitialsAdsLoader.AdsMediaSourceFactory(
+                adsLoader, mockAdViewProvider, contentMediaSourceFactory))
+        .build();
+  }
+
+  private static AdPlaybackState getAdPlaybackState(Player player, int periodIndex) {
+    return player
+        .getCurrentTimeline()
+        .getPeriod(periodIndex, new Timeline.Period())
+        .adPlaybackState;
+  }
+
+  private static HlsMediaPlaylist parseMediaPlaylist(String playlist) throws IOException {
+    return (HlsMediaPlaylist)
+        new HlsPlaylistParser()
+            .parse(Uri.EMPTY, new ByteArrayInputStream(Util.getUtf8Bytes(playlist)));
+  }
+
+  private static Timeline createVodContentTimeline(MediaItem mediaItem, String playlist)
+      throws IOException {
+    HlsMediaPlaylist parsedPlaylist = parseMediaPlaylist(playlist);
+    return createVodContentTimeline(
+        mediaItem,
+        parsedPlaylist,
+        /* windowPositionInPeriodUs= */ 0L,
+        /* windowDurationUs= */ parsedPlaylist.durationUs);
+  }
+
+  private static Timeline createVodContentTimeline(
+      MediaItem mediaItem, String playlist, long windowPositionInPeriodUs, long windowDurationUs)
+      throws IOException {
+    return createVodContentTimeline(
+        mediaItem, parseMediaPlaylist(playlist), windowPositionInPeriodUs, windowDurationUs);
+  }
+
+  private static Timeline createVodContentTimeline(
+      MediaItem mediaItem,
+      HlsMediaPlaylist parsedPlaylist,
+      long windowPositionInPeriodUs,
+      long windowDurationUs) {
+    long windowStartTimeMs =
+        parsedPlaylist.hasProgramDateTime
+            ? Util.usToMs(parsedPlaylist.startTimeUs + windowPositionInPeriodUs)
+            : C.TIME_UNSET;
+    return new SinglePeriodTimeline(
+        /* presentationStartTimeMs= */ windowStartTimeMs,
+        windowStartTimeMs,
+        /* elapsedRealtimeEpochOffsetMs= */ C.TIME_UNSET,
+        /* periodDurationUs= */ windowPositionInPeriodUs + windowDurationUs,
+        windowDurationUs,
+        windowPositionInPeriodUs,
+        /* windowDefaultStartPositionUs= */ 0L,
+        /* isSeekable= */ true,
+        /* isDynamic= */ false,
+        /* suppressPositionProjection= */ true,
+        new HlsManifest(HlsMultivariantPlaylist.EMPTY, parsedPlaylist),
+        mediaItem,
+        /* liveConfiguration= */ null);
+  }
+
+  private static Timeline createLiveContentTimeline(
+      MediaItem mediaItem, String playlist, long windowPositionInPeriodUs, long defaultPositionUs)
+      throws IOException {
+    HlsMediaPlaylist parsedPlaylist = parseMediaPlaylist(playlist);
+    long windowStartTimeMs =
+        parsedPlaylist.hasProgramDateTime ? Util.usToMs(parsedPlaylist.startTimeUs) : C.TIME_UNSET;
+    return new SinglePeriodTimeline(
+        /* presentationStartTimeMs= */ C.TIME_UNSET,
+        windowStartTimeMs,
+        /* elapsedRealtimeEpochOffsetMs= */ C.TIME_UNSET,
+        /* periodDurationUs= */ C.TIME_UNSET,
+        /* windowDurationUs= */ parsedPlaylist.durationUs,
+        windowPositionInPeriodUs,
+        /* windowDefaultStartPositionUs= */ defaultPositionUs,
+        /* isSeekable= */ true,
+        /* isDynamic= */ true,
+        /* suppressPositionProjection= */ true,
+        new HlsManifest(HlsMultivariantPlaylist.EMPTY, parsedPlaylist),
+        mediaItem,
+        mediaItem.liveConfiguration);
+  }
+
+  private static final class FakeHlsMediaSource extends FakeMediaSource {
+
+    private final MediaItem mediaItem;
+    private final @Nullable Timeline initialTimeline;
+
+    private FakeHlsMediaSource(MediaItem mediaItem, @Nullable Timeline initialTimeline) {
+      super(/* timeline= */ null, ExoPlayerTestRunner.VIDEO_FORMAT);
+      this.mediaItem = mediaItem;
+      this.initialTimeline = initialTimeline;
+    }
+
+    @Override
+    public synchronized void prepareSourceInternal(
+        @Nullable TransferListener mediaTransferListener) {
+      super.prepareSourceInternal(mediaTransferListener);
+      if (initialTimeline != null) {
+        setNewSourceInfo(initialTimeline);
+      }
+    }
+
+    @Override
+    public MediaItem getMediaItem() {
+      return mediaItem;
+    }
+
+    @Override
+    protected MediaPeriod createMediaPeriod(
+        MediaPeriodId id,
+        TrackGroupArray trackGroupArray,
+        Allocator allocator,
+        MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+        DrmSessionManager drmSessionManager,
+        DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+        @Nullable TransferListener transferListener) {
+      Timeline currentTimeline = checkNotNull(getTimeline());
+      Timeline.Period period = currentTimeline.getPeriodByUid(id.periodUid, new Timeline.Period());
+      long sampleDurationUs =
+          period.durationUs != C.TIME_UNSET ? period.durationUs : 120 * C.MICROS_PER_SECOND;
+      return new FakeMediaPeriod(
+          trackGroupArray,
+          allocator,
+          FakeMediaPeriod.TrackDataFactory.samplesWithRateDurationAndKeyframeInterval(
+              /* initialSampleTimeUs= */ 0L,
+              /* sampleRate= */ 10f,
+              sampleDurationUs,
+              /* keyFrameInterval= */ 1),
+          /* syncSampleTimestampsUs= */ null,
+          mediaSourceEventDispatcher,
+          drmSessionManager,
+          drmEventDispatcher,
+          /* deferOnPrepared= */ false);
+    }
+
+    private static final class Factory implements MediaSource.Factory {
+
+      private final Map<Uri, @Nullable Timeline> initialTimelines = new HashMap<>();
+      private final Map<Uri, FakeHlsMediaSource> createdSources = new HashMap<>();
+
+      private void setInitialTimeline(MediaItem mediaItem, @Nullable Timeline timeline) {
+        initialTimelines.put(checkNotNull(mediaItem.localConfiguration).uri, timeline);
+      }
+
+      private FakeHlsMediaSource getCreatedSource(MediaItem mediaItem) {
+        return checkNotNull(createdSources.get(checkNotNull(mediaItem.localConfiguration).uri));
+      }
+
+      @Override
+      public MediaSource.Factory setDrmSessionManagerProvider(
+          DrmSessionManagerProvider drmSessionManagerProvider) {
+        return this;
+      }
+
+      @Override
+      public MediaSource.Factory setLoadErrorHandlingPolicy(
+          LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+        return this;
+      }
+
+      @Override
+      public @C.ContentType int[] getSupportedTypes() {
+        return new int[] {C.CONTENT_TYPE_HLS};
+      }
+
+      @Override
+      public MediaSource createMediaSource(MediaItem mediaItem) {
+        Uri uri = checkNotNull(mediaItem.localConfiguration).uri;
+        if (initialTimelines.containsKey(uri)) {
+          FakeHlsMediaSource source = new FakeHlsMediaSource(mediaItem, initialTimelines.get(uri));
+          createdSources.put(uri, source);
+          return source;
+        }
+        Timeline adTimeline =
+            new SinglePeriodTimeline(
+                /* periodDurationUs= */ C.MICROS_PER_SECOND,
+                /* windowDurationUs= */ C.MICROS_PER_SECOND,
+                /* windowPositionInPeriodUs= */ 0L,
+                /* windowDefaultStartPositionUs= */ 0L,
+                /* isSeekable= */ true,
+                /* isDynamic= */ false,
+                /* useLiveConfiguration= */ false,
+                /* manifest= */ null,
+                mediaItem);
+        return new FakeHlsMediaSource(mediaItem, adTimeline);
+      }
     }
   }
 
@@ -9484,12 +11293,22 @@ public class HlsInterstitialsAdsLoaderTest {
   private static final class AssetListLoadingListener
       implements HlsInterstitialsAdsLoader.Listener {
 
+    private final AtomicInteger assetListLoadStartedCounter;
     private final AtomicInteger assetListLoadCompletedCounter;
     private final AtomicInteger assetListLoadFailedCounter;
 
     private AssetListLoadingListener() {
+      this.assetListLoadStartedCounter = new AtomicInteger();
       this.assetListLoadCompletedCounter = new AtomicInteger();
       this.assetListLoadFailedCounter = new AtomicInteger();
+    }
+
+    private boolean started() {
+      return assetListLoadStartedCounter.get() > 0;
+    }
+
+    private boolean started(int count) {
+      return assetListLoadStartedCounter.get() >= count;
     }
 
     private boolean completed() {
@@ -9505,8 +11324,15 @@ public class HlsInterstitialsAdsLoaderTest {
     }
 
     private void reset() {
+      assetListLoadStartedCounter.set(0);
       assetListLoadCompletedCounter.set(0);
       assetListLoadFailedCounter.set(0);
+    }
+
+    @Override
+    public void onAssetListLoadStarted(
+        MediaItem mediaItem, Object adsId, int adGroupIndex, int adIndexInAdGroup) {
+      assetListLoadStartedCounter.incrementAndGet();
     }
 
     @Override
@@ -9532,10 +11358,30 @@ public class HlsInterstitialsAdsLoaderTest {
     }
   }
 
-  private final class JsonUriResolver implements ByteArrayDataSource.UriResolver {
+  private static final class JsonUriResolver implements ByteArrayDataSource.UriResolver {
+
+    private final ConditionVariable blockingLoadStarted = createRobolectricConditionVariable();
+    private final ConditionVariable allowBlockingLoadToFinish =
+        createRobolectricConditionVariable();
+    private final ConditionVariable blockingLoadInterrupted = createRobolectricConditionVariable();
+    private final AtomicReference<@Nullable Thread> lastLoaderThread = new AtomicReference<>();
+
     @Override
-    public byte[] resolve(Uri uri) {
+    public byte[] resolve(Uri uri) throws IOException {
+      lastLoaderThread.set(Thread.currentThread());
       switch (uri.toString()) {
+        case "http://blocking":
+          blockingLoadStarted.open();
+          try {
+            if (!allowBlockingLoadToFinish.block(DEFAULT_TIMEOUT_MS)) {
+              throw new IOException("Timed out waiting for blocking load");
+            }
+          } catch (InterruptedException e) {
+            blockingLoadInterrupted.open();
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+          }
+          return getJsonAssetList(/* assetCount= */ 1, /* delayMs= */ 0);
         case "http://invalid":
           return "]".getBytes(Charset.defaultCharset());
         case "http://empty":

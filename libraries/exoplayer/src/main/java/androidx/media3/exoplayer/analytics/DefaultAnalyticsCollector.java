@@ -24,6 +24,7 @@ import androidx.annotation.CallSuper;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -134,8 +135,11 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
         listeners.copy(
             looper,
             clock,
-            (listener, flags) ->
-                listener.onEvents(player, new AnalyticsListener.Events(flags, eventTimes)));
+            (listener, flags) -> {
+              AnalyticsListener.Events events = new AnalyticsListener.Events(flags, eventTimes);
+              maybeClearEventTimes();
+              listener.onEvents(player, events);
+            });
   }
 
   @Override
@@ -529,17 +533,13 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
     // Do nothing. Handled by non-deprecated onIsLoadingChanged.
   }
 
-  @SuppressWarnings("deprecation") // Calling deprecated listener method.
   @Override
   public final void onIsLoadingChanged(boolean isLoading) {
     EventTime eventTime = generateCurrentPlayerMediaPeriodEventTime();
     sendEvent(
         eventTime,
         AnalyticsListener.EVENT_IS_LOADING_CHANGED,
-        listener -> {
-          listener.onLoadingChanged(eventTime, isLoading);
-          listener.onIsLoadingChanged(eventTime, isLoading);
-        });
+        listener -> listener.onIsLoadingChanged(eventTime, isLoading));
   }
 
   @Override
@@ -916,8 +916,12 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
    */
   protected final void sendEvent(
       EventTime eventTime, int eventFlag, ListenerSet.Event<AnalyticsListener> eventInvocation) {
-    eventTimes.put(eventFlag, eventTime);
+    if (!Flags.isEnabled(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES)
+        || eventFlag != C.INDEX_UNSET) {
+      eventTimes.put(eventFlag, eventTime);
+    }
     listeners.sendEvent(eventFlag, eventInvocation);
+    maybeClearEventTimes();
   }
 
   /** Generates an {@link EventTime} for the currently playing item in the player. */
@@ -975,6 +979,16 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
         AnalyticsListener.EVENT_PLAYER_RELEASED,
         listener -> listener.onPlayerReleased(eventTime));
     listeners.release();
+    maybeClearEventTimes();
+  }
+
+  /** Clears the {@link #eventTimes} if no listener has pending events anymore. */
+  private void maybeClearEventTimes() {
+    if (Flags.isEnabled(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES)
+        && eventTimes.size() > 0
+        && !listeners.hasPendingEvents()) {
+      eventTimes.clear();
+    }
   }
 
   private EventTime generateEventTime(@Nullable MediaPeriodId mediaPeriodId) {

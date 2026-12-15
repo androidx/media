@@ -197,66 +197,6 @@ public class MediaSessionManagerTest {
   }
 
   @Test
-  @Config(minSdk = 36)
-  public void isTrustedForMediaControl_executeAppFunctionsGrantedForPidAndUid_returnsTrue() {
-    shadowOf(context)
-        .grantPermissions(
-            /* pid= */ 1234, mediaControlUid, android.Manifest.permission.EXECUTE_APP_FUNCTIONS);
-    RemoteUserInfo userInfo =
-        new RemoteUserInfo(MEDIA_CONTROL_PACKAGE, /* pid= */ 1234, mediaControlUid);
-
-    boolean isTrusted =
-        sessionManager.isTrustedForMediaControl(userInfo, /* isPackageNameVerified= */ false);
-
-    assertThat(isTrusted).isTrue();
-  }
-
-  @Test
-  @Config(maxSdk = 35)
-  public void isTrustedForMediaControl_executeAppFunctionsGrantedBelowApi36_returnsFalse() {
-    shadowOf(context)
-        .grantPermissions(
-            /* pid= */ 1234, mediaControlUid, android.Manifest.permission.EXECUTE_APP_FUNCTIONS);
-    RemoteUserInfo userInfo =
-        new RemoteUserInfo(MEDIA_CONTROL_PACKAGE, /* pid= */ 1234, mediaControlUid);
-
-    boolean isTrusted =
-        sessionManager.isTrustedForMediaControl(userInfo, /* isPackageNameVerified= */ false);
-
-    assertThat(isTrusted).isFalse();
-  }
-
-  @Test
-  @Config(minSdk = 36)
-  public void
-      isTrustedForMediaControl_executeAppFunctionsGrantedWithUnknownPidAndMatchingUid_returnsTrue() {
-    installPackage(
-        MEDIA_CONTROL_PACKAGE, mediaControlUid, android.Manifest.permission.EXECUTE_APP_FUNCTIONS);
-    RemoteUserInfo userInfo =
-        new RemoteUserInfo(MEDIA_CONTROL_PACKAGE, RemoteUserInfo.UNKNOWN_PID, mediaControlUid);
-
-    boolean isTrusted =
-        sessionManager.isTrustedForMediaControl(userInfo, /* isPackageNameVerified= */ false);
-
-    assertThat(isTrusted).isTrue();
-  }
-
-  @Test
-  @Config(minSdk = 36)
-  public void
-      isTrustedForMediaControl_executeAppFunctionsGrantedWithUnknownPidAndMismatchedUid_returnsFalse() {
-    installPackage(
-        MEDIA_CONTROL_PACKAGE, mediaControlUid, android.Manifest.permission.EXECUTE_APP_FUNCTIONS);
-    RemoteUserInfo userInfo =
-        new RemoteUserInfo(MEDIA_CONTROL_PACKAGE, RemoteUserInfo.UNKNOWN_PID, otherAppUid);
-
-    boolean isTrusted =
-        sessionManager.isTrustedForMediaControl(userInfo, /* isPackageNameVerified= */ false);
-
-    assertThat(isTrusted).isFalse();
-  }
-
-  @Test
   public void isTrustedForMediaControl_enabledNotificationListenerWithMatchingUid_returnsTrue() {
     installPackage(NOTIFICATION_LISTENER_PACKAGE, notificationListenerUid);
     Settings.Secure.putString(

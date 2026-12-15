@@ -767,13 +767,6 @@ public interface AnalyticsListener {
   default void onIsLoadingChanged(EventTime eventTime, boolean isLoading) {}
 
   /**
-   * @deprecated Use {@link #onIsLoadingChanged(EventTime, boolean)} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  default void onLoadingChanged(EventTime eventTime, boolean isLoading) {}
-
-  /**
    * Called when the player's available commands changed.
    *
    * @param eventTime The event time.

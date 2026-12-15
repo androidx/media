@@ -29,7 +29,7 @@ dependencies {
   api(project(":lib-exoplayer"))
   implementation(libs.androidx.annotation)
   androidTestImplementation(project(":test-utils"))
-  androidTestImplementation(libs.androidx.test.rules)
+  androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   testImplementation(project(":test-utils"))
   testImplementation(project(":test-utils-robolectric"))

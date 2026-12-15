@@ -38,6 +38,21 @@ internal object PlayerTokens {
   // Approx MediumButtonSize/2 + 30.dp + ErrorTextStyle.lineHeight/2
   val ErrorVerticalOffsetFromControls: Dp = (-80).dp
 
+  // androidx.compose.material3.tokens.SliderTokens
+  val HandleWidth: Dp = 4.dp
+  val HandleHeight: Dp = 44.dp
+  val ValueIndicatorActiveBottomSpace: Dp = 12.dp
+
+  // The seek position label above the thumb of ProgressSlider
+  val ValueIndicatorContainerColor: Color
+    @Composable get() = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+
+  val ValueIndicatorLabelTextColor: Color
+    @Composable get() = MaterialTheme.colorScheme.primary
+
+  val ValueIndicatorLabelTextStyle: TextStyle
+    @Composable get() = MaterialTheme.typography.bodySmall
+
   val bottomControlsGradient: Brush
     @Composable
     get() =

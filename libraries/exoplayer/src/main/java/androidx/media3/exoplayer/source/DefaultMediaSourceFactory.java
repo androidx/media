@@ -218,7 +218,6 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
     liveMaxSpeed = C.RATE_UNSET;
     parseSubtitlesDuringExtraction = true;
     loadOnlySelectedTracks = true;
-    enableClippingInMediaPeriod = Flags.isEnabled(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
   }
 
   @CanIgnoreReturnValue
@@ -505,7 +504,9 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
   /**
    * Sets whether to delegate end-position clipping to {@link MediaPeriod} instances.
    *
-   * <p>The default value is determined by {@link Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD}.
+   * <p>The default value is {@code false}. End-position clipping is delegated to {@link
+   * MediaPeriod} instances if either this method is set to {@code true} or {@link
+   * Flags#FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD} is enabled.
    *
    * @param enableClippingInMediaPeriod Whether to delegate end-position clipping to {@link
    *     MediaPeriod} instances.

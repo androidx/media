@@ -25,6 +25,7 @@ import static com.google.common.truth.TruthJUnit.assume;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 
@@ -502,6 +503,38 @@ public final class SpeedProviderMediaPeriodTest {
         };
 
     assertThrows(IllegalStateException.class, () -> new SpeedProviderMapper(speedProvider));
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_forwardsToChildStream() throws Exception {
+    FakeMediaPeriod fakeMediaPeriod =
+        createFakeMediaPeriod(
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 500_000 + clipStartUs, C.BUFFER_FLAG_KEY_FRAME)));
+    SpeedProviderMediaPeriod speedProviderMediaPeriod =
+        new SpeedProviderMediaPeriod(
+            fakeMediaPeriod, new SpeedProviderMapper(SPEED_PROVIDER), clipStartUs);
+    prepareMediaPeriodSync(speedProviderMediaPeriod, /* positionUs= */ clipStartUs);
+    SampleStream[] sampleStreams = new SampleStream[1];
+    long unusedPositionUs =
+        speedProviderMediaPeriod.selectTracks(
+            new ExoTrackSelection[] {
+              new FixedTrackSelection(
+                  speedProviderMediaPeriod.getTrackGroups().get(0), /* track= */ 0)
+            },
+            /* mayRetainStreamFlags= */ new boolean[] {false},
+            sampleStreams,
+            /* streamResetFlags= */ new boolean[] {true},
+            /* positionUs= */ 0);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = sampleStreams[0].requestSampleAvailableNotification(listener);
+    boolean unusedContinue =
+        speedProviderMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
   }
 
   private static FakeMediaPeriod createFakeMediaPeriod(

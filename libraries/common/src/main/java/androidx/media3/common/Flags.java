@@ -29,6 +29,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.Arrays;
 import org.checkerframework.dataflow.qual.Pure;
 
 /**
@@ -135,6 +136,16 @@ public final class Flags {
    *   <li>{@link #FLAG_WAKE_UP_RENDERER_ON_MEDIACODEC_ERROR}
    *   <li>{@link #FLAG_ENABLE_PCM_AUDIO_OFFLOAD}
    *   <li>{@link #FLAG_UNIFIED_DECODER_RENDERER}
+   *   <li>{@link #FLAG_USE_MP3_ID3_TLEN_DURATION}
+   *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
+   *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
+   *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
+   *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
+   *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
+   *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
+   *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
+   *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
+   *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
    * </ul>
    */
   @Documented
@@ -164,6 +175,16 @@ public final class Flags {
         FLAG_WAKE_UP_RENDERER_ON_MEDIACODEC_ERROR,
         FLAG_ENABLE_PCM_AUDIO_OFFLOAD,
         FLAG_UNIFIED_DECODER_RENDERER,
+        FLAG_USE_MP3_ID3_TLEN_DURATION,
+        FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
+        FLAG_DETECT_HEADERLESS_VBR_MP3,
+        FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
+        FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
+        FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
+        FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
+        FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
+        FLAG_MATCH_DASH_PERIODS_BY_ID,
+        FLAG_STOP_PREEMPTED_PRELOADING,
       })
   public @interface Flag {}
 
@@ -400,10 +421,127 @@ public final class Flags {
    *
    * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove this flag.
+  @ExperimentalApi // TODO(b/594633404): Remove this flag.
   public static final int FLAG_UNIFIED_DECODER_RENDERER = 21;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 22;
+  /**
+   * Flag to use ID3 {@code TLEN} (or ID3v2.2 {@code TLE}) duration metadata in {@code Mp3Extractor}
+   * when no seek-frame duration is available.
+   *
+   * <p>When enabled, {@code Mp3Extractor} parses {@code TLEN}/{@code TLE} frames even when {@code
+   * FLAG_DISABLE_ID3_METADATA} is set, and uses valid positive values as the initial duration when
+   * constant-bitrate assumptions are not used (including when falling back to index seeking or
+   * constant-bitrate seeking) or when the stream length is unknown. When disabled, {@code
+   * TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
+   */
+  @ExperimentalApi // TODO(b/590116371): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_USE_MP3_ID3_TLEN_DURATION = 22;
+
+  /**
+   * Flag to avoid overlapping text cues in {@code SubtitleView} canvas output.
+   *
+   * <p>When enabled, {@code CanvasSubtitleOutput} resolves vertical bounding-box overlaps for text
+   * cues positioned with {@link androidx.media3.common.text.Cue#DIMEN_UNSET} or {@link
+   * androidx.media3.common.text.Cue#LINE_TYPE_NUMBER}. When disabled, each cue is drawn
+   * independently at its original position.
+   */
+  @ExperimentalApi // TODO(b/590831385): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES = 23;
+
+  /**
+   * Flag to detect variable-bitrate MP3 streams without VBR headers in {@code Mp3Extractor} by
+   * inspecting initial audio frame headers.
+   *
+   * <p>When enabled, {@code Mp3Extractor} peeks initial audio frames (up to a bounded byte limit)
+   * and treats streams with differing frame bitrates as variable bitrate instead of assuming a
+   * constant bitrate. When disabled, headerless streams are assumed to have a constant bitrate
+   * unless {@code Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION} is set.
+   */
+  @ExperimentalApi // TODO(b/592106140): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_DETECT_HEADERLESS_VBR_MP3 = 24;
+
+  /**
+   * Flag to prefer hardware base-layer decoders (such as HEVC Main10 for Profile 8 or AVC High for
+   * Profile 9) over {@code video/dolby-vision} decoders in {@code Transformer}.
+   *
+   * <p>When enabled, {@code DefaultDecoderFactory} prefers hardware-accelerated base-layer decoders
+   * for unconditionally single-layer, backward-compatible Dolby Vision profiles (Profile 8 and
+   * Profile 9), while retaining {@code video/dolby-vision} decoders for fallback and other
+   * profiles.
+   */
+  @ExperimentalApi // TODO(b/592165693): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER = 25;
+
+  /**
+   * Flag to keep video joining catch-up active in {@code VideoFrameReleaseControl} after {@code
+   * allowedJoiningTimeMs} expires.
+   *
+   * <p>When enabled, if no caught-up video frame is released before the joining deadline elapses,
+   * {@code VideoFrameReleaseControl} stays in buffering and discards late frames until an on-time
+   * frame arrives instead of immediately force-releasing a stale first frame.
+   */
+  @ExperimentalApi // TODO(b/588395813): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE = 26;
+
+  /**
+   * Flag to update the initial first-period offset in {@code ConcatenatingMediaSource2} when an
+   * unprepared non-first child source delivers its first timeline.
+   *
+   * <p>When enabled, {@code ConcatenatingMediaSource2} synchronously updates the recorded offset
+   * and any active deferred {@code TimeOffsetMediaPeriod} instances on the first child timeline
+   * refresh, avoiding an {@link IllegalArgumentException} when a delayed non-first source has a
+   * non-zero first-period offset (for example, a clipped {@code MediaSource}).
+   */
+  @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
+  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
+  public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
+
+  /**
+   * Flag to release {@code DefaultAnalyticsCollector} event times once all listeners have been
+   * notified with {@code AnalyticsListener#onEvents}.
+   *
+   * <p>When enabled, {@code DefaultAnalyticsCollector} clears retained {@code EventTime} entries
+   * when no listener events are pending (and on release) and skips storing flagless events.
+   */
+  @ExperimentalApi // TODO(b/594693717): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES = 28;
+
+  /**
+   * Flag to skip zlib decompression in {@code PgsParser} and {@code VobsubParser}.
+   *
+   * <p>When enabled, {@code PgsParser} and {@code VobsubParser} expect uncompressed elementary
+   * subtitle payloads (as emitted by {@code MatroskaExtractor}, {@code Mp4Extractor}, and {@code
+   * FragmentedMp4Extractor}) and do not attempt zlib inflation via {@link Util#maybeInflate}. When
+   * disabled, zlib-compressed inputs are still inflated before parsing.
+   */
+  @ExperimentalApi // TODO(b/595571484): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION = 29;
+
+  /**
+   * Flag to match periods across DASH manifest updates by unique period ID in {@code
+   * DashMediaSource}.
+   *
+   * <p>When enabled, {@code DashMediaSource} matches periods across manifest refreshes using unique
+   * non-empty period IDs (falling back to period start times when IDs are absent, duplicated, or
+   * inconsistent across overlapping periods) and treats dynamic manifests that prepend previously
+   * evicted periods as stale. When disabled, periods are matched strictly by period start time.
+   */
+  @ExperimentalApi // TODO(b/592638435): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_MATCH_DASH_PERIODS_BY_ID = 30;
+
+  /**
+   * Flag to stop active preloading or pre-caching on a preempted media source during {@code
+   * BasePreloadManager.invalidate()}.
+   *
+   * <p>When enabled, {@code DefaultPreloadManager} stops the previously active {@code
+   * PreloadMediaSource} and {@code PreCacheHelper} when {@code invalidate()} preempts it with a
+   * higher-priority item, while preserving any already-preloaded data. When disabled, preempted
+   * sources are not explicitly stopped during {@code invalidate()}.
+   */
+  @ExperimentalApi // TODO(b/582297652): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_STOP_PREEMPTED_PRELOADING = 31;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 32;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
@@ -426,11 +564,11 @@ public final class Flags {
     STATIC_FLAG_STATES.put(FLAG_ENABLE_STUCK_PLAYING_DETECTION, true);
   }
 
-  @SuppressWarnings("NonFinalStaticField") // Intentional statically shared mutable state.
-  private static boolean canaryModeEnabled = true;
+  private static final FlagState DEFAULT_STATE =
+      new FlagState(/* canaryModeEnabled= */ true, new SparseBooleanArray());
 
   @SuppressWarnings("NonFinalStaticField") // Intentional statically shared mutable state.
-  private static SparseBooleanArray overrides = new SparseBooleanArray();
+  private static FlagState state = DEFAULT_STATE;
 
   /**
    * Sets whether canary mode is enabled globally.
@@ -445,13 +583,16 @@ public final class Flags {
    * @param enabled Whether to enable canary mode.
    */
   public static synchronized void setCanaryModeEnabled(boolean enabled) {
-    canaryModeEnabled = enabled;
+    if (state.canaryModeEnabled == enabled) {
+      return;
+    }
+    state = new FlagState(enabled, state.overrides);
   }
 
   /** Returns whether canary mode is currently enabled. */
   @Pure
   public static boolean isCanaryModeEnabled() {
-    return canaryModeEnabled;
+    return state.canaryModeEnabled;
   }
 
   /**
@@ -464,16 +605,19 @@ public final class Flags {
   public static synchronized void enableFlag(@Flag int flag) {
     checkArgument(flag > 0);
     if (Util.contains(STATIC_FLAG_STATES, flag) && STATIC_FLAG_STATES.get(flag)) {
-      if (Util.contains(overrides, flag)) {
-        SparseBooleanArray newOverrides = overrides.clone();
+      if (Util.contains(state.overrides, flag)) {
+        SparseBooleanArray newOverrides = state.overrides.clone();
         newOverrides.delete(flag);
-        overrides = newOverrides;
+        state = new FlagState(state.canaryModeEnabled, newOverrides);
       }
       return;
     }
-    SparseBooleanArray newOverrides = overrides.clone();
+    if (state.overrides.get(flag, /* valueIfKeyNotFound= */ false)) {
+      return;
+    }
+    SparseBooleanArray newOverrides = state.overrides.clone();
     newOverrides.put(flag, true);
-    overrides = newOverrides;
+    state = new FlagState(state.canaryModeEnabled, newOverrides);
   }
 
   /**
@@ -486,16 +630,19 @@ public final class Flags {
   public static synchronized void disableFlag(@Flag int flag) {
     checkArgument(flag > 0);
     if (Util.contains(STATIC_FLAG_STATES, flag) && !STATIC_FLAG_STATES.get(flag)) {
-      if (Util.contains(overrides, flag)) {
-        SparseBooleanArray newOverrides = overrides.clone();
+      if (Util.contains(state.overrides, flag)) {
+        SparseBooleanArray newOverrides = state.overrides.clone();
         newOverrides.delete(flag);
-        overrides = newOverrides;
+        state = new FlagState(state.canaryModeEnabled, newOverrides);
       }
       return;
     }
-    SparseBooleanArray newOverrides = overrides.clone();
+    if (!state.overrides.get(flag, /* valueIfKeyNotFound= */ true)) {
+      return;
+    }
+    SparseBooleanArray newOverrides = state.overrides.clone();
     newOverrides.put(flag, false);
-    overrides = newOverrides;
+    state = new FlagState(state.canaryModeEnabled, newOverrides);
   }
 
   /**
@@ -516,17 +663,12 @@ public final class Flags {
   @Pure
   public static boolean isEnabled(@Flag int flag) {
     checkArgument(flag > 0);
-    SparseBooleanArray overrides = Flags.overrides;
-    // 1. Check explicit overrides first.
-    if (Util.contains(overrides, flag)) {
-      return overrides.get(flag);
+    FlagState currentState = state;
+    int[] nonDefault = currentState.nonDefaultFlagIds;
+    if (nonDefault.length > 0 && Arrays.binarySearch(nonDefault, flag) >= 0) {
+      return !currentState.canaryModeEnabled;
     }
-    // 2. Check static flag states.
-    if (Util.contains(STATIC_FLAG_STATES, flag)) {
-      return STATIC_FLAG_STATES.get(flag);
-    }
-    // 3. Default to canary mode state.
-    return canaryModeEnabled;
+    return currentState.canaryModeEnabled;
   }
 
   /**
@@ -534,7 +676,7 @@ public final class Flags {
    * the canary mode default.
    */
   public static @Flag int[] getEnabledOverrides() {
-    return getOverrides(/* enabled= */ true);
+    return getOverrides(state.overrides, /* enabled= */ true);
   }
 
   /**
@@ -542,7 +684,7 @@ public final class Flags {
    * the canary mode default.
    */
   public static @Flag int[] getDisabledOverrides() {
-    return getOverrides(/* enabled= */ false);
+    return getOverrides(state.overrides, /* enabled= */ false);
   }
 
   /**
@@ -553,11 +695,12 @@ public final class Flags {
    * listed.
    */
   public static String getLogString() {
+    FlagState currentState = state;
     StringBuilder sb = new StringBuilder();
-    sb.append("[Canary:").append(canaryModeEnabled ? "ON" : "OFF");
+    sb.append("[Canary:").append(currentState.canaryModeEnabled ? "ON" : "OFF");
 
-    @Flag int[] enabledOverrides = getEnabledOverrides();
-    @Flag int[] disabledOverrides = getDisabledOverrides();
+    @Flag int[] enabledOverrides = getOverrides(currentState.overrides, /* enabled= */ true);
+    @Flag int[] disabledOverrides = getOverrides(currentState.overrides, /* enabled= */ false);
     if (enabledOverrides.length > 0 || disabledOverrides.length > 0) {
       sb.append(", Overrides:");
       if (enabledOverrides.length > 0) {
@@ -576,8 +719,7 @@ public final class Flags {
     return sb.toString();
   }
 
-  private static @Flag int[] getOverrides(boolean enabled) {
-    SparseBooleanArray overrides = Flags.overrides;
+  private static @Flag int[] getOverrides(SparseBooleanArray overrides, boolean enabled) {
     int count = 0;
     for (int i = 0; i < overrides.size(); i++) {
       if (overrides.valueAt(i) == enabled) {
@@ -615,9 +757,59 @@ public final class Flags {
    */
   @VisibleForTesting
   public static synchronized void resetForTesting() {
-    canaryModeEnabled = true;
-    overrides = new SparseBooleanArray();
+    state = DEFAULT_STATE;
   }
 
   private Flags() {} // Prevents instantiation.
+
+  /**
+   * Immutable snapshot of flag state.
+   *
+   * <p>Publishing new instances via final fields guarantees safe publication of {@link #overrides}
+   * and {@link #nonDefaultFlagIds} to lock-free readers without {@code volatile} reads (JLS
+   * &sect;17.5).
+   */
+  private static final class FlagState {
+
+    private final boolean canaryModeEnabled;
+    private final SparseBooleanArray overrides;
+    private final int[] nonDefaultFlagIds;
+
+    private FlagState(boolean canaryModeEnabled, SparseBooleanArray overrides) {
+      this.canaryModeEnabled = canaryModeEnabled;
+      this.overrides = overrides;
+      this.nonDefaultFlagIds = buildNonDefaultFlagIds(canaryModeEnabled, overrides);
+    }
+
+    private static int[] buildNonDefaultFlagIds(
+        boolean canaryModeEnabled, SparseBooleanArray overrides) {
+      int count = 0;
+      for (int i = 0; i < overrides.size(); i++) {
+        if (overrides.valueAt(i) != canaryModeEnabled) {
+          count++;
+        }
+      }
+      for (int i = 0; i < STATIC_FLAG_STATES.size(); i++) {
+        if (STATIC_FLAG_STATES.valueAt(i) != canaryModeEnabled
+            && !Util.contains(overrides, STATIC_FLAG_STATES.keyAt(i))) {
+          count++;
+        }
+      }
+      int[] nonDefaultFlagIds = new int[count];
+      int index = 0;
+      for (int i = 0; i < overrides.size(); i++) {
+        if (overrides.valueAt(i) != canaryModeEnabled) {
+          nonDefaultFlagIds[index++] = overrides.keyAt(i);
+        }
+      }
+      for (int i = 0; i < STATIC_FLAG_STATES.size(); i++) {
+        int flag = STATIC_FLAG_STATES.keyAt(i);
+        if (STATIC_FLAG_STATES.valueAt(i) != canaryModeEnabled && !Util.contains(overrides, flag)) {
+          nonDefaultFlagIds[index++] = flag;
+        }
+      }
+      Arrays.sort(nonDefaultFlagIds);
+      return nonDefaultFlagIds;
+    }
+  }
 }

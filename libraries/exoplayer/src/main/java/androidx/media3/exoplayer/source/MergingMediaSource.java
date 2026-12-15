@@ -183,9 +183,18 @@ public final class MergingMediaSource extends CompositeMediaSource<Integer> {
     return mediaSources.length > 0 && mediaSources[0].canUpdateMediaItem(mediaItem);
   }
 
+  @SuppressWarnings("ReferenceEquality") // Intentional check for timeline identity.
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
+    if (mediaSources.length == 0) {
+      return;
+    }
+    @Nullable Timeline oldTimeline = timelines[0];
     mediaSources[0].updateMediaItem(mediaItem);
+    if (timelines[0] != null && timelines[0] == oldTimeline) {
+      timelines[0] = TimelineWithUpdatedMediaItem.create(timelines[0], mediaItem);
+    }
   }
 
   @Override

@@ -154,6 +154,48 @@ public final class UriUtilTest {
     assertThat(UriUtil.isAbsolute("//www.google.com:80")).isFalse();
     assertThat(UriUtil.isAbsolute("/path/to/file")).isFalse();
     assertThat(UriUtil.isAbsolute("path/to/file")).isFalse();
+    assertThat(UriUtil.isAbsolute("?a:b")).isFalse();
+    assertThat(UriUtil.isAbsolute("#a:b")).isFalse();
+    assertThat(UriUtil.isAbsolute("foo?a:b")).isFalse();
+    assertThat(UriUtil.isAbsolute("foo#a:b")).isFalse();
+    assertThat(UriUtil.isAbsolute("foo/bar:baz")).isFalse();
+  }
+
+  @Test
+  public void isAbsolute_validScheme_returnsTrue() {
+    assertThat(UriUtil.isAbsolute("a:b")).isTrue();
+    assertThat(UriUtil.isAbsolute("a:")).isTrue();
+    assertThat(UriUtil.isAbsolute("HTTP://example.com")).isTrue();
+    assertThat(UriUtil.isAbsolute("a+b-c.1://bar")).isTrue();
+    assertThat(UriUtil.isAbsolute("data:,hello")).isTrue();
+  }
+
+  @Test
+  public void isAbsolute_invalidScheme_returnsFalse() {
+    assertThat(UriUtil.isAbsolute(":")).isFalse();
+    assertThat(UriUtil.isAbsolute(":/path")).isFalse();
+    assertThat(UriUtil.isAbsolute("://host/path")).isFalse();
+    assertThat(UriUtil.isAbsolute("+a://bar")).isFalse();
+    assertThat(UriUtil.isAbsolute("-a://bar")).isFalse();
+    assertThat(UriUtil.isAbsolute(".a://bar")).isFalse();
+    assertThat(UriUtil.isAbsolute(" http://example.com")).isFalse();
+    assertThat(UriUtil.isAbsolute("é://host")).isFalse();
+    assertThat(UriUtil.isAbsolute("hëllo://host")).isFalse();
+    assertThat(UriUtil.isAbsolute("2026-12-02T15:35:47.mp4")).isFalse();
+    assertThat(UriUtil.isAbsolute("my file:1.mp4")).isFalse();
+    assertThat(UriUtil.isAbsolute("foo_bar://baz")).isFalse();
+  }
+
+  @Test
+  public void resolve_invalidSchemeReference_resolvesAgainstBase() {
+    assertThat(resolve("http://a/b/c", ":/foo")).isEqualTo("http://a/b/:/foo");
+    assertThat(resolve("http://a/b/c", "://host/path")).isEqualTo("http://a/b/://host/path");
+    assertThat(resolve("http://a/b/c", " http://evil.com/x"))
+        .isEqualTo("http://a/b/ http://evil.com/x");
+    assertThat(resolve("http://a/b/c", "2026-12-02T15:35:47.ts"))
+        .isEqualTo("http://a/b/2026-12-02T15:35:47.ts");
+    assertThat(resolve("http://a", "2026-12-02T15:35:47.ts"))
+        .isEqualTo("http://a/2026-12-02T15:35:47.ts");
   }
 
   @Test

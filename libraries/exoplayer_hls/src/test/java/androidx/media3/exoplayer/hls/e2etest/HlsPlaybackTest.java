@@ -30,21 +30,30 @@ import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.view.Surface;
+import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.NoSampleRenderer;
+import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.metadata.MetadataRenderer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.upstream.CmcdConfiguration;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.FakeRenderer;
+import androidx.media3.test.utils.Media3FlagsRule;
+import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.media3.test.utils.ThrowingSubtitleParserFactory;
 import androidx.media3.test.utils.robolectric.CapturingRenderersFactory;
 import androidx.media3.test.utils.robolectric.PlaybackOutput;
@@ -54,8 +63,11 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Range;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
@@ -67,6 +79,8 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 30) // TODO: b/382017156 - Remove this when the tests are non-flaky on API 31+.
 @RunWith(AndroidJUnit4.class)
 public final class HlsPlaybackTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Rule
   public ShadowMediaCodecConfig mediaCodecConfig =
@@ -552,6 +566,113 @@ public final class HlsPlaybackTest {
     surface.release();
 
     verify(listener, never()).onIsLoadingChanged(true);
+  }
+
+  @Test
+  public void play_fmp4EmptyMetadataAndDynamicScheduling_avoidsTenMsPolling() throws Exception {
+    Flags.enableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    Context applicationContext = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicBoolean lastSegmentRequested = new AtomicBoolean();
+    AtomicBoolean audioLastSegmentRequested = new AtomicBoolean();
+    ConditionVariable lastSegmentGate = new ConditionVariable();
+    AtomicInteger renderCount = new AtomicInteger();
+    AtomicInteger renderCountBeforeLastSegment = new AtomicInteger();
+    AtomicInteger metadataStateBeforeLastSegment = new AtomicInteger();
+    MetadataRenderer[] metadataRendererHolder = new MetadataRenderer[1];
+    ResolvingDataSource.Factory dataSourceFactory =
+        new ResolvingDataSource.Factory(
+            new DefaultDataSource.Factory(applicationContext),
+            dataSpec -> {
+              if (dataSpec.uri.toString().endsWith("audio_12.m4s")) {
+                audioLastSegmentRequested.set(true);
+              } else if (dataSpec.uri.toString().endsWith("video_12.m4s")) {
+                lastSegmentRequested.set(true);
+                try {
+                  if (!lastSegmentGate.block(/* timeoutMs= */ 10_000)) {
+                    throw new IOException("Timed out waiting for lastSegmentGate");
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new IOException(e);
+                }
+              }
+              return dataSpec;
+            });
+    ExoPlayer player =
+        new TestExoPlayerBuilder(applicationContext)
+            .setClock(clock)
+            .setRenderersFactory(
+                (eventHandler, videoListener, audioListener, textOutput, metadataOutput) -> {
+                  metadataRendererHolder[0] =
+                      new MetadataRenderer(metadataOutput, eventHandler.getLooper());
+                  return new Renderer[] {
+                    createIdleSchedulingFakeRenderer(C.TRACK_TYPE_VIDEO),
+                    createIdleSchedulingFakeRenderer(C.TRACK_TYPE_AUDIO),
+                    metadataRendererHolder[0],
+                    createRenderCountingRenderer(renderCount)
+                  };
+                })
+            .setMediaSourceFactory(
+                new HlsMediaSource.Factory(dataSourceFactory)
+                    .setMetadataType(HlsMediaSource.METADATA_TYPE_EMSG))
+            .build();
+    player.setMediaItem(MediaItem.fromUri("asset:///media/cmaf/multi-segment/playlist.m3u8"));
+
+    try {
+      player.prepare();
+      advance(player).untilState(Player.STATE_READY);
+      advance(player)
+          .untilBackgroundThreadCondition(
+              () -> lastSegmentRequested.get() && audioLastSegmentRequested.get());
+      renderCount.set(0);
+      clock
+          .createHandler(player.getPlaybackLooper(), /* callback= */ null)
+          .postDelayed(
+              () -> {
+                renderCountBeforeLastSegment.set(renderCount.get());
+                metadataStateBeforeLastSegment.set(metadataRendererHolder[0].getState());
+                lastSegmentGate.open();
+              },
+              /* delayMs= */ 2_000);
+      player.play();
+      advance(player).untilState(Player.STATE_ENDED);
+    } finally {
+      lastSegmentGate.open();
+      player.release();
+    }
+
+    assertThat(metadataStateBeforeLastSegment.get()).isEqualTo(Renderer.STATE_STARTED);
+    assertThat(renderCountBeforeLastSegment.get()).isIn(Range.open(0, 15));
+  }
+
+  private static FakeRenderer createIdleSchedulingFakeRenderer(@C.TrackType int trackType) {
+    return new FakeRenderer(trackType) {
+      @Override
+      public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+        return Long.MAX_VALUE;
+      }
+    };
+  }
+
+  private static Renderer createRenderCountingRenderer(AtomicInteger renderCount) {
+    return new NoSampleRenderer() {
+      @Override
+      public String getName() {
+        return "RenderCountRenderer";
+      }
+
+      @Override
+      public void render(long positionUs, long elapsedRealtimeUs) {
+        renderCount.incrementAndGet();
+      }
+
+      @Override
+      public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+        return Long.MAX_VALUE;
+      }
+    };
   }
 
   private static class AnalyticsListenerImpl implements AnalyticsListener {

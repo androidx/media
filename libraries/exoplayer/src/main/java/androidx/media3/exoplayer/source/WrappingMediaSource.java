@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.source;
 
+import androidx.annotation.CallSuper;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.UnstableApi;
@@ -117,8 +118,10 @@ public abstract class WrappingMediaSource extends CompositeMediaSource<Void> {
    * <p>This method can be overridden to change how the {@link MediaItem} of the child source is
    * updated.
    */
+  @CallSuper
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     mediaSource.updateMediaItem(mediaItem);
   }
 
