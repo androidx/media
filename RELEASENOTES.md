@@ -89,6 +89,9 @@
     *   Fix an issue on API 30 to 32 where releasing a reclaimed or errored
         `MediaCodec` could throw `IllegalStateException` from
         `MediaCodec.stop()`.
+    *   Work around a memory leak on Fire TV Stick 4K 2nd gen (`AFTKM`) when
+        switching from a `PlaceholderSurface` to a video `Surface`
+        ([#3634](https://github.com/androidx/media/issues/3634)).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
