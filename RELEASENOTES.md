@@ -223,6 +223,14 @@
         a discontinuous buffer instead of when playout reached it, which could
         temporarily freeze playback position after backwards timestamp jumps
         ([#3067](https://github.com/androidx/media/issues/3067)).
+    *   Add `isOffload` to `AudioSink.InitializationException` and
+        `AudioSink.WriteException` (the existing constructors default it to
+        `false`). `MediaCodecAudioRenderer` now reports
+        `PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED` and
+        `ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED` only if the sink reports
+        that the failure occurred in offload playback. Custom `AudioSink`
+        implementations that support offload need to switch to the new
+        constructors with `isOffload` set to `true` to keep these error codes.
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),

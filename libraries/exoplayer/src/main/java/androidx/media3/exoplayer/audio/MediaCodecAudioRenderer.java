@@ -1068,8 +1068,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           e,
           inputFormat,
           e.isRecoverable,
-          isBypassEnabled()
-                  && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED
+          e.isOffload
               ? PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED
               : PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED);
     } catch (WriteException e) {
@@ -1077,8 +1076,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           e,
           format,
           e.isRecoverable,
-          isBypassEnabled()
-                  && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED
+          e.isOffload
               ? PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
               : PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
     } catch (RuntimeException e) {
@@ -1130,7 +1128,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           e,
           e.format,
           e.isRecoverable,
-          isBypassEnabled()
+          e.isOffload
               ? PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
               : PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
     }
