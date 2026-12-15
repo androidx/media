@@ -592,6 +592,7 @@ public final class DefaultAudioSink implements AudioSink {
   private long writtenPcmBytes;
   private long writtenEncodedFrames;
   private int framesPerEncodedSample;
+  private long inputBufferEncodedFrames;
   private int inputBufferOriginalRemaining;
   private long currentBufferFramesWritten;
   private boolean startMediaTimeUsNeedsSync;
@@ -1066,18 +1067,10 @@ public final class DefaultAudioSink implements AudioSink {
         return true;
       }
 
-      if (!configuration.isPcm()
-          && (framesPerEncodedSample == 0
-              || configuration.outputConfig.encoding == C.ENCODING_DTS_HD)) {
-        // The submitted frame count is converted to time using the input sample rate.
-        OutputConfig outputConfig = configuration.outputConfig;
+      if (!configuration.isPcm() && framesPerEncodedSample == 0) {
+        // If this is the first encoded sample, calculate the sample size in frames.
         framesPerEncodedSample =
-            outputConfig.encoding == C.ENCODING_DTS_HD
-                    && !outputConfig.isOffload
-                    && !outputConfig.isTunneling
-                    && encodedAccessUnitCount == 1
-                ? DtsUtil.parseDtsHdAudioSampleCount(buffer, configuration.inputFormat.sampleRate)
-                : ExtractorUtil.getFramesPerEncodedSample(outputConfig.encoding, buffer);
+            ExtractorUtil.getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
         if (framesPerEncodedSample == 0) {
           // We still don't know the number of frames per sample, so drop the buffer.
           // For TrueHD this can occur after some seek operations, as not every sample starts with
@@ -1129,7 +1122,11 @@ public final class DefaultAudioSink implements AudioSink {
       if (configuration.isPcm()) {
         submittedPcmBytes += buffer.remaining();
       } else {
-        submittedEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
+        inputBufferEncodedFrames =
+            configuration.outputConfig.shouldParseDtsHdSampleCount(encodedAccessUnitCount)
+                ? DtsUtil.parseDtsHdAudioSampleCount(buffer, configuration.inputFormat.sampleRate)
+                : (long) framesPerEncodedSample * encodedAccessUnitCount;
+        submittedEncodedFrames += inputBufferEncodedFrames;
       }
 
       inputBuffer = buffer;
@@ -1446,9 +1443,7 @@ public final class DefaultAudioSink implements AudioSink {
         // must be the current input buffer.
         checkState(outputBuffer == inputBuffer);
         // Add only the remaining unreconciled frames to ensure exact sample accuracy.
-        writtenEncodedFrames +=
-            ((long) framesPerEncodedSample * inputBufferAccessUnitCount)
-                - currentBufferFramesWritten;
+        writtenEncodedFrames += inputBufferEncodedFrames - currentBufferFramesWritten;
         currentBufferFramesWritten = 0;
       }
       outputBuffer = null;
@@ -1460,7 +1455,7 @@ public final class DefaultAudioSink implements AudioSink {
         long totalFramesWrittenForCurrentBuffer =
             Util.scaleLargeValue(
                 totalBytesWrittenForCurrentBuffer,
-                (long) framesPerEncodedSample * inputBufferAccessUnitCount,
+                inputBufferEncodedFrames,
                 inputBufferOriginalRemaining,
                 RoundingMode.CEILING);
         long newFramesWritten = totalFramesWrittenForCurrentBuffer - currentBufferFramesWritten;
@@ -1824,6 +1819,7 @@ public final class DefaultAudioSink implements AudioSink {
     writtenEncodedFrames = 0;
     isWaitingForOffloadEndOfStreamHandled = false;
     framesPerEncodedSample = 0;
+    inputBufferEncodedFrames = 0;
     inputBufferOriginalRemaining = 0;
     currentBufferFramesWritten = 0;
     mediaPositionParameters =

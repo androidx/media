@@ -109,6 +109,7 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   private @Nullable ByteBuffer avSyncHeader;
   private int bytesUntilNextAvSync;
   private int framesPerEncodedSample;
+  private int pendingDtsHdFrames;
   private int lastUnderrunCount;
 
   /**
@@ -270,14 +271,11 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   public boolean write(ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs)
       throws WriteException {
     if (!isOutputPcm && framesPerEncodedSample == 0) {
-      // The position tracker expresses written frames in the AudioTrack clock.
-      framesPerEncodedSample =
-          config.encoding == C.ENCODING_DTS_HD
-                  && !config.isOffload
-                  && !config.isTunneling
-                  && encodedAccessUnitCount == 1
-              ? DtsUtil.parseDtsHdAudioSampleCount(buffer, getSampleRate())
-              : ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
+      // If this is the first encoded sample, calculate the sample size in frames.
+      framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
+    }
+    if (pendingDtsHdFrames == 0 && config.shouldParseDtsHdSampleCount(encodedAccessUnitCount)) {
+      pendingDtsHdFrames = DtsUtil.parseDtsHdAudioSampleCount(buffer, getSampleRate());
     }
     maybeReportUnderrun();
     int initialPosition = buffer.position();
@@ -336,11 +334,11 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     } else if (fullyHandled) {
       // For non-PCM we can only be sure about the number of written frames once the entire buffer
       // is submitted.
-      writtenEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
-      if (config.encoding == C.ENCODING_DTS_HD) {
-        // Keep the count across partial writes, but never reuse it for another DTS-HD buffer.
-        framesPerEncodedSample = 0;
-      }
+      writtenEncodedFrames +=
+          pendingDtsHdFrames != 0
+              ? pendingDtsHdFrames
+              : (long) framesPerEncodedSample * encodedAccessUnitCount;
+      pendingDtsHdFrames = 0;
     }
     return fullyHandled;
   }
@@ -353,6 +351,7 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     writtenEncodedFrames = 0;
     hasBeenStopped = false;
     framesPerEncodedSample = 0;
+    pendingDtsHdFrames = 0;
     audioTrack.flush();
     audioTrackPositionTracker.reset();
   }

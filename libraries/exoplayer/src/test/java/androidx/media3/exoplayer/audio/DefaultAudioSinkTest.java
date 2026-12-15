@@ -55,9 +55,12 @@ import androidx.media3.common.audio.BaseAudioProcessor;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
+import androidx.media3.extractor.mp4.Mp4Extractor;
+import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.BindFlag;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.Media3FlagsRule;
+import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.ImmutableIntArray;
@@ -220,6 +223,43 @@ public final class DefaultAudioSinkTest {
 
     // Based on audio processor chain: 1 second * 2 + 0.01 seconds
     assertThat(currentPositionUs).isEqualTo(2_010_000);
+  }
+
+  @Test
+  public void handleBuffer_dtsHdWithHigherSampleRate_doesNotReportDiscontinuity() throws Exception {
+    getShadowUiModeManager().setCurrentModeType(Configuration.UI_MODE_TYPE_TELEVISION);
+    addHdmiDevice();
+    AudioSink.Listener listener = mock(AudioSink.Listener.class);
+    defaultAudioSink.setListener(listener);
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
+            .setChannelCount(DEFAULT_MAX_CHANNEL_COUNT)
+            .setSampleRate(96_000)
+            .build();
+    defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
+    byte[] sample =
+        TestUtil.extractAllSamplesFromFile(
+                new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED),
+                ApplicationProvider.getApplicationContext(),
+                "media/mp4/sample_dts_hd_ma.mp4")
+            .trackOutputs
+            .valueAt(0)
+            .getSampleData(0);
+    ByteBuffer buffer = TestUtil.createByteBuffer(sample);
+
+    for (int i = 0; i < 40; i++) {
+      buffer.rewind();
+      assertThat(
+              defaultAudioSink.handleBuffer(
+                  buffer,
+                  Util.sampleCountToDurationUs(i * 512, 48_000),
+                  /* encodedAccessUnitCount= */ 1))
+          .isTrue();
+    }
+
+    verify(listener, never())
+        .onAudioSinkError(any(AudioSink.UnexpectedDiscontinuityException.class));
   }
 
   @Test
