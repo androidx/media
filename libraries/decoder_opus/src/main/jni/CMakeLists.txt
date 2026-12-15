@@ -31,6 +31,13 @@ add_subdirectory("${libopus_jni_root}/libopus"
 set_target_properties(opus PROPERTIES
                       C_VISIBILITY_PRESET hidden)
 
+# Debug builds compile libopus without optimization, which makes libopus emit
+# a "compiling without optimization" #pragma message warning for each ABI.
+# OPUS_WILL_BE_SLOW only disables that message: it doesn't change the generated
+# code, and scoping it to Debug keeps the warning active if non-Debug builds
+# ever lose their optimization flags.
+target_compile_definitions(opus PRIVATE $<$<CONFIG:Debug>:OPUS_WILL_BE_SLOW>)
+
 # Add the include directory from libopus.
 include_directories ("${libopus_jni_root}/libopus/include")
 

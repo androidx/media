@@ -20,6 +20,7 @@ import static androidx.media3.transformer.codecdb.DeviceIdentifiers.DEVICE_TIER_
 import static androidx.media3.transformer.codecdb.DeviceIdentifiers.DEVICE_TIER_MID;
 import static com.google.common.truth.Truth.assertThat;
 
+import android.database.sqlite.SQLiteDatabase;
 import androidx.media3.transformer.codecdb.EmbeddedDatabase.Chipset;
 import androidx.media3.transformer.codecdb.EmbeddedDatabase.Codec;
 import androidx.media3.transformer.codecdb.EmbeddedDatabase.Codec.Model;
@@ -31,6 +32,9 @@ import androidx.media3.transformer.codecdb.EmbeddedDatabase.VideoEncoderSettings
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -38,9 +42,21 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class EmbeddedDatabaseTest {
 
-  private static EmbeddedDatabase databaseUnderTest() throws Exception {
-    return new AndroidEmbeddedDatabase(
-        TestUtil.openTestDatabase(ApplicationProvider.getApplicationContext()));
+  private final List<SQLiteDatabase> openedDatabases = new ArrayList<>();
+
+  @After
+  public void tearDown() {
+    for (SQLiteDatabase database : openedDatabases) {
+      database.close();
+    }
+    openedDatabases.clear();
+  }
+
+  private EmbeddedDatabase databaseUnderTest() throws Exception {
+    SQLiteDatabase database =
+        TestUtil.openTestDatabase(ApplicationProvider.getApplicationContext());
+    openedDatabases.add(database);
+    return new AndroidEmbeddedDatabase(database);
   }
 
   @Test

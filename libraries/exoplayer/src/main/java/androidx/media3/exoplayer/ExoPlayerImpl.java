@@ -1334,12 +1334,14 @@ import org.jspecify.annotations.Nullable;
   }
 
   @Override
+  @Deprecated
   public TrackGroupArray getCurrentTrackGroups() {
     verifyApplicationThread();
     return playbackInfo.trackGroups;
   }
 
   @Override
+  @Deprecated
   public TrackSelectionArray getCurrentTrackSelections() {
     verifyApplicationThread();
     return new TrackSelectionArray(playbackInfo.trackSelectorResult.selections);

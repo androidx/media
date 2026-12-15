@@ -74,7 +74,6 @@ public class SimpleCacheTest {
       if (simpleCache != null) {
         simpleCache.release();
       }
-
     } finally {
       if (testDir != null) {
         Util.recursiveDelete(testDir);
@@ -163,7 +162,7 @@ public class SimpleCacheTest {
 
   @Test
   public void newInstance_withExistingCacheInstance_fails() {
-    getSimpleCache();
+    simpleCache = getSimpleCache();
 
     // Instantiation should fail because the directory is locked by the first instance.
     assertThrows(IllegalStateException.class, this::getSimpleCache);
@@ -621,10 +620,9 @@ public class SimpleCacheTest {
     addCache(simpleCache, KEY_1, 0, 15);
 
     // Make index.store() throw exception from now on.
-    doAnswer(
-            invocation -> {
-              throw new CacheException("SimpleCacheTest");
-            })
+    doAnswer(invocation -> {
+          throw new CacheException("SimpleCacheTest");
+        })
         .when(contentIndex)
         .store();
 

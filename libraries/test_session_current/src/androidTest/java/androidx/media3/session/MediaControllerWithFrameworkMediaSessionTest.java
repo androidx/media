@@ -76,8 +76,10 @@ public class MediaControllerWithFrameworkMediaSessionTest {
   public void createController() throws Exception {
     MediaSession fwkSession = new android.media.session.MediaSession(context, TAG);
     fwkSession.setActive(true);
-    fwkSession.setFlags(
-        MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+    @SuppressWarnings("deprecation") // The flags are only needed before API 26.
+    int flags =
+        MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS;
+    fwkSession.setFlags(flags);
     fwkSession.setCallback(new android.media.session.MediaSession.Callback() {}, handler);
     SessionToken token =
         SessionToken.createSessionToken(context, fwkSession.getSessionToken())
@@ -96,8 +98,10 @@ public class MediaControllerWithFrameworkMediaSessionTest {
   public void onPlaybackStateChanged_isNotifiedByFwkSessionChanges() throws Exception {
     MediaSession fwkSession = new android.media.session.MediaSession(context, TAG);
     fwkSession.setActive(true);
-    fwkSession.setFlags(
-        MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+    @SuppressWarnings("deprecation") // The flags are only needed before API 26.
+    int flags =
+        MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS;
+    fwkSession.setFlags(flags);
     fwkSession.setCallback(new android.media.session.MediaSession.Callback() {}, handler);
     CountDownLatch playbackStateChangedLatch = new CountDownLatch(1);
     AtomicInteger playbackStateRef = new AtomicInteger();

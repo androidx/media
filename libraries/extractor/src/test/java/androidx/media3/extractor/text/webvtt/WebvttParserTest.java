@@ -19,6 +19,7 @@ import static androidx.media3.common.Format.CUE_REPLACEMENT_BEHAVIOR_MERGE;
 import static androidx.media3.test.utils.truth.SpannedSubject.assertThat;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
 import android.text.Layout.Alignment;
@@ -30,18 +31,19 @@ import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.truth.Expect;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
 import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit test for {@link WebvttParser}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class WebvttParserTest {
 
   private static final String TYPICAL_FILE = "media/webvtt/typical";
@@ -197,6 +199,144 @@ public class WebvttParserTest {
     assertThat(allCues.get(1).endTimeUs).isEqualTo(3_456_000L);
     Cue secondCue = Iterables.getOnlyElement(allCues.get(1).cues);
     assertThat(secondCue.text.toString()).isEqualTo("This is the second subtitle.");
+  }
+
+  @Test
+  public void parse_noteAndStyleCueIds_outputsStyledCues() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE\n::cue(#NOTE) {\n  color: lime;\n}\n\n"
+            + "STYLE\n::cue(#STYLE) {\n  color: red;\n}\n\n"
+            + "NOTE\n00:00.000 --> 00:01.000\nFirst\n\n"
+            + "NOTE item\n00:01.000 --> 00:02.000\nSecond\n\n"
+            + "NOTE\titem\n00:02.000 --> 00:03.000\nThird\n\n"
+            + "NOTE-cue0\n00:03.000 --> 00:04.000\nFourth\n\n"
+            // Extra blank line before a cue ID.
+            + "\n"
+            + "STYLE\n00:04.000 --> 00:05.000\nFifth";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(5);
+    Spanned firstCueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(firstCueText.toString()).isEqualTo("First");
+    assertThat(firstCueText)
+        .hasForegroundColorSpanBetween(0, firstCueText.length())
+        .withColor(ColorParser.parseCssColor("lime"));
+    assertThat(getUniqueSpanTextAt(cues.get(1)).toString()).isEqualTo("Second");
+    assertThat(getUniqueSpanTextAt(cues.get(2)).toString()).isEqualTo("Third");
+    assertThat(getUniqueSpanTextAt(cues.get(3)).toString()).isEqualTo("Fourth");
+    Spanned fifthCueText = getUniqueSpanTextAt(cues.get(4));
+    assertThat(fifthCueText.toString()).isEqualTo("Fifth");
+    assertThat(fifthCueText)
+        .hasForegroundColorSpanBetween(0, fifthCueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_styleCueIdAsFirstBlock_outputsCue() {
+    String webvtt = "WEBVTT\n\nSTYLE\n00:00.000 --> 00:01.000\nFirst";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    assertThat(getUniqueSpanTextAt(cues.get(0)).toString()).isEqualTo("First");
+  }
+
+  @Test
+  public void parse_styleHeaderWithTrailingWhitespace_appliesStyle() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE \t\f\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}\n\n"
+            + " STYLE\n"
+            + "::cue {\n"
+            + "  color: lime;\n"
+            + "}\n\n"
+            + "00:00.000 --> 00:01.000\n"
+            + "First";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    Spanned cueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(cueText.toString()).isEqualTo("First");
+    assertThat(cueText)
+        .hasForegroundColorSpanBetween(0, cueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_nonTimestampArrowLines_recoversSubsequentCues() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "NOTE comment\n"
+            + "left --> right\n"
+            + "extra line\n\n"
+            + "left --> right\n"
+            + "00:01.000 --> 00:02.000\n"
+            + "First\n\n"
+            + "foo-->bar\n"
+            + "00:02.000 --> 00:03.000\n"
+            + "Second\n\n"
+            + "NOTE comment\n"
+            + "left --> right\n"
+            + "00:03.000 --> 00:04.000\n"
+            + "Third\n\n"
+            + "NOTE\n"
+            + "comment\n"
+            + "00:04.000 --> 00:05.000\n"
+            + "Fourth\n\n"
+            + "STYLE\n"
+            + "/* a --> b */\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(4);
+    assertThat(cues.get(0).startTimeUs).isEqualTo(1_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(0)).toString()).isEqualTo("First");
+    assertThat(cues.get(1).startTimeUs).isEqualTo(2_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(1)).toString()).isEqualTo("Second");
+    assertThat(cues.get(2).startTimeUs).isEqualTo(3_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(2)).toString()).isEqualTo("Third");
+    assertThat(cues.get(3).startTimeUs).isEqualTo(4_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(3)).toString()).isEqualTo("Fourth");
+  }
+
+  @Test
+  public void parse_cueAfterStyleBlockWithoutBlankLine_appliesStyleAndOutputsCue() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}\n"
+            + "left --> right\n"
+            + "00:01.000 --> 00:02.000\n"
+            + "First";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    assertThat(cues.get(0).startTimeUs).isEqualTo(1_000_000L);
+    Spanned cueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(cueText.toString()).isEqualTo("First");
+    assertThat(cueText)
+        .hasForegroundColorSpanBetween(0, cueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_styleBlockAfterCue_throwsIllegalArgumentException() {
+    String webvtt =
+        "WEBVTT\n\n" + "00:00.000 --> 00:01.000\nFirst\n\n" + "STYLE\n::cue {\n  color: red;\n}";
+
+    assertThrows(IllegalArgumentException.class, () -> parseWebvtt(webvtt));
   }
 
   @Test
@@ -575,7 +715,7 @@ public class WebvttParserTest {
     assertThat(thirdCue.text.toString()).isEqualTo("Absolute font-size expressed in px unit!");
     assertThat((Spanned) thirdCue.text)
         .hasAbsoluteSizeSpanBetween(0, "Absolute font-size expressed in px unit!".length())
-        .withAbsoluteSize(2);
+        .withSizeDp(2);
 
     assertThat(allCues.get(3).startTimeUs).isEqualTo(4_500_000L);
     assertThat(allCues.get(3).durationUs).isEqualTo(6_000_000L - 4_500_000L);
@@ -601,7 +741,7 @@ public class WebvttParserTest {
         .isEqualTo("Upper and lower case letters in font-size unit.");
     assertThat((Spanned) sixthCue.text)
         .hasAbsoluteSizeSpanBetween(0, "Upper and lower case letters in font-size unit.".length())
-        .withAbsoluteSize(2);
+        .withSizeDp(2);
   }
 
   @Test
@@ -689,14 +829,101 @@ public class WebvttParserTest {
             "Combine ".length(), "Combine 0004".length());
   }
 
-  private ImmutableList<CuesWithTiming> getCuesForTestAsset(String asset) throws IOException {
+  private enum ExplicitLineTestCase {
+    NEGATIVE_SINGLE_LINE("line:-3", "Single line", -3f, Cue.LINE_TYPE_NUMBER),
+    NEGATIVE_TWO_LINES_ADJUSTS_TO_MINUS_ONE("line:-2", "Line 1\nLine 2", -1f, Cue.LINE_TYPE_NUMBER),
+    NEGATIVE_TWO_LINES_ADJUSTS_BY_ONE("line:-4", "Line 1\nLine 2", -3f, Cue.LINE_TYPE_NUMBER),
+    NEGATIVE_THREE_LINES_ADJUSTS_BY_TWO(
+        "line:-4", "Line 1\nLine 2\nLine 3", -2f, Cue.LINE_TYPE_NUMBER),
+    NEGATIVE_THREE_LINES_CLAMPS_TO_MINUS_ONE(
+        "line:-2", "Line 1\nLine 2\nLine 3", -1f, Cue.LINE_TYPE_NUMBER),
+    NEGATIVE_TWO_LINES_AT_MINUS_ONE_CLAMPS("line:-1", "Line 1\nLine 2", -1f, Cue.LINE_TYPE_NUMBER),
+    VERTICAL_RL_NEGATIVE_TWO_LINES_ADJUSTS_TO_MINUS_ONE(
+        "vertical:rl line:-2", "Line 1\nLine 2", -1f, Cue.LINE_TYPE_NUMBER, Cue.VERTICAL_TYPE_RL),
+    VERTICAL_LR_NEGATIVE_TWO_LINES_ADJUSTS_BY_ONE(
+        "vertical:lr line:-4", "Line 1\nLine 2", -3f, Cue.LINE_TYPE_NUMBER, Cue.VERTICAL_TYPE_LR),
+    ZERO_MULTI_LINE_PRESERVED("line:0", "Line 1\nLine 2", 0f, Cue.LINE_TYPE_NUMBER),
+    POSITIVE_MULTI_LINE_PRESERVED("line:2", "Line 1\nLine 2", 2f, Cue.LINE_TYPE_NUMBER),
+    FRACTIONAL_MULTI_LINE_PRESERVED("line:80%", "Line 1\nLine 2", 0.8f, Cue.LINE_TYPE_FRACTION);
+
+    private final String cueSettings;
+    private final String text;
+    private final float expectedLine;
+    private final @Cue.LineType int expectedLineType;
+    private final @Cue.VerticalType int expectedVerticalType;
+
+    ExplicitLineTestCase(
+        String cueSettings, String text, float expectedLine, @Cue.LineType int expectedLineType) {
+      this(cueSettings, text, expectedLine, expectedLineType, Cue.TYPE_UNSET);
+    }
+
+    ExplicitLineTestCase(
+        String cueSettings,
+        String text,
+        float expectedLine,
+        @Cue.LineType int expectedLineType,
+        @Cue.VerticalType int expectedVerticalType) {
+      this.cueSettings = cueSettings;
+      this.text = text;
+      this.expectedLine = expectedLine;
+      this.expectedLineType = expectedLineType;
+      this.expectedVerticalType = expectedVerticalType;
+    }
+  }
+
+  @Test
+  public void parse_explicitLine_setsExpectedLine(@TestParameter ExplicitLineTestCase testCase) {
+    String webvtt =
+        "WEBVTT\n\n" + "00:00.000 --> 00:01.000 " + testCase.cueSettings + "\n" + testCase.text;
+
+    ImmutableList<CuesWithTiming> allCues = parseWebvtt(webvtt);
+
+    Cue cue = Iterables.getOnlyElement(Iterables.getOnlyElement(allCues).cues);
+    assertThat(cue.line).isEqualTo(testCase.expectedLine);
+    assertThat(cue.lineType).isEqualTo(testCase.expectedLineType);
+    assertThat(cue.verticalType).isEqualTo(testCase.expectedVerticalType);
+  }
+
+  @Test
+  public void parse_multiLineUnsetLineOverlapping_preservesAutoLines() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "00:00.000 --> 00:02.000\n"
+            + "First line 1\n"
+            + "First line 2\n\n"
+            + "00:01.000 --> 00:02.000\n"
+            + "Second line 1\n"
+            + "Second line 2\n";
+
+    ImmutableList<CuesWithTiming> allCues = parseWebvtt(webvtt);
+
+    assertThat(allCues).hasSize(2);
+    ImmutableList<Cue> overlapping = allCues.get(1).cues;
+    assertThat(overlapping).hasSize(2);
+    assertThat(overlapping.get(0).line).isEqualTo(-1f);
+    assertThat(overlapping.get(0).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
+    assertThat(overlapping.get(1).line).isEqualTo(-2f);
+    assertThat(overlapping.get(1).lineType).isEqualTo(Cue.LINE_TYPE_NUMBER);
+  }
+
+  private static ImmutableList<CuesWithTiming> getCuesForTestAsset(String asset)
+      throws IOException {
     return getCuesForTestAsset(asset, SubtitleParser.OutputOptions.allCues());
   }
 
-  private ImmutableList<CuesWithTiming> getCuesForTestAsset(
+  private static ImmutableList<CuesWithTiming> getCuesForTestAsset(
       String asset, SubtitleParser.OutputOptions outputOptions) throws IOException {
-    WebvttParser parser = new WebvttParser();
     byte[] bytes = TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), asset);
+    return parseWebvtt(bytes, outputOptions);
+  }
+
+  private static ImmutableList<CuesWithTiming> parseWebvtt(String webvtt) {
+    return parseWebvtt(webvtt.getBytes(UTF_8), SubtitleParser.OutputOptions.allCues());
+  }
+
+  private static ImmutableList<CuesWithTiming> parseWebvtt(
+      byte[] bytes, SubtitleParser.OutputOptions outputOptions) {
+    WebvttParser parser = new WebvttParser();
     ImmutableList.Builder<CuesWithTiming> result = ImmutableList.builder();
     parser.parse(bytes, outputOptions, /* output= */ result::add);
     return result.build();

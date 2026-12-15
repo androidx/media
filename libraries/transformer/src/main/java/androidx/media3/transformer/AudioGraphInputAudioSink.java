@@ -200,6 +200,7 @@ import org.jspecify.annotations.Nullable;
             AudioTrack.STATE_UNINITIALIZED,
             currentInputFormat,
             /* isRecoverable= */ false,
+            /* isOffload= */ false,
             e);
       }
       if (outputGraphInput == null) {

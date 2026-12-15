@@ -69,6 +69,7 @@ public final class ExtensionCodecInfoTest {
     assertThat(info.secure).isFalse();
     assertThat(info.detachedSurfaceSupported).isTrue();
     assertThat(info.isSeamlessAdaptationSupported(format)).isTrue();
+    assertThat(info.needsVorbisToAndroidChannelMappingWorkaround()).isFalse();
   }
 
   @Test

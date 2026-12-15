@@ -29,13 +29,14 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.media3.common.Player;
+import androidx.media3.test.session.common.MainLooperTestRule;
 import androidx.media3.test.session.common.PollingCheck;
 import androidx.media3.test.session.common.SurfaceActivity;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.LargeTest;
 import androidx.test.platform.app.InstrumentationRegistry;
-import androidx.test.rule.ActivityTestRule;
 import java.util.concurrent.CountDownLatch;
 import org.junit.After;
 import org.junit.Before;
@@ -53,12 +54,12 @@ public class MediaControllerSurfaceTest {
   private RemoteMediaSession remoteSession;
 
   @Rule
-  public ActivityTestRule<SurfaceActivity> activityRule =
-      new ActivityTestRule<>(SurfaceActivity.class);
+  public ActivityScenarioRule<SurfaceActivity> activityRule =
+      new ActivityScenarioRule<>(SurfaceActivity.class);
 
   @Before
   public void setUp() throws Exception {
-    activity = activityRule.getActivity();
+    activityRule.getScenario().onActivity(activity -> this.activity = activity);
 
     remoteSession =
         new RemoteMediaSession(
@@ -75,59 +76,59 @@ public class MediaControllerSurfaceTest {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoSurface_withNull_clearsSurface() throws Throwable {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurface_withTheSameSurface() throws Throwable {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurface(testSurface));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurface_withDifferentSurface_doesNothing() throws Throwable {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
     Surface anotherSurface = activity.getSecondSurfaceHolder().getSurface();
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurface(anotherSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurface(anotherSurface));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurface_withNull_doesNothing() throws Throwable {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurface(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurface(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -135,22 +136,22 @@ public class MediaControllerSurfaceTest {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoSurfaceHolder_withNull_clearsSurfaceHolder() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -158,71 +159,72 @@ public class MediaControllerSurfaceTest {
       throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> {
       SurfaceView firstSurfaceView = activity.getFirstSurfaceView();
       firstSurfaceView.setVisibility(View.GONE);
     });
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoSurfaceHolder_whenSurfaceIsCreated_surfaceIsSetToPlayer() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> {
       SurfaceView firstSurfaceView = activity.getFirstSurfaceView();
       firstSurfaceView.setVisibility(View.GONE);
     });
 
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> {
       SurfaceView firstSurfaceView = activity.getFirstSurfaceView();
       firstSurfaceView.setVisibility(View.VISIBLE);
     });
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceHolder_withTheSameSurfaceHolder() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurfaceHolder(testSurfaceHolder));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceHolder_withDifferentSurfaceHolder_doesNothing() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
     SurfaceHolder anotherTestSurfaceHolder = activity.getSecondSurfaceHolder();
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceHolder(anotherTestSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(
+        () -> controller.clearVideoSurfaceHolder(anotherTestSurfaceHolder));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceHolder_withNull_doesNothing() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceHolder(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurfaceHolder(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -230,22 +232,22 @@ public class MediaControllerSurfaceTest {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoSurfaceView_withNull_clearsSurfaceView() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -253,62 +255,63 @@ public class MediaControllerSurfaceTest {
       throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
-    activityRule.runOnUiThread(() -> testSurfaceView.setVisibility(View.GONE));
+    MainLooperTestRule.runOnMainSync(() -> testSurfaceView.setVisibility(View.GONE));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoSurfaceView_whenSurfaceIsCreated_surfaceIsSetToPlayer() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
-    activityRule.runOnUiThread(() -> testSurfaceView.setVisibility(View.GONE));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> testSurfaceView.setVisibility(View.GONE));
 
-    activityRule.runOnUiThread(() -> testSurfaceView.setVisibility(View.VISIBLE));
+    MainLooperTestRule.runOnMainSync(() -> testSurfaceView.setVisibility(View.VISIBLE));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceView_withTheSameSurfaceView() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurfaceView(testSurfaceView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceView_withDifferentSurfaceView_doesNothing() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
     SurfaceView anotherTestSurfaceView = activity.getSecondSurfaceView();
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceView(anotherTestSurfaceView));
+    MainLooperTestRule.runOnMainSync(
+        () -> controller.clearVideoSurfaceView(anotherTestSurfaceView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceView_withNull_doesNothing() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoSurfaceView(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoSurfaceView(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -316,22 +319,22 @@ public class MediaControllerSurfaceTest {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
 
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void setVideoTextureView_withNull_clearsTextureView() throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -339,16 +342,16 @@ public class MediaControllerSurfaceTest {
       throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> {
       ViewGroup rootViewGroup = activity.getRootViewGroup();
       TextureView firstTextureView = activity.getFirstTextureView();
       rootViewGroup.removeView(firstTextureView);
     });
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -356,106 +359,107 @@ public class MediaControllerSurfaceTest {
       throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> {
       ViewGroup rootViewGroup = activity.getRootViewGroup();
       TextureView firstTextureView = activity.getFirstTextureView();
       rootViewGroup.removeView(firstTextureView);
     });
 
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> {
       ViewGroup rootViewGroup = activity.getRootViewGroup();
       TextureView firstTextureView = activity.getFirstTextureView();
       rootViewGroup.addView(firstTextureView);
     });
 
     PollingCheck.waitFor(TIMEOUT_MS, () -> remoteSession.getMockPlayer().surfaceExists());
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoTextureView_withTheSameTextureView() throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoTextureView(testTextureView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoTextureView_withDifferentTextureView_doesNothing() throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
     TextureView anotherTestTextureView = activity.getSecondTextureView();
 
-    activityRule.runOnUiThread(() -> controller.clearVideoTextureView(anotherTestTextureView));
+    MainLooperTestRule.runOnMainSync(
+        () -> controller.clearVideoTextureView(anotherTestTextureView));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoTextureView_withNull_doesNothing() throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
-    activityRule.runOnUiThread(() -> controller.clearVideoTextureView(null));
+    MainLooperTestRule.runOnMainSync(() -> controller.clearVideoTextureView(null));
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isTrue();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceWithNoArguments_afterSetVideoSurface() throws Throwable {
     MediaController controller = createController();
     Surface testSurface = activity.getFirstSurfaceHolder().getSurface();
-    activityRule.runOnUiThread(() -> controller.setVideoSurface(testSurface));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurface(testSurface));
 
-    activityRule.runOnUiThread(controller::clearVideoSurface);
+    MainLooperTestRule.runOnMainSync(controller::clearVideoSurface);
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceWithNoArguments_afterSetVideoSurfaceHolder() throws Throwable {
     MediaController controller = createController();
     SurfaceHolder testSurfaceHolder = activity.getFirstSurfaceHolder();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceHolder(testSurfaceHolder));
 
-    activityRule.runOnUiThread(controller::clearVideoSurface);
+    MainLooperTestRule.runOnMainSync(controller::clearVideoSurface);
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceWithNoArguments_afterSetVideoSurfaceView() throws Throwable {
     MediaController controller = createController();
     SurfaceView testSurfaceView = activity.getFirstSurfaceView();
-    activityRule.runOnUiThread(() -> controller.setVideoSurfaceView(testSurfaceView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoSurfaceView(testSurfaceView));
 
-    activityRule.runOnUiThread(controller::clearVideoSurface);
+    MainLooperTestRule.runOnMainSync(controller::clearVideoSurface);
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
   public void clearVideoSurfaceWithNoArguments_afterSetVideoTextureView() throws Throwable {
     MediaController controller = createController();
     TextureView testTextureView = activity.getFirstTextureView();
-    activityRule.runOnUiThread(() -> controller.setVideoTextureView(testTextureView));
+    MainLooperTestRule.runOnMainSync(() -> controller.setVideoTextureView(testTextureView));
 
-    activityRule.runOnUiThread(controller::clearVideoSurface);
+    MainLooperTestRule.runOnMainSync(controller::clearVideoSurface);
 
     assertThat(remoteSession.getMockPlayer().surfaceExists()).isFalse();
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   @Test
@@ -497,7 +501,7 @@ public class MediaControllerSurfaceTest {
     assertThat(remoteSession.getMockPlayer().getSurfaceSize().getWidth()).isEqualTo(testWidth);
     assertThat(remoteSession.getMockPlayer().getSurfaceSize().getHeight()).isEqualTo(testHeight);
 
-    activityRule.runOnUiThread(controller::release);
+    MainLooperTestRule.runOnMainSync(controller::release);
   }
 
   private MediaController createController() throws Exception {

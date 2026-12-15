@@ -61,6 +61,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.List;
 import java.util.concurrent.Executor;
 import org.jspecify.annotations.Nullable;
 
@@ -84,6 +85,7 @@ public final class DefaultPreloadManager
     private Supplier<LoadControl> loadControlSupplier;
     private @Nullable Cache cache;
     private Executor cachingExecutor;
+    private boolean removeCachedContentOnSourceRelease;
     private Clock clock;
     private boolean buildCalled;
     private boolean buildExoPlayerCalled;
@@ -122,6 +124,7 @@ public final class DefaultPreloadManager
       this.renderersFactorySupplier = Suppliers.memoize(() -> new DefaultRenderersFactory(context));
       this.loadControlSupplier = Suppliers.memoize(DefaultLoadControl::new);
       this.cachingExecutor = Runnable::run;
+      this.removeCachedContentOnSourceRelease = true;
       this.clock = Clock.DEFAULT;
     }
 
@@ -345,6 +348,33 @@ public final class DefaultPreloadManager
     public Builder setCachingExecutor(Executor executor) {
       checkState(!buildCalled && !buildExoPlayerCalled);
       this.cachingExecutor = executor;
+      return this;
+    }
+
+    /**
+     * Sets whether cached content should be removed when a managed source is released from the
+     * {@link DefaultPreloadManager} (via {@link DefaultPreloadManager#remove(MediaItem)}, {@link
+     * DefaultPreloadManager#remove(MediaSource)}, {@link
+     * DefaultPreloadManager#removeMediaItems(List)}, {@link
+     * DefaultPreloadManager#removeMediaSources(List)}, {@link DefaultPreloadManager#reset()}, or
+     * {@link DefaultPreloadManager#release()}).
+     *
+     * <p>The default is {@code true}. Set this to {@code false} when the cached content should be
+     * retained across source releases and the cached content eviction will be managed by the {@link
+     * Cache} itself. Any in-progress pre-caching is still canceled when a source is released even
+     * when set to {@code false}; only already-cached content is retained.
+     *
+     * @param removeCachedContentOnSourceRelease Whether cached content should be removed when a
+     *     source is released.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()}, {@link #buildExoPlayer()} or {@link
+     *     #buildExoPlayer(ExoPlayer.Builder)} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setRemoveCachedContentOnSourceRelease(
+        boolean removeCachedContentOnSourceRelease) {
+      checkState(!buildCalled && !buildExoPlayerCalled);
+      this.removeCachedContentOnSourceRelease = removeCachedContentOnSourceRelease;
       return this;
     }
 
@@ -595,6 +625,9 @@ public final class DefaultPreloadManager
      * Sets the index of the current playing media.
      *
      * @param currentPlayingIndex The index of current playing media.
+     * @throws IllegalStateException If this comparator is attached to a {@link
+     *     DefaultPreloadManager} and this method is called from {@link
+     *     TargetPreloadStatusControl#getTargetPreloadStatus}.
      */
     public final void setCurrentPlayingIndex(int currentPlayingIndex) {
       if (currentPlayingIndex != this.currentPlayingIndex) {
@@ -634,6 +667,7 @@ public final class DefaultPreloadManager
   private final PreloadMediaSource.Factory preloadMediaSourceFactory;
   private final @Nullable HandlerThread preCacheThread;
   private final PreCacheHelper.@Nullable Factory preCacheHelperFactory;
+  private final boolean removeCachedContentOnSourceRelease;
   private final HandlerWrapper preloadHandler;
   private boolean releaseCalled;
 
@@ -677,6 +711,7 @@ public final class DefaultPreloadManager
       preCacheThread = null;
       preCacheHelperFactory = null;
     }
+    removeCachedContentOnSourceRelease = builder.removeCachedContentOnSourceRelease;
     preloadHandler = builder.clock.createHandler(preloadLooper, /* callback= */ null);
   }
 
@@ -684,8 +719,11 @@ public final class DefaultPreloadManager
    * Sets the index of the current playing media.
    *
    * @param currentPlayingIndex The index of current playing media.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void setCurrentPlayingIndex(int currentPlayingIndex) {
+    verifyNotQueryingTargetPreloadStatus();
     SimpleRankingDataComparator rankingDataComparator =
         (SimpleRankingDataComparator) this.rankingDataComparator;
     rankingDataComparator.setCurrentPlayingIndex(currentPlayingIndex);
@@ -712,6 +750,10 @@ public final class DefaultPreloadManager
         (PreloadMediaSourceHolder) mediaSourceHolder;
     PreloadMediaSource preloadMediaSource = preloadMediaSourceHolder.getMediaSource();
     maybeClearPreloadMediaSource(preloadMediaSource, targetPreloadStatus);
+    if (targetPreloadStatus.stage != PreloadStatus.STAGE_SPECIFIED_RANGE_CACHED
+        && preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
     if (targetPreloadStatus.equals(PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED)) {
       onSkipped(
           preloadMediaSource,
@@ -739,9 +781,30 @@ public final class DefaultPreloadManager
       // For simplicity, we only attempt to clear the in-memory sample data when the apps
       // temporarily don't require the current media to be loaded, which means that the cached
       // content on disk may still persist. All data will be removed only when this media is
-      // removed from DefaultPreloadManager.
-      preloadMediaSource.clear();
+      // removed from DefaultPreloadManager (unless setRemoveCachedContentOnSourceRelease(false)
+      // is set).
+      preloadMediaSource.clearAsync();
     }
+  }
+
+  @Override
+  /* package */ void stopMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    if (releaseCalled) {
+      return;
+    }
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    PreloadMediaSourceHolder preloadMediaSourceHolder =
+        (PreloadMediaSourceHolder) mediaSourceHolder;
+    if (preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
+    preloadMediaSourceHolder.getMediaSource().stop();
+  }
+
+  @Override
+  /* package */ void clearMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    ((PreloadMediaSourceHolder) mediaSourceHolder).getMediaSource().clearAsync();
   }
 
   @Override
@@ -763,7 +826,7 @@ public final class DefaultPreloadManager
     PreloadMediaSourceHolder preloadMediaSourceHolder =
         (PreloadMediaSourceHolder) mediaSourceHolder;
     if (preloadMediaSourceHolder.preCacheHelper != null) {
-      preloadMediaSourceHolder.preCacheHelper.release(/* removeCachedContent= */ true);
+      preloadMediaSourceHolder.preCacheHelper.release(removeCachedContentOnSourceRelease);
       preloadMediaSourceHolder.preCacheHelper = null;
     }
   }
@@ -785,8 +848,13 @@ public final class DefaultPreloadManager
 
   private void releasePreCacheUtils() {
     if (preCacheThread != null) {
-      preCacheThread.quit();
+      preCacheThread.quitSafely();
     }
+  }
+
+  @VisibleForTesting
+  /* package */ @Nullable Looper getPreCacheLooper() {
+    return preCacheThread != null ? preCacheThread.getLooper() : null;
   }
 
   private final class PreCacheHelperListener implements PreCacheHelper.Listener {
@@ -913,15 +981,12 @@ public final class DefaultPreloadManager
 
     @Override
     public boolean onLoadingUnableToContinue(PreloadMediaSource mediaSource) {
-      @Nullable MediaSourceHolder sourceHolder = getMediaSourceHolderToClear();
-      if (sourceHolder != null) {
-        PreloadMediaSource lowestPriorityPreloadMediaSource =
-            (PreloadMediaSource) sourceHolder.getMediaSource();
-        lowestPriorityPreloadMediaSource.clear();
-        DefaultPreloadManager.this.onSourceCleared();
-        return true;
-      }
-      return false;
+      int minStageForLoading =
+          mediaSource.isLoadingAfterTracksSelected()
+              ? PreloadStatus.STAGE_TRACKS_SELECTED
+              : PreloadStatus.STAGE_SOURCE_PREPARED;
+      return clearMediaSourceHolderIfCurrentlyPreloading(
+          mediaSource, status -> status.stage > minStageForLoading);
     }
 
     private boolean continueOrCompletePreloading(

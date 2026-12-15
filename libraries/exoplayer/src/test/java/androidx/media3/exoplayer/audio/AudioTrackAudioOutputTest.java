@@ -17,7 +17,13 @@ package androidx.media3.exoplayer.audio;
 
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PLAYBACK_SPEED;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -35,9 +41,15 @@ import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.robolectric.RobolectricUtil;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
@@ -319,6 +331,203 @@ public final class AudioTrackAudioOutputTest {
     assertThat(audioTrack.getPlaybackHeadPosition()).isEqualTo(256);
   }
 
+  @Test
+  public void write_withPcmData_rampsUpFirst20MsAndLeavesRemainderUnmodified() throws Exception {
+    initializeAudioTrackAudioOutput();
+    audioTrackAudioOutput.play();
+    ByteArrayOutputStream writtenBytes = new ByteArrayOutputStream();
+    ShadowAudioTrack.addAudioDataListener(
+        (track, audioData, format) -> writtenBytes.write(audioData, 0, audioData.length));
+    int totalFrames = 1200;
+    int rampFrames = 882; // 20ms at 44100 Hz
+    ByteBuffer inputBuffer = createStereo16BitPcmBuffer(totalFrames, Short.MAX_VALUE);
+    byte[] originalInputBytes = toByteArray(inputBuffer);
+    byte[] expectedWrittenBytes = createExpectedRampedBytes(inputBuffer, rampFrames);
+
+    boolean fullyWritten =
+        audioTrackAudioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+
+    assertThat(fullyWritten).isTrue();
+    assertThat(inputBuffer.remaining()).isEqualTo(0);
+    ByteBuffer postWriteDuplicate = inputBuffer.duplicate();
+    postWriteDuplicate.position(0);
+    assertThat(toByteArray(postWriteDuplicate)).isEqualTo(originalInputBytes);
+    assertThat(writtenBytes.toByteArray()).isEqualTo(expectedWrittenBytes);
+  }
+
+  @Test
+  public void write_afterFlush_rampsUpFirst20MsAgain() throws Exception {
+    initializeAudioTrackAudioOutput();
+    audioTrackAudioOutput.play();
+    List<byte[]> writeEvents = new ArrayList<>();
+    ShadowAudioTrack.addAudioDataListener(
+        (track, audioData, format) -> writeEvents.add(Arrays.copyOf(audioData, audioData.length)));
+    int initialFrames = 1000;
+    int unRampedFrames = 100;
+    int rampFrames = 882; // 20ms at 44100 Hz
+    ByteBuffer unRampedBuffer = createStereo16BitPcmBuffer(unRampedFrames, Short.MAX_VALUE);
+    byte[] expectedUnRampedBytes = toByteArray(unRampedBuffer);
+    ByteBuffer afterFlushBuffer = createStereo16BitPcmBuffer(initialFrames, Short.MAX_VALUE);
+    byte[] expectedAfterFlushBytes = createExpectedRampedBytes(afterFlushBuffer, rampFrames);
+    boolean wroteInitial =
+        audioTrackAudioOutput.write(
+            createStereo16BitPcmBuffer(initialFrames, Short.MAX_VALUE),
+            /* encodedAccessUnitCount= */ 1,
+            /* presentationTimeUs= */ 0);
+    boolean wroteUnRamped =
+        audioTrackAudioOutput.write(
+            unRampedBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    assertThat(wroteInitial).isTrue();
+    assertThat(wroteUnRamped).isTrue();
+
+    audioTrackAudioOutput.flush();
+    audioTrackAudioOutput.play();
+    boolean wroteAfterFlush =
+        audioTrackAudioOutput.write(
+            afterFlushBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+
+    assertThat(wroteAfterFlush).isTrue();
+    assertThat(writeEvents).hasSize(3);
+    assertThat(writeEvents.get(1)).isEqualTo(expectedUnRampedBytes);
+    assertThat(writeEvents.get(2)).isEqualTo(expectedAfterFlushBytes);
+  }
+
+  @Test
+  public void write_partialWritesDuringVolumeRamp_advancesBufferPositionAndContinuesRamp()
+      throws Exception {
+    AudioTrack spiedAudioTrack =
+        spy(
+            createAudioTrack(
+                AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_STEREO, 44100));
+    ByteArrayOutputStream writtenBytes = new ByteArrayOutputStream();
+    AtomicInteger writeCallCount = new AtomicInteger();
+    int firstAcceptedBytes = 400 * 4;
+    int remainingAcceptedBytes = 600 * 4;
+    doAnswer(invocation -> {
+          ByteBuffer writtenBuffer = invocation.getArgument(0);
+          int sizeInBytes = invocation.getArgument(1);
+          int callIndex = writeCallCount.getAndIncrement();
+          int acceptedBytes;
+          if (callIndex == 0) {
+            acceptedBytes = Math.min(sizeInBytes, firstAcceptedBytes);
+          } else if (callIndex == 1) {
+            acceptedBytes = 0;
+          } else {
+            acceptedBytes = Math.min(sizeInBytes, remainingAcceptedBytes);
+          }
+          byte[] chunk = new byte[acceptedBytes];
+          writtenBuffer.get(chunk);
+          writtenBytes.write(chunk, 0, acceptedBytes);
+          return acceptedBytes;
+        })
+        .when(spiedAudioTrack)
+        .write(any(ByteBuffer.class), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    audioTrackAudioOutput =
+        createAudioTrackAudioOutput(
+            spiedAudioTrack,
+            /* listener= */ null,
+            C.ENCODING_PCM_16BIT,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            44100,
+            /* isOffload= */ false,
+            /* isTunneling= */ false);
+    audioTrackAudioOutput.play();
+    int initialPosition = 16;
+    int totalFrames = 1000;
+    int rampFrames = 882; // 20ms at 44100 Hz
+    ByteBuffer inputBuffer =
+        createStereo16BitPcmBufferWithPrefix(initialPosition, totalFrames, Short.MAX_VALUE);
+    byte[] expectedWrittenBytes = createExpectedRampedBytes(inputBuffer, rampFrames);
+
+    boolean firstResult =
+        audioTrackAudioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    int positionAfterFirstWrite = inputBuffer.position();
+    boolean secondResult =
+        audioTrackAudioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    int positionAfterSecondWrite = inputBuffer.position();
+    boolean thirdResult =
+        audioTrackAudioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+    int positionAfterThirdWrite = inputBuffer.position();
+
+    assertThat(firstResult).isFalse();
+    assertThat(positionAfterFirstWrite).isEqualTo(initialPosition + firstAcceptedBytes);
+    assertThat(secondResult).isFalse();
+    assertThat(positionAfterSecondWrite).isEqualTo(initialPosition + firstAcceptedBytes);
+    assertThat(thirdResult).isTrue();
+    assertThat(positionAfterThirdWrite)
+        .isEqualTo(initialPosition + firstAcceptedBytes + remainingAcceptedBytes);
+    assertThat(writtenBytes.toByteArray()).isEqualTo(expectedWrittenBytes);
+  }
+
+  @Test
+  public void write_errorDuringVolumeRamp_restoresBufferPositionAndThrowsWriteException()
+      throws Exception {
+    AudioTrack spiedAudioTrack =
+        spy(
+            createAudioTrack(
+                AudioFormat.ENCODING_PCM_16BIT, AudioFormat.CHANNEL_OUT_STEREO, 44100));
+    doReturn(AudioTrack.ERROR_INVALID_OPERATION)
+        .when(spiedAudioTrack)
+        .write(any(ByteBuffer.class), anyInt(), eq(AudioTrack.WRITE_NON_BLOCKING));
+    audioTrackAudioOutput =
+        createAudioTrackAudioOutput(
+            spiedAudioTrack,
+            /* listener= */ null,
+            C.ENCODING_PCM_16BIT,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            44100,
+            /* isOffload= */ false,
+            /* isTunneling= */ false);
+    audioTrackAudioOutput.play();
+    int initialPosition = 16;
+    ByteBuffer inputBuffer =
+        createStereo16BitPcmBufferWithPrefix(
+            initialPosition, /* frameCount= */ 256, Short.MAX_VALUE);
+
+    AudioOutput.WriteException thrown =
+        assertThrows(
+            AudioOutput.WriteException.class,
+            () ->
+                audioTrackAudioOutput.write(
+                    inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0));
+
+    assertThat(thrown.errorCode).isEqualTo(AudioTrack.ERROR_INVALID_OPERATION);
+    assertThat(inputBuffer.position()).isEqualTo(initialPosition);
+  }
+
+  @Test
+  public void write_nonPcmData_doesNotRampBytes() throws Exception {
+    ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_AC3);
+    initializeAudioTrackAudioOutput(
+        /* listener= */ null,
+        AudioFormat.ENCODING_AC3,
+        C.ENCODING_AC3,
+        AudioFormat.CHANNEL_OUT_STEREO,
+        44100);
+    audioTrackAudioOutput.play();
+    ByteArrayOutputStream writtenBytes = new ByteArrayOutputStream();
+    ShadowAudioTrack.addAudioDataListener(
+        (track, audioData, format) -> writtenBytes.write(audioData, 0, audioData.length));
+    byte[] expectedBytes = new byte[1024];
+    for (int i = 0; i < expectedBytes.length; i++) {
+      expectedBytes[i] = (byte) ((i % 250) + 1);
+    }
+    ByteBuffer inputBuffer = createByteBuffer(expectedBytes.length);
+    inputBuffer.put(expectedBytes);
+    inputBuffer.flip();
+
+    boolean fullyWritten =
+        audioTrackAudioOutput.write(
+            inputBuffer, /* encodedAccessUnitCount= */ 1, /* presentationTimeUs= */ 0);
+
+    assertThat(fullyWritten).isTrue();
+    assertThat(writtenBytes.toByteArray()).isEqualTo(expectedBytes);
+  }
+
   private void initializeAudioTrackAudioOutput() {
     initializeAudioTrackAudioOutput(
         /* listener= */ null,
@@ -415,6 +624,41 @@ public final class AudioTrackAudioOutputTest {
         });
     output.release();
     RobolectricUtil.runMainLooperUntil(released::get);
+  }
+
+  private static ByteBuffer createStereo16BitPcmBuffer(int frameCount, short sampleValue) {
+    return createStereo16BitPcmBufferWithPrefix(/* prefixByteCount= */ 0, frameCount, sampleValue);
+  }
+
+  private static ByteBuffer createStereo16BitPcmBufferWithPrefix(
+      int prefixByteCount, int frameCount, short sampleValue) {
+    int frameByteCount = 4;
+    ByteBuffer buffer = createByteBuffer(prefixByteCount + frameCount * frameByteCount);
+    buffer.position(prefixByteCount);
+    ByteBuffer duplicate = buffer.duplicate();
+    duplicate.order(ByteOrder.nativeOrder());
+    ShortBuffer shortBuffer = duplicate.asShortBuffer();
+    for (int i = 0; i < frameCount * 2; i++) {
+      shortBuffer.put(sampleValue);
+    }
+    return buffer;
+  }
+
+  private static byte[] createExpectedRampedBytes(ByteBuffer inputBuffer, int rampFrameCount) {
+    return toByteArray(
+        PcmAudioUtil.rampUpVolume(
+            inputBuffer.duplicate(),
+            C.ENCODING_PCM_16BIT,
+            /* pcmFrameSize= */ 4,
+            /* startFrameIndex= */ 0,
+            rampFrameCount));
+  }
+
+  private static byte[] toByteArray(ByteBuffer buffer) {
+    ByteBuffer duplicate = buffer.duplicate();
+    byte[] bytes = new byte[duplicate.remaining()];
+    duplicate.get(bytes);
+    return bytes;
   }
 
   private static ByteBuffer createByteBuffer(int size) {

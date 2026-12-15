@@ -14,11 +14,4 @@
      limitations under the License.
 -->
 
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-  <uses-sdk/>
-
-  <instrumentation
-      android:targetPackage="androidx.media3.test.utils.test"
-      android:name="androidx.test.runner.AndroidJUnitRunner"/>
-</manifest>
+<manifest />

@@ -146,15 +146,14 @@ public class ProgressiveDownloaderTest {
             // check when the DataSource throws the PriorityTooLowException exactly, we need to
             // use an arbitrary delay.
             priorityTaskManager.add(C.PRIORITY_PLAYBACK);
-            new Thread(
-                    () -> {
-                      try {
-                        Thread.sleep(200);
-                      } catch (InterruptedException e) {
-                        // Ignore.
-                      }
-                      priorityTaskManager.remove(C.PRIORITY_PLAYBACK);
-                    })
+            new Thread(() -> {
+                  try {
+                    Thread.sleep(200);
+                  } catch (InterruptedException e) {
+                    // Ignore.
+                  }
+                  priorityTaskManager.remove(C.PRIORITY_PLAYBACK);
+                })
                 .start();
           }
         })

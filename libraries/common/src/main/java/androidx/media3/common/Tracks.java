@@ -335,16 +335,6 @@ public final class Tracks {
   }
 
   /**
-   * @deprecated Use {@link #containsType(int)} and {@link #isTypeSupported(int)}.
-   */
-  @Deprecated
-  @UnstableApi
-  @SuppressWarnings("deprecation")
-  public boolean isTypeSupportedOrEmpty(@C.TrackType int trackType) {
-    return isTypeSupportedOrEmpty(trackType, /* allowExceedsCapabilities= */ false);
-  }
-
-  /**
    * @deprecated Use {@link #containsType(int)} and {@link #isTypeSupported(int, boolean)}.
    */
   @Deprecated
@@ -394,7 +384,8 @@ public final class Tracks {
   /** Restores a {@code Tracks} from a {@link Bundle}. */
   @UnstableApi
   public static Tracks fromBundle(Bundle bundle) {
-    @Nullable List<Bundle> groupBundles = bundle.getParcelableArrayList(FIELD_TRACK_GROUPS);
+    @Nullable List<Bundle> groupBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_TRACK_GROUPS, Bundle.class);
     List<Group> groups =
         groupBundles == null
             ? ImmutableList.of()

@@ -24,6 +24,7 @@ import android.opengl.EGL14;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
+import android.os.Looper;
 import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -95,7 +96,7 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
       Context context, boolean requireSecureContext, VideoProcessor videoProcessor) {
     super(context);
     renderer = new VideoRenderer(videoProcessor);
-    mainHandler = new Handler();
+    mainHandler = new Handler(Looper.getMainLooper());
     setEGLContextClientVersion(2);
     setEGLConfigChooser(
         /* redSize= */ 8,
@@ -164,11 +165,11 @@ public final class VideoProcessingGLSurfaceView extends GLSurfaceView {
       if (surface != null) {
         this.player.clearVideoSurface(surface);
       }
-      this.player.clearVideoFrameMetadataListener(renderer);
+      this.player.removeVideoFrameMetadataListener(renderer);
     }
     this.player = player;
     if (this.player != null) {
-      this.player.setVideoFrameMetadataListener(renderer);
+      this.player.addVideoFrameMetadataListener(renderer);
       this.player.setVideoSurface(surface);
     }
   }

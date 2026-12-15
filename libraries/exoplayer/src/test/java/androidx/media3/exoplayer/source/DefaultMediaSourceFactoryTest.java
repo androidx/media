@@ -23,20 +23,25 @@ import android.content.Context;
 import android.net.Uri;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.source.ads.AdsLoader;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit test for {@link DefaultMediaSourceFactory}. */
 @RunWith(AndroidJUnit4.class)
 public final class DefaultMediaSourceFactoryTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final String URI_MEDIA = "http://exoplayer.dev/video";
   private static final String URI_TEXT = "http://exoplayer.dev/text";
@@ -351,5 +356,92 @@ public final class DefaultMediaSourceFactoryTest {
     MediaItem mediaItemFromSource = mediaSource.getMediaItem();
 
     assertThat(mediaItemFromSource).isEqualTo(mediaItem);
+  }
+
+  @Test
+  public void createMediaSource_defaultClippingInPeriodAndFlagEnabled_allowsClippingUpdate() {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    DefaultMediaSourceFactory defaultMediaSourceFactory =
+        new DefaultMediaSourceFactory((Context) ApplicationProvider.getApplicationContext());
+    MediaSource mediaSource =
+        defaultMediaSourceFactory.createMediaSource(
+            createClippedMediaItem(/* startPositionMs= */ 1000L));
+
+    boolean canUpdateMediaItem =
+        mediaSource.canUpdateMediaItem(createClippedMediaItem(/* startPositionMs= */ 2000L));
+
+    assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void createMediaSource_defaultClippingInPeriodAndFlagDisabled_disallowsClippingUpdate() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    DefaultMediaSourceFactory defaultMediaSourceFactory =
+        new DefaultMediaSourceFactory((Context) ApplicationProvider.getApplicationContext());
+    MediaSource mediaSource =
+        defaultMediaSourceFactory.createMediaSource(
+            createClippedMediaItem(/* startPositionMs= */ 1000L));
+
+    boolean canUpdateMediaItem =
+        mediaSource.canUpdateMediaItem(createClippedMediaItem(/* startPositionMs= */ 2000L));
+
+    assertThat(canUpdateMediaItem).isFalse();
+  }
+
+  @Test
+  public void createMediaSource_clippingInPeriodFalseAndFlagEnabled_allowsClippingUpdate() {
+    Flags.enableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaSource mediaSource =
+        createClippedMediaSource(
+            /* startPositionMs= */ 1000L, /* enableClippingInMediaPeriod= */ false);
+
+    boolean canUpdateMediaItem =
+        mediaSource.canUpdateMediaItem(createClippedMediaItem(/* startPositionMs= */ 2000L));
+
+    assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void createMediaSource_clippingInPeriodTrueAndFlagDisabled_allowsClippingUpdate() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaSource mediaSource =
+        createClippedMediaSource(
+            /* startPositionMs= */ 1000L, /* enableClippingInMediaPeriod= */ true);
+
+    boolean canUpdateMediaItem =
+        mediaSource.canUpdateMediaItem(createClippedMediaItem(/* startPositionMs= */ 2000L));
+
+    assertThat(canUpdateMediaItem).isTrue();
+  }
+
+  @Test
+  public void createMediaSource_clippingInPeriodFalseAndFlagDisabled_disallowsClippingUpdate() {
+    Flags.disableFlag(Flags.FLAG_ENABLE_CLIPPING_IN_MEDIA_PERIOD);
+    MediaSource mediaSource =
+        createClippedMediaSource(
+            /* startPositionMs= */ 1000L, /* enableClippingInMediaPeriod= */ false);
+
+    boolean canUpdateMediaItem =
+        mediaSource.canUpdateMediaItem(createClippedMediaItem(/* startPositionMs= */ 2000L));
+
+    assertThat(canUpdateMediaItem).isFalse();
+  }
+
+  private static MediaSource createClippedMediaSource(
+      long startPositionMs, boolean enableClippingInMediaPeriod) {
+    DefaultMediaSourceFactory defaultMediaSourceFactory =
+        new DefaultMediaSourceFactory((Context) ApplicationProvider.getApplicationContext())
+            .setEnableClippingInMediaPeriod(enableClippingInMediaPeriod);
+    return defaultMediaSourceFactory.createMediaSource(createClippedMediaItem(startPositionMs));
+  }
+
+  private static MediaItem createClippedMediaItem(long startPositionMs) {
+    return new MediaItem.Builder()
+        .setUri(URI_MEDIA)
+        .setClippingConfiguration(
+            new MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startPositionMs)
+                .build())
+        .build();
   }
 }

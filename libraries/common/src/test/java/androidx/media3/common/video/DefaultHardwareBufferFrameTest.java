@@ -67,11 +67,10 @@ public final class DefaultHardwareBufferFrameTest {
   public void release_withReleaseFence_awaitsAndClosesReleaseFence() throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
     ReleaseCallback mockCallback = mock(ReleaseCallback.class);
-    doAnswer(
-            invocation -> {
-              callbackLatch.countDown();
-              return null;
-            })
+    doAnswer(invocation -> {
+          callbackLatch.countDown();
+          return null;
+        })
         .when(mockCallback)
         .release(any());
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);
@@ -182,11 +181,10 @@ public final class DefaultHardwareBufferFrameTest {
   public void buildUpon_andReleaseMultipleReferences_awaitsAndClosesAllFences() throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
     ReleaseCallback mockCallback = mock(ReleaseCallback.class);
-    doAnswer(
-            invocation -> {
-              callbackLatch.countDown();
-              return null;
-            })
+    doAnswer(invocation -> {
+          callbackLatch.countDown();
+          return null;
+        })
         .when(mockCallback)
         .release(any());
     SyncFenceWrapper mockReleaseFence1 = mock(SyncFenceWrapper.class);
@@ -239,11 +237,10 @@ public final class DefaultHardwareBufferFrameTest {
       throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
     ReleaseCallback mockCallback = mock(ReleaseCallback.class);
-    doAnswer(
-            invocation -> {
-              callbackLatch.countDown();
-              return null;
-            })
+    doAnswer(invocation -> {
+          callbackLatch.countDown();
+          return null;
+        })
         .when(mockCallback)
         .release(any());
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);

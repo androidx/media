@@ -56,7 +56,6 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.MediaFormatUtil;
 import androidx.media3.common.util.ThrowingRunnable;
-import androidx.media3.common.util.Util;
 import androidx.media3.decoder.CryptoInfo;
 import androidx.media3.decoder.Decoder;
 import androidx.media3.decoder.DecoderException;
@@ -85,6 +84,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
@@ -1592,11 +1592,10 @@ public class MediaCodecRendererTest {
   @Test
   public void resetPosition_withBuffersReceived_flushesCodec() throws Exception {
     MediaCodecAdapter mockCodecAdapter = mock(MediaCodecAdapter.class);
-    doAnswer(
-            invocation -> {
-              ((ThrowingRunnable<?>) invocation.getArgument(0)).run();
-              return null;
-            })
+    doAnswer(invocation -> {
+          ((ThrowingRunnable<?>) invocation.getArgument(0)).run();
+          return null;
+        })
         .when(mockCodecAdapter)
         .useBuffer(any());
     when(mockCodecAdapter.dequeueInputBufferIndex())
@@ -2518,7 +2517,7 @@ public class MediaCodecRendererTest {
         new TestRenderer() {
           @Override
           protected boolean shouldUseBypass(Format format) {
-            return Util.areEqual(format.sampleMimeType, MimeTypes.AUDIO_RAW);
+            return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW);
           }
         };
     renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
@@ -2572,7 +2571,7 @@ public class MediaCodecRendererTest {
         new TestRenderer() {
           @Override
           protected boolean shouldUseBypass(Format format) {
-            return Util.areEqual(format.sampleMimeType, MimeTypes.AUDIO_RAW);
+            return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW);
           }
         };
     renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
@@ -2626,7 +2625,7 @@ public class MediaCodecRendererTest {
         new TestRenderer() {
           @Override
           protected boolean shouldUseBypass(Format format) {
-            return Util.areEqual(format.sampleMimeType, MimeTypes.AUDIO_RAW);
+            return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW);
           }
         };
     renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);

@@ -38,6 +38,7 @@ public final class MainLooperTestRule implements TestRule {
     };
   }
 
+  @SuppressWarnings("deprecation") // Only prepares the main looper if there isn't one.
   private void prepare() {
     InstrumentationRegistry.getInstrumentation()
         .runOnMainSync(() -> {

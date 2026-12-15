@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.audio;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
+import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PITCH;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PLAYBACK_SPEED;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MIN_PITCH;
@@ -30,12 +31,13 @@ import android.media.AudioTrack;
 import android.media.PlaybackParams;
 import android.media.metrics.LogSessionId;
 import android.os.Handler;
-import androidx.annotation.GuardedBy;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.BackgroundExecutor;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ListenerSet;
@@ -44,11 +46,11 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
+import androidx.media3.exoplayer.util.ReleasableScheduledExecutor;
+import androidx.media3.exoplayer.util.SharedExecutorProvider;
 import androidx.media3.extractor.ExtractorUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.concurrent.Future;
-import java.util.concurrent.ScheduledExecutorService;
 import org.jspecify.annotations.Nullable;
 
 /** A default implementation of {@link AudioOutput} that wraps an {@link AudioTrack}. */
@@ -82,14 +84,9 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   /** The time it takes to ramp AudioTrack's volume up or down when pausing or starting to play. */
   private static final int AUDIO_TRACK_VOLUME_RAMP_TIME_MS = 20;
 
-  private static final Object releaseExecutorLock = new Object();
-
-  @SuppressWarnings("NonFinalStaticField") // Intentional statically shared mutable state
-  @GuardedBy("releaseExecutorLock")
-  private static @Nullable ScheduledExecutorService releaseExecutor;
-
-  @GuardedBy("releaseExecutorLock")
-  private static int pendingReleaseCount;
+  private static final SharedExecutorProvider<ReleasableScheduledExecutor> releaseExecutorProvider =
+      SharedExecutorProvider.forScheduledExecutor(
+          () -> Util.newSingleThreadScheduledExecutor("ExoPlayer:AudioTrackReleaseThread"));
 
   private final AudioTrack audioTrack;
   private final OutputConfig config;
@@ -99,6 +96,8 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   private final AudioTrackPositionTracker audioTrackPositionTracker;
   private final boolean isOutputPcm;
   private final int pcmFrameSize;
+  private final int volumeRampFrameCount;
+  private final VolumeRampBuffer volumeRampBuffer;
   private final @Nullable StreamEventCallbackV29 offloadStreamEventCallbackV29;
   private final ListenerSet<Listener> listeners;
 
@@ -137,25 +136,47 @@ public final class AudioTrackAudioOutput implements AudioOutput {
    * @param clock The {@link Clock}.
    */
   @UnstableApi
-  @SuppressWarnings("WrongConstant") // For config encoding to pcm encoding.
   public AudioTrackAudioOutput(
       AudioTrack audioTrack,
       OutputConfig config,
       @Nullable CapabilityChangeListener capabilityChangeListener,
       float maxPlaybackSpeed,
       Clock clock) {
+    this(
+        audioTrack,
+        config,
+        capabilityChangeListener,
+        maxPlaybackSpeed,
+        clock,
+        new VolumeRampBuffer());
+  }
+
+  @SuppressWarnings("WrongConstant") // For config encoding to pcm encoding.
+  /* package */ AudioTrackAudioOutput(
+      AudioTrack audioTrack,
+      OutputConfig config,
+      @Nullable CapabilityChangeListener capabilityChangeListener,
+      float maxPlaybackSpeed,
+      Clock clock,
+      VolumeRampBuffer volumeRampBuffer) {
     this.audioTrack = audioTrack;
     this.config = config;
     this.maxPlaybackSpeed = maxPlaybackSpeed;
     this.capabilityChangeListener = capabilityChangeListener;
+    this.volumeRampBuffer = volumeRampBuffer;
     listeners = new ListenerSet<>(Thread.currentThread());
 
     isOutputPcm = Util.isEncodingLinearPcm(config.encoding);
     if (isOutputPcm) {
       int channelCount = Integer.bitCount(config.channelMask);
       pcmFrameSize = Util.getPcmFrameSize(config.encoding, channelCount);
+      volumeRampFrameCount =
+          (int)
+              Util.durationUsToSampleCount(
+                  msToUs(AUDIO_TRACK_VOLUME_RAMP_TIME_MS), config.sampleRate);
     } else {
       pcmFrameSize = C.LENGTH_UNSET;
+      volumeRampFrameCount = 0;
     }
 
     if (Flags.isEnabled(Flags.FLAG_PLAY_PAUSE_AUDIO_TRACK_ON_INIT)
@@ -252,21 +273,40 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
     }
     maybeReportUnderrun();
+    int initialPosition = buffer.position();
     int bytesRemaining = buffer.remaining();
+    long writtenFrames = getWrittenFrames();
+    boolean shouldRampVolume =
+        isOutputPcm && bytesRemaining > 0 && writtenFrames < volumeRampFrameCount;
+    ByteBuffer bufferToWrite;
+    if (shouldRampVolume) {
+      bufferToWrite =
+          PcmAudioUtil.rampUpVolume(
+              buffer,
+              volumeRampBuffer.get(bytesRemaining),
+              config.encoding,
+              pcmFrameSize,
+              (int) writtenFrames,
+              volumeRampFrameCount);
+      buffer.position(initialPosition);
+    } else {
+      bufferToWrite = buffer;
+    }
+
     int bytesWrittenOrError;
     if (config.isTunneling) {
       if (presentationTimeUs == C.TIME_END_OF_SOURCE) {
         // Audio processors during tunneling are required to produce buffers immediately when
-        // queuing, so we can assume the timestamp during draining at the end of the stream is the
-        // same as the timestamp of the last sample we processed.
+        // queuing, so we can assume the timestamp during draining at the end of the stream is
+        // the same as the timestamp of the last sample we processed.
         presentationTimeUs = lastTunnelingAvSyncPresentationTimeUs;
       } else {
         lastTunnelingAvSyncPresentationTimeUs = presentationTimeUs;
       }
-      bytesWrittenOrError = writeWithAvSync(audioTrack, buffer, presentationTimeUs);
+      bytesWrittenOrError = writeWithAvSync(audioTrack, bufferToWrite, presentationTimeUs);
     } else {
       bytesWrittenOrError =
-          audioTrack.write(buffer, buffer.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+          audioTrack.write(bufferToWrite, bufferToWrite.remaining(), AudioTrack.WRITE_NON_BLOCKING);
     }
 
     if (bytesWrittenOrError < 0) {
@@ -277,7 +317,11 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       }
       throw new WriteException(error, isRecoverable);
     }
+
     int bytesWritten = bytesWrittenOrError;
+    if (shouldRampVolume) {
+      buffer.position(initialPosition + bytesWritten);
+    }
     boolean fullyHandled = bytesWritten == bytesRemaining;
 
     if (isOutputPcm) {
@@ -407,9 +451,7 @@ public final class AudioTrackAudioOutput implements AudioOutput {
 
   /** Returns whether there are any pending asynchronous releases. */
   /* package */ static boolean hasPendingReleases() {
-    synchronized (releaseExecutorLock) {
-      return pendingReleaseCount > 0;
-    }
+    return releaseExecutorProvider.isInUse();
   }
 
   private long getWrittenFrames() {
@@ -486,42 +528,29 @@ public final class AudioTrackAudioOutput implements AudioOutput {
         SDK_INT >= 29
             && (Flags.isEnabled(Flags.FLAG_SKIP_AUDIO_TRACK_FLUSH_BEFORE_RELEASE)
                 || audioTrack.isOffloadedPlayback());
-    synchronized (releaseExecutorLock) {
-      if (releaseExecutor == null) {
-        releaseExecutor =
-            Util.newSingleThreadScheduledExecutor("ExoPlayer:AudioTrackReleaseThread");
-      }
-      pendingReleaseCount++;
-      Future<?> ignored =
-          releaseExecutor.schedule(
-              () -> {
-                try {
-                  if (!skipFlush) {
-                    audioTrack.flush();
-                  }
-                  audioTrack.release();
-                } finally {
-                  if (audioTrackThreadHandler.getLooper().getThread().isAlive()) {
-                    audioTrackThreadHandler.post(() -> {
-                      if (listeners.isRunningOnCorrectThread()) {
-                        listeners.sendEvent(Listener::onReleased);
-                      }
-                    });
-                  }
-                  synchronized (releaseExecutorLock) {
-                    pendingReleaseCount--;
-                    if (pendingReleaseCount == 0) {
-                      checkNotNull(releaseExecutor).shutdown();
-                      releaseExecutor = null;
-                    }
-                  }
+    ReleasableScheduledExecutor releaseExecutor = releaseExecutorProvider.get();
+    releaseExecutor.schedule(
+        () -> {
+          try {
+            if (!skipFlush) {
+              audioTrack.flush();
+            }
+            audioTrack.release();
+          } finally {
+            if (audioTrackThreadHandler.getLooper().getThread().isAlive()) {
+              audioTrackThreadHandler.post(() -> {
+                if (listeners.isRunningOnCorrectThread()) {
+                  listeners.sendEvent(Listener::onReleased);
                 }
-              },
-              // We need to schedule the flush and release with a delay to ensure the audio system
-              // can completely ramp down the audio output after the preceding pause.
-              AUDIO_TRACK_VOLUME_RAMP_TIME_MS,
-              MILLISECONDS);
-    }
+              });
+            }
+            releaseExecutor.release();
+          }
+        },
+        // We need to schedule the flush and release with a delay to ensure the audio system
+        // can completely ramp down the audio output after the preceding pause.
+        AUDIO_TRACK_VOLUME_RAMP_TIME_MS,
+        MILLISECONDS);
   }
 
   private static boolean isAudioTrackDeadObject(int status) {
@@ -687,6 +716,26 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     private void unregister() {
       audioTrack.unregisterStreamEventCallback(callback);
       handler.removeCallbacksAndMessages(/* token= */ null);
+    }
+  }
+
+  /* package */ static final class VolumeRampBuffer {
+    private ByteBuffer buffer = AudioProcessor.EMPTY_BUFFER;
+
+    public ByteBuffer get(int minCapacity) {
+      if (buffer.capacity() < minCapacity) {
+        buffer = ByteBuffer.allocateDirect(minCapacity).order(ByteOrder.nativeOrder());
+      }
+      return buffer;
+    }
+
+    public void release() {
+      buffer = AudioProcessor.EMPTY_BUFFER;
+    }
+
+    @VisibleForTesting
+    /* package */ ByteBuffer getBuffer() {
+      return buffer;
     }
   }
 }

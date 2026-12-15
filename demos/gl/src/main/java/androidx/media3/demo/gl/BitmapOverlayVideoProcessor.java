@@ -18,12 +18,11 @@ package androidx.media3.demo.gl;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
 import androidx.media3.common.C;
@@ -45,6 +44,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   private static final String TAG = "BitmapOverlayVP";
   private static final int OVERLAY_WIDTH = 512;
   private static final int OVERLAY_HEIGHT = 256;
+  private static final int LOGO_SIZE = 128;
 
   private final Context context;
   private final Paint paint;
@@ -67,14 +67,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     textures = new int[1];
     overlayBitmap = Bitmap.createBitmap(OVERLAY_WIDTH, OVERLAY_HEIGHT, Bitmap.Config.ARGB_8888);
     overlayCanvas = new Canvas(overlayBitmap);
-    try {
-      logoBitmap =
-          ((BitmapDrawable)
-                  context.getPackageManager().getApplicationIcon(context.getPackageName()))
-              .getBitmap();
-    } catch (PackageManager.NameNotFoundException e) {
-      throw new IllegalStateException(e);
-    }
+    // The app icon isn't necessarily a BitmapDrawable (for example, it's an AdaptiveIconDrawable on
+    // API 26+), so draw it into a bitmap.
+    Drawable appIcon = context.getApplicationInfo().loadIcon(context.getPackageManager());
+    logoBitmap = Bitmap.createBitmap(LOGO_SIZE, LOGO_SIZE, Bitmap.Config.ARGB_8888);
+    appIcon.setBounds(/* left= */ 0, /* top= */ 0, LOGO_SIZE, LOGO_SIZE);
+    appIcon.draw(new Canvas(logoBitmap));
   }
 
   @Override

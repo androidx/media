@@ -22,9 +22,11 @@ import android.Manifest;
 import android.app.Application;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.PowerManager.WakeLock;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.time.Duration;
 import org.junit.After;
 import org.junit.Before;
@@ -90,7 +92,7 @@ public class WakeLockManagerTest {
   }
 
   @Test
-  public void blockedWakeLockThread_wakeLockIsStillReleasedAfterTimeout() throws Exception {
+  public void blockedWakeLockThread_wakeLockIsStillReleasedAfterTimeout() {
     WakeLockManager wakeLockManager =
         new WakeLockManager(context, handlerThread.getLooper(), Clock.DEFAULT);
     wakeLockManager.setEnabled(true);
@@ -100,22 +102,47 @@ public class WakeLockManagerTest {
 
     // Block the wake lock thread to prevent any progress.
     ConditionVariable blockedWakeLockThread = new ConditionVariable();
-    new Handler(handlerThread.getLooper())
-        .post(() -> {
-          while (!blockedWakeLockThread.isOpen()) {}
-        });
-    wakeLockManager.setEnabled(false);
-    ShadowLooper.idleMainLooper();
-    assertThat(wakeLock.isHeld()).isTrue(); // Verify it didn't work.
-    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
-    ShadowLooper.idleMainLooper();
-    Thread.sleep(50); // Waiting for a background thread we can't control, so do a real time sleep.
+    new Handler(handlerThread.getLooper()).post(blockedWakeLockThread::blockUninterruptible);
+    try {
+      wakeLockManager.setEnabled(false);
+      ShadowLooper.idleMainLooper();
+      assertThat(wakeLock.isHeld()).isTrue(); // Verify it didn't work.
+      ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+      ShadowLooper.idleMainLooper();
+      // Waiting for a background thread we can't control, so do a real time sleep.
+      Uninterruptibles.sleepUninterruptibly(Duration.ofMillis(50));
 
-    assertThat(wakeLock.isHeld()).isFalse();
+      assertThat(wakeLock.isHeld()).isFalse();
+    } finally {
+      blockedWakeLockThread.open();
+    }
 
     // Verify that a slow background thread that unblocks itself can't cause any issues.
-    blockedWakeLockThread.open();
+    shadowOf(handlerThread.getLooper()).idle();
     ShadowLooper.idleMainLooper();
     assertThat(wakeLock.isHeld()).isFalse();
+  }
+
+  @Test
+  public void normalReleaseThenReacquire_timeoutDoesNotReleaseWakeLock() {
+    WakeLockManager wakeLockManager =
+        new WakeLockManager(context, handlerThread.getLooper(), Clock.DEFAULT);
+    wakeLockManager.setEnabled(true);
+    wakeLockManager.setStayAwake(true);
+    shadowOf(handlerThread.getLooper()).idle();
+    WakeLock wakeLock = ShadowPowerManager.getLatestWakeLock();
+
+    wakeLockManager.setEnabled(false);
+    shadowOf(handlerThread.getLooper()).idle();
+
+    assertThat(shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime())
+        .isEqualTo(Duration.ZERO);
+
+    wakeLockManager.setEnabled(true);
+    shadowOf(handlerThread.getLooper()).idle();
+    ShadowSystemClock.advanceBy(Duration.ofSeconds(5));
+    ShadowLooper.idleMainLooper();
+
+    assertThat(wakeLock.isHeld()).isTrue();
   }
 }

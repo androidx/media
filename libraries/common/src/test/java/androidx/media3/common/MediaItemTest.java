@@ -99,7 +99,6 @@ public class MediaItemTest {
             .setDrmLicenseUri(licenseUri)
             .setDrmLicenseRequestHeaders(requestHeaders)
             .setDrmMultiSession(true)
-            .setDrmForceDefaultLicenseUri(true)
             .setDrmPlayClearContentWithoutKey(false)
             .setDrmSessionForClearTypes(ImmutableList.of(C.TRACK_TYPE_AUDIO))
             .setDrmKeySetId(keySetId)
@@ -115,7 +114,6 @@ public class MediaItemTest {
     assertThat(mediaItem.localConfiguration.drmConfiguration.licenseRequestHeaders)
         .isEqualTo(requestHeaders);
     assertThat(mediaItem.localConfiguration.drmConfiguration.multiSession).isTrue();
-    assertThat(mediaItem.localConfiguration.drmConfiguration.forceDefaultLicenseUri).isTrue();
     assertThat(mediaItem.localConfiguration.drmConfiguration.playClearContentWithoutKey).isFalse();
     assertThat(mediaItem.localConfiguration.drmConfiguration.sessionForClearTypes)
         .containsExactly(C.TRACK_TYPE_AUDIO);
@@ -137,7 +135,6 @@ public class MediaItemTest {
             .setDrmLicenseUri(licenseUri)
             .setDrmLicenseRequestHeaders(requestHeaders)
             .setDrmMultiSession(true)
-            .setDrmForceDefaultLicenseUri(true)
             .setDrmPlayClearContentWithoutKey(false)
             .setDrmSessionForClearTypes(Collections.singletonList(C.TRACK_TYPE_AUDIO))
             .setDrmKeySetId(keySetId)
@@ -152,7 +149,6 @@ public class MediaItemTest {
     assertThat(mediaItem.localConfiguration.drmConfiguration.requestHeaders).isEmpty();
     assertThat(mediaItem.localConfiguration.drmConfiguration.licenseRequestHeaders).isEmpty();
     assertThat(mediaItem.localConfiguration.drmConfiguration.multiSession).isFalse();
-    assertThat(mediaItem.localConfiguration.drmConfiguration.forceDefaultLicenseUri).isFalse();
     assertThat(mediaItem.localConfiguration.drmConfiguration.playClearContentWithoutKey).isTrue();
     assertThat(mediaItem.localConfiguration.drmConfiguration.sessionForClearTypes).isEmpty();
     assertThat(mediaItem.localConfiguration.drmConfiguration.forcedSessionTrackTypes).isEmpty();
@@ -868,24 +864,6 @@ public class MediaItemTest {
 
   @Test
   @SuppressWarnings("deprecation") // Tests deprecated setter
-  public void builderSetMinLivePlaybackSpeed_setsMinLivePlaybackSpeed() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setLiveMinPlaybackSpeed(.9f).build();
-
-    assertThat(mediaItem.liveConfiguration.minPlaybackSpeed).isEqualTo(.9f);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Tests deprecated setter
-  public void builderSetMaxLivePlaybackSpeed_setsMaxLivePlaybackSpeed() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setLiveMaxPlaybackSpeed(1.1f).build();
-
-    assertThat(mediaItem.liveConfiguration.maxPlaybackSpeed).isEqualTo(1.1f);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Tests deprecated setter
   public void builderSetMinLiveOffset_setsMinLiveOffset() {
     MediaItem mediaItem =
         new MediaItem.Builder().setUri(URI_STRING).setLiveMinOffsetMs(1234).build();
@@ -937,7 +915,6 @@ public class MediaItemTest {
             .setDrmLicenseRequestHeaders(
                 Collections.singletonMap("Referer", "http://www.google.com"))
             .setDrmMultiSession(true)
-            .setDrmForceDefaultLicenseUri(true)
             .setDrmPlayClearContentWithoutKey(true)
             .setDrmSessionForClearTypes(Collections.singletonList(C.TRACK_TYPE_AUDIO))
             .setDrmKeySetId(new byte[] {1, 2, 3})
@@ -947,8 +924,6 @@ public class MediaItemTest {
             .setUri(URI_STRING)
             .setStreamKeys(Collections.singletonList(new StreamKey(1, 0, 0)))
             .setLiveTargetOffsetMs(20_000)
-            .setLiveMinPlaybackSpeed(.9f)
-            .setLiveMaxPlaybackSpeed(1.1f)
             .setLiveMinOffsetMs(2222)
             .setLiveMaxOffsetMs(4444)
             .setSubtitleConfigurations(
@@ -1048,11 +1023,14 @@ public class MediaItemTest {
                     .setMaxPlaybackSpeed(1.1f)
                     .build())
             .setMediaMetadata(new MediaMetadata.Builder().setTitle("title").build())
-            .setClipStartPositionMs(100)
-            .setClipEndPositionMs(1_000)
-            .setClipRelativeToDefaultPosition(true)
-            .setClipRelativeToLiveWindow(true)
-            .setClipStartsAtKeyFrame(true)
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(100)
+                    .setEndPositionMs(1_000)
+                    .setRelativeToDefaultPosition(true)
+                    .setRelativeToLiveWindow(true)
+                    .setStartsAtKeyFrame(true)
+                    .build())
             .setRequestMetadata(
                 new RequestMetadata.Builder()
                     .setMediaUri(Uri.parse("http://test.test"))
@@ -1113,7 +1091,7 @@ public class MediaItemTest {
 
     assertThat(restoredItem).isEqualTo(mediaItem);
     assertThat(restoredItem.requestMetadata.extras).isNotNull();
-    assertThat(restoredItem.requestMetadata.extras.get("key")).isEqualTo("value");
+    assertThat(restoredItem.requestMetadata.extras.getString("key")).isEqualTo("value");
   }
 
   @Test

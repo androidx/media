@@ -19,7 +19,6 @@ import static androidx.media3.common.util.Util.castNonNull;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.Looper;
 import android.os.Message;
@@ -28,9 +27,12 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.BaseRenderer;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -64,10 +66,11 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
   private final MetadataDecoderFactory decoderFactory;
   private final MetadataOutput output;
-  private final @Nullable Handler outputHandler;
+  private final @Nullable Looper outputLooper;
   private final MetadataInputBuffer buffer;
   private final boolean outputMetadataEarly;
 
+  private @Nullable HandlerWrapper outputHandler;
   private @Nullable MetadataDecoder decoder;
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
@@ -130,8 +133,11 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       boolean outputMetadataEarly) {
     super(C.TRACK_TYPE_METADATA);
     this.output = checkNotNull(output);
+    this.outputLooper = outputLooper;
     this.outputHandler =
-        outputLooper == null ? null : Util.createHandler(outputLooper, /* callback= */ this);
+        outputLooper == null
+            ? null
+            : Clock.DEFAULT.createHandler(outputLooper, /* callback= */ this);
     this.decoderFactory = checkNotNull(decoderFactory);
     this.outputMetadataEarly = outputMetadataEarly;
     buffer = new MetadataInputBuffer();
@@ -144,6 +150,15 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   public String getName() {
     return TAG;
+  }
+
+  @Override
+  protected void onInit() {
+    if (outputLooper != null) {
+      // Replace the default handler created in the constructor so that output messages respect the
+      // player's Clock.
+      outputHandler = getClock().createHandler(outputLooper, /* callback= */ this);
+    }
   }
 
   @Override
@@ -198,11 +213,18 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
     if (nextSourceReadPositionUs == C.TIME_UNSET) {
       // SampleStream cannot be read yet (e.g. before first render, still loading, or waiting for
-      // end-of-stream to become final), so poll at the default active rate while started or when a
-      // source read is pending.
-      return isStarted || sourceReadPending
-          ? DEFAULT_DURATION_TO_PROGRESS_US
-          : DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+      // end-of-stream to become final), so poll at the default active rate unless the SampleStream
+      // will notify the renderer's wakeup listener when a sample becomes available.
+      if (sourceReadPending) {
+        return DEFAULT_DURATION_TO_PROGRESS_US;
+      }
+      if (!isStarted) {
+        return DEFAULT_IDLE_DURATION_TO_PROGRESS_US;
+      }
+      boolean wakeupRegistered = requestSampleStreamWakeup();
+      return wakeupRegistered
+          ? DEFAULT_IDLE_DURATION_TO_PROGRESS_US
+          : DEFAULT_DURATION_TO_PROGRESS_US;
     }
 
     // Wake when the next sample or end-of-stream signal enters the read-ahead window.
@@ -307,6 +329,16 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   public boolean isReady() {
     return true;
+  }
+
+  @Override
+  public void handleMessage(@MessageType int messageType, @Nullable Object message)
+      throws ExoPlaybackException {
+    if (messageType == MSG_SET_WAKEUP_LISTENER) {
+      registerSampleStreamWakeupListener((WakeupListener) message);
+    } else {
+      super.handleMessage(messageType, message);
+    }
   }
 
   @Override

@@ -18,6 +18,7 @@ package androidx.media3.test.utils
 
 import android.os.Looper
 import android.util.Pair
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
@@ -37,6 +38,7 @@ import androidx.media3.common.util.Util.msToUs
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.errorprone.annotations.CanIgnoreReturnValue
 import kotlinx.coroutines.test.TestCoroutineScheduler
 
 /**
@@ -65,9 +67,108 @@ class FakePlayer(
   private val bufferingDelayMs: Long = 100,
   throwWhenCommandUnavailable: Boolean = false,
 ) : SimpleBasePlayer(Looper.myLooper()!!) {
+  /**
+   * A builder for [FakePlayer] instances, mirroring the primary constructor parameters for Java
+   * callers where Kotlin default/named arguments are unavailable.
+   */
+  class Builder {
+    private var playbackState: @Player.State Int = STATE_IDLE
+    private var playWhenReady: Boolean = false
+    private var playlist: List<MediaItemData> = emptyList()
+    private var playbackSpeed: Float = 1f
+    private var trackSelectionParameters: TrackSelectionParameters =
+      TrackSelectionParameters.DEFAULT
+    private var bufferingDelayMs: Long = 100
+    private var throwWhenCommandUnavailable: Boolean = false
+
+    /** Sets the initial [Player.State] of the player. Default is [Player.STATE_IDLE]. */
+    @CanIgnoreReturnValue
+    fun setPlaybackState(playbackState: @Player.State Int): Builder {
+      this.playbackState = playbackState
+      return this
+    }
+
+    /** Sets whether playback should start automatically when ready. Default is `false`. */
+    @CanIgnoreReturnValue
+    fun setPlayWhenReady(playWhenReady: Boolean): Builder {
+      this.playWhenReady = playWhenReady
+      return this
+    }
+
+    /**
+     * Sets the initial list of [MediaItemData] items in the playlist. Default is an empty list.
+     *
+     * All items in the playlist must have unique [MediaItemData.uid] values. If the playlist is
+     * empty, the initial playback state must be either [Player.STATE_IDLE] or [Player.STATE_ENDED].
+     */
+    @CanIgnoreReturnValue
+    fun setPlaylist(playlist: List<MediaItemData>): Builder {
+      this.playlist = playlist.toList()
+      return this
+    }
+
+    /** Sets the initial playback speed. Default is `1f`. Must be greater than `0`. */
+    @CanIgnoreReturnValue
+    fun setPlaybackSpeed(playbackSpeed: Float): Builder {
+      require(playbackSpeed > 0)
+      this.playbackSpeed = playbackSpeed
+      return this
+    }
+
+    /**
+     * Sets the initial [TrackSelectionParameters]. Default is [TrackSelectionParameters.DEFAULT].
+     */
+    @CanIgnoreReturnValue
+    fun setTrackSelectionParameters(trackSelectionParameters: TrackSelectionParameters): Builder {
+      this.trackSelectionParameters = trackSelectionParameters
+      return this
+    }
+
+    /**
+     * Sets the time spent in [Player.STATE_BUFFERING] when preparing or seeking, in milliseconds.
+     * Default is `100`.
+     *
+     * A value of zero will result in the player transitioning directly to [Player.STATE_READY]
+     * without entering [Player.STATE_BUFFERING]. Must not be negative.
+     */
+    @CanIgnoreReturnValue
+    fun setBufferingDelayMs(bufferingDelayMs: Long): Builder {
+      require(bufferingDelayMs >= 0)
+      this.bufferingDelayMs = bufferingDelayMs
+      return this
+    }
+
+    /**
+     * Sets whether calling a state-modifying player method when its corresponding [Player.Command]
+     * is unavailable throws an [IllegalStateException] instead of being ignored. Default is
+     * `false`.
+     */
+    @CanIgnoreReturnValue
+    fun setThrowWhenCommandUnavailable(throwWhenCommandUnavailable: Boolean): Builder {
+      this.throwWhenCommandUnavailable = throwWhenCommandUnavailable
+      return this
+    }
+
+    /** Builds a [FakePlayer] with the configured properties. */
+    fun build(): FakePlayer =
+      FakePlayer(
+        playbackState = playbackState,
+        playWhenReady = playWhenReady,
+        playlist = playlist,
+        playbackSpeed = playbackSpeed,
+        trackSelectionParameters = trackSelectionParameters,
+        bufferingDelayMs = bufferingDelayMs,
+        throwWhenCommandUnavailable = throwWhenCommandUnavailable,
+      )
+  }
+
   private val handler = Util.createHandlerForCurrentLooper()
 
-  private var state =
+  /**
+   * The state returned by [getState]. Assigning a state that stops playback updates its content or
+   * ad position to where playback stopped, as with a real player.
+   */
+  private var state: State =
     State.Builder()
       .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
       .setPlaybackState(playbackState)
@@ -77,6 +178,26 @@ class FakePlayer(
       .setTrackSelectionParameters(trackSelectionParameters)
       .setDeviceInfo(DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_LOCAL).build())
       .build()
+    set(value) {
+      val freezeContent = field.isContentAdvancing && !value.isContentAdvancing
+      val freezeAd = field.isAdAdvancing && !value.isAdAdvancing
+      field =
+        if (freezeContent || freezeAd) {
+          value
+            .buildUpon()
+            .apply {
+              if (freezeContent) {
+                setContentPositionMs(value.contentPositionMsSupplier.get())
+              }
+              if (freezeAd) {
+                setAdPositionMs(value.adPositionMsSupplier.get())
+              }
+            }
+            .build()
+        } else {
+          value
+        }
+    }
 
   /** Whether the player is released */
   @JvmField var released: Boolean = false
@@ -240,13 +361,25 @@ class FakePlayer(
   }
 
   /**
+   * Sets the current ad playback position in milliseconds.
+   *
+   * @param positionMs The current ad playback position in milliseconds. The value is unused if no
+   *   ad is playing.
+   */
+  fun setAdPosition(positionMs: Long) {
+    state = state.buildUpon().setAdPositionMs(positionMs).build()
+    invalidateState()
+  }
+
+  /**
    * Sets the [PositionSupplier] for the current content playback position using extrapolation.
    * Start and elapsed time are measured using the [TestCoroutineScheduler], and playback speed is
    * taken into account.
    *
    * Note, that this approach only works
    * * for a single media item (does not consider current item's duration and playlist length)
-   * * assuming the Player is playing (does not react to pauses and discontinuities)
+   * * assuming the Player is playing when it is set (the position stops advancing when playback
+   *   stops and doesn't restart on resume; discontinuities are ignored)
    * * assuming the playback speed does not change after the supplier is set
    */
   fun setPositionSupplierDrivenBy(testScheduler: TestCoroutineScheduler) {
@@ -325,6 +458,22 @@ class FakePlayer(
    *   clipping, in milliseconds, or [C.TIME_UNSET] if unknown.
    */
   fun setOriginalDuration(uid: Any, originalDurationMs: Long) {
+    updateSinglePeriod(uid) { setOriginalDurationUs(msToUs(originalDurationMs)) }
+  }
+
+  /**
+   * Sets the [AdPlaybackState] of the single period of the media item in the playlist.
+   *
+   * @param uid Unique id of the media item whose ad playback state is being set, its single
+   *   period's [androidx.media3.common.Timeline.getUidOfPeriod], or its [MediaItem.mediaId] if the
+   *   item was added without an explicit [MediaItemData.uid].
+   * @param adPlaybackState The [AdPlaybackState] to set on the single period.
+   */
+  fun setAdPlaybackState(uid: Any, adPlaybackState: AdPlaybackState) {
+    updateSinglePeriod(uid) { setAdPlaybackState(adPlaybackState) }
+  }
+
+  private fun updateSinglePeriod(uid: Any, update: PeriodData.Builder.() -> Unit) {
     updateSinglePeriodMediaItemData(uid) { mediaItemData ->
       val periodDurationUs =
         getPeriodDurationUs(mediaItemData.positionInFirstPeriodUs, mediaItemData.durationUs)
@@ -333,10 +482,7 @@ class FakePlayer(
           ?: PeriodData.Builder(mediaItemData.uid)
             .setDurationUs(periodDurationUs)
             .setIsPlaceholder(mediaItemData.isPlaceholder)
-      mediaItemData
-        .buildUpon()
-        .setPeriods(listOf(periodBuilder.setOriginalDurationUs(msToUs(originalDurationMs)).build()))
-        .build()
+      mediaItemData.buildUpon().setPeriods(listOf(periodBuilder.apply(update).build())).build()
     }
   }
 
@@ -484,12 +630,19 @@ class FakePlayer(
   /**
    * Sets the current ad being played.
    *
-   * @param adGroupIndex The index of the ad group being played.
-   * @param adIndexInAdGroup The index of the ad within the ad group being played.
+   * @param adGroupIndex The index of the ad group being played, or [C.INDEX_UNSET] if no ad is
+   *   playing.
+   * @param adIndexInAdGroup The index of the ad within the ad group being played, or
+   *   [C.INDEX_UNSET] if no ad is playing.
+   * @param adPositionMs The current ad playback position in milliseconds. Unused if no ad is
+   *   playing.
    */
-  fun setCurrentAd(adGroupIndex: Int, adIndexInAdGroup: Int) {
-    state = state.buildUpon().setCurrentAd(adGroupIndex, adIndexInAdGroup).build()
-    invalidateState()
+  @JvmOverloads
+  fun setCurrentAd(adGroupIndex: Int, adIndexInAdGroup: Int, adPositionMs: Long = 0L) {
+    updateState { setCurrentAd(adGroupIndex, adIndexInAdGroup).setAdPositionMs(adPositionMs) }
+    if (state.availableCommands != availableCommands) {
+      invalidateState()
+    }
   }
 
   private fun handleStateUpdate(stateUpdate: State.Builder.() -> Unit): ListenableFuture<*> {
@@ -535,3 +688,17 @@ private val ALL_SEEK_COMMANDS =
     Player.COMMAND_SEEK_BACK,
     Player.COMMAND_SEEK_FORWARD,
   )
+
+private val SimpleBasePlayer.State.isAdvancing: Boolean
+  get() =
+    playWhenReady &&
+      playbackState == Player.STATE_READY &&
+      playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+/** Whether [SimpleBasePlayer] extrapolates the content position in this state. */
+private val SimpleBasePlayer.State.isContentAdvancing: Boolean
+  get() = isAdvancing && currentAdGroupIndex == C.INDEX_UNSET
+
+/** Whether [SimpleBasePlayer] extrapolates the ad position in this state. */
+private val SimpleBasePlayer.State.isAdAdvancing: Boolean
+  get() = isAdvancing && currentAdGroupIndex != C.INDEX_UNSET

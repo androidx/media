@@ -260,49 +260,38 @@ public interface LoadControl {
    * Returns the duration of media to retain in the buffer prior to the current playback position,
    * for fast backward seeking.
    *
-   * <p>Note: If {@link #retainBackBufferFromKeyframe()} is false then seeking in the back-buffer
-   * will only be fast if the back-buffer contains a keyframe prior to the seek position.
+   * <p>Note: If {@link #retainBackBufferFromKeyframe(PlayerId)} is false then seeking in the
+   * back-buffer will only be fast if the back-buffer contains a keyframe prior to the seek
+   * position.
    *
-   * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
-   * not currently supported.
+   * <p>Note: This method is called repeatedly on the playback thread, so implementations should be
+   * lightweight and thread-safe if the returned value can change dynamically from another thread.
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that requests the back buffer
    *     duration.
    * @return The duration of media to retain in the buffer prior to the current playback position,
    *     in microseconds.
    */
-  @SuppressWarnings("deprecation") // Calling deprecated version of this method.
-  default long getBackBufferDurationUs(PlayerId playerId) {
-    return getBackBufferDurationUs();
-  }
-
-  /**
-   * @deprecated Implements {@link #getBackBufferDurationUs(PlayerId)} instead.
-   */
-  @Deprecated
-  default long getBackBufferDurationUs() {
-    // Media3 ExoPlayer will never call this method. This default implementation provides an
-    // implementation to please the compiler only.
-    throw new IllegalStateException("getBackBufferDurationUs not implemented");
-  }
+  long getBackBufferDurationUs(PlayerId playerId);
 
   /**
    * Returns whether media should be retained from the keyframe before the current playback position
-   * minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that position.
+   * minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
+   * position.
    *
    * <p>Warning: Returning true will cause the back-buffer size to depend on the spacing of
    * keyframes in the media being played. Returning true is not recommended unless you control the
    * media and are comfortable with the back-buffer size exceeding {@link
-   * #getBackBufferDurationUs()} by as much as the maximum duration between adjacent keyframes in
-   * the media.
+   * #getBackBufferDurationUs(PlayerId)} by as much as the maximum duration between adjacent
+   * keyframes in the media.
    *
-   * <p>Note: Implementations should return a single value. Dynamic changes to the back-buffer are
-   * not currently supported.
+   * <p>Note: This method is called repeatedly on the playback thread, so implementations should be
+   * lightweight and thread-safe if the returned value can change dynamically from another thread.
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that requests whether to retain the
    *     back buffer from key frame.
    * @return Whether media should be retained from the keyframe before the current playback position
-   *     minus {@link #getBackBufferDurationUs()}, rather than any sample before or at that
+   *     minus {@link #getBackBufferDurationUs(PlayerId)}, rather than any sample before or at that
    *     position.
    */
   @SuppressWarnings("deprecation") // Calling deprecated version of this method.

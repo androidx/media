@@ -64,11 +64,10 @@ public class HlsPreCacheHelperTest {
   public void preCache_succeeds() throws Exception {
     PreCacheHelper.Listener preCacheHelperListener = mock(PreCacheHelper.Listener.class);
     AtomicBoolean preCacheCompleted = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              preCacheCompleted.set(true);
-              return null;
-            })
+    doAnswer(invocation -> {
+          preCacheCompleted.set(true);
+          return null;
+        })
         .when(preCacheHelperListener)
         .onPreCacheCompleted(any());
     PreCacheHelper preCacheHelper =

@@ -158,7 +158,7 @@ public final class ExoPlayerScrubbingTest {
                 frameRenderCounter.getAndIncrement();
               }
             });
-    player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.addVideoFrameMetadataListener(videoFrameMetadataListener);
 
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
@@ -176,7 +176,7 @@ public final class ExoPlayerScrubbingTest {
     // previous one), so we expect the 4500 seek to be resolved and the 4000 seek to be dropped.
     player.setScrubbingModeEnabled(false);
     advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 4500);
-    player.clearVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.removeVideoFrameMetadataListener(videoFrameMetadataListener);
     advance(player).untilState(Player.STATE_ENDED);
     player.release();
     surface.release();
@@ -239,7 +239,7 @@ public final class ExoPlayerScrubbingTest {
                 frameRenderCounter.getAndIncrement();
               }
             });
-    player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.addVideoFrameMetadataListener(videoFrameMetadataListener);
 
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
@@ -257,7 +257,7 @@ public final class ExoPlayerScrubbingTest {
     // previous one), so we expect the 6000 seek to be resolved and the 5000 seek to be dropped.
     player.setScrubbingModeEnabled(false);
     advance(player).untilPosition(/* mediaItemIndex= */ 2, /* positionMs= */ 6000);
-    player.clearVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.removeVideoFrameMetadataListener(videoFrameMetadataListener);
     advance(player).untilState(Player.STATE_ENDED);
     player.release();
     surface.release();
@@ -324,7 +324,7 @@ public final class ExoPlayerScrubbingTest {
               }
             });
 
-    player.setVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.addVideoFrameMetadataListener(videoFrameMetadataListener);
 
     player.pause();
     player.setScrubbingModeEnabled(true);
@@ -335,7 +335,7 @@ public final class ExoPlayerScrubbingTest {
     player.seekTo(1, 4000);
     // The 2000 and 3000 seeks should be dropped.
     advance(player).untilBackgroundThreadCondition(() -> frameRenderCounter.get() > 0);
-    player.clearVideoFrameMetadataListener(videoFrameMetadataListener);
+    player.removeVideoFrameMetadataListener(videoFrameMetadataListener);
     play(player).untilState(Player.STATE_ENDED);
     player.release();
     surface.release();
@@ -739,14 +739,14 @@ public final class ExoPlayerScrubbingTest {
     advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
     VideoFrameMetadataListener mockVideoFrameMetadataListener =
         mock(VideoFrameMetadataListener.class);
-    player.setVideoFrameMetadataListener(mockVideoFrameMetadataListener);
+    player.addVideoFrameMetadataListener(mockVideoFrameMetadataListener);
 
     player.setScrubbingModeEnabled(true);
     advance(player).untilPendingCommandsAreFullyHandled();
     player.seekTo(2500);
     advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 2000);
     player.setScrubbingModeEnabled(false);
-    player.clearVideoFrameMetadataListener(mockVideoFrameMetadataListener);
+    player.removeVideoFrameMetadataListener(mockVideoFrameMetadataListener);
     advance(player).untilState(Player.STATE_ENDED);
     player.release();
     surface.release();
@@ -1093,7 +1093,7 @@ public final class ExoPlayerScrubbingTest {
     player.prepare();
     advance(player).untilState(Player.STATE_READY);
     List<Long> renderedFrames = new ArrayList<>();
-    player.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+    player.addVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
         renderedFrames.add(presentationTimeUs));
 
     player.setScrubbingModeEnabled(true);

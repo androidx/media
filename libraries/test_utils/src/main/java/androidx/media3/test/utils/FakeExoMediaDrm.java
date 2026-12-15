@@ -680,16 +680,18 @@ public final class FakeExoMediaDrm implements ExoMediaDrm {
                     DrmInitData.SchemeData.class.getClassLoader(),
                     DrmInitData.SchemeData.class));
       } else if (SDK_INT >= 29) {
-        this.schemeDatas =
-            ImmutableList.copyOf(
-                in.readParcelableList(
-                    new ArrayList<>(), DrmInitData.SchemeData.class.getClassLoader()));
+        @SuppressWarnings("deprecation") // Type-safe method only available from API 33.
+        List<DrmInitData.SchemeData> schemeDataList =
+            in.readParcelableList(new ArrayList<>(), DrmInitData.SchemeData.class.getClassLoader());
+        this.schemeDatas = ImmutableList.copyOf(schemeDataList);
       } else {
         int schemeDatasSize = in.readInt();
         ImmutableList.Builder<DrmInitData.SchemeData> schemeDatasBuilder = ImmutableList.builder();
         for (int i = 0; i < schemeDatasSize; i++) {
-          schemeDatasBuilder.add(
-              checkNotNull(in.readParcelable(DrmInitData.SchemeData.class.getClassLoader())));
+          @SuppressWarnings("deprecation") // Type-safe method only available from API 33.
+          DrmInitData.@Nullable SchemeData schemeData =
+              in.readParcelable(DrmInitData.SchemeData.class.getClassLoader());
+          schemeDatasBuilder.add(checkNotNull(schemeData));
         }
         this.schemeDatas = schemeDatasBuilder.build();
       }

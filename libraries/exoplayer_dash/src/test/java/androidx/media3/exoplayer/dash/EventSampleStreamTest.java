@@ -16,6 +16,9 @@
 package androidx.media3.exoplayer.dash;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -28,6 +31,7 @@ import androidx.media3.extractor.metadata.MetadataInputBuffer;
 import androidx.media3.extractor.metadata.emsg.EventMessage;
 import androidx.media3.extractor.metadata.emsg.EventMessageEncoder;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -440,6 +444,224 @@ public final class EventSampleStreamTest {
     int result = readData(sampleStream);
     assertThat(result).isEqualTo(C.RESULT_BUFFER_READ);
     assertThat(inputBuffer.data.array()).isEqualTo(getEncodedMessage(eventMessage3));
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_beforeFormatRead_returnsFalse() {
+    EventStream eventStream =
+        new EventStream(SCHEME_ID, VALUE, TIME_SCALE, new long[0], new EventMessage[0]);
+    EventSampleStream sampleStream =
+        new EventSampleStream(eventStream, FORMAT, /* eventStreamAppendable= */ true);
+
+    boolean registered = sampleStream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_eventsAvailable_returnsFalse() {
+    EventStream eventStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    EventSampleStream sampleStream =
+        new EventSampleStream(eventStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+
+    boolean registered = sampleStream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_nonAppendableExhausted_returnsFalse() {
+    EventStream eventStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    EventSampleStream sampleStream =
+        new EventSampleStream(eventStream, FORMAT, /* eventStreamAppendable= */ false);
+    readData(sampleStream); // Format.
+    readData(sampleStream); // Event.
+
+    boolean registered = sampleStream.requestSampleAvailableNotification(() -> {});
+
+    assertThat(registered).isFalse();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_appendableExhausted_notifiesOnceOnNewEvent() {
+    EventStream emptyStream =
+        new EventStream(SCHEME_ID, VALUE, TIME_SCALE, new long[0], new EventMessage[0]);
+    EventSampleStream sampleStream =
+        new EventSampleStream(emptyStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStream.requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    sampleStream.updateEventStream(emptyStream, /* eventStreamAppendable= */ true);
+    int countBeforeNewEvent = notificationCount.get();
+    EventStream updatedStream1 =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    sampleStream.updateEventStream(updatedStream1, /* eventStreamAppendable= */ true);
+    EventStream updatedStream2 =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000, 2_000_000},
+            new EventMessage[] {newEventMessageWithId(1), newEventMessageWithId(2)});
+    sampleStream.updateEventStream(updatedStream2, /* eventStreamAppendable= */ true);
+
+    assertThat(registered).isTrue();
+    assertThat(countBeforeNewEvent).isEqualTo(0);
+    assertThat(notificationCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_becomesNonAppendable_notifiesListener() {
+    EventStream emptyStream =
+        new EventStream(SCHEME_ID, VALUE, TIME_SCALE, new long[0], new EventMessage[0]);
+    EventSampleStream sampleStream =
+        new EventSampleStream(emptyStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = sampleStream.requestSampleAvailableNotification(listener);
+    sampleStream.updateEventStream(emptyStream, /* eventStreamAppendable= */ false);
+
+    assertThat(registered).isTrue();
+    verify(listener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_readDataBeforeUpdate_clearsListener() {
+    EventStream emptyStream =
+        new EventStream(SCHEME_ID, VALUE, TIME_SCALE, new long[0], new EventMessage[0]);
+    EventSampleStream sampleStream =
+        new EventSampleStream(emptyStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+    SampleStream.Listener listener = mock(SampleStream.Listener.class);
+
+    boolean registered = sampleStream.requestSampleAvailableNotification(listener);
+    readData(sampleStream);
+    EventStream updatedStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    sampleStream.updateEventStream(updatedStream, /* eventStreamAppendable= */ true);
+
+    assertThat(registered).isTrue();
+    verify(listener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_newListener_replacesPendingListener() {
+    EventStream emptyStream =
+        new EventStream(SCHEME_ID, VALUE, TIME_SCALE, new long[0], new EventMessage[0]);
+    EventSampleStream sampleStream =
+        new EventSampleStream(emptyStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener secondListener = mock(SampleStream.Listener.class);
+
+    boolean firstRegistered = sampleStream.requestSampleAvailableNotification(firstListener);
+    boolean secondRegistered = sampleStream.requestSampleAvailableNotification(secondListener);
+    EventStream updatedStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    sampleStream.updateEventStream(updatedStream, /* eventStreamAppendable= */ true);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isTrue();
+    verify(firstListener, never()).onSampleAvailable();
+    verify(secondListener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_returnsFalseAfterSeek_clearsPendingListener() {
+    EventStream initialStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    EventSampleStream sampleStream =
+        new EventSampleStream(initialStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream); // Format.
+    readData(sampleStream); // Event.
+    SampleStream.Listener firstListener = mock(SampleStream.Listener.class);
+
+    boolean firstRegistered = sampleStream.requestSampleAvailableNotification(firstListener);
+    sampleStream.seekToUs(/* positionUs= */ 0);
+    boolean secondRegistered = sampleStream.requestSampleAvailableNotification(() -> {});
+    sampleStream.updateEventStream(initialStream, /* eventStreamAppendable= */ true);
+
+    assertThat(firstRegistered).isTrue();
+    assertThat(secondRegistered).isFalse();
+    verify(firstListener, never()).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_pendingSeek_notifiesOnEventAtSeekPosition() {
+    EventStream initialStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000},
+            new EventMessage[] {newEventMessageWithId(1)});
+    EventSampleStream sampleStream =
+        new EventSampleStream(initialStream, FORMAT, /* eventStreamAppendable= */ true);
+    readData(sampleStream);
+    sampleStream.seekToUs(2_000_000);
+    AtomicInteger notificationCount = new AtomicInteger();
+
+    boolean registered =
+        sampleStream.requestSampleAvailableNotification(notificationCount::incrementAndGet);
+    EventStream beforeSeekStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000, 1_500_000},
+            new EventMessage[] {newEventMessageWithId(1), newEventMessageWithId(2)});
+    sampleStream.updateEventStream(beforeSeekStream, /* eventStreamAppendable= */ true);
+    int countAfterEventBeforeSeek = notificationCount.get();
+    EventStream afterSeekStream =
+        new EventStream(
+            SCHEME_ID,
+            VALUE,
+            TIME_SCALE,
+            new long[] {1_000_000, 1_500_000, 2_500_000},
+            new EventMessage[] {
+              newEventMessageWithId(1), newEventMessageWithId(2), newEventMessageWithId(3)
+            });
+    sampleStream.updateEventStream(afterSeekStream, /* eventStreamAppendable= */ true);
+
+    assertThat(registered).isTrue();
+    assertThat(countAfterEventBeforeSeek).isEqualTo(0);
+    assertThat(notificationCount.get()).isEqualTo(1);
   }
 
   private int readData(EventSampleStream sampleStream) {

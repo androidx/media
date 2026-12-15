@@ -217,6 +217,7 @@ public abstract class DecoderAudioRenderer<
    *     passthrough support) should be assumed.
    * @param audioProcessors Optional {@link AudioProcessor}s that will process audio before output.
    */
+  @SuppressWarnings("deprecation") // Needs Context-less DefaultAudioSink for audioCapabilities.
   public DecoderAudioRenderer(
       @Nullable Handler eventHandler,
       @Nullable AudioRendererEventListener eventListener,

@@ -18,6 +18,7 @@ package androidx.media3.effect;
 import static androidx.media3.effect.EffectsTestUtil.generateAndProcessFrames;
 import static androidx.media3.effect.EffectsTestUtil.getAndAssertOutputBitmaps;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.MAXIMUM_AVERAGE_PIXEL_ABSOLUTE_DIFFERENCE_DIFFERENT_DEVICE;
+import static androidx.media3.test.utils.BitmapPixelTestUtil.createRobotoTypefaceSpan;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.readBitmap;
@@ -30,7 +31,6 @@ import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.TypefaceSpan;
 import androidx.media3.common.GlTextureInfo;
 import androidx.media3.common.util.GlRect;
 import androidx.media3.common.util.Size;
@@ -79,7 +79,7 @@ public class ByteBufferGlEffectTest {
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
         text.setSpan(
-            new TypefaceSpan(/* family= */ "sans-serif"),
+            createRobotoTypefaceSpan(),
             /* start= */ 0,
             text.length(),
             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);

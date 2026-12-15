@@ -17,7 +17,10 @@ plugins { id("media3.android-application") }
 android {
   namespace = "androidx.media3.demo.session.automotive"
 
-  defaultConfig { minSdk = libs.versions.automotiveMinSdkVersion.get().toInt() }
+  defaultConfig {
+    // See https://developer.android.com/training/cars/media/automotive-os#automotive-module
+    minSdk = 28
+  }
 
   buildTypes {
     getByName("release") {

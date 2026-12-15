@@ -15,34 +15,26 @@
  */
 package androidx.media3.datasource.okhttp;
 
-import androidx.media3.datasource.DataSource;
-import androidx.media3.test.utils.DataSourceContractTest;
-import androidx.media3.test.utils.HttpDataSourceTestEnv;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.test.utils.HttpDataSourceContractTest;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import com.google.common.collect.ImmutableList;
-import java.util.List;
 import okhttp3.OkHttpClient;
-import org.junit.Rule;
 import org.junit.runner.RunWith;
 
-/** {@link DataSource} contract tests for {@link OkHttpDataSource}. */
+/** {@link HttpDataSource} contract tests for {@link OkHttpDataSource}. */
 @RunWith(AndroidJUnit4.class)
-public class OkHttpDataSourceContractTest extends DataSourceContractTest {
+public class OkHttpDataSourceContractTest extends HttpDataSourceContractTest {
 
-  @Rule public HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
-
-  @Override
-  protected DataSource createDataSource() {
-    return new OkHttpDataSource.Factory(new OkHttpClient()).createDataSource();
-  }
-
-  @Override
-  protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
-  }
+  private final OkHttpClient okHttpClient =
+      new OkHttpClient.Builder()
+          // Ensure that 'resource not found' tests fail fast (b/403179253).
+          .connectTimeout(800, MILLISECONDS)
+          .build();
 
   @Override
-  protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+  protected HttpDataSource.Factory createHttpDataSourceFactory() {
+    return new OkHttpDataSource.Factory(okHttpClient);
   }
 }

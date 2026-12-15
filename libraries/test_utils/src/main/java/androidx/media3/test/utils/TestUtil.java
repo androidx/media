@@ -58,6 +58,7 @@ import androidx.media3.database.DefaultDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.effect.HardwareBufferJni;
 import androidx.media3.exoplayer.audio.TeeAudioProcessor;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.extractor.DefaultExtractorInput;
@@ -1137,12 +1138,12 @@ public class TestUtil {
     EGLContext eglContext = GlUtil.createEglContext(eglDisplay);
     EGLSurface eglSurface = GlUtil.createFocusedPlaceholderEglSurface(eglContext, eglDisplay);
     try {
-      ImmutableList<SyncFenceWrapper> fences = GlUtil.createSyncFences(/* count= */ 1);
+      ImmutableList<SyncFenceWrapper> fences =
+          GlUtil.createSyncFences(/* count= */ 1, HardwareBufferJni.INSTANCE);
       assumeFalse("Native sync fences are not supported.", fences.isEmpty());
       return fences.get(0);
     } finally {
-      // The fence owns a native fence file descriptor that stays valid after the EGL objects are
-      // destroyed. GlUtil.createSyncFences() already destroys its EGLSync before returning.
+      // The fence stays valid after the EGL surface and context are destroyed.
       GlUtil.destroyEglSurface(eglDisplay, eglSurface);
       GlUtil.destroyEglContext(eglDisplay, eglContext);
     }

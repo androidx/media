@@ -15,7 +15,12 @@
  */
 package androidx.media3.docsamples.cast;
 
+import android.app.Application;
 import android.content.Context;
+import androidx.annotation.OptIn;
+import androidx.media3.cast.Cast;
+import androidx.media3.cast.CastParams;
+import androidx.media3.common.util.UnstableApi;
 import com.google.android.gms.cast.framework.CastOptions;
 import com.google.android.gms.cast.framework.OptionsProvider;
 import com.google.android.gms.cast.framework.SessionProvider;
@@ -23,10 +28,26 @@ import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /** Snippets for customize-castoptions.md. */
-@SuppressWarnings("unused")
+@SuppressWarnings({"unused", "ClassCanBeStatic"})
+@OptIn(markerClass = UnstableApi.class)
 public class CustomizeCastOptions {
 
   private CustomizeCastOptions() {}
+
+  // [START custom_cast_params]
+  public final class MainApplication extends Application {
+    // Add your receiver app ID in <APP_ID>.
+    private static final String APP_ID = "<APP_ID>";
+
+    @Override
+    public void onCreate() {
+      super.onCreate();
+      CastParams castParams = new CastParams.Builder().setReceiverApplicationId(APP_ID).build();
+      Cast.getSingletonInstance(this).initialize(castParams);
+    }
+  }
+
+  // [END custom_cast_params]
 
   /** Example class */
   // [START custom_options]

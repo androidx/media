@@ -31,6 +31,10 @@ static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC eglGetNativeClientBufferANDROID =
 static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES =
     nullptr;
 static PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR = nullptr;
+static PFNEGLCREATESYNCKHRPROC eglCreateSyncKHR = nullptr;
+static PFNEGLCLIENTWAITSYNCKHRPROC eglClientWaitSyncKHR = nullptr;
+static PFNEGLWAITSYNCKHRPROC eglWaitSyncKHR = nullptr;
+static PFNEGLDESTROYSYNCKHRPROC eglDestroySyncKHR = nullptr;
 
 static AHardwareBuffer* (*s_AHardwareBuffer_fromHardwareBuffer)(
     JNIEnv*, jobject) = nullptr;
@@ -493,6 +497,76 @@ jboolean nativeConvertYuy2ToYuv420Planes(
   return JNI_TRUE;
 }
 
+jlong nativeCreateEglSyncFence(JNIEnv* /* env */, jobject /* this */,
+                               jlong displayHandle) {
+  EGLDisplay display =
+      reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(displayHandle));
+  if (!eglCreateSyncKHR || !eglClientWaitSyncKHR || !eglDestroySyncKHR ||
+      display == EGL_NO_DISPLAY) {
+    return 0;  // EGL_NO_SYNC_KHR
+  }
+  const EGLint attrs[] = {EGL_NONE};
+  EGLSyncKHR eglSync = eglCreateSyncKHR(display, EGL_SYNC_FENCE_KHR, attrs);
+  if (eglSync == EGL_NO_SYNC_KHR) {
+    LOGE("eglCreateSyncKHR failed: 0x%x", eglGetError());
+    return 0;
+  }
+  return static_cast<jlong>(reinterpret_cast<uintptr_t>(eglSync));
+}
+
+jboolean nativeClientWaitEglSync(JNIEnv* /* env */, jobject /* this */,
+                                 jlong displayHandle, jlong eglSyncHandle,
+                                 jlong timeoutNs) {
+  EGLDisplay display =
+      reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(displayHandle));
+  if (!eglClientWaitSyncKHR || display == EGL_NO_DISPLAY ||
+      eglSyncHandle == 0) {
+    return JNI_FALSE;
+  }
+  EGLTimeKHR timeout =
+      timeoutNs < 0 ? EGL_FOREVER_KHR : static_cast<EGLTimeKHR>(timeoutNs);
+  EGLint result = eglClientWaitSyncKHR(
+      display,
+      reinterpret_cast<EGLSyncKHR>(static_cast<uintptr_t>(eglSyncHandle)),
+      /* flags= */ 0, timeout);
+  if (result != EGL_CONDITION_SATISFIED_KHR &&
+      result != EGL_TIMEOUT_EXPIRED_KHR) {
+    LOGE("eglClientWaitSyncKHR failed: 0x%x (0x%x)", result, eglGetError());
+  }
+  return result == EGL_CONDITION_SATISFIED_KHR ? JNI_TRUE : JNI_FALSE;
+}
+
+jboolean nativeWaitEglSync(JNIEnv* /* env */, jobject /* this */,
+                           jlong displayHandle, jlong eglSyncHandle) {
+  EGLDisplay display =
+      reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(displayHandle));
+  if (!eglWaitSyncKHR || display == EGL_NO_DISPLAY || eglSyncHandle == 0) {
+    return JNI_FALSE;
+  }
+  if (eglWaitSyncKHR(
+          display,
+          reinterpret_cast<EGLSyncKHR>(static_cast<uintptr_t>(eglSyncHandle)),
+          /* flags= */ 0) != EGL_TRUE) {
+    LOGE("eglWaitSyncKHR failed: 0x%x", eglGetError());
+    return JNI_FALSE;
+  }
+  return JNI_TRUE;
+}
+
+void nativeDestroyEglSync(JNIEnv* /* env */, jobject /* this */,
+                          jlong displayHandle, jlong eglSyncHandle) {
+  EGLDisplay display =
+      reinterpret_cast<EGLDisplay>(static_cast<uintptr_t>(displayHandle));
+  if (!eglDestroySyncKHR || display == EGL_NO_DISPLAY || eglSyncHandle == 0) {
+    return;
+  }
+  if (eglDestroySyncKHR(display, reinterpret_cast<EGLSyncKHR>(
+                                     static_cast<uintptr_t>(eglSyncHandle))) !=
+      EGL_TRUE) {
+    LOGE("eglDestroySyncKHR failed: 0x%x", eglGetError());
+  }
+}
+
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
   JNIEnv* env;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
@@ -514,6 +588,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
       return -1;
     }
   }
+  eglCreateSyncKHR =
+      (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+  eglClientWaitSyncKHR =
+      (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+  eglWaitSyncKHR = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
+  eglDestroySyncKHR =
+      (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
 
   jclass clazz = env->FindClass("androidx/media3/effect/HardwareBufferJni");
   if (!clazz) {
@@ -540,6 +621,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
        "(Ljava/nio/ByteBuffer;IIILjava/nio/ByteBuffer;IILjava/nio/ByteBuffer;"
        "IILjava/nio/ByteBuffer;III)Z",
        reinterpret_cast<void*>(nativeConvertYuy2ToYuv420Planes)},
+      {"nativeCreateEglSyncFence", "(J)J",
+       reinterpret_cast<void*>(nativeCreateEglSyncFence)},
+      {"nativeClientWaitEglSync", "(JJJ)Z",
+       reinterpret_cast<void*>(nativeClientWaitEglSync)},
+      {"nativeWaitEglSync", "(JJ)Z",
+       reinterpret_cast<void*>(nativeWaitEglSync)},
+      {"nativeDestroyEglSync", "(JJ)V",
+       reinterpret_cast<void*>(nativeDestroyEglSync)},
   };
   if (env->RegisterNatives(clazz, kMethods,
                            sizeof(kMethods) / sizeof(kMethods[0])) < 0) {

@@ -932,6 +932,88 @@ public class HlsMediaSourceTest {
   }
 
   @Test
+  public void refresh_dateTimeRemoved_updatesWindowStartAndPeriodPos() throws Exception {
+    String playlistUri = "fake://foo.bar/media0/playlist.m3u8";
+    String playlist1 =
+        "#EXTM3U\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-VERSION:3\n"
+            + "#EXT-X-MEDIA-SEQUENCE:0\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence0.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence1.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence2.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence3.ts\n";
+    String playlist2 =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-VERSION:3\n"
+            + "#EXT-X-MEDIA-SEQUENCE:2\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence2.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence3.ts\n"
+            + "#EXT-X-DISCONTINUITY\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence4.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence5.ts\n";
+    String playlist3 =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-VERSION:3\n"
+            + "#EXT-X-DISCONTINUITY-SEQUENCE:1\n"
+            + "#EXT-X-MEDIA-SEQUENCE:4\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence4.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence5.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence6.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence7.ts\n";
+    FakeDataSet fakeDataSet = new FakeDataSet().setData(playlistUri, Util.getUtf8Bytes(playlist1));
+    HlsMediaSource mediaSource =
+        new HlsMediaSource.Factory(dataType ->
+                new FakeDataSource.Factory().setFakeDataSet(fakeDataSet).createDataSource())
+            .setElapsedRealTimeOffsetMs(0)
+            .createMediaSource(MediaItem.fromUri(playlistUri));
+    List<Timeline> timelines = new ArrayList<>();
+    MediaSource.MediaSourceCaller mediaSourceCaller = (source, timeline) -> timelines.add(timeline);
+
+    mediaSource.prepareSource(mediaSourceCaller, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    runMainLooperUntil(() -> timelines.size() == 1);
+    fakeDataSet.setData(playlistUri, Util.getUtf8Bytes(playlist2));
+    runMainLooperUntil(/* maxTimeDiffMs= */ 10_000, () -> timelines.size() == 2);
+    fakeDataSet.setData(playlistUri, Util.getUtf8Bytes(playlist3));
+    runMainLooperUntil(/* maxTimeDiffMs= */ 10_000, () -> timelines.size() == 3);
+    mediaSource.releaseSource(mediaSourceCaller);
+
+    long initialWindowStartTimeMs = Util.parseXsDateTime("2020-01-01T00:00:00.000Z");
+    Timeline.Window window = new Timeline.Window();
+    Timeline.Period period = new Timeline.Period();
+    Timeline timeline0 = timelines.get(0);
+    assertThat(timeline0.getWindow(0, window).windowStartTimeMs)
+        .isEqualTo(initialWindowStartTimeMs);
+    assertThat(window.positionInFirstPeriodUs).isEqualTo(0L);
+    assertThat(timeline0.getPeriod(0, period).positionInWindowUs).isEqualTo(0L);
+    Timeline timeline1 = timelines.get(1);
+    assertThat(timeline1.getWindow(0, window).windowStartTimeMs)
+        .isEqualTo(initialWindowStartTimeMs + 8_000L);
+    assertThat(window.positionInFirstPeriodUs).isEqualTo(8_000_000L);
+    assertThat(timeline1.getPeriod(0, period).positionInWindowUs).isEqualTo(-8_000_000L);
+    Timeline timeline2 = timelines.get(2);
+    assertThat(timeline2.getWindow(0, window).windowStartTimeMs)
+        .isEqualTo(initialWindowStartTimeMs + 16_000L);
+    assertThat(window.positionInFirstPeriodUs).isEqualTo(16_000_000L);
+    assertThat(timeline2.getPeriod(0, period).positionInWindowUs).isEqualTo(-16_000_000L);
+  }
+
+  @Test
   public void canUpdateMediaItem_withIrrelevantFieldsChanged_returnsTrue() {
     String playlistUri = "http://test.test";
     MediaItem initialMediaItem =

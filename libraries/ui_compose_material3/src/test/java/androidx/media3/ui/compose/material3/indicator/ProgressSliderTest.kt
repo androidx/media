@@ -17,27 +17,54 @@
 package androidx.media3.ui.compose.material3.indicator
 
 import android.content.Context
+import android.os.Build
 import android.os.Looper
+import android.view.View
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.ComposeUiTestConfig
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertRangeInfoEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Player.STATE_READY
@@ -50,10 +77,13 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.ui.compose.material3.PlayerTokens
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.collect.ImmutableList
 import com.google.common.truth.Truth.assertThat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -69,8 +99,11 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 private const val SLIDER_TAG = "slider"
+private const val THUMB_TAG = "thumb"
+private const val LABEL_TAG = "label"
 
 /** Unit test for [ProgressSlider]. */
 @RunWith(AndroidJUnit4::class)
@@ -470,6 +503,765 @@ class ProgressSliderTest {
 
       // player2 should have scrubbing mode disabled at the end
       verify(player2).isScrubbingModeEnabled = false
+    }
+
+  @Test
+  fun slider_whenDragged_displaysSeekTimeLabelCenteredAboveThumb() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      val expectedLabel = "00:05"
+      var slop = 0f
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(player, Modifier.testTag(SLIDER_TAG), scope = backgroundScope)
+        }
+      }
+
+      // Label is hidden initially
+      composeTestRule.onNodeWithText(expectedLabel, useUnmergedTree = true).assertDoesNotExist()
+
+      // Drag from the center of the slider (which corresponds to 5 seconds)
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      // The label should now be displayed
+      composeTestRule.onNodeWithText(expectedLabel, useUnmergedTree = true).assertIsDisplayed()
+
+      val sliderBounds = composeTestRule.onNodeWithTag(SLIDER_TAG).fetchSemanticsNode().boundsInRoot
+      val labelBounds =
+        composeTestRule
+          .onNodeWithText(expectedLabel, useUnmergedTree = true)
+          .fetchSemanticsNode()
+          .boundsInRoot
+
+      // The label is centered above the thumb
+      assertThat(labelBounds.center.x).isWithin(1f).of(sliderBounds.center.x)
+      val handleHeightPx = with(composeTestRule.density) { PlayerTokens.HandleHeight.toPx() }
+      assertThat(labelBounds.bottom).isAtMost(sliderBounds.center.y - (handleHeightPx / 2))
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput { up() }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText(expectedLabel, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+  // Pressing without crossing touchSlop doesn't start a drag, so Material3 keeps the slider value
+  // at the current position until the pointer is released.
+  @Test
+  fun slider_whenPressed_displaysCurrentPositionLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      composeTestRule.setContent {
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(player, Modifier.testTag(SLIDER_TAG), scope = backgroundScope)
+        }
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput { down(center) }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText("00:05", useUnmergedTree = true).assertDoesNotExist()
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput { up() }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertDoesNotExist()
+      composeTestRule.onNodeWithText("00:05", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+  @Test
+  fun slider_whenFocused_displaysSeekTimeLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      composeTestRule.setContent {
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(player, Modifier.testTag(SLIDER_TAG), scope = backgroundScope)
+        }
+      }
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertDoesNotExist()
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).requestFocus()
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+  @Test
+  fun slider_whenUnfocused_hidesSeekTimeLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      val interactionSource = MutableInteractionSource()
+      composeTestRule.setContent {
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player,
+            Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            interactionSource = interactionSource,
+          )
+        }
+      }
+      val focus = FocusInteraction.Focus()
+      interactionSource.tryEmit(focus)
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertIsDisplayed()
+
+      interactionSource.tryEmit(FocusInteraction.Unfocus(focus))
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+  @Test
+  fun slider_whenDragCancelled_hidesSeekTimeLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      var slop = 0f
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(player, Modifier.testTag(SLIDER_TAG), scope = backgroundScope)
+        }
+      }
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      composeTestRule.onNodeWithText("00:05", useUnmergedTree = true).assertIsDisplayed()
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput { cancel() }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("00:05", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+  // A caller's interaction source can keep reporting interactions after seeking is disabled, for
+  // example when the current item becomes unseekable mid-drag.
+  @Test
+  fun thumb_seekingDisabledWhileInteracting_hidesLabel() =
+    runTest(testDispatcher) {
+      val seekableItem =
+        SimpleBasePlayer.MediaItemData.Builder("seekable")
+          .setIsSeekable(true)
+          .setDurationUs(10_000_000)
+          .build()
+      val unseekableItem =
+        SimpleBasePlayer.MediaItemData.Builder("unseekable")
+          .setIsSeekable(false)
+          .setDurationUs(10_000_000)
+          .build()
+      val player = FakePlayer(playlist = listOf(seekableItem, unseekableItem))
+      val interactionSource = MutableInteractionSource()
+      composeTestRule.setContent {
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player,
+            Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            interactionSource = interactionSource,
+          )
+        }
+      }
+      interactionSource.tryEmit(FocusInteraction.Focus())
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertIsDisplayed()
+
+      player.seekToNextMediaItem()
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).assertIsNotEnabled()
+      composeTestRule.onNodeWithText("00:00", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+  @Test
+  fun slider_customColors_appliesLabelContentColorToSeekTimeLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      composeTestRule.setContent {
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors = ProgressSliderDefaults.colors(labelContentColor = Color.Red),
+          )
+        }
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).requestFocus()
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      val textLayoutResults = mutableListOf<TextLayoutResult>()
+      composeTestRule
+        .onNodeWithText("00:00", useUnmergedTree = true)
+        .fetchSemanticsNode()
+        .config[GetTextLayoutResult]
+        .action
+        ?.invoke(textLayoutResults)
+      assertThat(textLayoutResults.first().layoutInput.style.color).isEqualTo(Color.Red)
+    }
+
+  @Test
+  fun thumb_customLabel_replacesSeekPositionLabel() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      val interactionSource = MutableInteractionSource()
+      var labelSliderValue = -1f
+      var slop = 0f
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player,
+            Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            interactionSource = interactionSource,
+            thumb = { sliderState ->
+              ProgressSliderDefaults.Thumb(this, sliderState, interactionSource) {
+                labelSliderValue = it.value
+                Text("Custom label")
+              }
+            },
+          )
+        }
+      }
+
+      composeTestRule.onNodeWithText("Custom label", useUnmergedTree = true).assertDoesNotExist()
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      composeTestRule.onNodeWithText("Custom label", useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithText("00:05", useUnmergedTree = true).assertDoesNotExist()
+      assertThat(labelSliderValue).isWithin(0.01f).of(0.5f)
+    }
+
+  // The modifier constrains the Material3 thumb, so it shrinks to 20dp instead of 44dp.
+  @Test
+  fun thumb_shortHeight_placesLabelAboveThumbTop() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      val interactionSource = MutableInteractionSource()
+      var slop = 0f
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player,
+            Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            interactionSource = interactionSource,
+            thumb = { sliderState ->
+              ProgressSliderDefaults.Thumb(
+                this,
+                sliderState,
+                interactionSource,
+                Modifier.height(20.dp).testTag(THUMB_TAG),
+                // Use a label without padding, so its bounds are its visible edges
+                label = { Box(Modifier.size(40.dp, 20.dp).testTag(LABEL_TAG)) },
+              )
+            },
+          )
+        }
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      val thumbBounds =
+        composeTestRule
+          .onNodeWithTag(THUMB_TAG, useUnmergedTree = true)
+          .fetchSemanticsNode()
+          .boundsInRoot
+      val labelBounds =
+        composeTestRule
+          .onNodeWithTag(LABEL_TAG, useUnmergedTree = true)
+          .fetchSemanticsNode()
+          .boundsInRoot
+      val spacePx = with(composeTestRule.density) { 12.dp.toPx() }
+      assertThat(thumbBounds.height).isWithin(1f).of(with(composeTestRule.density) { 20.dp.toPx() })
+      assertThat(labelBounds.bottom).isWithin(1f).of(thumbBounds.top - spacePx)
+    }
+
+  // The modifier enlarges the outer Box to 60dp, while the Material3 thumb stays 44dp and centered.
+  @Test
+  fun thumb_tallHeight_placesLabelAboveThumbTop() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      val interactionSource = MutableInteractionSource()
+      var slop = 0f
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        // Leave room above the slider so the label placed above the thumb stays within root bounds.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player,
+            Modifier.testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            interactionSource = interactionSource,
+            thumb = { sliderState ->
+              ProgressSliderDefaults.Thumb(
+                this,
+                sliderState,
+                interactionSource,
+                Modifier.height(60.dp).testTag(THUMB_TAG),
+                // Use a label without padding, so its bounds are its visible edges
+                label = { Box(Modifier.size(40.dp, 20.dp).testTag(LABEL_TAG)) },
+              )
+            },
+          )
+        }
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+
+      val outerBounds =
+        composeTestRule
+          .onNodeWithTag(THUMB_TAG, useUnmergedTree = true)
+          .fetchSemanticsNode()
+          .boundsInRoot
+      val labelBounds =
+        composeTestRule
+          .onNodeWithTag(LABEL_TAG, useUnmergedTree = true)
+          .fetchSemanticsNode()
+          .boundsInRoot
+      // The 44dp thumb is centered in the 60dp Box, so its top edge is 8dp below the Box's top
+      // edge.
+      val thumbTop = outerBounds.top + with(composeTestRule.density) { 8.dp.toPx() }
+      val spacePx = with(composeTestRule.density) { 12.dp.toPx() }
+      assertThat(outerBounds.height).isWithin(1f).of(with(composeTestRule.density) { 60.dp.toPx() })
+      assertThat(labelBounds.bottom).isWithin(1f).of(thumbTop - spacePx)
+    }
+
+  @Test
+  fun slider_customThumbAndTrack_rendersCustomSlots() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      player.setPosition(5_000)
+      var customThumbSliderValue = -1f
+      var customTrackEnabled = false
+
+      composeTestRule.setContent {
+        ProgressSlider(
+          player = player,
+          modifier = Modifier.testTag(SLIDER_TAG),
+          scope = backgroundScope,
+          thumb = { sliderState ->
+            customThumbSliderValue = sliderState.value
+            Box(Modifier.size(4.dp).testTag("customThumb"))
+          },
+          track = { _ ->
+            customTrackEnabled = changingProgressEnabled
+            Box(Modifier.fillMaxWidth().height(4.dp).testTag("customTrack"))
+          },
+        )
+      }
+
+      composeTestRule.onNodeWithTag("customThumb", useUnmergedTree = true).assertIsDisplayed()
+      composeTestRule.onNodeWithTag("customTrack", useUnmergedTree = true).assertIsDisplayed()
+      assertThat(customThumbSliderValue).isEqualTo(0.5f)
+      assertThat(customTrackEnabled).isTrue()
+    }
+
+  @Test
+  fun slider_emptyThumb_seeksOnDrag() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      var slop = 0f
+
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        ProgressSlider(
+          player = player,
+          modifier = Modifier.testTag(SLIDER_TAG),
+          scope = backgroundScope,
+          thumb = {},
+        )
+      }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput { up() }
+      testScheduler.runCurrent()
+
+      assertThat(player.currentPosition).isEqualTo(5_000)
+    }
+
+  @Test
+  fun bufferedSegmentBounds_ltr_spansFromThumbToBufferedPosition() {
+    val bounds =
+      bufferedSegmentBounds(
+        width = 100f,
+        thumbFraction = 0.2f,
+        bufferedFraction = 0.6f,
+        endCornerSize = 8f,
+        isRtl = false,
+      )
+
+    assertThat(bounds!!.start).isWithin(1e-4f).of(20f)
+    assertThat(bounds.endInclusive).isWithin(1e-4f).of(60f)
+  }
+
+  @Test
+  fun bufferedSegmentBounds_rtl_isMirrored() {
+    val bounds =
+      bufferedSegmentBounds(
+        width = 100f,
+        thumbFraction = 0.2f,
+        bufferedFraction = 0.6f,
+        endCornerSize = 8f,
+        isRtl = true,
+      )
+
+    assertThat(bounds!!.start).isWithin(1e-4f).of(40f)
+    assertThat(bounds.endInclusive).isWithin(1e-4f).of(80f)
+  }
+
+  @Test
+  fun bufferedSegmentBounds_bufferedPositionBehindThumb_returnsNull() {
+    val bounds =
+      bufferedSegmentBounds(
+        width = 100f,
+        thumbFraction = 0.2f,
+        bufferedFraction = 0.15f,
+        endCornerSize = 8f,
+        isRtl = false,
+      )
+
+    assertThat(bounds).isNull()
+  }
+
+  @Test
+  fun bufferedSegmentBounds_beyondTrack_isCoercedIntoTrack() {
+    val bounds =
+      bufferedSegmentBounds(
+        width = 100f,
+        thumbFraction = 0.8f,
+        bufferedFraction = 1.2f,
+        endCornerSize = 8f,
+        isRtl = true,
+      )
+
+    assertThat(bounds!!.start).isWithin(1e-4f).of(0f)
+    assertThat(bounds.endInclusive).isWithin(1e-4f).of(20f)
+  }
+
+  @Test
+  fun bufferedSegmentBounds_thumbWithinEndCorner_returnsNull() {
+    val bounds =
+      bufferedSegmentBounds(
+        width = 100f,
+        thumbFraction = 0.95f,
+        bufferedFraction = 1f,
+        endCornerSize = 8f,
+        isRtl = false,
+      )
+
+    assertThat(bounds).isNull()
+  }
+
+  @Test
+  fun adGroupMarkerCenter_midroll_isCenteredOnPosition() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0.5f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(50f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_preroll_staysWithinTrack() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(2f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_postroll_staysWithinTrack() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 1f, markerWidth = 4f, isRtl = false)
+
+    assertThat(center).isWithin(1e-4f).of(98f)
+  }
+
+  @Test
+  fun adGroupMarkerCenter_rtl_isMirrored() {
+    val center =
+      adGroupMarkerCenter(width = 100f, positionFraction = 0.25f, markerWidth = 4f, isRtl = true)
+
+    assertThat(center).isWithin(1e-4f).of(75f)
+  }
+
+  @Test
+  @Config(minSdk = 26)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun slider_adGroups_drawsUnplayedAndPlayedMarkers() =
+    runTest(testDispatcher) {
+      val adPlaybackState =
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 2_500_000L, 7_500_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+      val player =
+        FakePlayer(
+          playbackState = STATE_READY,
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("ItemWithAds")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000L)
+                .setPeriods(
+                  listOf(
+                    SimpleBasePlayer.PeriodData.Builder("Period")
+                      .setDurationUs(10_000_000L)
+                      .setAdPlaybackState(adPlaybackState)
+                      .build()
+                  )
+                )
+                .build()
+            ),
+        )
+
+      lateinit var hostView: View
+      composeTestRule.setContent {
+        hostView = LocalView.current
+        // Leave room above the slider so API 35+ edge-to-edge status bar chrome doesn't overlap it.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.width(200.dp).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors =
+              ProgressSliderDefaults.colors(
+                activeTrackColor = Color.Red,
+                inactiveTrackColor = Color.Red,
+                bufferedTrackColor = Color.Red,
+                adMarkerColor = Color.Yellow,
+                playedAdMarkerColor = Color.Blue,
+              ),
+            thumb = {},
+          )
+        }
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      waitForFrameCommit(hostView)
+
+      val pixels = composeTestRule.onNodeWithTag(SLIDER_TAG).captureToImage().toPixelMap()
+      val centerY = pixels.height / 2
+      val trackColors = setOf(Color.Red, Color.Blue, Color.Yellow)
+      val trackColumns = (0 until pixels.width).filter { pixels[it, centerY] in trackColors }
+      assertThat(trackColumns).isNotEmpty()
+      val trackLeft = trackColumns.first()
+      val trackWidth = trackColumns.last() - trackLeft + 1
+      assertThat(pixels[trackLeft + trackWidth / 4, centerY]).isEqualTo(Color.Blue)
+      assertThat(pixels[trackLeft + trackWidth / 2, centerY]).isEqualTo(Color.Red)
+      assertThat(pixels[trackLeft + trackWidth * 3 / 4, centerY]).isEqualTo(Color.Yellow)
+    }
+
+  @Test
+  @Config(minSdk = 26)
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun slider_adGroupsWithDefaultPlayedColor_hidesPlayedMarker() =
+    runTest(testDispatcher) {
+      val adPlaybackState =
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 2_500_000L, 7_500_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+      val player =
+        FakePlayer(
+          playbackState = STATE_READY,
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("ItemWithAds")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000L)
+                .setPeriods(
+                  listOf(
+                    SimpleBasePlayer.PeriodData.Builder("Period")
+                      .setDurationUs(10_000_000L)
+                      .setAdPlaybackState(adPlaybackState)
+                      .build()
+                  )
+                )
+                .build()
+            ),
+        )
+
+      lateinit var hostView: View
+      composeTestRule.setContent {
+        hostView = LocalView.current
+        // Leave room above the slider so API 35+ edge-to-edge status bar chrome doesn't overlap it.
+        Box(modifier = Modifier.padding(top = 100.dp)) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.width(200.dp).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+            colors =
+              ProgressSliderDefaults.colors(
+                activeTrackColor = Color.Red,
+                inactiveTrackColor = Color.Red,
+                bufferedTrackColor = Color.Red,
+                adMarkerColor = Color.Yellow,
+              ),
+            thumb = {},
+          )
+        }
+      }
+      composeTestRule.waitForIdle()
+      testScheduler.runCurrent()
+      waitForFrameCommit(hostView)
+
+      val pixels = composeTestRule.onNodeWithTag(SLIDER_TAG).captureToImage().toPixelMap()
+      val centerY = pixels.height / 2
+      val trackColors = setOf(Color.Red, Color.Yellow)
+      val trackColumns = (0 until pixels.width).filter { pixels[it, centerY] in trackColors }
+      assertThat(trackColumns).isNotEmpty()
+      val trackLeft = trackColumns.first()
+      val trackWidth = trackColumns.last() - trackLeft + 1
+      assertThat(pixels[trackLeft + trackWidth / 4, centerY]).isEqualTo(Color.Red)
+      assertThat(pixels[trackLeft + trackWidth * 3 / 4, centerY]).isEqualTo(Color.Yellow)
     }
 
   @Test
@@ -995,6 +1787,117 @@ class ProgressSliderTest {
       assertThat(player.scrubbingModeParameters.fractionalSeekToleranceAfter).isEqualTo(0.1)
     }
 
+  @Test
+  fun slider_focusedHorizontallyViaDpad_doesNotSeekOrInvokeFinished() =
+    runTest(testDispatcher) {
+      val fakePlayer =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      fakePlayer.setPosition(3_000)
+      val player = mock(ExoPlayer::class.java, delegatesTo<Any>(fakePlayer))
+      var onValueChangeFinishedCount = 0
+      val adjacentButtonFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        Row(modifier = Modifier.fillMaxWidth()) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.weight(1f).testTag(SLIDER_TAG),
+            onValueChangeFinished = { onValueChangeFinishedCount++ },
+            scope = backgroundScope,
+          )
+          Button(onClick = {}, modifier = Modifier.focusRequester(adjacentButtonFocusRequester)) {}
+        }
+      }
+      composeTestRule.runOnIdle { adjacentButtonFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).assertIsFocused()
+      assertThat(player.currentPosition).isEqualTo(3_000)
+      assertThat(onValueChangeFinishedCount).isEqualTo(0)
+      verify(player, never()).isScrubbingModeEnabled = false
+    }
+
+  @Test
+  fun slider_focusedViaDpadAfterPriorSeek_retainsCurrentPosition() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      var slop = 0f
+      val adjacentButtonFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        Row(modifier = Modifier.fillMaxWidth()) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.weight(1f).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+          )
+          Button(onClick = {}, modifier = Modifier.focusRequester(adjacentButtonFocusRequester)) {}
+        }
+      }
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+        up()
+      }
+      assertThat(player.currentPosition).isEqualTo(5_000)
+      player.setPosition(7_000)
+      composeTestRule.runOnIdle { adjacentButtonFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).assertIsFocused()
+      assertThat(player.currentPosition).isEqualTo(7_000)
+    }
+
+  @Test
+  fun slider_dpadKeyWhenFocused_seeksAndInvokesFinished() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      player.setPosition(3_000)
+      var onValueChangeFinishedCount = 0
+      val sliderFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        ProgressSlider(
+          player = player,
+          modifier = Modifier.focusRequester(sliderFocusRequester).testTag(SLIDER_TAG),
+          onValueChangeFinished = { onValueChangeFinishedCount++ },
+          scope = backgroundScope,
+        )
+      }
+      composeTestRule.runOnIdle { sliderFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+
+      assertThat(player.currentPosition).isGreaterThan(3_000)
+      assertThat(onValueChangeFinishedCount).isEqualTo(1)
+    }
+
   private fun createExoPlayer(): ExoPlayer {
     val context = ApplicationProvider.getApplicationContext<Context>()
     return TestExoPlayerBuilder(context).build().also { playersToRelease.add(it) }
@@ -1004,5 +1907,24 @@ class ProgressSliderTest {
     composeTestRule
       .onNodeWithTag(SLIDER_TAG)
       .assertRangeInfoEquals(ProgressBarRangeInfo(current = value, range = 0f..1f, steps = 0))
+  }
+
+  private fun waitForFrameCommit(hostView: View) {
+    // On API 37+, Robolectric enables real draw traversals backed by an asynchronous RenderThread,
+    // while Compose's captureToImage() skips waiting for FrameCommitCallback on Robolectric. Force
+    // a redraw and wait for the frame to commit before reading pixels via PixelCopy.
+    if (Build.VERSION.SDK_INT >= 37) {
+      val latch = CountDownLatch(1)
+      composeTestRule.runOnIdle {
+        hostView.rootView.viewTreeObserver.registerFrameCommitCallback { latch.countDown() }
+        hostView.rootView.invalidate()
+      }
+      composeTestRule.waitUntil(timeoutMillis = 2_000) {
+        composeTestRule.runOnUiThread { hostView.rootView.invalidate() }
+        shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+        latch.await(10, TimeUnit.MILLISECONDS)
+      }
+    }
   }
 }

@@ -23,6 +23,7 @@ data class Media3Module(
   val publishedToGmaven: Boolean = artifactId != null,
   val includeInCompositeBuild: Boolean = true,
   val allowKt: Boolean = true,
+  val checkNullness: Boolean = true,
 ) {
   init {
     require(!publishedToGmaven || (artifactId != null && name != null)) {

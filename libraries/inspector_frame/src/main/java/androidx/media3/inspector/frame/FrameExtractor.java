@@ -283,6 +283,9 @@ public final class FrameExtractor implements AutoCloseable {
    *       frame during extraction, reducing memory usage and accelerating processing.
    * </ul>
    *
+   * <p>Cancelling the returned {@link ListenableFuture} aborts the extraction request even if it is
+   * already in progress, allowing subsequent requests to proceed.
+   *
    * @param positionMs The time position in the {@link MediaItem} for which a frame is extracted, in
    *     milliseconds.
    * @return A {@link ListenableFuture} of the result.
@@ -317,6 +320,9 @@ public final class FrameExtractor implements AutoCloseable {
    * <p><b>Performance Guidelines:</b> If a full-resolution thumbnail is not required, consider
    * applying a {@link Presentation} effect (e.g., {@code Presentation.createForHeight(480)}) to
    * downscale the frame during extraction. This reduces memory usage and accelerates processing.
+   *
+   * <p>Cancelling the returned {@link ListenableFuture} aborts the extraction request even if it is
+   * already in progress, allowing subsequent requests to proceed.
    *
    * @return A {@link ListenableFuture} of the result.
    */

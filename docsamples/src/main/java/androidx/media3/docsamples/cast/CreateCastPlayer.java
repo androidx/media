@@ -16,6 +16,7 @@
 package androidx.media3.docsamples.cast;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -24,6 +25,7 @@ import android.os.IBinder;
 import android.view.Menu;
 import android.view.MenuItem;
 import androidx.annotation.OptIn;
+import androidx.media3.cast.Cast;
 import androidx.media3.cast.CastPlayer;
 import androidx.media3.cast.MediaRouteButtonFactory;
 import androidx.media3.cast.MediaRouteButtonViewProvider;
@@ -42,11 +44,28 @@ import com.google.common.util.concurrent.ListenableFuture;
 import java.util.concurrent.Executor;
 
 /** Snippets for create-castplayer.md. */
-@SuppressWarnings({"unused", "CheckReturnValue", "EffectivelyPrivate", "ControlFlowWithEmptyBody"})
+@SuppressWarnings({
+  "unused",
+  "CheckReturnValue",
+  "EffectivelyPrivate",
+  "ControlFlowWithEmptyBody",
+  "ClassCanBeStatic"
+})
 @OptIn(markerClass = UnstableApi.class)
 public class CreateCastPlayer {
 
   private CreateCastPlayer() {}
+
+  // [START initialize_cast]
+  public final class MainApplication extends Application {
+    @Override
+    public void onCreate() {
+      super.onCreate();
+      Cast.getSingletonInstance(this).initialize();
+    }
+  }
+
+  // [END initialize_cast]
 
   private static class CreatePlayerExample extends Service {
     private final Context context = null;

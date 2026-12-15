@@ -1242,6 +1242,852 @@ public class DefaultHlsPlaylistTrackerTest {
     assertThat(wasCanceledEvents).containsExactly(false, false, false, true, false, true).inOrder();
   }
 
+  @Test
+  public void refresh_dateTimeRemoved_shiftsStartTimeAndKeepsDateTimeFlag() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String firstMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String secondMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {"/multivariant.m3u8", "/playlist.m3u8", "/playlist.m3u8"},
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondMediaPlaylist));
+
+    List<HlsMediaPlaylist> mediaPlaylists =
+        runPlaylistTrackerAndCollectMediaPlaylists(
+            new DefaultHttpDataSource.Factory(),
+            /* downloadExecutorSupplier= */ null,
+            Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+            /* awaitedMediaPlaylistCount= */ 2);
+
+    assertRequestUrlsCalled(httpUrls);
+    HlsMediaPlaylist firstSnapshot = mediaPlaylists.get(0);
+    HlsMediaPlaylist secondSnapshot = mediaPlaylists.get(1);
+    assertThat(firstSnapshot.hasProgramDateTime).isTrue();
+    assertThat(secondSnapshot.hasProgramDateTime).isTrue();
+    assertThat(secondSnapshot.startTimeUs).isEqualTo(firstSnapshot.startTimeUs + 4_000_000L);
+  }
+
+  @Test
+  public void refresh_primaryGapWithoutDateTime_clearsDateTimeAndRecovers() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String firstMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String secondMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:15\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence15.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence16.ts\n";
+    String thirdMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:16\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence16.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence17.ts\n";
+    String fourthMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:17\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:01:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence17.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence18.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/playlist.m3u8",
+              "/playlist.m3u8",
+              "/playlist.m3u8",
+              "/playlist.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(thirdMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(fourthMediaPlaylist));
+
+    List<HlsMediaPlaylist> mediaPlaylists =
+        runPlaylistTrackerAndCollectMediaPlaylists(
+            new DefaultHttpDataSource.Factory(),
+            /* downloadExecutorSupplier= */ null,
+            Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+            /* awaitedMediaPlaylistCount= */ 4);
+
+    assertRequestUrlsCalled(httpUrls);
+    HlsMediaPlaylist firstSnapshot = mediaPlaylists.get(0);
+    HlsMediaPlaylist secondSnapshot = mediaPlaylists.get(1);
+    HlsMediaPlaylist thirdSnapshot = mediaPlaylists.get(2);
+    HlsMediaPlaylist fourthSnapshot = mediaPlaylists.get(3);
+    assertThat(firstSnapshot.hasProgramDateTime).isTrue();
+    assertThat(secondSnapshot.hasProgramDateTime).isFalse();
+    assertThat(secondSnapshot.startTimeUs).isEqualTo(firstSnapshot.startTimeUs);
+    assertThat(thirdSnapshot.hasProgramDateTime).isFalse();
+    assertThat(thirdSnapshot.startTimeUs).isEqualTo(secondSnapshot.startTimeUs + 4_000_000L);
+    assertThat(fourthSnapshot.hasProgramDateTime).isTrue();
+    assertThat(fourthSnapshot.startTimeUs)
+        .isEqualTo(Util.msToUs(Util.parseXsDateTime("2020-01-01T00:01:00.000Z")));
+  }
+
+  @Test
+  public void refresh_audioGapBeforePrimary_alignsStartTimeAndClearsDateTime() throws Exception {
+    String multivariantPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"en\",URI=\"/audio.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO=\"audio\"\n"
+            + "/video.m3u8\n";
+    String firstVideoPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "v10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v11.ts\n";
+    String firstAudioPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "a10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "a11.ts\n";
+    String secondAudioPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:15\n"
+            + "#EXTINF:4.00000,\n"
+            + "a15.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "a16.ts\n";
+    String secondVideoPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:15\n"
+            + "#EXTINF:4.00000,\n"
+            + "v15.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v16.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8", "/video.m3u8", "/audio.m3u8", "/audio.m3u8", "/video.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstVideoPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstAudioPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondAudioPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondVideoPlaylist));
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    Uri videoUri = Uri.parse(mockWebServer.url("/video.m3u8").toString());
+    Uri audioUri = Uri.parse(mockWebServer.url("/audio.m3u8").toString());
+
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(videoUri));
+    playlistTracker.refreshPlaylist(audioUri);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(audioUri));
+    playlistTracker.getPlaylistSnapshot(audioUri, /* isForPlayback= */ true);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(audioUri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 15;
+        });
+    HlsMediaPlaylist audioAfterGap =
+        playlistTracker.getPlaylistSnapshot(audioUri, /* isForPlayback= */ false);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(videoUri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 15;
+        });
+    HlsMediaPlaylist videoAfterGap =
+        playlistTracker.getPlaylistSnapshot(videoUri, /* isForPlayback= */ false);
+    long initialStartTimeUs = playlistTracker.getInitialStartTimeUs();
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(audioAfterGap).isNotNull();
+    assertThat(audioAfterGap.hasProgramDateTime).isFalse();
+    assertThat(audioAfterGap.startTimeUs).isEqualTo(initialStartTimeUs);
+    assertThat(videoAfterGap).isNotNull();
+    assertThat(videoAfterGap.hasProgramDateTime).isFalse();
+    assertThat(videoAfterGap.startTimeUs).isEqualTo(initialStartTimeUs);
+  }
+
+  @Test
+  public void refresh_nonPrimaryGapAtPrimaryStart_clearsDateTime() throws Exception {
+    String multivariantPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"en\",URI=\"/audio.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO=\"audio\"\n"
+            + "/video.m3u8\n";
+    String firstVideoPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "v10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v11.ts\n";
+    String firstAudioPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "a10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "a11.ts\n";
+    String secondVideoPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "v12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v13.ts\n";
+    String secondAudioPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:15\n"
+            + "#EXTINF:4.00000,\n"
+            + "a15.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "a16.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8", "/video.m3u8", "/audio.m3u8", "/video.m3u8", "/audio.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstVideoPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstAudioPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondVideoPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondAudioPlaylist));
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    Uri videoUri = Uri.parse(mockWebServer.url("/video.m3u8").toString());
+    Uri audioUri = Uri.parse(mockWebServer.url("/audio.m3u8").toString());
+
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(videoUri));
+    playlistTracker.refreshPlaylist(audioUri);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(audioUri));
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(videoUri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 12;
+        });
+    playlistTracker.refreshPlaylist(audioUri);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(audioUri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 15;
+        });
+    HlsMediaPlaylist videoAfterAdvance =
+        playlistTracker.getPlaylistSnapshot(videoUri, /* isForPlayback= */ false);
+    HlsMediaPlaylist audioAfterGap =
+        playlistTracker.getPlaylistSnapshot(audioUri, /* isForPlayback= */ false);
+    long initialStartTimeUs = playlistTracker.getInitialStartTimeUs();
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(videoAfterAdvance).isNotNull();
+    assertThat(videoAfterAdvance.hasProgramDateTime).isTrue();
+    assertThat(videoAfterAdvance.startTimeUs).isEqualTo(initialStartTimeUs + 8_000_000L);
+    assertThat(audioAfterGap).isNotNull();
+    assertThat(audioAfterGap.hasProgramDateTime).isFalse();
+    assertThat(audioAfterGap.startTimeUs).isEqualTo(initialStartTimeUs + 8_000_000L);
+  }
+
+  @Test
+  public void refresh_staleVariantGapWithoutDateTime_usesPrimaryStartAndFlag() throws Exception {
+    String multivariantPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000\n"
+            + "/variant0.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=2560000\n"
+            + "/variant1.m3u8\n";
+    String firstVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_12.ts\n";
+    String firstVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_11.ts\n";
+    String secondVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_13.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_14.ts\n";
+    String thirdVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:13\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_13.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_14.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_15.ts\n";
+    String secondVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:13\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_13.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_14.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/variant0.m3u8",
+              "/variant1.m3u8",
+              "/variant0.m3u8",
+              "/variant0.m3u8",
+              "/variant1.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant1Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(thirdVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant1Playlist));
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    Uri variant0Uri = Uri.parse(mockWebServer.url("/variant0.m3u8").toString());
+    Uri variant1Uri = Uri.parse(mockWebServer.url("/variant1.m3u8").toString());
+
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylist -> {},
+        BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(variant0Uri));
+    playlistTracker.refreshPlaylist(variant1Uri);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(variant1Uri));
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant0Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 13;
+        });
+    playlistTracker.refreshPlaylist(variant1Uri);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 13;
+        });
+    HlsMediaPlaylist variant1Refreshed =
+        playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+    long initialStartTimeUs = playlistTracker.getInitialStartTimeUs();
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(variant1Refreshed).isNotNull();
+    assertThat(variant1Refreshed.hasProgramDateTime).isTrue();
+    assertThat(variant1Refreshed.startTimeUs).isEqualTo(initialStartTimeUs + 12_000_000L);
+  }
+
+  @Test
+  public void refresh_neverHadDateTime_keepsFlagFalseAndAdvancesStartTime() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String firstMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String secondMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n";
+    String thirdMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence13.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8", "/playlist.m3u8", "/playlist.m3u8", "/playlist.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(thirdMediaPlaylist));
+
+    List<HlsMediaPlaylist> mediaPlaylists =
+        runPlaylistTrackerAndCollectMediaPlaylists(
+            new DefaultHttpDataSource.Factory(),
+            /* downloadExecutorSupplier= */ null,
+            Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+            /* awaitedMediaPlaylistCount= */ 3);
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(mediaPlaylists.get(0).hasProgramDateTime).isFalse();
+    assertThat(mediaPlaylists.get(0).startTimeUs).isEqualTo(0L);
+    assertThat(mediaPlaylists.get(1).hasProgramDateTime).isFalse();
+    assertThat(mediaPlaylists.get(1).startTimeUs).isEqualTo(4_000_000L);
+    assertThat(mediaPlaylists.get(2).hasProgramDateTime).isFalse();
+    assertThat(mediaPlaylists.get(2).startTimeUs).isEqualTo(8_000_000L);
+  }
+
+  @Test
+  public void switchVariant_afterDateTimeRemoved_keepsDateTimeAndAdvances() throws Exception {
+    String multivariantPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000\n"
+            + "/variant0.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=2560000\n"
+            + "/variant1.m3u8\n";
+    String firstVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_11.ts\n";
+    String secondVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_12.ts\n";
+    String firstVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_12.ts\n";
+    String secondVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_13.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/variant0.m3u8",
+              "/variant0.m3u8",
+              "/variant1.m3u8",
+              "/variant1.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant1Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant1Playlist));
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    List<HlsMediaPlaylist> primaryPlaylists = new ArrayList<>();
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        primaryPlaylists::add,
+        BandwidthMeter.NO_OP);
+    Uri variant0Uri = Uri.parse(mockWebServer.url("/variant0.m3u8").toString());
+    Uri variant1Uri = Uri.parse(mockWebServer.url("/variant1.m3u8").toString());
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant0Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 11;
+        });
+
+    playlistTracker.refreshPlaylist(variant1Uri);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(variant1Uri));
+    HlsMediaPlaylist variant1InitialSnapshot =
+        playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ true);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 12;
+        });
+    HlsMediaPlaylist variant1RefreshedSnapshot =
+        playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+    long initialStartTimeUs = playlistTracker.getInitialStartTimeUs();
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(variant1InitialSnapshot).isNotNull();
+    assertThat(variant1InitialSnapshot.hasProgramDateTime).isTrue();
+    assertThat(variant1InitialSnapshot.startTimeUs).isEqualTo(initialStartTimeUs + 4_000_000L);
+    assertThat(variant1RefreshedSnapshot).isNotNull();
+    assertThat(variant1RefreshedSnapshot.hasProgramDateTime).isTrue();
+    assertThat(variant1RefreshedSnapshot.startTimeUs).isEqualTo(initialStartTimeUs + 8_000_000L);
+    assertThat(primaryPlaylists.get(primaryPlaylists.size() - 1))
+        .isEqualTo(variant1RefreshedSnapshot);
+  }
+
+  @Test
+  public void switchVariant_withoutProgramDateTime_keepsDateTimeFalse() throws Exception {
+    String multivariantPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000\n"
+            + "/variant0.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=2560000\n"
+            + "/variant1.m3u8\n";
+    String firstVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_11.ts\n";
+    String secondVariant0Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v0_12.ts\n";
+    String firstVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_11.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_12.ts\n";
+    String secondVariant1Playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:12\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_12.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "v1_13.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8",
+              "/variant0.m3u8",
+              "/variant0.m3u8",
+              "/variant1.m3u8",
+              "/variant1.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant0Playlist),
+            new MockResponse().setResponseCode(200).setBody(firstVariant1Playlist),
+            new MockResponse().setResponseCode(200).setBody(secondVariant1Playlist));
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            new DefaultHlsPlaylistParserFactory(),
+            /* cmcdConfiguration= */ null,
+            () -> ReleasableExecutor.from(directExecutor(), e -> {}));
+    List<HlsMediaPlaylist> primaryPlaylists = new ArrayList<>();
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        primaryPlaylists::add,
+        BandwidthMeter.NO_OP);
+    Uri variant0Uri = Uri.parse(mockWebServer.url("/variant0.m3u8").toString());
+    Uri variant1Uri = Uri.parse(mockWebServer.url("/variant1.m3u8").toString());
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant0Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 11;
+        });
+
+    playlistTracker.refreshPlaylist(variant1Uri);
+    RobolectricUtil.runMainLooperUntil(() -> playlistTracker.isSnapshotValid(variant1Uri));
+    HlsMediaPlaylist variant1InitialSnapshot =
+        playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ true);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000,
+        () -> {
+          HlsMediaPlaylist snapshot =
+              playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+          return snapshot != null && snapshot.mediaSequence == 12;
+        });
+    HlsMediaPlaylist variant1RefreshedSnapshot =
+        playlistTracker.getPlaylistSnapshot(variant1Uri, /* isForPlayback= */ false);
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(variant1InitialSnapshot).isNotNull();
+    assertThat(variant1InitialSnapshot.hasProgramDateTime).isFalse();
+    assertThat(variant1InitialSnapshot.startTimeUs).isEqualTo(4_000_000L);
+    assertThat(variant1RefreshedSnapshot).isNotNull();
+    assertThat(variant1RefreshedSnapshot.hasProgramDateTime).isFalse();
+    assertThat(variant1RefreshedSnapshot.startTimeUs).isEqualTo(8_000_000L);
+    assertThat(primaryPlaylists.get(primaryPlaylists.size() - 1))
+        .isEqualTo(variant1RefreshedSnapshot);
+  }
+
+  @Test
+  public void refresh_statelessParserWithParts_doesNotDoubleCountParts() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String partOnlyPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=1.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00.000Z\n"
+            + "#EXT-X-PART:DURATION=1.00000,URI=\"part10.0.ts\"\n";
+    String oneSegmentWithTrailingPartPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=1.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXT-X-PART:DURATION=1.00000,URI=\"part11.0.ts\"\n";
+    String nextSegmentPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {
+              "/multivariant.m3u8", "/playlist.m3u8", "/playlist.m3u8", "/playlist.m3u8"
+            },
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(partOnlyPlaylist),
+            new MockResponse().setResponseCode(200).setBody(oneSegmentWithTrailingPartPlaylist),
+            new MockResponse().setResponseCode(200).setBody(nextSegmentPlaylist));
+    // Force tracker-level start-time derivation without parser-level previousPlaylist history.
+    HlsPlaylistParserFactory statelessParserFactory =
+        new HlsPlaylistParserFactory() {
+          @Override
+          public ParsingLoadable.Parser<HlsPlaylist> createPlaylistParser() {
+            return new HlsPlaylistParser();
+          }
+
+          @Override
+          public ParsingLoadable.Parser<HlsPlaylist> createPlaylistParser(
+              HlsMultivariantPlaylist multivariant,
+              @Nullable HlsMediaPlaylist previousMediaPlaylist) {
+            return new HlsPlaylistParser();
+          }
+        };
+    DefaultHlsPlaylistTracker playlistTracker =
+        new DefaultHlsPlaylistTracker(
+            dataType -> new DefaultHttpDataSource.Factory().createDataSource(),
+            new DefaultLoadErrorHandlingPolicy(),
+            statelessParserFactory,
+            /* cmcdConfiguration= */ null,
+            /* downloadExecutorSupplier= */ null);
+    List<HlsMediaPlaylist> mediaPlaylists = new ArrayList<>();
+
+    playlistTracker.start(
+        Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+        new MediaSourceEventListener.EventDispatcher(),
+        mediaPlaylists::add,
+        BandwidthMeter.NO_OP);
+    RobolectricUtil.runMainLooperUntil(
+        /* maxTimeDiffMs= */ 10_000, () -> mediaPlaylists.size() >= 3);
+    playlistTracker.stop();
+
+    assertRequestUrlsCalled(httpUrls);
+    HlsMediaPlaylist firstSnapshot = mediaPlaylists.get(0);
+    HlsMediaPlaylist secondSnapshot = mediaPlaylists.get(1);
+    HlsMediaPlaylist thirdSnapshot = mediaPlaylists.get(2);
+    assertThat(firstSnapshot.hasProgramDateTime).isTrue();
+    assertThat(secondSnapshot.hasProgramDateTime).isTrue();
+    assertThat(secondSnapshot.startTimeUs).isEqualTo(firstSnapshot.startTimeUs);
+    assertThat(thirdSnapshot.hasProgramDateTime).isTrue();
+    assertThat(thirdSnapshot.startTimeUs).isEqualTo(firstSnapshot.startTimeUs + 4_000_000L);
+  }
+
+  @Test
+  public void start_mediaSequenceJumpOverIntMax_doesNotThrow() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String firstMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:0\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence0.ts\n";
+    String secondMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-MEDIA-SEQUENCE:3000000000\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence3000000000.ts\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {"/multivariant.m3u8", "/playlist.m3u8", "/playlist.m3u8"},
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondMediaPlaylist));
+
+    List<HlsMediaPlaylist> mediaPlaylists =
+        runPlaylistTrackerAndCollectMediaPlaylists(
+            new DefaultHttpDataSource.Factory(),
+            /* downloadExecutorSupplier= */ null,
+            Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+            /* awaitedMediaPlaylistCount= */ 2);
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(mediaPlaylists.get(1).mediaSequence).isEqualTo(3_000_000_000L);
+    assertThat(mediaPlaylists.get(1).discontinuitySequence).isEqualTo(0);
+    assertThat(mediaPlaylists.get(1).startTimeUs).isEqualTo(0L);
+  }
+
+  @Test
+  public void refresh_loadedPlaylistWithOnlyParts_doesNotThrow() throws Exception {
+    String multivariantPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000\n/playlist.m3u8\n";
+    String firstMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:2\n"
+            + "#EXT-X-MEDIA-SEQUENCE:10\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence10.ts\n"
+            + "#EXTINF:4.00000,\n"
+            + "fileSequence11.ts\n";
+    String secondMediaPlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:60\n"
+            + "#EXT-X-VERSION:6\n"
+            + "#EXT-X-PART-INF:PART-TARGET=1.0\n"
+            + "#EXT-X-MEDIA-SEQUENCE:11\n"
+            + "#EXT-X-PART:DURATION=1.00000,URI=\"part11.0.ts\"\n";
+    List<HttpUrl> httpUrls =
+        enqueueWebServerResponses(
+            new String[] {"/multivariant.m3u8", "/playlist.m3u8", "/playlist.m3u8"},
+            new MockResponse().setResponseCode(200).setBody(multivariantPlaylist),
+            new MockResponse().setResponseCode(200).setBody(firstMediaPlaylist),
+            new MockResponse().setResponseCode(200).setBody(secondMediaPlaylist));
+
+    List<HlsMediaPlaylist> mediaPlaylists =
+        runPlaylistTrackerAndCollectMediaPlaylists(
+            new DefaultHttpDataSource.Factory(),
+            /* downloadExecutorSupplier= */ null,
+            Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
+            /* awaitedMediaPlaylistCount= */ 2);
+
+    assertRequestUrlsCalled(httpUrls);
+    assertThat(mediaPlaylists.get(1).segments).isEmpty();
+    assertThat(mediaPlaylists.get(1).trailingParts).hasSize(1);
+    assertThat(mediaPlaylists.get(1).discontinuitySequence).isEqualTo(0);
+  }
+
   private List<HttpUrl> enqueueWebServerResponses(String[] paths, MockResponse... mockResponses) {
     assertThat(paths).hasLength(mockResponses.length);
     for (MockResponse mockResponse : mockResponses) {

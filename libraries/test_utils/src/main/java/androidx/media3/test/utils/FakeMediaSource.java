@@ -193,7 +193,8 @@ public class FakeMediaSource extends BaseMediaSource {
 
   private boolean canUpdateMediaItems;
   private boolean preparationAllowed;
-  private @MonotonicNonNull Timeline timeline;
+  private volatile MediaItem mediaItem;
+  private volatile @MonotonicNonNull Timeline timeline;
   private boolean preparedSource;
   private boolean releasedSource;
   private @Nullable Handler sourceInfoRefreshHandler;
@@ -287,6 +288,7 @@ public class FakeMediaSource extends BaseMediaSource {
     this.drmSessionManager = drmSessionManager;
     this.trackDataFactory = trackDataFactory;
     this.syncSampleTimesUs = syncSampleTimesUs;
+    this.mediaItem = FAKE_MEDIA_ITEM;
     preparationAllowed = true;
     canUpdateMediaItems = false;
   }
@@ -321,8 +323,9 @@ public class FakeMediaSource extends BaseMediaSource {
 
   @Override
   public MediaItem getMediaItem() {
+    @Nullable Timeline timeline = this.timeline;
     if (timeline == null || timeline.isEmpty()) {
-      return FAKE_MEDIA_ITEM;
+      return mediaItem;
     }
     return timeline.getWindow(0, new Timeline.Window()).mediaItem;
   }
@@ -334,17 +337,18 @@ public class FakeMediaSource extends BaseMediaSource {
 
   @Override
   public void updateMediaItem(MediaItem mediaItem) {
-    if (timeline == null) {
+    super.updateMediaItem(mediaItem);
+    this.mediaItem = mediaItem;
+    @Nullable Timeline timeline = this.timeline;
+    if (timeline == null || timeline.isEmpty()) {
       return;
     }
-    timeline = TimelineWithUpdatedMediaItem.create(timeline, mediaItem);
-    if (preparedSource && preparationAllowed) {
-      refreshSourceInfo(timeline);
-    }
+    this.timeline = TimelineWithUpdatedMediaItem.create(timeline, mediaItem);
   }
 
   @Override
   public @Nullable Timeline getInitialTimeline() {
+    @Nullable Timeline timeline = this.timeline;
     return timeline == null || timeline.isEmpty() || timeline.getWindowCount() == 1
         ? null
         : new InitialTimeline(timeline);
@@ -352,6 +356,7 @@ public class FakeMediaSource extends BaseMediaSource {
 
   @Override
   public boolean isSingleWindow() {
+    @Nullable Timeline timeline = this.timeline;
     return timeline == null || timeline.isEmpty() || timeline.getWindowCount() == 1;
   }
 
@@ -379,7 +384,8 @@ public class FakeMediaSource extends BaseMediaSource {
   public MediaPeriod createPeriod(MediaPeriodId id, Allocator allocator, long startPositionUs) {
     assertThat(preparedSource).isTrue();
     assertThat(releasedSource).isFalse();
-    int periodIndex = castNonNull(timeline).getIndexOfPeriod(id.periodUid);
+    Timeline timeline = castNonNull(this.timeline);
+    int periodIndex = timeline.getIndexOfPeriod(id.periodUid);
     checkArgument(periodIndex != C.INDEX_UNSET);
     Period period = timeline.getPeriod(periodIndex, new Period());
     MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher =
@@ -557,7 +563,8 @@ public class FakeMediaSource extends BaseMediaSource {
   }
 
   private void finishSourcePreparation(boolean sendManifestLoadEvents) {
-    refreshSourceInfo(checkNotNull(timeline));
+    Timeline timeline = checkNotNull(this.timeline);
+    refreshSourceInfo(timeline);
     if (!timeline.isEmpty() && sendManifestLoadEvents) {
       MediaLoadData mediaLoadData =
           new MediaLoadData(

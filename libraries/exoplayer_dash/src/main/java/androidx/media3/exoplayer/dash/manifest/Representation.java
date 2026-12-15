@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.dash.manifest;
 import static com.google.common.base.Preconditions.checkArgument;
 
 import android.net.Uri;
-import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.UnstableApi;
@@ -294,7 +293,7 @@ public abstract class Representation {
   public static class MultiSegmentRepresentation extends Representation
       implements DashSegmentIndex {
 
-    @VisibleForTesting /* package */ final MultiSegmentBase segmentBase;
+    private final MultiSegmentBase segmentBase;
 
     /**
      * Creates the multi-segment Representation.
@@ -391,6 +390,11 @@ public abstract class Representation {
     @Override
     public boolean isExplicit() {
       return segmentBase.isExplicit();
+    }
+
+    @Override
+    public long getAvailabilityTimeOffsetUs() {
+      return segmentBase.availabilityTimeOffsetUs;
     }
   }
 }

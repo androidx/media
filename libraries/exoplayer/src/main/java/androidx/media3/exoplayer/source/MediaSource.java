@@ -482,6 +482,12 @@ public interface MediaSource {
    * <p>This method must be called on the playback thread and only if {@link #canUpdateMediaItem}
    * returns {@code true} for the new {@link MediaItem}.
    *
+   * <p>Implementations do not need to trigger {@link
+   * MediaSourceCaller#onSourceInfoRefreshed(MediaSource, Timeline)} solely for the updated {@link
+   * MediaItem}, unless the timeline structure itself changes. However, {@link #getMediaItem()} and
+   * any subsequently emitted {@link Timeline} (including cached child timelines republished by
+   * composite or wrapping sources) must reflect the updated {@link MediaItem}.
+   *
    * @param mediaItem The new {@link MediaItem}.
    */
   @UnstableApi

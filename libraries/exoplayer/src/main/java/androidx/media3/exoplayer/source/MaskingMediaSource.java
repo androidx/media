@@ -91,7 +91,7 @@ public final class MaskingMediaSource extends WrappingMediaSource {
     } else {
       timeline = MaskingTimeline.createWithPlaceholderTimeline(mediaItem);
     }
-    mediaSource.updateMediaItem(mediaItem);
+    super.updateMediaItem(mediaItem);
   }
 
   @Override
@@ -391,7 +391,8 @@ public final class MaskingMediaSource extends WrappingMediaSource {
           /* durationUs= */ C.TIME_UNSET,
           /* positionInWindowUs= */ 0,
           /* adPlaybackState= */ AdPlaybackState.NONE,
-          /* isPlaceholder= */ true);
+          /* isPlaceholder= */ true,
+          /* originalDurationUs= */ C.TIME_UNSET);
       return period;
     }
 

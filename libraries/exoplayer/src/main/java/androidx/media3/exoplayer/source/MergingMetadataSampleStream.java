@@ -134,6 +134,11 @@ import org.jspecify.annotations.Nullable;
     return videoSampleStream.getFlags();
   }
 
+  @Override
+  public boolean requestSampleAvailableNotification(Listener listener) {
+    return videoSampleStream.requestSampleAvailableNotification(listener);
+  }
+
   /**
    * Clears the internal metadata cache and resets the stream state. This should be called when the
    * playback position changes discontinuously (e.g. on seek or flush).

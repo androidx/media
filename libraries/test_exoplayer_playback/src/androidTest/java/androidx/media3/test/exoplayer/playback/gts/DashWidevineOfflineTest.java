@@ -37,9 +37,10 @@ import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.OfflineLicenseHelper;
 import androidx.media3.test.utils.ActionSchedule;
 import androidx.media3.test.utils.HostActivity;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
-import androidx.test.rule.ActivityTestRule;
 import java.io.IOException;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -60,25 +61,24 @@ public final class DashWidevineOfflineTest {
   private OfflineLicenseHelper offlineLicenseHelper;
   private byte[] offlineLicenseKeySetId;
 
-  // TODO: b/464266190 - Migrate to ActivityScenarioRule
-  @SuppressWarnings("deprecation")
   @Rule
-  public ActivityTestRule<HostActivity> testRule = new ActivityTestRule<>(HostActivity.class);
+  public ActivityScenarioRule<HostActivity> testRule =
+      new ActivityScenarioRule<>(HostActivity.class);
 
   @Before
   public void setUp() throws Exception {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
-    testRunner =
-        new DashTestRunner(TAG, testRule.getActivity())
-            .setStreamName("test_widevine_h264_fixed_offline")
-            .setManifestUrl(DashTestData.WIDEVINE_H264_MANIFEST)
-            .setWidevineInfo(MimeTypes.VIDEO_H264, true)
-            .setFullPlaybackNoSeeking(true)
-            .setCanIncludeAdditionalVideoFormats(false)
-            .setAudioVideoFormats(
-                DashTestData.WIDEVINE_AAC_AUDIO_REPRESENTATION_ID,
-                DashTestData.WIDEVINE_H264_CDD_FIXED);
+    testRule.getScenario().onActivity(activity -> testRunner = new DashTestRunner(TAG, activity));
+    testRunner
+        .setStreamName("test_widevine_h264_fixed_offline")
+        .setManifestUrl(DashTestData.WIDEVINE_H264_MANIFEST)
+        .setWidevineInfo(MimeTypes.VIDEO_H264, true)
+        .setFullPlaybackNoSeeking(true)
+        .setCanIncludeAdditionalVideoFormats(false)
+        .setAudioVideoFormats(
+            DashTestData.WIDEVINE_AAC_AUDIO_REPRESENTATION_ID,
+            DashTestData.WIDEVINE_H264_CDD_FIXED);
 
     boolean useL1Widevine = isL1WidevineAvailable(MimeTypes.VIDEO_H264);
     String widevineLicenseUrl = DashTestData.getWidevineLicenseUrl(true, useL1Widevine);

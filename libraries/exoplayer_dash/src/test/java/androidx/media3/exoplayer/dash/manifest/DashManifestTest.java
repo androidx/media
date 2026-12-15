@@ -225,7 +225,8 @@ public class DashManifestTest {
             /* startMs= */ 1,
             ImmutableList.of(newAdaptationSet(2, representations[0][0])),
             /* eventStreams= */ ImmutableList.of(),
-            assetIdentifier);
+            assetIdentifier,
+            /* alternativeMpdEvents= */ ImmutableList.of());
     DashManifest sourceManifest =
         newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, sourcePeriod);
 
@@ -237,12 +238,14 @@ public class DashManifestTest {
             /* startMs= */ 1,
             ImmutableList.of(newAdaptationSet(2, representations[0][0][1])),
             /* eventStreams= */ ImmutableList.of(),
-            assetIdentifier);
+            assetIdentifier,
+            /* alternativeMpdEvents= */ ImmutableList.of());
     DashManifest expectedManifest =
         newDashManifest(/* duration= */ 10, /* serviceDescription= */ null, expectedPeriod);
     assertManifestEquals(expectedManifest, copyManifest);
   }
 
+  @SuppressWarnings("deprecation") // Verify deprecated field is copied correctly.
   private static void assertManifestEquals(DashManifest expected, DashManifest actual) {
     assertThat(actual.availabilityStartTimeMs).isEqualTo(expected.availabilityStartTimeMs);
     assertThat(actual.durationMs).isEqualTo(expected.durationMs);

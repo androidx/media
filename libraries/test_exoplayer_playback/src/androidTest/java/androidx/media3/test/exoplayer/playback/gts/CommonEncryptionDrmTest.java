@@ -22,9 +22,10 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Player;
 import androidx.media3.test.utils.ActionSchedule;
 import androidx.media3.test.utils.HostActivity;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
-import androidx.test.rule.ActivityTestRule;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -54,23 +55,22 @@ public final class CommonEncryptionDrmTest {
           .seekAndWait(732000)
           .build();
 
-  // TODO: b/464266190 - Migrate to ActivityScenarioRule
-  @SuppressWarnings("deprecation")
   @Rule
-  public ActivityTestRule<HostActivity> testRule = new ActivityTestRule<>(HostActivity.class);
+  public ActivityScenarioRule<HostActivity> testRule =
+      new ActivityScenarioRule<>(HostActivity.class);
 
   private DashTestRunner testRunner;
 
   @Before
   public void setUp() {
-    assumeFalse(shouldSkipWidevineTest(testRule.getActivity()));
+    assumeFalse(shouldSkipWidevineTest(ApplicationProvider.getApplicationContext()));
 
-    testRunner =
-        new DashTestRunner(TAG, testRule.getActivity())
-            .setWidevineInfo(MimeTypes.VIDEO_H264, false)
-            .setActionSchedule(ACTION_SCHEDULE_WITH_SEEKS)
-            .setAudioVideoFormats(ID_AUDIO, IDS_VIDEO)
-            .setCanIncludeAdditionalVideoFormats(true);
+    testRule.getScenario().onActivity(activity -> testRunner = new DashTestRunner(TAG, activity));
+    testRunner
+        .setWidevineInfo(MimeTypes.VIDEO_H264, false)
+        .setActionSchedule(ACTION_SCHEDULE_WITH_SEEKS)
+        .setAudioVideoFormats(ID_AUDIO, IDS_VIDEO)
+        .setCanIncludeAdditionalVideoFormats(true);
   }
 
   @After

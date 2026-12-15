@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
 import static androidx.media3.common.util.Util.msToUs;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -705,7 +706,9 @@ public class DefaultLoadControl implements LoadControl {
 
   @Override
   public void onPrepared(PlayerId playerId) {
-    long currentThreadId = Thread.currentThread().getId();
+    @SuppressWarnings("deprecation") // Thread.threadId() is only available from API 36.
+    long currentThreadId =
+        SDK_INT >= 36 ? Thread.currentThread().threadId() : Thread.currentThread().getId();
     checkState(
         threadId == C.INDEX_UNSET || threadId == currentThreadId,
         "Players that share the same LoadControl must share the same playback thread. See"

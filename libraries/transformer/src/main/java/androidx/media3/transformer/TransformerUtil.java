@@ -670,6 +670,37 @@ public final class TransformerUtil {
     return info;
   }
 
+  /**
+   * Returns the next expected frame timestamp with a given target frame interval, in microseconds.
+   *
+   * <p>This method is used only when maintaining a set frame rate (for example, via {@link
+   * EditedMediaItem.Builder#setFrameRate(int)}). It computes the earliest timestamp of the next
+   * video frame to keep after a frame at {@code keptFrameTimestampUs} has been kept.
+   *
+   * <p>{@code targetFrameIntervalUs} spaces the expected timestamps, starting from the first kept
+   * frame. If the kept frame is at or after the next expected timestamp (for example, because
+   * earlier frames were further apart than {@code targetFrameIntervalUs}), the expected timestamp
+   * skips forward to the first expected timestamp after the kept frame. Otherwise the expected
+   * timestamps would fall behind, and later frames would not be dropped until they caught up.
+   *
+   * @param previousExpectedTimestampUs The value returned for the previous kept frame, or {@link
+   *     C#TIME_UNSET} if no frame has been kept yet.
+   * @param keptFrameTimestampUs The timestamp of the kept frame, in microseconds.
+   * @param targetFrameIntervalUs The minimum duration between kept frames, in microseconds.
+   */
+  /* package */ static long getNextExpectedFrameTimestampUs(
+      long previousExpectedTimestampUs, long keptFrameTimestampUs, long targetFrameIntervalUs) {
+    if (previousExpectedTimestampUs == C.TIME_UNSET) {
+      return keptFrameTimestampUs + targetFrameIntervalUs;
+    }
+    long nextTimestampUs = previousExpectedTimestampUs + targetFrameIntervalUs;
+    if (nextTimestampUs <= keptFrameTimestampUs) {
+      long stepCount = (keptFrameTimestampUs - nextTimestampUs) / targetFrameIntervalUs + 1;
+      nextTimestampUs += stepCount * targetFrameIntervalUs;
+    }
+    return nextTimestampUs;
+  }
+
   /** Utility for setting LogSessionId on MediaFormat (API 35+). */
   @RequiresApi(35)
   public static final class Api35 {

@@ -204,6 +204,36 @@
         "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears.mpd",
         "drm_scheme": "widevine",
         "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=GTS_SW_SECURE_CRYPTO_HDCP_NO_DIGITAL_OUTPUT&provider=widevine_test"
+      },
+      {
+        "name": "SVP features: Block",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears_hd.mpd",
+        "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=CDM_UnlimitedStreaming_SVPFeatures_Block&provider=widevine_test"
+      },
+      {
+        "name": "SVP features: Client default",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears_hd.mpd",
+        "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=CDM_UnlimitedStreaming_SVPFeatures_ClientDefault&provider=widevine_test"
+      },
+      {
+        "name": "SVP features: Request (with metadata)",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears_hd.mpd",
+        "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=CDM_UnlimitedStreaming_SVPFeatures_Request_WithMetadata&provider=widevine_test"
+      },
+      {
+        "name": "SVP features: Require (with metadata)",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears_hd.mpd",
+        "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=CDM_UnlimitedStreaming_SVPFeatures_Require_WithMetadata&provider=widevine_test"
+      },
+      {
+        "name": "SVP features: Unrestricted",
+        "uri": "https://storage.googleapis.com/wvmedia/cenc/h264/tears/tears_hd.mpd",
+        "drm_scheme": "widevine",
+        "drm_license_uri": "https://proxy.uat.widevine.com/proxy?video_id=CDM_UnlimitedStreaming_SVPFeatures_Unrestricted&provider=widevine_test"
       }
     ]
   },

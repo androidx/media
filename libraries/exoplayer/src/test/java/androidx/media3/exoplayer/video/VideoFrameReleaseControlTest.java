@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.video;
 
+import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_IMMEDIATELY;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_PREVIOUS_STREAM_PROCESSED;
 import static androidx.media3.exoplayer.video.VideoSink.RELEASE_FIRST_FRAME_WHEN_STARTED;
@@ -22,18 +23,25 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.graphics.SurfaceTexture;
 import android.view.Surface;
+import androidx.media3.common.Flags;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit tests for {@link VideoFrameReleaseControl}. */
 @RunWith(AndroidJUnit4.class)
 public class VideoFrameReleaseControlTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private Surface surface;
   private FixedFrameRateEstimator frameRateEstimator;
@@ -249,6 +257,181 @@ public class VideoFrameReleaseControlTest {
     clock.advanceTime(/* timeDiffMs= */ 101);
 
     assertThat(videoFrameReleaseControl.isReady(/* otherwiseReady= */ false)).isFalse();
+  }
+
+  @Test
+  public void isReady_noSurfaceRequiredPastDeadline_falseWhenLate() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setRequiresOutputSurface(false);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int lateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    boolean isReadyAfterLateFrame = videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+    int caughtUpFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+    boolean isReadyAfterCaughtUpFrame =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(lateFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+    assertThat(isReadyAfterLateFrame).isFalse();
+    assertThat(caughtUpFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+    assertThat(isReadyAfterCaughtUpFrame).isTrue();
+  }
+
+  @Test
+  public void isReady_noSurfaceRequiredStartedJoining_falseForLate() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setRequiresOutputSurface(false);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+
+    int initialStartedAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 1_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    int advancingStartedAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 1_010_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAfterDeadlineExceeded =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+    videoFrameReleaseControl.onStopped();
+    int postDeadlineLateAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 2L,
+            frameReleaseInfo);
+
+    assertThat(initialStartedAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(advancingStartedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_SKIP);
+    assertThat(isReadyAfterDeadlineExceeded).isFalse();
+    assertThat(postDeadlineLateAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+  }
+
+  @Test
+  public void isReady_noSurfaceStoppedJoining_falsePastDeadline() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+
+    int lateActionBeforeDeadline =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 1_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAfterDeadlineExceeded =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+
+    assertThat(lateActionBeforeDeadline)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(isReadyAfterDeadlineExceeded).isFalse();
   }
 
   @Test
@@ -1056,6 +1239,833 @@ public class VideoFrameReleaseControlTest {
   }
 
   @Test
+  public void getFrameReleaseAction_stoppedPastDeadline_dropsLate() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    List<Boolean> shouldIgnoreTreatAsSkippedArgs = new ArrayList<>();
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                if (earlyUs < -500_000 && !isLastFrame) {
+                  shouldIgnoreTreatAsSkippedArgs.add(treatDroppedBuffersAsSkipped);
+                  return true;
+                }
+                return false;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+
+    // Advance past the 5 s joining deadline with no frames; playback buffers and stops.
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    boolean isJoiningAfterDeadlineExceeded = videoFrameReleaseControl.isJoining();
+    videoFrameReleaseControl.onStopped();
+    // Delayed frames prior to 5 s arrive while stopped/buffering and are dropped until caught up.
+    long frameIndex = 0L;
+    int veryLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    int moderatelyLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 4_900_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    // On-time frame at 5 s releases immediately to exit buffering and complete catch-up.
+    int caughtUpFirstFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(isJoiningAfterDeadlineExceeded).isFalse();
+    assertThat(veryLateFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IGNORE);
+    assertThat(shouldIgnoreTreatAsSkippedArgs).containsExactly(false);
+    assertThat(moderatelyLateFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+    assertThat(caughtUpFirstFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_startedPastDeadline_dropsLate() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator(
+                /* shouldForceRelease= */ false,
+                /* shouldDropFrame= */ true,
+                /* shouldIgnoreFrame= */ false),
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+
+    // Exceed the joining deadline without calling isReady() first so getFrameReleaseAction expires
+    // joiningDeadlineMs directly while started remains true.
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    long frameIndex = 0L;
+    int initialStartedAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    boolean isJoiningAfterExactDeadlineTick = videoFrameReleaseControl.isJoining();
+    int advancingStartedAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_010_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+
+    assertThat(initialStartedAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(isJoiningAfterExactDeadlineTick).isFalse();
+    assertThat(advancingStartedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+  }
+
+  // Verifies an already caught-up first frame arriving on the exact deadline tick while started
+  // releases immediately instead of returning TRY_AGAIN_LATER and triggering a buffering cycle.
+  @Test
+  public void getFrameReleaseAction_startedCaughtUp_releasesNow() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    int caughtUpAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(caughtUpAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+    assertThat(videoFrameReleaseControl.isJoining()).isFalse();
+  }
+
+  // Verifies pre-enabling a renderer > allowedJoiningTimeMs before onStarted() does not leave
+  // joiningCatchUpPending armed once the period actually starts.
+  @Test
+  public void getFrameReleaseAction_neverStarted_releasesFirst() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_STARTED);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    int preStartedActionPastDeadline =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    videoFrameReleaseControl.allowReleaseFirstFrameBeforeStarted();
+    videoFrameReleaseControl.onStarted();
+    int firstFrameAfterStartAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+
+    assertThat(preStartedActionPastDeadline)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(firstFrameAfterStartAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void onStarted_pastDeadlineBeforeFirstStart_clearsJoin() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_STARTED);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    videoFrameReleaseControl.onStarted();
+    boolean isJoiningAfterStart = videoFrameReleaseControl.isJoining();
+    int firstFrameAfterStartAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isJoiningAfterStart).isFalse();
+    assertThat(firstFrameAfterStartAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_resetPastDeadline_releasesFirst() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator(
+                /* shouldForceRelease= */ false,
+                /* shouldDropFrame= */ true,
+                /* shouldIgnoreFrame= */ false),
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    videoFrameReleaseControl.reset();
+    int firstFrameAfterResetAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(firstFrameAfterResetAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_surfaceAfterReady_releasesFirst() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    // Prepare an on-time frame without a surface so frameReadyWithoutSurface becomes true.
+    int unused =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    boolean isReadyWithoutSurface = videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+    // Attach surface while stopped; since catch-up already completed without a surface, the first
+    // frame for the new surface releases immediately even if slightly behind positionUs.
+    videoFrameReleaseControl.setOutputSurface(surface);
+    int firstFrameWithSurfaceAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(isReadyWithoutSurface).isTrue();
+    assertThat(firstFrameWithSurfaceAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  // Verifies catching up without a surface clears joiningCatchUpPending immediately, even if
+  // setOutputSurface is called before isReady(true).
+  @Test
+  public void getFrameReleaseAction_surfaceBeforeReady_releasesNow() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int unused =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    int firstFrameWithSurfaceAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(firstFrameWithSurfaceAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_stoppedBeforeDeadline_retries() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    List<Boolean> shouldIgnoreTreatAsSkippedArgs = new ArrayList<>();
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                if (earlyUs < -500_000 && !isLastFrame) {
+                  shouldIgnoreTreatAsSkippedArgs.add(treatDroppedBuffersAsSkipped);
+                  return true;
+                }
+                return false;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+
+    // While stopped before the joining deadline expires, late frames must not be dropped.
+    long frameIndex = 0L;
+    int veryLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    int moderatelyLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 4_900_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    boolean isJoining = videoFrameReleaseControl.isJoining();
+
+    assertThat(veryLateFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(moderatelyLateFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(shouldIgnoreTreatAsSkippedArgs).isEmpty();
+    assertThat(isJoining).isTrue();
+  }
+
+  @Test
+  public void getFrameReleaseAction_noSurfacePastDeadline_skipsLate() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    List<Boolean> shouldIgnoreTreatAsSkippedArgs = new ArrayList<>();
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                if (earlyUs < -500_000 && !isLastFrame) {
+                  shouldIgnoreTreatAsSkippedArgs.add(treatDroppedBuffersAsSkipped);
+                  return true;
+                }
+                return false;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(/* outputSurface= */ null);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    long frameIndex = 0L;
+    int veryLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    boolean isReadyAfterVeryLateFrame =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+    int moderatelyLateFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 4_900_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    boolean isReadyAfterModeratelyLateFrame =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+    int caughtUpFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            frameIndex++,
+            frameReleaseInfo);
+    boolean isReadyAfterCaughtUpFrame =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ true);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(veryLateFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IGNORE);
+    assertThat(shouldIgnoreTreatAsSkippedArgs).containsExactly(true);
+    assertThat(isReadyAfterVeryLateFrame).isFalse();
+    assertThat(moderatelyLateFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_SKIP);
+    assertThat(isReadyAfterModeratelyLateFrame).isFalse();
+    assertThat(caughtUpFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_TRY_AGAIN_LATER);
+    assertThat(isReadyAfterCaughtUpFrame).isTrue();
+  }
+
+  @Test
+  public void onFrameReleasedIsFirstFrame_pastDeadline_clearsJoin() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    // Release the caught-up frame and call onFrameReleasedIsFirstFrame() without calling
+    // isReady(true) first.
+    int caughtUpFirstFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+    boolean wasFirstFrame = videoFrameReleaseControl.onFrameReleasedIsFirstFrame();
+    // Re-attaching a surface while stopped lowers firstFrameState; a subsequent slightly late frame
+    // must force-release rather than be dropped because joiningCatchUpPending was already cleared.
+    videoFrameReleaseControl.setOutputSurface(surface);
+    int subsequentFirstFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 5_000_000,
+            /* positionUs= */ 5_100_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(caughtUpFirstFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+    assertThat(wasFirstFrame).isTrue();
+    assertThat(subsequentFirstFrameAction)
+        .isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_flagDisabled_forcesStaleFirst() throws ExoPlaybackException {
+    Flags.disableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int staleFirstFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(staleFirstFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_joinImmediate_releasesFirst() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ true);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int firstFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(firstFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
+  public void getFrameReleaseAction_lastFramePastDeadline_releases() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                return earlyUs < -500_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int lastFrameAction =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ true,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(lastFrameAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IMMEDIATELY);
+  }
+
+  @Test
   public void getFrameReleaseAction_shouldIgnore() throws ExoPlaybackException {
     VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
         new VideoFrameReleaseControl.FrameReleaseInfo();
@@ -1843,6 +2853,124 @@ public class VideoFrameReleaseControlTest {
 
     assertThat(probedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
     assertThat(nonProbedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_IGNORE);
+  }
+
+  @Test
+  public void probeFrameReleaseAction_stoppedPastDeadline_dropsOnly() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    List<Boolean> shouldIgnoreInvocations = new ArrayList<>();
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                shouldIgnoreInvocations.add(treatDroppedBuffersAsSkipped);
+                return earlyUs < -500_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    boolean isReadyAtJoiningDeadline =
+        videoFrameReleaseControl.isReady(/* otherwiseReady= */ false);
+    videoFrameReleaseControl.onStopped();
+
+    int probedAction =
+        videoFrameReleaseControl.probeFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    assertThat(isReadyAtJoiningDeadline).isFalse();
+    assertThat(probedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+    assertThat(shouldIgnoreInvocations).isEmpty();
+  }
+
+  @Test
+  public void probeFrameReleaseAction_startedAtDeadline_dropsOnly() throws ExoPlaybackException {
+    Flags.enableFlag(Flags.FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE);
+    VideoFrameReleaseControl.FrameReleaseInfo frameReleaseInfo =
+        new VideoFrameReleaseControl.FrameReleaseInfo();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ false);
+    List<Boolean> shouldIgnoreInvocations = new ArrayList<>();
+    VideoFrameReleaseControl videoFrameReleaseControl =
+        new VideoFrameReleaseControl(
+            ApplicationProvider.getApplicationContext(),
+            new TestFrameTimingEvaluator() {
+              @Override
+              public boolean shouldDropFrame(
+                  long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+                return earlyUs < -30_000 && !isLastFrame;
+              }
+
+              @Override
+              public boolean shouldIgnoreFrame(
+                  long earlyUs,
+                  long positionUs,
+                  long elapsedRealtimeUs,
+                  boolean isLastFrame,
+                  boolean treatDroppedBuffersAsSkipped) {
+                shouldIgnoreInvocations.add(treatDroppedBuffersAsSkipped);
+                return earlyUs < -500_000 && !isLastFrame;
+              }
+            },
+            /* allowedJoiningTimeMs= */ 5_000,
+            /* skipBuffersWithIdenticalReleaseTime= */ true);
+    videoFrameReleaseControl.setOutputSurface(surface);
+    videoFrameReleaseControl.setClock(clock);
+    videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_IMMEDIATELY);
+    videoFrameReleaseControl.join(/* renderNextFrameImmediately= */ false);
+    videoFrameReleaseControl.onStarted();
+    int unused =
+        videoFrameReleaseControl.getFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 1_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            /* isDecodeOnlyFrame= */ false,
+            /* isLastFrame= */ false,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 0L,
+            frameReleaseInfo);
+
+    clock.advanceTime(/* timeDiffMs= */ 5_000);
+    int probedAction =
+        videoFrameReleaseControl.probeFrameReleaseAction(
+            /* presentationTimeUs= */ 0,
+            /* positionUs= */ 5_000_000,
+            /* elapsedRealtimeUs= */ msToUs(clock.elapsedRealtime()),
+            /* outputStreamStartPositionUs= */ 0,
+            frameRateEstimator.getFrameDurationNs(),
+            /* frameIndex= */ 1L,
+            frameReleaseInfo);
+
+    assertThat(probedAction).isEqualTo(VideoFrameReleaseControl.FRAME_RELEASE_DROP);
+    assertThat(shouldIgnoreInvocations).isEmpty();
+    assertThat(videoFrameReleaseControl.isJoining()).isTrue();
   }
 
   @Test

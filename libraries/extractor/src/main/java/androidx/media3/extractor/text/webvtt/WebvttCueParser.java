@@ -49,6 +49,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import com.google.common.base.CharMatcher;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -63,7 +64,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
 
 /** Parser for WebVTT cues. (https://w3c.github.io/webvtt/#cues) */
@@ -222,23 +222,59 @@ public final class WebvttCueParser {
   }
 
   /**
-   * Parses a string containing a list of cue settings.
+   * Parses the settings and text payload of a WebVTT cue whose timing header has already been
+   * parsed.
+   *
+   * @param id Optional cue identifier, or {@code null} if absent.
+   * @param startTimeUs The cue start time, in microseconds.
+   * @param endTimeUs The cue end time, in microseconds.
+   * @param cueSettingsList String containing the settings for the cue.
+   * @param webvttData Parsable WebVTT data positioned at the start of the cue payload text.
+   * @param styles List of styles defined by the CSS style blocks preceding the cues.
+   * @return The parsed {@link WebvttCueInfo}.
+   */
+  /* package */ static WebvttCueInfo parseCueBody(
+      @Nullable String id,
+      long startTimeUs,
+      long endTimeUs,
+      String cueSettingsList,
+      ParsableByteArray webvttData,
+      List<WebvttCssStyle> styles) {
+    WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
+    builder.startTimeUs = startTimeUs;
+    builder.endTimeUs = endTimeUs;
+    parseCueSettingsList(cueSettingsList, builder);
+
+    // Parse the cue text.
+    StringBuilder textBuilder = new StringBuilder();
+    for (String line = webvttData.readLine();
+        !TextUtils.isEmpty(line);
+        line = webvttData.readLine()) {
+      if (textBuilder.length() > 0) {
+        textBuilder.append("\n");
+      }
+      textBuilder.append(line.trim());
+    }
+    return builder.build(parseCueText(id, textBuilder.toString(), styles));
+  }
+
+  /**
+   * Parses a {@link Cue} from a cue settings list string and already-parsed cue text.
    *
    * @param cueSettingsList String containing the settings for a given cue.
-   * @return The cue settings parsed into a {@link Cue.Builder}.
+   * @param text The parsed cue text.
+   * @return The parsed {@link Cue}.
    */
-  /* package */ static Cue.Builder parseCueSettingsList(String cueSettingsList) {
+  /* package */ static Cue parseCueWithSettings(String cueSettingsList, CharSequence text) {
     WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
     parseCueSettingsList(cueSettingsList, builder);
-    return builder.toCueBuilder();
+    return builder.toCue(text);
   }
 
   /** Create a new {@link Cue} containing {@code text} and with WebVTT default values. */
   @VisibleForTesting(otherwise = PACKAGE_PRIVATE)
   public static Cue newCueForText(CharSequence text) {
-    WebvttCueInfoBuilder infoBuilder = new WebvttCueInfoBuilder();
-    infoBuilder.text = text;
-    return infoBuilder.toCueBuilder().build();
+    return new WebvttCueInfoBuilder().toCue(text);
   }
 
   /**
@@ -340,32 +376,18 @@ public final class WebvttCueParser {
       Matcher cueHeaderMatcher,
       ParsableByteArray webvttData,
       List<WebvttCssStyle> styles) {
-    WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
+    long startTimeUs;
+    long endTimeUs;
     try {
       // Parse the cue start and end times.
-      builder.startTimeUs =
-          WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(1)));
-      builder.endTimeUs =
-          WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(2)));
+      startTimeUs = WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(1)));
+      endTimeUs = WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(2)));
     } catch (IllegalArgumentException e) {
       Log.w(TAG, "Skipping cue with bad header: " + cueHeaderMatcher.group());
       return null;
     }
-
-    parseCueSettingsList(checkNotNull(cueHeaderMatcher.group(3)), builder);
-
-    // Parse the cue text.
-    StringBuilder textBuilder = new StringBuilder();
-    for (String line = webvttData.readLine();
-        !TextUtils.isEmpty(line);
-        line = webvttData.readLine()) {
-      if (textBuilder.length() > 0) {
-        textBuilder.append("\n");
-      }
-      textBuilder.append(line.trim());
-    }
-    builder.text = parseCueText(id, textBuilder.toString(), styles);
-    return builder.build();
+    return parseCueBody(
+        id, startTimeUs, endTimeUs, checkNotNull(cueHeaderMatcher.group(3)), webvttData, styles);
   }
 
   private static void parseCueSettingsList(String cueSettingsList, WebvttCueInfoBuilder builder) {
@@ -778,7 +800,6 @@ public final class WebvttCueParser {
 
     public long startTimeUs;
     public long endTimeUs;
-    public @MonotonicNonNull CharSequence text;
     public @TextAlignment int textAlignment;
     public float line;
     // Equivalent to WebVTT's snap-to-lines flag:
@@ -807,11 +828,11 @@ public final class WebvttCueParser {
       verticalType = Cue.TYPE_UNSET;
     }
 
-    public WebvttCueInfo build() {
-      return new WebvttCueInfo(toCueBuilder().build(), startTimeUs, endTimeUs);
+    /* package */ WebvttCueInfo build(CharSequence text) {
+      return new WebvttCueInfo(toCue(text), startTimeUs, endTimeUs);
     }
 
-    public Cue.Builder toCueBuilder() {
+    /* package */ Cue toCue(CharSequence text) {
       float position =
           this.position != Cue.DIMEN_UNSET ? this.position : derivePosition(textAlignment);
       @Cue.AnchorType
@@ -819,30 +840,33 @@ public final class WebvttCueParser {
           this.positionAnchor != Cue.TYPE_UNSET
               ? this.positionAnchor
               : derivePositionAnchor(textAlignment);
-      Cue.Builder cueBuilder =
-          new Cue.Builder()
-              .setTextAlignment(convertTextAlignment(textAlignment))
-              .setLine(computeLine(line, lineType), lineType)
-              .setLineAnchor(lineAnchor)
-              .setPosition(position)
-              .setPositionAnchor(positionAnchor)
-              .setSize(min(size, deriveMaxSize(positionAnchor, position)))
-              .setVerticalType(verticalType);
-
-      if (text != null) {
-        cueBuilder.setText(text);
-      }
-
-      return cueBuilder;
+      return new Cue.Builder()
+          .setText(text)
+          .setTextAlignment(convertTextAlignment(textAlignment))
+          .setLine(computeLine(line, lineType, text), lineType)
+          .setLineAnchor(lineAnchor)
+          .setPosition(position)
+          .setPositionAnchor(positionAnchor)
+          .setSize(min(size, deriveMaxSize(positionAnchor, position)))
+          .setVerticalType(verticalType)
+          .build();
     }
 
     // https://www.w3.org/TR/webvtt1/#webvtt-cue-line
-    private static float computeLine(float line, @Cue.LineType int lineType) {
+    private static float computeLine(float line, @Cue.LineType int lineType, CharSequence text) {
       if (line != Cue.DIMEN_UNSET
           && lineType == Cue.LINE_TYPE_FRACTION
           && (line < 0.0f || line > 1.0f)) {
         return 1.0f; // Step 1
       } else if (line != Cue.DIMEN_UNSET) {
+        if (lineType == Cue.LINE_TYPE_NUMBER && line < 0) {
+          // In WebVTT, a negative snap-to-lines value positions the cue's first line relative to
+          // the end of the viewport (with bottom overflow stepped up to line -1), whereas Media3's
+          // Cue.LINE_TYPE_NUMBER aligns the cue's last line. Shift this by explicit line breaks to
+          // convert from the WebVTT standard to the Media3 standard (assuming no additional soft
+          // wrapping occurs when the text is rendered on screen).
+          return min(-1.0f, line + CharMatcher.is('\n').countIn(text));
+        }
         // Step 2: Do nothing, line is already correct.
         return line;
       } else if (lineType == Cue.LINE_TYPE_FRACTION) {

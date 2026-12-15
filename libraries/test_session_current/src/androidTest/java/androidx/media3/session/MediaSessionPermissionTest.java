@@ -183,21 +183,25 @@ public class MediaSessionPermissionTest {
             controller.replaceMediaItems(/* fromIndex= */ 0, /* toIndex= */ 1, ImmutableList.of()));
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void setDeviceVolume() throws Exception {
     testOnCommandRequest(COMMAND_SET_DEVICE_VOLUME, controller -> controller.setDeviceVolume(0));
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void increaseDeviceVolume() throws Exception {
     testOnCommandRequest(COMMAND_ADJUST_DEVICE_VOLUME, RemoteMediaController::increaseDeviceVolume);
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void decreaseDeviceVolume() throws Exception {
     testOnCommandRequest(COMMAND_ADJUST_DEVICE_VOLUME, RemoteMediaController::decreaseDeviceVolume);
   }
 
+  @SuppressWarnings("deprecation") // Checking old volume commands
   @Test
   public void setDeviceMuted() throws Exception {
     testOnCommandRequest(
@@ -514,6 +518,7 @@ public class MediaSessionPermissionTest {
       onSetRatingCalled = false;
     }
 
+    @SuppressWarnings("deprecation") // Testing deprecated onPlayerCommandRequest
     @Override
     public int onPlayerCommandRequest(
         MediaSession session, ControllerInfo controller, @Player.Command int command) {

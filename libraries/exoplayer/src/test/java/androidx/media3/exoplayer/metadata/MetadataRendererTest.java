@@ -21,7 +21,11 @@ import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.os.Looper;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
@@ -31,6 +35,8 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -38,14 +44,22 @@ import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.NoSampleRenderer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererConfiguration;
+import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
+import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MediaSourceEventListener;
+import androidx.media3.exoplayer.source.SampleStream;
+import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.extractor.metadata.emsg.EventMessage;
 import androidx.media3.extractor.metadata.emsg.EventMessageEncoder;
 import androidx.media3.extractor.metadata.id3.TextInformationFrame;
 import androidx.media3.extractor.metadata.scte35.TimeSignalCommand;
+import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeSampleStream;
 import androidx.media3.test.utils.FakeTimeline;
@@ -63,6 +77,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -97,6 +115,15 @@ public class MetadataRendererTest {
 
   private static final Format EMSG_FORMAT =
       new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_EMSG).build();
+
+  private static final Renderer.WakeupListener NO_OP_WAKEUP_LISTENER =
+      new Renderer.WakeupListener() {
+        @Override
+        public void onSleep() {}
+
+        @Override
+        public void onWakeup() {}
+      };
 
   private final EventMessageEncoder eventMessageEncoder = new EventMessageEncoder();
 
@@ -1222,23 +1249,7 @@ public class MetadataRendererTest {
                 (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
                     new Renderer[] {
                       new MetadataRenderer(metadataOutput, eventHandler.getLooper()),
-                      new NoSampleRenderer() {
-                        @Override
-                        public String getName() {
-                          return "RenderCountRenderer";
-                        }
-
-                        @Override
-                        public void render(long positionUs, long elapsedRealtimeUs) {
-                          renderCount.incrementAndGet();
-                        }
-
-                        @Override
-                        public long getDurationToProgressUs(
-                            long positionUs, long elapsedRealtimeUs) {
-                          return Long.MAX_VALUE;
-                        }
-                      }
+                      createRenderCountingRenderer(renderCount)
                     })
             .build();
     player.addListener(
@@ -1263,6 +1274,482 @@ public class MetadataRendererTest {
 
     assertThat(outputEntries).containsExactly(period1Emsg, period2Emsg).inOrder();
     assertThat(renderCount.get()).isIn(Range.open(0, 50));
+  }
+
+  @Test
+  public void getDurationToProgressUs_sampleWrittenAfterRequest_notifiesWakeup() throws Exception {
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedEmsg = createTestEncodedEmsg();
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    MetadataRenderer renderer = new MetadataRenderer(metadata -> {}, /* outputLooper= */ null);
+    FakeSampleStream fakeSampleStream = enableRenderer(renderer, EMSG_FORMAT, ImmutableList.of());
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, wakeupListener);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    fakeSampleStream.append(
+        ImmutableList.of(
+            sample(/* timeUs= */ 500_000, C.BUFFER_FLAG_KEY_FRAME, encodedEmsg),
+            END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_IDLE_DURATION_TO_PROGRESS_US);
+    verify(wakeupListener).onWakeup();
+  }
+
+  @Test
+  public void getDurationToProgressUs_flagDisabled_doesNotRequestNotification() throws Exception {
+    Flags.disableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    AtomicReference<SampleStream.@Nullable Listener> registeredListener = new AtomicReference<>();
+    MetadataRenderer renderer = new MetadataRenderer(metadata -> {}, /* outputLooper= */ null);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {EMSG_FORMAT},
+        createTrackingEmptySampleStream(registeredListener, /* registrationResult= */ true),
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+    assertThat(registeredListener.get()).isNull();
+  }
+
+  @Test
+  public void getDurationToProgressUs_defaultSampleStream_returnsDefault() throws Exception {
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    MetadataRenderer renderer = new MetadataRenderer(metadata -> {}, /* outputLooper= */ null);
+    renderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {EMSG_FORMAT},
+        createCustomEmptySampleStreamWithoutNotifications(),
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, NO_OP_WAKEUP_LISTENER);
+    renderer.start();
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    long durationToProgressUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+
+    assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
+  }
+
+  @Test
+  public void resetPosition_afterEndOfStream_requestsWakeupAndNotifiesListener() throws Exception {
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    byte[] encodedEmsg = createTestEncodedEmsg();
+    Renderer.WakeupListener wakeupListener = mock(Renderer.WakeupListener.class);
+    MetadataRenderer renderer = new MetadataRenderer(metadata -> {}, /* outputLooper= */ null);
+    Timeline timeline = createSinglePeriodTimeline(/* durationUs= */ 5_000_000);
+    FakeSampleStream fakeSampleStream =
+        enableRenderer(
+            renderer,
+            EMSG_FORMAT,
+            ImmutableList.of(
+                sample(/* timeUs= */ 100_000, C.BUFFER_FLAG_KEY_FRAME, encodedEmsg),
+                END_OF_STREAM_ITEM),
+            /* positionUs= */ 0,
+            /* offsetUs= */ 0,
+            timeline);
+    renderer.handleMessage(Renderer.MSG_SET_WAKEUP_LISTENER, wakeupListener);
+    renderer.setCurrentStreamFinal();
+    renderer.start();
+    renderer.render(/* positionUs= */ 4_500_000, /* elapsedRealtimeUs= */ 0);
+    boolean hasReadStreamToEndBeforeReset = renderer.hasReadStreamToEnd();
+
+    fakeSampleStream.reset();
+    renderer.resetPosition(/* positionUs= */ 0, /* sampleStreamIsResetToKeyFrame= */ true);
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    long durationAfterResetUs =
+        renderer.getDurationToProgressUs(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+
+    assertThat(hasReadStreamToEndBeforeReset).isTrue();
+    assertThat(durationAfterResetUs).isEqualTo(Renderer.DEFAULT_IDLE_DURATION_TO_PROGRESS_US);
+    verify(wakeupListener).onWakeup();
+  }
+
+  @Test
+  public void play_emptyStreamAndDynamicScheduling_wakesAndOutputsLateSample() throws Exception {
+    Flags.enableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    EventMessage lateEmsg =
+        new EventMessage(
+            "urn:test-scheme-id",
+            /* value= */ "late",
+            /* durationMs= */ 1,
+            /* id= */ 1,
+            "late-data".getBytes(UTF_8));
+    AtomicReference<FakeSampleStream> metadataStreamRef = new AtomicReference<>();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(createSinglePeriodTimeline(/* durationUs= */ 5_000_000), EMSG_FORMAT) {
+          @Override
+          protected FakeMediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                (unusedFormat, unusedMediaPeriodId) -> ImmutableList.of(),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              protected FakeSampleStream createSampleStream(
+                  Allocator allocator,
+                  MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+                  DrmSessionManager drmSessionManager,
+                  DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                  Format initialFormat,
+                  List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+                FakeSampleStream stream =
+                    super.createSampleStream(
+                        allocator,
+                        mediaSourceEventDispatcher,
+                        drmSessionManager,
+                        drmEventDispatcher,
+                        initialFormat,
+                        fakeSampleStreamItems);
+                metadataStreamRef.set(stream);
+                return stream;
+              }
+
+              @Override
+              public long getBufferedPositionUs() {
+                // Report buffered ahead of playback so DefaultLoadControl enters STATE_READY on a
+                // single-track period whose metadata SampleQueue initially has no samples.
+                return super.getBufferedPositionUs() == C.TIME_END_OF_SOURCE
+                    ? C.TIME_END_OF_SOURCE
+                    : 5_000_000L;
+              }
+            };
+          }
+        };
+    List<Metadata.Entry> outputEntries = new ArrayList<>();
+    AtomicLong injectionElapsedMs = new AtomicLong(C.TIME_UNSET);
+    AtomicLong wakeupDelayMs = new AtomicLong(C.TIME_UNSET);
+    AtomicInteger renderCount = new AtomicInteger();
+    AtomicInteger renderCountAtSampleInjection = new AtomicInteger();
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setClock(clock)
+            .setRenderersFactory(
+                (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
+                    new Renderer[] {
+                      new MetadataRenderer(metadataOutput, eventHandler.getLooper()),
+                      createRenderCountingRenderer(
+                          renderCount,
+                          unusedPositionUs -> {
+                            long injectedAtMs = injectionElapsedMs.get();
+                            if (injectedAtMs != C.TIME_UNSET) {
+                              wakeupDelayMs.compareAndSet(
+                                  C.TIME_UNSET, clock.elapsedRealtime() - injectedAtMs);
+                            }
+                          })
+                    })
+            .build();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onMetadata(Metadata metadata) {
+            for (int i = 0; i < metadata.length(); i++) {
+              outputEntries.add(metadata.get(i));
+            }
+          }
+        });
+    player.setMediaSource(mediaSource);
+
+    try {
+      player.prepare();
+      player.play();
+      advance(player).untilState(Player.STATE_READY);
+      // Inject the sample on the playback looper at 2,200ms (mid-sleep between the ~2,010ms and
+      // ~3,010ms idle wakeups) without sending a PlayerMessage that would wake doSomeWork().
+      clock
+          .createHandler(player.getPlaybackLooper(), /* callback= */ null)
+          .postDelayed(
+              () -> {
+                renderCountAtSampleInjection.set(renderCount.get());
+                injectionElapsedMs.set(clock.elapsedRealtime());
+                FakeSampleStream stream = metadataStreamRef.get();
+                stream.append(
+                    ImmutableList.of(
+                        sample(
+                            /* timeUs= */ 2_300_000,
+                            C.BUFFER_FLAG_KEY_FRAME,
+                            eventMessageEncoder.encode(lateEmsg)),
+                        END_OF_STREAM_ITEM));
+                stream.writeData(/* startPositionUs= */ 0);
+              },
+              /* delayMs= */ 2_200);
+      advance(player).untilState(Player.STATE_ENDED);
+    } finally {
+      player.release();
+    }
+
+    // Expects ~2 initial renders plus 2 one-second idle wakeups (versus ~220 with 10ms polling).
+    assertThat(renderCountAtSampleInjection.get()).isIn(Range.open(0, 15));
+    assertThat(wakeupDelayMs.get()).isIn(Range.closedOpen(0L, 100L));
+    assertThat(outputEntries).containsExactly(lateEmsg);
+  }
+
+  @Test
+  public void play_emptyStreamEndsLoadingAndDynamicScheduling_wakesPromptly() throws Exception {
+    Flags.enableFlag(Flags.FLAG_DYNAMIC_SCHEDULING);
+    Flags.enableFlag(Flags.FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS);
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicReference<FakeSampleStream> metadataStreamRef = new AtomicReference<>();
+    AtomicReference<FakeMediaPeriod> mediaPeriodRef = new AtomicReference<>();
+    AtomicReference<MediaPeriod.Callback> periodCallbackRef = new AtomicReference<>();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(createSinglePeriodTimeline(/* durationUs= */ 3_000_000), EMSG_FORMAT) {
+          @Override
+          protected FakeMediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            FakeMediaPeriod period =
+                new FakeMediaPeriod(
+                    trackGroupArray,
+                    allocator,
+                    (unusedFormat, unusedMediaPeriodId) -> ImmutableList.of(),
+                    mediaSourceEventDispatcher,
+                    drmSessionManager,
+                    drmEventDispatcher,
+                    /* deferOnPrepared= */ false) {
+                  @Override
+                  public synchronized void prepare(Callback callback, long positionUs) {
+                    periodCallbackRef.set(callback);
+                    super.prepare(callback, positionUs);
+                  }
+
+                  @Override
+                  protected FakeSampleStream createSampleStream(
+                      Allocator allocator,
+                      MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+                      DrmSessionManager drmSessionManager,
+                      DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+                      Format initialFormat,
+                      List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+                    FakeSampleStream stream =
+                        super.createSampleStream(
+                            allocator,
+                            mediaSourceEventDispatcher,
+                            drmSessionManager,
+                            drmEventDispatcher,
+                            initialFormat,
+                            fakeSampleStreamItems);
+                    metadataStreamRef.set(stream);
+                    return stream;
+                  }
+
+                  @Override
+                  public long getBufferedPositionUs() {
+                    return super.getBufferedPositionUs() == C.TIME_END_OF_SOURCE
+                        ? C.TIME_END_OF_SOURCE
+                        : 3_000_000L;
+                  }
+                };
+            mediaPeriodRef.set(period);
+            return period;
+          }
+        };
+    AtomicLong eosElapsedMs = new AtomicLong(C.TIME_UNSET);
+    AtomicLong wakeupDelayMs = new AtomicLong(C.TIME_UNSET);
+    AtomicInteger renderCount = new AtomicInteger();
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setClock(clock)
+            .setRenderersFactory(
+                (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
+                    new Renderer[] {
+                      new MetadataRenderer(metadataOutput, eventHandler.getLooper()),
+                      createRenderCountingRenderer(
+                          renderCount,
+                          unusedPositionUs -> {
+                            long eosAtMs = eosElapsedMs.get();
+                            if (eosAtMs != C.TIME_UNSET) {
+                              wakeupDelayMs.compareAndSet(
+                                  C.TIME_UNSET, clock.elapsedRealtime() - eosAtMs);
+                            }
+                          })
+                    })
+            .build();
+    player.setMediaSource(mediaSource);
+
+    try {
+      player.prepare();
+      player.play();
+      advance(player).untilState(Player.STATE_READY);
+      // Finish loading with only EOS at 2,200ms (mid-sleep between the ~2,010ms and ~3,010ms
+      // idle wakeups) and notify the player via onContinueLoadingRequested.
+      clock
+          .createHandler(player.getPlaybackLooper(), /* callback= */ null)
+          .postDelayed(
+              () -> {
+                eosElapsedMs.set(clock.elapsedRealtime());
+                FakeSampleStream stream = metadataStreamRef.get();
+                stream.append(ImmutableList.of(END_OF_STREAM_ITEM));
+                stream.writeData(/* startPositionUs= */ 0);
+                periodCallbackRef.get().onContinueLoadingRequested(mediaPeriodRef.get());
+              },
+              /* delayMs= */ 2_200);
+      advance(player).untilState(Player.STATE_ENDED);
+    } finally {
+      player.release();
+    }
+
+    assertThat(wakeupDelayMs.get()).isIn(Range.closedOpen(0L, 100L));
+  }
+
+  @Test
+  public void render_afterInitWithFakeClock_outputsMetadataInClockOrder() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    HandlerWrapper clockHandler =
+        fakeClock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    List<String> events = new ArrayList<>();
+    MetadataRenderer renderer =
+        new MetadataRenderer(metadata -> events.add("metadata"), Looper.getMainLooper());
+    renderer.init(/* index= */ 0, PlayerId.UNSET, fakeClock);
+    enableRenderer(
+        renderer,
+        EMSG_FORMAT,
+        ImmutableList.of(
+            sample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME, createTestEncodedEmsg()),
+            END_OF_STREAM_ITEM));
+    renderer.start();
+
+    clockHandler.post(() -> events.add("before"));
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    clockHandler.post(() -> events.add("after"));
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(events).containsExactly("before", "metadata", "after").inOrder();
+  }
+
+  @Test
+  public void render_withoutInit_dispatchesMetadataOnOutputLooper() throws Exception {
+    List<Metadata> outputMetadata = new ArrayList<>();
+    MetadataRenderer renderer = new MetadataRenderer(outputMetadata::add, Looper.getMainLooper());
+    enableRenderer(
+        renderer,
+        EMSG_FORMAT,
+        ImmutableList.of(
+            sample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME, createTestEncodedEmsg()),
+            END_OF_STREAM_ITEM));
+    renderer.start();
+
+    renderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    ImmutableList<Metadata> outputMetadataBeforeIdle = ImmutableList.copyOf(outputMetadata);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(outputMetadataBeforeIdle).isEmpty();
+    assertThat(outputMetadata).hasSize(1);
+  }
+
+  private static Renderer createRenderCountingRenderer(AtomicInteger renderCount) {
+    return createRenderCountingRenderer(renderCount, /* onRender= */ positionUs -> {});
+  }
+
+  private static Renderer createRenderCountingRenderer(
+      AtomicInteger renderCount, LongConsumer onRender) {
+    return new NoSampleRenderer() {
+      @Override
+      public String getName() {
+        return "RenderCountRenderer";
+      }
+
+      @Override
+      public void render(long positionUs, long elapsedRealtimeUs) {
+        renderCount.incrementAndGet();
+        onRender.accept(positionUs);
+      }
+
+      @Override
+      public long getDurationToProgressUs(long positionUs, long elapsedRealtimeUs) {
+        return Long.MAX_VALUE;
+      }
+    };
+  }
+
+  private static SampleStream createCustomEmptySampleStreamWithoutNotifications() {
+    return new SampleStream() {
+      @Override
+      public boolean isReady() {
+        return false;
+      }
+
+      @Override
+      public void maybeThrowError() {}
+
+      @Override
+      public int readData(
+          FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+        return C.RESULT_NOTHING_READ;
+      }
+
+      @Override
+      public int skipData(long positionUs) {
+        return 0;
+      }
+    };
+  }
+
+  private static SampleStream createTrackingEmptySampleStream(
+      AtomicReference<SampleStream.@Nullable Listener> registeredListener,
+      boolean registrationResult) {
+    return new SampleStream() {
+      @Override
+      public boolean isReady() {
+        return false;
+      }
+
+      @Override
+      public void maybeThrowError() {}
+
+      @Override
+      public int readData(
+          FormatHolder formatHolder, DecoderInputBuffer buffer, @ReadFlags int readFlags) {
+        return C.RESULT_NOTHING_READ;
+      }
+
+      @Override
+      public int skipData(long positionUs) {
+        return 0;
+      }
+
+      @Override
+      public boolean requestSampleAvailableNotification(SampleStream.Listener listener) {
+        registeredListener.set(listener);
+        return registrationResult;
+      }
+    };
   }
 
   private static Timeline createSinglePeriodTimeline(long durationUs) {

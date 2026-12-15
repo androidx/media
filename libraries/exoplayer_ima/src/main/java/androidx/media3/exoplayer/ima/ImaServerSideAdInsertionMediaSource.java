@@ -66,9 +66,9 @@ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
 import androidx.media3.exoplayer.ima.ImaUtil.ServerSideAdInsertionConfiguration;
 import androidx.media3.exoplayer.source.CompositeMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
-import androidx.media3.exoplayer.source.ForwardingTimeline;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.TimelineWithUpdatedMediaItem;
 import androidx.media3.exoplayer.source.ads.ServerSideAdInsertionMediaSource;
 import androidx.media3.exoplayer.source.ads.ServerSideAdInsertionMediaSource.AdPlaybackStateUpdater;
 import androidx.media3.exoplayer.source.ads.ServerSideAdInsertionUtil;
@@ -706,7 +706,9 @@ public final class ImaServerSideAdInsertionMediaSource extends CompositeMediaSou
   @UnstableApi
   @Override
   public synchronized void updateMediaItem(MediaItem mediaItem) {
+    super.updateMediaItem(mediaItem);
     this.mediaItem = mediaItem;
+    streamPlayer.setMediaItem(mediaItem);
   }
 
   @UnstableApi
@@ -736,17 +738,7 @@ public final class ImaServerSideAdInsertionMediaSource extends CompositeMediaSou
   @Override
   protected void onChildSourceInfoRefreshed(
       Void childSourceId, MediaSource mediaSource, Timeline newTimeline) {
-    MediaItem mediaItem = getMediaItem();
-    refreshSourceInfo(
-        new ForwardingTimeline(newTimeline) {
-          @Override
-          public Window getWindow(
-              int windowIndex, Window window, long defaultPositionProjectionUs) {
-            newTimeline.getWindow(windowIndex, window, defaultPositionProjectionUs);
-            window.mediaItem = mediaItem;
-            return window;
-          }
-        });
+    refreshSourceInfo(TimelineWithUpdatedMediaItem.create(newTimeline, getMediaItem()));
   }
 
   @UnstableApi
@@ -1294,11 +1286,11 @@ public final class ImaServerSideAdInsertionMediaSource extends CompositeMediaSou
 
     private final List<VideoStreamPlayer.VideoStreamPlayerCallback> callbacks;
     private final Player player;
-    private final MediaItem mediaItem;
     private final Timeline.Window window;
     private final Timeline.Period period;
     private final boolean isDashStream;
 
+    private volatile MediaItem mediaItem;
     private ImmutableMap<Object, AdPlaybackState> adPlaybackStates;
     private @Nullable Timeline contentTimeline;
     private @Nullable Object adsId;
@@ -1313,6 +1305,11 @@ public final class ImaServerSideAdInsertionMediaSource extends CompositeMediaSou
       adPlaybackStates = ImmutableMap.of();
       window = new Timeline.Window();
       period = new Timeline.Period();
+    }
+
+    /** Updates the {@link MediaItem} associated with this stream player. */
+    /* package */ void setMediaItem(MediaItem mediaItem) {
+      this.mediaItem = mediaItem;
     }
 
     /** Registers the ad playback states matching to the given content timeline. */

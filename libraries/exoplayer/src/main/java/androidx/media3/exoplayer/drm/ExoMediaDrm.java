@@ -98,10 +98,14 @@ public interface ExoMediaDrm {
   @UnstableApi int EVENT_KEY_REQUIRED = MediaDrm.EVENT_KEY_REQUIRED;
 
   /** Event indicating that keys have expired, and are no longer usable. */
-  @UnstableApi int EVENT_KEY_EXPIRED = MediaDrm.EVENT_KEY_EXPIRED;
+  @SuppressWarnings("deprecation") // Mirroring a deprecated platform constant.
+  @UnstableApi
+  int EVENT_KEY_EXPIRED = MediaDrm.EVENT_KEY_EXPIRED;
 
   /** Event indicating that a certificate needs to be requested from the provisioning server. */
-  @UnstableApi int EVENT_PROVISION_REQUIRED = MediaDrm.EVENT_PROVISION_REQUIRED;
+  @SuppressWarnings("deprecation") // Mirroring a deprecated platform constant.
+  @UnstableApi
+  int EVENT_PROVISION_REQUIRED = MediaDrm.EVENT_PROVISION_REQUIRED;
 
   /**
    * Key request type for keys that will be used for online use. Streaming keys will not be saved to

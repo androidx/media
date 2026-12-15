@@ -207,6 +207,91 @@ public class RtpPacketReorderingQueueTest {
     assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet3);
   }
 
+  @Test
+  public void offerAndPoll_inOrderAcrossSequenceNumberWrapAround_returnsPacketZero() {
+    RtpPacket packet65534 = makePacket(/* sequenceNumber= */ 65534);
+    RtpPacket packet65535 = makePacket(/* sequenceNumber= */ 65535);
+    RtpPacket packet0 = makePacket(/* sequenceNumber= */ 0);
+    RtpPacket packet1 = makePacket(/* sequenceNumber= */ 1);
+
+    assertThat(reorderingQueue.offer(packet65534, /* receivedTimestampMs= */ 1)).isTrue();
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet65534);
+    assertThat(reorderingQueue.offer(packet65535, /* receivedTimestampMs= */ 2)).isTrue();
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet65535);
+    assertThat(reorderingQueue.offer(packet0, /* receivedTimestampMs= */ 3)).isTrue();
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet0);
+    assertThat(reorderingQueue.offer(packet1, /* receivedTimestampMs= */ 4)).isTrue();
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet1);
+  }
+
+  @Test
+  public void offerAndPoll_queuedAcrossSequenceNumberWrapAround_preservesPacketZero() {
+    RtpPacket packet65535 = makePacket(/* sequenceNumber= */ 65535);
+    RtpPacket packet0 = makePacket(/* sequenceNumber= */ 0);
+    RtpPacket packet1 = makePacket(/* sequenceNumber= */ 1);
+
+    assertThat(reorderingQueue.offer(packet65535, /* receivedTimestampMs= */ 1)).isTrue();
+    assertThat(reorderingQueue.offer(packet0, /* receivedTimestampMs= */ 2)).isTrue();
+    assertThat(reorderingQueue.offer(packet1, /* receivedTimestampMs= */ 3)).isTrue();
+
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet65535);
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet0);
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet1);
+  }
+
+  @Test
+  public void reorder_outOfOrderAcrossSequenceNumberWrapAround_returnsPacketsInOrder() {
+    RtpPacket packet65534 = makePacket(/* sequenceNumber= */ 65534);
+    RtpPacket packet65535 = makePacket(/* sequenceNumber= */ 65535);
+    RtpPacket packet0 = makePacket(/* sequenceNumber= */ 0);
+    RtpPacket packet1 = makePacket(/* sequenceNumber= */ 1);
+
+    assertThat(reorderingQueue.offer(packet65534, /* receivedTimestampMs= */ 1)).isTrue();
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet65534);
+    assertThat(reorderingQueue.offer(packet0, /* receivedTimestampMs= */ 2)).isTrue();
+    assertThat(reorderingQueue.offer(packet1, /* receivedTimestampMs= */ 3)).isTrue();
+    assertThat(reorderingQueue.offer(packet65535, /* receivedTimestampMs= */ 4)).isTrue();
+
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet65535);
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet0);
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packet1);
+  }
+
+  @Test
+  public void offer_exactMaxSequenceLeapAcrossWrapAround_resetsQueue() {
+    RtpPacket packet65534 = makePacket(/* sequenceNumber= */ 65534);
+    RtpPacket packetWithExactMaxLeap =
+        makePacket(
+            /* sequenceNumber= */ (65535 + RtpPacketReorderingQueue.MAX_SEQUENCE_LEAP_ALLOWED)
+                % (RtpPacket.MAX_SEQUENCE_NUMBER + 1));
+
+    reorderingQueue.offer(packet65534, /* receivedTimestampMs= */ 1);
+    reorderingQueue.offer(packetWithExactMaxLeap, /* receivedTimestampMs= */ 2);
+
+    assertThat(reorderingQueue.poll(/* cutoffTimestampMs= */ 0)).isEqualTo(packetWithExactMaxLeap);
+  }
+
+  @Test
+  public void poll_moreThanMaxLeapQueuedAcrossWrapAround_returnsAllPackets() {
+    int packetCount = RtpPacketReorderingQueue.MAX_SEQUENCE_LEAP_ALLOWED + 5;
+    List<RtpPacket> expectedPackets = new ArrayList<>(packetCount);
+    for (int i = 0; i < packetCount; i++) {
+      int sequenceNumber = (65534 + i) % (RtpPacket.MAX_SEQUENCE_NUMBER + 1);
+      expectedPackets.add(makePacket(sequenceNumber));
+    }
+
+    for (int i = 0; i < packetCount; i++) {
+      assertThat(reorderingQueue.offer(expectedPackets.get(i), /* receivedTimestampMs= */ i))
+          .isTrue();
+    }
+    List<RtpPacket> polledPackets = new ArrayList<>(packetCount);
+    for (int i = 0; i < packetCount; i++) {
+      polledPackets.add(reorderingQueue.poll(/* cutoffTimestampMs= */ 0));
+    }
+
+    assertThat(polledPackets).containsExactlyElementsIn(expectedPackets).inOrder();
+  }
+
   private static RtpPacket makePacket(int sequenceNumber) {
     return new RtpPacket.Builder().setSequenceNumber(sequenceNumber).build();
   }

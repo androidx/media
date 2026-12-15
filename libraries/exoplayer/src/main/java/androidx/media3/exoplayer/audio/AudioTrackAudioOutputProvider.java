@@ -34,6 +34,7 @@ import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Looper;
 import android.util.Pair;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -203,6 +204,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
   private final AudioOffloadSupportProvider audioOffloadSupportProvider;
   private final @Nullable CapabilityChangeListener capabilityChangeListener;
   private final float maxPlaybackSpeed;
+  @VisibleForTesting /* package */ final AudioTrackAudioOutput.VolumeRampBuffer volumeRampBuffer;
 
   private @MonotonicNonNull ListenerSet<Listener> listeners;
   private Clock clock;
@@ -220,6 +222,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
     this.audioTrackProvider = builder.audioTrackProvider;
     this.capabilityChangeListener = builder.context == null ? null : new CapabilityChangeListener();
     this.maxPlaybackSpeed = builder.maxPlaybackSpeed;
+    this.volumeRampBuffer = new AudioTrackAudioOutput.VolumeRampBuffer();
     this.clock = Clock.DEFAULT;
   }
 
@@ -410,7 +413,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
       throw new InitializationException();
     }
     return new AudioTrackAudioOutput(
-        audioTrack, config, capabilityChangeListener, maxPlaybackSpeed, clock);
+        audioTrack, config, capabilityChangeListener, maxPlaybackSpeed, clock, volumeRampBuffer);
   }
 
   @Override
@@ -443,6 +446,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
 
   @Override
   public void release() {
+    volumeRampBuffer.release();
     if (listeners != null) {
       listeners.release();
     }

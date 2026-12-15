@@ -491,7 +491,31 @@ public class SpannedSubjectTest {
   }
 
   @Test
-  public void absoluteSizeSpan_success() {
+  public void absoluteSizeSpan_withSizePx_success() {
+    SpannableString spannable =
+        createSpannable(new AbsoluteSizeSpan(/* size= */ 5), Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+
+    assertThat(spannable)
+        .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+        .withSizePx(5)
+        .andFlags(Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+  }
+
+  @Test
+  public void absoluteSizeSpan_withSizeDp_success() {
+    SpannableString spannable =
+        createSpannable(
+            new AbsoluteSizeSpan(/* size= */ 5, /* dip= */ true), Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+
+    assertThat(spannable)
+        .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+        .withSizeDp(5)
+        .andFlags(Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated method.
+  public void absoluteSizeSpan_withAbsoluteSize_success() {
     SpannableString spannable =
         createSpannable(new AbsoluteSizeSpan(/* size= */ 5), Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
 
@@ -508,7 +532,73 @@ public class SpannedSubjectTest {
   }
 
   @Test
-  public void absoluteSizeSpan_wrongSize() {
+  public void absoluteSizeSpan_withSizePx_wrongSize() {
+    SpannableString spannable = createSpannable(new AbsoluteSizeSpan(/* size= */ 5));
+
+    AssertionError expected =
+        expectFailure(whenTesting ->
+            whenTesting
+                .that(spannable)
+                .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+                .withSizePx(4));
+
+    assertThat(expected).factValue("value of").contains("absoluteSize");
+    assertThat(expected).factValue("expected").contains("4px");
+    assertThat(expected).factValue("but was").contains("5px");
+  }
+
+  @Test
+  public void absoluteSizeSpan_withSizeDp_wrongUnit() {
+    SpannableString spannable = createSpannable(new AbsoluteSizeSpan(/* size= */ 5));
+
+    AssertionError expected =
+        expectFailure(whenTesting ->
+            whenTesting
+                .that(spannable)
+                .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+                .withSizeDp(5));
+
+    assertThat(expected).factValue("value of").contains("absoluteSize");
+    assertThat(expected).factValue("expected").contains("5dp");
+    assertThat(expected).factValue("but was").contains("5px");
+  }
+
+  @Test
+  public void absoluteSizeSpan_withSizePx_wrongUnit() {
+    SpannableString spannable =
+        createSpannable(new AbsoluteSizeSpan(/* size= */ 5, /* dip= */ true));
+
+    AssertionError expected =
+        expectFailure(whenTesting ->
+            whenTesting
+                .that(spannable)
+                .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+                .withSizePx(5));
+
+    assertThat(expected).factValue("value of").contains("absoluteSize");
+    assertThat(expected).factValue("expected").contains("5px");
+    assertThat(expected).factValue("but was").contains("5dp");
+  }
+
+  @Test
+  public void absoluteSizeSpan_withSizeDp_wrongSizeAndUnit() {
+    SpannableString spannable = createSpannable(new AbsoluteSizeSpan(/* size= */ 5));
+
+    AssertionError expected =
+        expectFailure(whenTesting ->
+            whenTesting
+                .that(spannable)
+                .hasAbsoluteSizeSpanBetween(SPAN_START, SPAN_END)
+                .withSizeDp(4));
+
+    assertThat(expected).factValue("value of").contains("absoluteSize");
+    assertThat(expected).factValue("expected").contains("4dp");
+    assertThat(expected).factValue("but was").contains("5px");
+  }
+
+  @Test
+  @SuppressWarnings("deprecation") // Testing deprecated method.
+  public void absoluteSizeSpan_withAbsoluteSize_wrongSize() {
     SpannableString spannable = createSpannable(new AbsoluteSizeSpan(/* size= */ 5));
 
     AssertionError expected =
@@ -527,8 +617,7 @@ public class SpannedSubjectTest {
   public void absoluteSizeSpan_wrongFlags() {
     checkHasSpanFailsDueToFlagMismatch(
         new AbsoluteSizeSpan(/* size= */ 5),
-        (subject, start, end) ->
-            subject.hasAbsoluteSizeSpanBetween(start, end).withAbsoluteSize(5));
+        (subject, start, end) -> subject.hasAbsoluteSizeSpanBetween(start, end).withSizePx(5));
   }
 
   @Test

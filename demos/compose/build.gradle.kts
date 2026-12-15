@@ -55,7 +55,6 @@ dependencies {
   implementation(project(":lib-inspector"))
   implementation(project(":lib-inspector-frame"))
   implementation(project(":lib-ui-compose-material3"))
-  implementation(project(":lib-ui-compose-motion-photo"))
 
   // For detecting and debugging leaks only. LeakCanary is not needed for demo app to work.
   debugImplementation(libs.leakcanary.android)

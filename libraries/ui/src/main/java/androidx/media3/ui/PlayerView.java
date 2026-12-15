@@ -91,6 +91,16 @@ import org.jspecify.annotations.Nullable;
  * A high level view for {@link Player} media playbacks. It displays video, subtitles and album art
  * during playback, and displays playback controls using a {@link PlayerControlView}.
  *
+ * <p><b>Prefer Jetpack Compose for new integrations:</b> Most new apps and Compose-based UIs should
+ * use the {@code androidx.media3.ui.compose.material3.Player} composable (from {@code
+ * media3-ui-compose-material3}) or foundational composables such as {@code ContentFrame} and {@code
+ * PlayerSurface} (from {@code media3-ui-compose}) instead of {@code PlayerView}, and should avoid
+ * wrapping {@code PlayerView} in Compose's {@code AndroidView}. Continue using {@code PlayerView}
+ * for existing View-based UIs or features without full Compose parity yet (such as ad overlays
+ * using {@link AdViewProvider}, advanced {@link SubtitleView} styling, image playback, or
+ * spherical/decoder GL surfaces). See the <a
+ * href="https://developer.android.com/media/media3/ui/compose">Media3 Compose UI guide</a>.
+ *
  * <p>A PlayerView can be customized by setting attributes (or calling corresponding methods), or
  * overriding drawables.
  *
@@ -324,8 +334,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   @SuppressWarnings("deprecation")
   private PlayerControlView.@Nullable VisibilityListener legacyControllerVisibilityListener;
 
-  private @Nullable FullscreenButtonClickListener fullscreenButtonClickListener;
-
   private @ArtworkDisplayMode int artworkDisplayMode;
   private @ImageDisplayMode int imageDisplayMode;
 
@@ -521,16 +529,7 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
       exoPlayerClazz = Class.forName("androidx.media3.exoplayer.ExoPlayer");
       Class<?> imageOutputClazz = Class.forName("androidx.media3.exoplayer.image.ImageOutput");
       setImageOutputMethod = exoPlayerClazz.getMethod("setImageOutput", imageOutputClazz);
-      imageOutput =
-          Proxy.newProxyInstance(
-              imageOutputClazz.getClassLoader(),
-              new Class<?>[] {imageOutputClazz},
-              (proxy, method, args) -> {
-                if (method.getName().equals("onImageAvailable")) {
-                  onImageAvailable((Bitmap) args[1]);
-                }
-                return null;
-              });
+      imageOutput = createImageOutputProxy(imageOutputClazz);
     } catch (ClassNotFoundException | NoSuchMethodException e) {
       // Expected if ExoPlayer module not available.
       exoPlayerClazz = null;
@@ -1131,17 +1130,12 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   /**
    * Sets the {@link FullscreenButtonClickListener}.
    *
-   * <p>Clears any listener set by {@link
-   * #setControllerOnFullScreenModeChangedListener(PlayerControlView.OnFullScreenModeChangedListener)}.
-   *
    * @param listener The listener to be notified when the fullscreen button is clicked, or null to
    *     remove the current listener and hide the fullscreen button.
    */
-  @SuppressWarnings("deprecation") // Calling the deprecated method on PlayerControlView for now.
   public void setFullscreenButtonClickListener(@Nullable FullscreenButtonClickListener listener) {
     checkNotNull(controller);
-    this.fullscreenButtonClickListener = listener;
-    controller.setOnFullScreenModeChangedListener(componentListener);
+    controller.setFullscreenButtonClickListener(listener);
   }
 
   /**
@@ -1157,27 +1151,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   public void setFullscreenButtonState(boolean isFullscreen) {
     checkNotNull(controller);
     controller.updateIsFullscreen(isFullscreen);
-  }
-
-  /**
-   * Sets the {@link PlayerControlView.OnFullScreenModeChangedListener}.
-   *
-   * <p>Clears any listener set by {@link
-   * #setFullscreenButtonClickListener(FullscreenButtonClickListener)}.
-   *
-   * @param listener The listener to be notified when the fullscreen button is clicked, or null to
-   *     remove the current listener and hide the fullscreen button.
-   * @deprecated Use {@link #setFullscreenButtonClickListener(FullscreenButtonClickListener)}
-   *     instead.
-   */
-  @SuppressWarnings("deprecation") // Forwarding deprecated call
-  @Deprecated
-  @UnstableApi
-  public void setControllerOnFullScreenModeChangedListener(
-      PlayerControlView.@Nullable OnFullScreenModeChangedListener listener) {
-    checkNotNull(controller);
-    this.fullscreenButtonClickListener = null;
-    controller.setOnFullScreenModeChangedListener(listener);
   }
 
   /**
@@ -1772,6 +1745,20 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
     });
   }
 
+  @SuppressWarnings("nullness:return") // ImageOutput methods return void.
+  private Object createImageOutputProxy(Class<?> imageOutputClazz) {
+    return Proxy.newProxyInstance(
+        imageOutputClazz.getClassLoader(),
+        new Class<?>[] {imageOutputClazz},
+        (proxy, method, args) -> {
+          if (method.getName().equals("onImageAvailable")) {
+            checkNotNull(args);
+            onImageAvailable((Bitmap) checkNotNull(args[1]));
+          }
+          return null;
+        });
+  }
+
   private void closeShutter() {
     if (shutterView != null) {
       shutterView.setVisibility(View.VISIBLE);
@@ -1869,14 +1856,9 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
         || keyCode == KeyEvent.KEYCODE_DPAD_CENTER;
   }
 
-  // Implementing the deprecated PlayerControlView.VisibilityListener and
-  // PlayerControlView.OnFullScreenModeChangedListener for now.
-  @SuppressWarnings("deprecation")
+  @SuppressWarnings("deprecation") // For PlayerControlView.VisibilityListener#onVisibilityChange.
   private final class ComponentListener
-      implements Player.Listener,
-          OnClickListener,
-          PlayerControlView.VisibilityListener,
-          PlayerControlView.OnFullScreenModeChangedListener {
+      implements Player.Listener, OnClickListener, PlayerControlView.VisibilityListener {
 
     private final Period period;
     private @Nullable Object lastPeriodUidWithTracks;
@@ -1999,15 +1981,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
       updateContentDescription();
       if (controllerVisibilityListener != null) {
         controllerVisibilityListener.onVisibilityChanged(visibility);
-      }
-    }
-
-    // PlayerControlView.OnFullScreenModeChangedListener implementation
-
-    @Override
-    public void onFullScreenModeChanged(boolean isFullscreen) {
-      if (fullscreenButtonClickListener != null) {
-        fullscreenButtonClickListener.onFullscreenButtonClick(isFullscreen);
       }
     }
   }

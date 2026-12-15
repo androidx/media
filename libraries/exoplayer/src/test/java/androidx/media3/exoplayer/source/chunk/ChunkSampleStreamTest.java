@@ -21,6 +21,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import android.net.Uri;
 import androidx.media3.common.C;
@@ -243,12 +245,11 @@ public final class ChunkSampleStreamTest {
   @Test
   public void getFlags_loadingFinishedWithoutMediaChunks_returnsZero() {
     chunkSampleStream = createChunkSampleStreamHandlingInitialDiscontinuity();
-    doAnswer(
-            invocation -> {
-              ChunkHolder chunkHolder = invocation.getArgument(3);
-              chunkHolder.endOfStream = true;
-              return null;
-            })
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
         .when(mockChunkSource)
         .getNextChunk(any(), anyLong(), any(), any());
 
@@ -335,6 +336,111 @@ public final class ChunkSampleStreamTest {
     assertThat(flagsBeforeError).isEqualTo(SampleStream.FLAG_MAYBE_HAS_PREROLL);
     assertThat(initialDiscontinuityAfterError).isFalse();
     assertThat(flagsAfterError).isEqualTo(0);
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_primaryAndEmbedded_notifiesOnFormatWrite() {
+    Format videoFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MP4).build();
+    Format emsgFormat = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_EMSG).build();
+    ChunkSampleStream<ChunkSource> stream = createChunkSampleStreamWithMetadataTrack(emsgFormat);
+    ChunkSampleStream<ChunkSource>.EmbeddedSampleStream embeddedStream =
+        stream.selectEmbeddedTrack(/* positionUs= */ 0, C.TRACK_TYPE_METADATA);
+    BaseMediaChunkOutput[] capturedOutput = new BaseMediaChunkOutput[1];
+    BaseMediaChunk testChunk =
+        new BaseMediaChunk(
+            new FakeDataSource(),
+            new DataSpec(Uri.parse("http://example.com/chunk")),
+            videoFormat,
+            C.SELECTION_REASON_UNKNOWN,
+            /* trackSelectionData= */ null,
+            /* startTimeUs= */ 0,
+            /* endTimeUs= */ 1_000_000,
+            /* clippedStartTimeUs= */ C.TIME_UNSET,
+            /* clippedEndTimeUs= */ C.TIME_UNSET,
+            /* chunkIndex= */ 0) {
+          @Override
+          public void init(BaseMediaChunkOutput output) {
+            super.init(output);
+            capturedOutput[0] = output;
+          }
+
+          @Override
+          public boolean isLoadCompleted() {
+            return false;
+          }
+
+          @Override
+          public void cancelLoad() {}
+
+          @Override
+          public void load() {}
+        };
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.chunk = testChunk;
+          return null;
+        })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), any(), any());
+    boolean unusedContinue =
+        stream.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+    SampleStream.Listener primaryListener = mock(SampleStream.Listener.class);
+    SampleStream.Listener embeddedListener = mock(SampleStream.Listener.class);
+
+    boolean primaryRegistered = stream.requestSampleAvailableNotification(primaryListener);
+    boolean embeddedRegistered =
+        embeddedStream.requestSampleAvailableNotification(embeddedListener);
+    capturedOutput[0].track(/* id= */ 0, C.TRACK_TYPE_VIDEO).format(videoFormat);
+    capturedOutput[0].track(/* id= */ 1, C.TRACK_TYPE_METADATA).format(emsgFormat);
+    stream.release();
+
+    assertThat(primaryRegistered).isTrue();
+    assertThat(embeddedRegistered).isTrue();
+    verify(primaryListener).onSampleAvailable();
+    verify(embeddedListener).onSampleAvailable();
+  }
+
+  @Test
+  public void requestSampleAvailableNotification_loadingFinished_returnsFalse() {
+    Format emsgFormat = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_EMSG).build();
+    ChunkSampleStream<ChunkSource> stream = createChunkSampleStreamWithMetadataTrack(emsgFormat);
+    ChunkSampleStream<ChunkSource>.EmbeddedSampleStream embeddedStream =
+        stream.selectEmbeddedTrack(/* positionUs= */ 0, C.TRACK_TYPE_METADATA);
+    doAnswer(invocation -> {
+          ChunkHolder chunkHolder = invocation.getArgument(3);
+          chunkHolder.endOfStream = true;
+          return null;
+        })
+        .when(mockChunkSource)
+        .getNextChunk(any(), anyLong(), any(), any());
+    boolean unusedContinue =
+        stream.continueLoading(new LoadingInfo.Builder().setPlaybackPositionUs(0).build());
+
+    boolean primaryRegistered = stream.requestSampleAvailableNotification(() -> {});
+    boolean embeddedRegistered = embeddedStream.requestSampleAvailableNotification(() -> {});
+    stream.release();
+
+    assertThat(primaryRegistered).isFalse();
+    assertThat(embeddedRegistered).isFalse();
+  }
+
+  private ChunkSampleStream<ChunkSource> createChunkSampleStreamWithMetadataTrack(
+      Format emsgFormat) {
+    return new ChunkSampleStream<>(
+        /* primaryTrackType= */ C.TRACK_TYPE_VIDEO,
+        /* embeddedTrackTypes= */ new int[] {C.TRACK_TYPE_METADATA},
+        /* embeddedTrackFormats= */ new Format[] {emsgFormat},
+        mockChunkSource,
+        mockCallback,
+        allocator,
+        /* positionUs= */ 0,
+        DrmSessionManager.DRM_UNSUPPORTED,
+        drmEventDispatcher,
+        new DefaultLoadErrorHandlingPolicy(),
+        mediaSourceEventDispatcher,
+        /* handleInitialDiscontinuity= */ false,
+        /* firstChunkStartTimeUs= */ C.TIME_UNSET,
+        /* downloadExecutor= */ null);
   }
 
   private ChunkSampleStream<ChunkSource> createChunkSampleStreamHandlingInitialDiscontinuity() {
