@@ -120,6 +120,10 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   MP4: Validate `stsz`, `stz2`, `stco`/`co64`, and `stsc` box lengths and
+        sample counts before allocating sample tables, throwing a
+        `ParserException` instead of `OutOfMemoryError` on malformed containers
+        ([#3622](https://github.com/androidx/media/issues/3622)).
     *   MP4: Fix gapless audio playback for tracks whose `elst` edit list
         duration rounds slightly past the track duration due to a coarser `mvhd`
         movie timescale (for example, 1000 Hz), which previously caused leading
