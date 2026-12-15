@@ -759,6 +759,15 @@ internal constructor(
               targetOffsetMs = targetOffsetMs,
               fallbackToDefaultPosition = true,
             )
+            if (
+              (positionState as? PositionState.Stale)?.rewindPolicy ==
+                RewindPolicy.UNLESS_RESUMING && !visualState.isPhotoVisible
+            ) {
+              // Motion is now visible without having been able to rewind, so keep playing from the
+              // current position instead of jumping back to the start if seeking becomes available
+              // later.
+              positionState = PositionState.InProgress
+            }
           }
           is PositionState.AtStart -> {
             if (
