@@ -179,7 +179,8 @@ public class MediaCodecAudioRendererTest {
   private static final RendererConfiguration
       RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED =
           new RendererConfiguration(
-              AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED, /* tunneling= */ false);
+              AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED,
+              /* tunneling= */ false);
 
   private final AtomicReference<AudioSink.Listener> audioSinkListener = new AtomicReference<>();
   private final List<MediaCodecAudioRenderer> renderersToRelease = new ArrayList<>();
@@ -1002,6 +1003,48 @@ public class MediaCodecAudioRendererTest {
 
   @Test
   @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_withPcmOffloadConfigured_doesNotUseEncodedBypass() throws Exception {
+    Format format = AUDIO_AAC.buildUpon().setEncoderDelay(0).setEncoderPadding(0).build();
+    when(audioSink.getFormatOffloadSupport(format))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    enableRendererWithSingleSampleStream(
+        new RendererConfiguration(
+            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
+        format);
+    mediaCodecAudioRenderer.start();
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    verify(audioSink).configure(configCaptor.capture());
+    assertThat(configCaptor.getValue().format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_rawPcmWithPcmOffloadConfigured_setsOffloadModeDisabled() throws Exception {
+    Format rawPcmFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .build();
+    enableRendererWithSingleSampleStream(
+        new RendererConfiguration(
+            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
+        rawPcmFormat);
+    mediaCodecAudioRenderer.start();
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
   public void render_withOffloadConfiguredWithoutGaplessOffloadSupport_setsOffloadModeDisabled()
       throws Exception {
     when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
@@ -1099,7 +1142,9 @@ public class MediaCodecAudioRendererTest {
 
     InOrder inOrder = inOrder(audioSink);
     inOrder.verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
-    inOrder.verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+    inOrder
+        .verify(audioSink)
+        .setOffloadMode(AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
   }
 
   @Test
@@ -1150,7 +1195,8 @@ public class MediaCodecAudioRendererTest {
     while (!mediaCodecAudioRenderer.hasReadStreamToEnd()) {
       mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
     }
-    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+    verify(audioSink)
+        .setOffloadMode(AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
 
     mediaCodecAudioRenderer.replaceStream(
         new Format[] {format2},

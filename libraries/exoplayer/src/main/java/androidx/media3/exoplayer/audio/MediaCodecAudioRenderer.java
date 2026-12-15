@@ -550,12 +550,12 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
 
   @Override
   protected boolean shouldUseBypass(Format format) {
-    if (!isPcm(format)
-        && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED) {
+    @AudioSink.OffloadMode int offloadModePreferred = getConfiguration().offloadModePreferred;
+    if (!isPcm(format) && isEncodedOffloadMode(offloadModePreferred)) {
       @AudioOffloadSupport int audioOffloadSupport = getAudioOffloadSupport(format);
       if ((audioOffloadSupport & RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SUPPORTED) != 0
-          && (getConfiguration().offloadModePreferred
-                  == AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED
+          && (offloadModePreferred
+                  == AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED
               || (audioOffloadSupport
                       & RendererCapabilities.AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED)
                   != 0
@@ -773,11 +773,11 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     }
     try {
       if (SDK_INT >= 29) {
-        if (isBypassEnabled()
-            && getConfiguration().offloadModePreferred != AudioSink.OFFLOAD_MODE_DISABLED) {
+        @AudioSink.OffloadMode int offloadModePreferred = getConfiguration().offloadModePreferred;
+        if (isBypassEnabled() && isEncodedOffloadMode(offloadModePreferred)) {
           // TODO(b/280050553): Investigate potential issue where bypass is enabled for passthrough
           //  but offload is not supported
-          audioSink.setOffloadMode(getConfiguration().offloadModePreferred);
+          audioSink.setOffloadMode(offloadModePreferred);
         } else {
           audioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
         }
@@ -1429,6 +1429,11 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         || codecName.equals("c2.android.opus.decoder")
         || codecName.equals("OMX.google.vorbis.decoder")
         || codecName.equals("c2.android.vorbis.decoder");
+  }
+
+  private static boolean isEncodedOffloadMode(@AudioSink.OffloadMode int offloadMode) {
+    return offloadMode == AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED
+        || offloadMode == AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED;
   }
 
   private final class AudioSinkListener implements AudioSink.Listener {
