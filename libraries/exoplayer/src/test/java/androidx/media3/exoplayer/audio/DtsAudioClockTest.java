@@ -188,4 +188,31 @@ public final class DtsAudioClockTest {
     verify(provider, never()).getAudioOutput(any());
     sink.release();
   }
+
+  @Test
+  public void write_outputClockDiffersFromTrackFormat_usesPlaybackHeadRate() throws Exception {
+    AudioTrack track = track(48000, 160);
+    AudioTrackAudioOutput output = output(track, 96000);
+    assertThat(output.write(packet(), 1, 0)).isTrue();
+    when(track.getPlayState()).thenReturn(AudioTrack.PLAYSTATE_PLAYING);
+    when(track.getPlaybackHeadPosition()).thenReturn(2048);
+    output.play();
+    assertThat(output.getPositionUs()).isEqualTo(10666L);
+    output.release();
+  }
+
+  @Test
+  public void write_offloadConfig_keepsExistingCount() throws Exception {
+    AudioTrack track = track(96000, 160);
+    OutputConfig offload = config(96000).buildUpon().setIsOffload(true).build();
+    AudioTrackAudioOutput output =
+        new AudioTrackAudioOutput(
+            track, offload, null, DefaultAudioSink.MAX_PLAYBACK_SPEED, Clock.DEFAULT);
+    assertThat(output.write(packet(), 1, 0)).isTrue();
+    when(track.getPlayState()).thenReturn(AudioTrack.PLAYSTATE_PLAYING);
+    when(track.getPlaybackHeadPosition()).thenReturn(2048);
+    output.play();
+    assertThat(output.getPositionUs()).isEqualTo(5333L);
+    output.release();
+  }
 }
