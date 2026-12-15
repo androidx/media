@@ -48,6 +48,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.util.ReleasableScheduledExecutor;
 import androidx.media3.exoplayer.util.SharedExecutorProvider;
+import androidx.media3.extractor.DtsUtil;
 import androidx.media3.extractor.ExtractorUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -269,8 +270,14 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   public boolean write(ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs)
       throws WriteException {
     if (!isOutputPcm && framesPerEncodedSample == 0) {
-      // If this is the first encoded sample, calculate the sample size in frames.
-      framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
+      // The position tracker expresses written frames in the AudioTrack clock.
+      framesPerEncodedSample =
+          config.encoding == C.ENCODING_DTS_HD
+                  && !config.isOffload
+                  && !config.isTunneling
+                  && encodedAccessUnitCount == 1
+              ? DtsUtil.parseDtsHdAudioSampleCount(buffer, getSampleRate())
+              : ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
     }
     maybeReportUnderrun();
     int initialPosition = buffer.position();
@@ -330,6 +337,10 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       // For non-PCM we can only be sure about the number of written frames once the entire buffer
       // is submitted.
       writtenEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
+      if (config.encoding == C.ENCODING_DTS_HD) {
+        // Keep the count across partial writes, but never reuse it for another DTS-HD buffer.
+        framesPerEncodedSample = 0;
+      }
     }
     return fullyHandled;
   }

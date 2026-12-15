@@ -58,6 +58,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
+import androidx.media3.extractor.DtsUtil;
 import androidx.media3.extractor.ExtractorUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -1065,10 +1066,18 @@ public final class DefaultAudioSink implements AudioSink {
         return true;
       }
 
-      if (!configuration.isPcm() && framesPerEncodedSample == 0) {
-        // If this is the first encoded sample, calculate the sample size in frames.
+      if (!configuration.isPcm()
+          && (framesPerEncodedSample == 0
+              || configuration.outputConfig.encoding == C.ENCODING_DTS_HD)) {
+        // The submitted frame count is converted to time using the input sample rate.
+        OutputConfig outputConfig = configuration.outputConfig;
         framesPerEncodedSample =
-            ExtractorUtil.getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
+            outputConfig.encoding == C.ENCODING_DTS_HD
+                    && !outputConfig.isOffload
+                    && !outputConfig.isTunneling
+                    && encodedAccessUnitCount == 1
+                ? DtsUtil.parseDtsHdAudioSampleCount(buffer, configuration.inputFormat.sampleRate)
+                : ExtractorUtil.getFramesPerEncodedSample(outputConfig.encoding, buffer);
         if (framesPerEncodedSample == 0) {
           // We still don't know the number of frames per sample, so drop the buffer.
           // For TrueHD this can occur after some seek operations, as not every sample starts with

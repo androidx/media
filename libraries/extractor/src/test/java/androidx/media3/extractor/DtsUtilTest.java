@@ -102,6 +102,75 @@ public final class DtsUtilTest {
     assertThat(data.position()).isEqualTo(0);
   }
 
+  @Test
+  public void parseDtsHdAudioSampleCount_coreFirst_countsInRequestedClock() {
+    for (boolean wide : new boolean[] {false, true}) {
+      for (int rate : new int[] {44100, 48000}) {
+        ByteBuffer data = losslessUnit(wide, rate);
+        for (ByteOrder order : new ByteOrder[] {ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+          data.order(order);
+          assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, rate)).isEqualTo(512);
+          assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, rate * 2)).isEqualTo(1024);
+          assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, rate * 4)).isEqualTo(2048);
+          assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, rate * 3)).isEqualTo(512);
+          assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, C.RATE_UNSET_INT)).isEqualTo(512);
+          assertThat(data.position()).isEqualTo(3);
+          assertThat(data.limit()).isEqualTo(163);
+          assertThat(data.order()).isEqualTo(order);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void parseDtsHdAudioSampleCount_truncatedOrUnrecognised_doesNotScale() {
+    ByteBuffer data = losslessUnit(false, 48000);
+    for (int limit = data.position(); limit < data.capacity(); limit++) {
+      data.limit(limit);
+      assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, 96000)).isAtMost(512);
+    }
+    data.limit(data.capacity());
+    for (int offset : new int[] {0, 8, 128, 133, 135, 140}) {
+      ByteBuffer corrupt = losslessUnit(false, 48000);
+      corrupt.put(3 + offset, (byte) 0xff);
+      assertThat(DtsUtil.parseDtsHdAudioSampleCount(corrupt, 96000))
+          .isEqualTo(DtsUtil.parseDtsAudioSampleCount(corrupt));
+    }
+  }
+
+  @Test
+  public void parseDtsHdAudioSampleCount_coreless_keepsLegacyCount() {
+    ByteBuffer data = losslessUnit(false, 48000).order(ByteOrder.LITTLE_ENDIAN);
+    data.position(131);
+    assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, 96000)).isEqualTo(4096);
+  }
+
+  @Test
+  public void parseDtsHdAudioSampleCount_newBlockCount_doesNotReusePreviousCount() {
+    ByteBuffer data = losslessUnit(false, 48000);
+    assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, 96000)).isEqualTo(1024);
+    data.put(8, (byte) 0x7c);
+    assertThat(DtsUtil.parseDtsHdAudioSampleCount(data, 96000)).isEqualTo(2048);
+  }
+
+  private static ByteBuffer losslessUnit(boolean wide, int rate) {
+    // Synthetic framing only. Prefix the AU with three unrelated bytes.
+    ByteBuffer data = ByteBuffer.allocateDirect(163);
+    data.position(3);
+    data.put(coreHeader()).put(11, (byte) ((rate == 44100 ? 8 : 13) << 2));
+    data.position(131);
+    data.putInt(0x64582025).put((byte) 0);
+    if (wide) {
+      data.putShort((short) (0x2000 | (11 << 1))).put((byte) 0).put((byte) 3).put((byte) 0xe0);
+    } else {
+      data.putInt((11 << 21) | (31 << 5));
+    }
+    data.position(143);
+    data.putInt(0x41a29547);
+    data.position(3);
+    return data;
+  }
+
   private static byte[] coreHeader() {
     // Synthetic prefix with NBLKS = 15, FSIZE = 127 and SFREQ = 13.
     return new byte[] {0x7f, (byte) 0xfe, (byte) 0x80, 1, 0, 0x3c, 7, (byte) 0xf0, 0x34, 0};

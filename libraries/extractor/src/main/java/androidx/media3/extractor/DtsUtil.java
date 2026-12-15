@@ -357,10 +357,7 @@ public final class DtsUtil {
       return C.RATE_UNSET_INT;
     }
     int offset = buffer.position();
-    int syncWord = buffer.getInt(offset);
-    if (buffer.order() == ByteOrder.LITTLE_ENDIAN) {
-      syncWord = Integer.reverseBytes(syncWord);
-    }
+    int syncWord = readBigEndianInt(buffer, offset);
     // SFREQ starts at bit 66 of the unpacked header (ETSI TS 102 114, section 5.4.1).
     // In the 14-bit packing it occupies the low nibble of the fifth word.
     int sfreq;
@@ -382,6 +379,66 @@ public final class DtsUtil {
     }
     int sampleRate = SAMPLE_RATE_BY_SFREQ[sfreq];
     return sampleRate > 0 ? sampleRate : C.RATE_UNSET_INT;
+  }
+
+  /**
+   * Counts samples in the given clock for a core-first DTS-HD access unit.
+   *
+   * <p>The core block count is expressed at SFREQ, which may differ from the track rate. Only
+   * convert a complete core followed by one lossless extension. Retain the existing count for other
+   * layouts and for rates that do not give an exact integer multiplier. Returns zero for a
+   * truncated core prefix.
+   */
+  public static int parseDtsHdAudioSampleCount(ByteBuffer buffer, int sampleRate) {
+    if (buffer.remaining() < 8) {
+      return 0;
+    }
+    int count = parseDtsAudioSampleCount(buffer);
+    int coreRate = parseDtsCoreSampleRate(buffer);
+    if (coreRate <= 0 || sampleRate <= coreRate || sampleRate % coreRate != 0) {
+      return count;
+    }
+    int multiplier = sampleRate / coreRate;
+    if ((multiplier != 2 && multiplier != 4) || !hasSingleLosslessExtension(buffer)) {
+      return count;
+    }
+    return count * multiplier;
+  }
+
+  private static boolean hasSingleLosslessExtension(ByteBuffer data) {
+    // Only the 16-bit, big-endian core layout is handled here. Read absolute offsets
+    // without changing the caller's position, limit or byte order.
+    int start = data.position();
+    if (readBigEndianInt(data, start) != SYNC_VALUE_BE) {
+      return false;
+    }
+    int coreSize =
+        1
+            + ((data.get(start + 5) & 3) << 12
+                | (data.get(start + 6) & 0xff) << 4
+                | (data.get(start + 7) & 0xf0) >> 4);
+    if (coreSize < 12 || coreSize > data.remaining() - 14) {
+      return false;
+    }
+    // ETSI TS 102 114, extension substream header. Support both size field widths.
+    int ext = start + coreSize;
+    if (readBigEndianInt(data, ext) != SYNC_VALUE_EXTSS_BE || (data.get(ext + 5) & 0xc0) != 0) {
+      return false;
+    }
+    int sizes = readBigEndianInt(data, ext + 5);
+    boolean wide = (sizes & 0x20000000) != 0;
+    int headerSize = 1 + (wide ? (sizes >>> 17) & 0xfff : (sizes >>> 21) & 0xff);
+    int frameSize =
+        1 + (wide ? (readBigEndianInt(data, ext + 6) >>> 5) & 0xfffff : (sizes >>> 5) & 0xffff);
+    return frameSize == data.limit() - ext
+        && headerSize >= 10
+        && headerSize <= frameSize - 4
+        && readBigEndianInt(data, ext + headerSize) == 0x41A29547; // XLL sync
+  }
+
+  private static int readBigEndianInt(ByteBuffer buffer, int offset) {
+    int value = buffer.getInt(offset);
+    return buffer.order() == ByteOrder.LITTLE_ENDIAN ? Integer.reverseBytes(value) : value;
   }
 
   /**
