@@ -73,6 +73,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   public void writeSampleData(ByteBuffer byteBuffer) throws IOException {
+    if (!byteBuffer.hasRemaining()) {
+      return;
+    }
     if (!headerAdded) {
       writeWavHeader();
     }

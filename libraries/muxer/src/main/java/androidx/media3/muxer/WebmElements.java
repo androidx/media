@@ -67,13 +67,17 @@ import java.util.List;
 
   /** Creates an EBML SimpleBlock element. */
   public static ByteBuffer createSimpleBlockElement(
-      int trackNumber, long timestampTicks, boolean keyFrame, ByteBuffer frameData) {
+      int trackNumber,
+      long timestampTicks,
+      boolean keyFrame,
+      boolean isDecodeOnly,
+      ByteBuffer frameData) {
     // Construct the SimpleBlock payload:
     // TrackNumber (EBML VINT) + Timestamp (2 bytes) + Flags (1 byte) + FrameData.
     ByteBuffer trackNumberVintBytes = EbmlUtils.encodeVInt(trackNumber);
     byte timestampFirstByte = (byte) ((timestampTicks >> 8) & 0xFF);
     byte timestampSecondByte = (byte) (timestampTicks & 0xFF);
-    byte flags = (byte) (keyFrame ? 0x80 : 0x00);
+    byte flags = (byte) ((keyFrame ? 0x80 : 0x00) | (isDecodeOnly ? 0x08 : 0x00));
     int payloadSize =
         trackNumberVintBytes.remaining()
             + 2 // for timestamp bytes
