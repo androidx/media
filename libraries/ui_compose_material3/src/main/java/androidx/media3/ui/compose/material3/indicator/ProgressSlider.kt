@@ -36,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -163,8 +162,7 @@ fun ProgressSlider(
   var sliderWidthPx by remember { mutableIntStateOf(0) }
   val tolerancePx = with(LocalDensity.current) { SCRUBBING_TOLERANCE.toPx() }
   ProgressIndicator(player, totalTickCount = sliderWidthPx, scope) {
-    var isDragging by remember { mutableStateOf(false) }
-    var seekPosition by remember { mutableFloatStateOf(0f) }
+    var pendingSeekPosition by remember { mutableStateOf<Float?>(null) }
 
     val tolerance =
       if (scrubbingEnabled && sliderWidthPx > 0) {
@@ -187,14 +185,14 @@ fun ProgressSlider(
     DisposableEffect(player) {
       onDispose {
         player.setScrubbingModeEnabled(false)
-        isDragging = false
+        pendingSeekPosition = null
       }
     }
     // Cache the result to avoid repeated reflection calls
     var scrubbingEnabledForThisPlayer by
       remember(player, scrubbingEnabled) { mutableStateOf(false) }
 
-    val sliderValue = if (isDragging) seekPosition else currentPositionProgress
+    val sliderValue = pendingSeekPosition ?: currentPositionProgress
     val sliderState = remember { SliderState(value = sliderValue) }
     // Sync sliderState.value before Slider reads it in this composition pass (matching Material3's
     // stateless Slider delegate) rather than in a SideEffect, which would run after composition and
@@ -204,7 +202,7 @@ fun ProgressSlider(
     Slider(
       state = sliderState,
       onValueChange = {
-        if (!isDragging && scrubbingEnabled) {
+        if (pendingSeekPosition == null && scrubbingEnabled) {
           if (tolerance != null) {
             player.setFractionalSeekTolerance(
               toleranceBefore = tolerance,
@@ -214,10 +212,9 @@ fun ProgressSlider(
           player.setScrubbingModeEnabled(true)
           scrubbingEnabledForThisPlayer = player.isScrubbingModeEnabled()
         }
-        isDragging = true
-        seekPosition = it
+        pendingSeekPosition = it
         // Dispatch seeks only if they are less expensive (scrubbing mode enabled)
-        if (scrubbingEnabledForThisPlayer) updateCurrentPositionProgress(seekPosition)
+        if (scrubbingEnabledForThisPlayer) updateCurrentPositionProgress(it)
         onValueChange?.invoke(it)
       },
       // Measure after the caller's modifier (excluding any caller padding) and clamp to
@@ -231,10 +228,14 @@ fun ProgressSlider(
         },
       enabled = changingProgressEnabled,
       onValueChangeFinished = {
-        updateCurrentPositionProgress(seekPosition)
-        player.setScrubbingModeEnabled(false)
-        isDragging = false
-        onValueChangeFinished?.invoke()
+        // TODO(b/596627595): Remove this guard once Material3 Slider ignores orphaned KeyUp
+        // events delivered after directional focus traversal without a matching KeyDown.
+        pendingSeekPosition?.let { targetSeekPosition ->
+          updateCurrentPositionProgress(targetSeekPosition)
+          player.setScrubbingModeEnabled(false)
+          pendingSeekPosition = null
+          onValueChangeFinished?.invoke()
+        }
       },
       colors = colors.sliderColors,
       interactionSource = interactionSource,

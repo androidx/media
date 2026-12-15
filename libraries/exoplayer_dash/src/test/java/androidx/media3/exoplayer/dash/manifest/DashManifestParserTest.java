@@ -1915,10 +1915,8 @@ public class DashManifestParserTest {
 
   private static long getAvailabilityTimeOffsetUs(AdaptationSet adaptationSet) {
     assertThat(adaptationSet.representations).isNotEmpty();
-    Representation representation = adaptationSet.representations.get(0);
-    assertThat(representation).isInstanceOf(Representation.MultiSegmentRepresentation.class);
-    SegmentBase.MultiSegmentBase segmentBase =
-        ((Representation.MultiSegmentRepresentation) representation).segmentBase;
-    return segmentBase.availabilityTimeOffsetUs;
+    DashSegmentIndex index = adaptationSet.representations.get(0).getIndex();
+    assertThat(index).isNotNull();
+    return index.getAvailabilityTimeOffsetUs();
   }
 }

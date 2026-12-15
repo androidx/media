@@ -20,6 +20,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.annotation.RestrictTo
 import androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP
@@ -43,10 +44,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
+import androidx.exifinterface.media.ExifInterface
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.Util
+import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -84,7 +88,8 @@ private const val TAG = "AsyncImage"
  * reading local URIs (`content`, `android.resource`, `file`, and `asset` schemes, or file paths
  * without a scheme) and image bytes. The default implementation waits for the composable to be
  * measured, and decodes the image with a power-of-2 sample size so that it's no larger than needed
- * to fill the layout constraints with [contentScale]. The image isn't decoded again if the layout
+ * to fill the layout constraints with [contentScale]. It also rotates and flips JPEG and WebP
+ * images as specified by their Exif orientation. The image isn't decoded again if the layout
  * constraints or [contentScale] change after it started loading.
  *
  * @param source The image to load, or `null` if there is no image.
@@ -201,7 +206,6 @@ fun AsyncImage(
   } ?: Box(sizedModifier)
 }
 
-// TODO: b/544627271 - Apply Exif rotation (see BitmapUtil.decode).
 private suspend fun loadBitmap(
   context: Context,
   source: ImageSource,
@@ -233,7 +237,11 @@ private suspend fun defaultDecodeByteArray(
   loadingContext: CoroutineContext,
 ): Bitmap =
   withContext(Dispatchers.IO + loadingContext) {
-    decodeSampledBitmap(constraints, contentScale) { options ->
+    decodeSampledBitmap(
+      constraints,
+      contentScale,
+      openExifStream = { ByteArrayInputStream(data) },
+    ) { options ->
       BitmapFactory.decodeByteArray(data, /* offset= */ 0, data.size, options)
     }
   }
@@ -246,7 +254,11 @@ private suspend fun defaultLoadUri(
   loadingContext: CoroutineContext,
 ): Bitmap =
   withContext(Dispatchers.IO + loadingContext) {
-    decodeSampledBitmap(constraints, contentScale) { options ->
+    decodeSampledBitmap(
+      constraints,
+      contentScale,
+      openExifStream = { openUriInputStream(context, uri) },
+    ) { options ->
       // Open a fresh stream per pass so that the encoded image is streamed rather than buffered.
       openUriInputStream(context, uri).use {
         BitmapFactory.decodeStream(it, /* outPadding= */ null, options)
@@ -255,17 +267,20 @@ private suspend fun defaultLoadUri(
   }
 
 /**
- * Decodes a bitmap, downsampling it when [canDownsample] is true.
+ * Decodes a bitmap, downsampling it when [canDownsample] is true and applying its Exif orientation.
  *
  * When downsampling can apply, [decode] is called twice: first with `inJustDecodeBounds = true` to
  * read the image's dimensions, and then with `inSampleSize` set. Otherwise [decode] is called once.
+ * [openExifStream] is called once if the image format may contain Exif orientation data.
  */
-private inline fun decodeSampledBitmap(
+private fun decodeSampledBitmap(
   constraints: Constraints,
   contentScale: ContentScale,
+  openExifStream: () -> InputStream,
   decode: (BitmapFactory.Options) -> Bitmap?,
 ): Bitmap {
   val options = BitmapFactory.Options()
+  var orientation: ExifOrientation? = null
   if (canDownsample(constraints, contentScale)) {
     options.inJustDecodeBounds = true
     decode(options)
@@ -276,11 +291,12 @@ private inline fun decodeSampledBitmap(
         /* cause= */ null,
       )
     }
+    orientation = readExifOrientation(options.outMimeType, openExifStream)
     options.inJustDecodeBounds = false
-    options.inSampleSize =
-      calculateInSampleSize(options.outWidth, options.outHeight, constraints, contentScale)
+    options.inSampleSize = calculateInSampleSize(options, orientation, constraints, contentScale)
   }
-  return checkDecoded(decode(options))
+  val bitmap = checkDecoded(decode(options))
+  return (orientation ?: readExifOrientation(options.outMimeType, openExifStream)).applyTo(bitmap)
 }
 
 /**
@@ -302,6 +318,22 @@ private fun canDownsample(constraints: Constraints, contentScale: ContentScale):
     else -> false
   }
 }
+
+/**
+ * Returns the sample size to decode an image whose bounds were decoded into [options], so that it's
+ * at least as large as needed to fill [constraints] with [contentScale] once it's in [orientation].
+ */
+private fun calculateInSampleSize(
+  options: BitmapFactory.Options,
+  orientation: ExifOrientation,
+  constraints: Constraints,
+  contentScale: ContentScale,
+): Int =
+  if (orientation.swapsDimensions) {
+    calculateInSampleSize(options.outHeight, options.outWidth, constraints, contentScale)
+  } else {
+    calculateInSampleSize(options.outWidth, options.outHeight, constraints, contentScale)
+  }
 
 /**
  * Returns the largest power-of-2 sample size that decodes a [width] x [height] image at least as
@@ -331,6 +363,96 @@ private fun calculateInSampleSize(
     ContentScale.FillBounds -> minOf(widthSampleSize, heightSampleSize)
     else -> 1
   }.coerceAtLeast(1)
+}
+
+/**
+ * The image formats whose Exif orientation is applied.
+ *
+ * For these formats, [ExifInterface] reads the stream sequentially without keeping what it has read
+ * (see `ExifInterface.shouldSupportSeek`), and for a JPEG it stops where the image data starts.
+ *
+ * Unlike Coil, HEIC and HEIF are excluded because [ExifInterface] currently reads the whole of
+ * these files into memory while parsing them.
+ *
+ * Other formats rarely have an Exif orientation, and looking for it can mean reading the whole file
+ * (e.g. a PNG).
+ */
+// TODO(b/578000767): Expand this set (e.g. HEIC/HEIF) and migrate off ExifInterface(InputStream)
+// once ExifInterface supports seekable sources without buffering.
+private val EXIF_MIME_TYPES = setOf(MimeTypes.IMAGE_JPEG, MimeTypes.IMAGE_WEBP)
+
+/**
+ * Returns the Exif orientation of an image of type [mimeType], read from the stream returned by
+ * [openInputStream], or [ExifOrientation.NORMAL] if it doesn't have one or it can't be read.
+ *
+ * For a JPEG, [ExifInterface] stops reading where the image data starts, so it doesn't read the
+ * rest of the file, such as the video in a motion photo.
+ */
+private fun readExifOrientation(
+  mimeType: String?,
+  openInputStream: () -> InputStream,
+): ExifOrientation {
+  if (mimeType !in EXIF_MIME_TYPES) {
+    return ExifOrientation.NORMAL
+  }
+  val exifInterface =
+    try {
+      openInputStream().use { ExifInterface(it) }
+    } catch (e: Exception) {
+      // Carry on without the orientation, but don't catch errors such as OutOfMemoryError.
+      Log.w(TAG, "Failed to read Exif orientation", e)
+      return ExifOrientation.NORMAL
+    }
+  return ExifOrientation(exifInterface.rotationDegrees, exifInterface.isFlipped)
+}
+
+/**
+ * The orientation of an image from its Exif data: a horizontal flip if [isFlipped], followed by a
+ * clockwise rotation by [rotationDegrees] (see [ExifInterface.getRotationDegrees]).
+ */
+// TODO(b/595370611): Share bitmap decoding and Exif handling with BitmapUtil.
+private class ExifOrientation(val rotationDegrees: Int, val isFlipped: Boolean) {
+
+  /** Whether the image's width and height are swapped once it's in this orientation. */
+  val swapsDimensions: Boolean
+    get() = rotationDegrees == 90 || rotationDegrees == 270
+
+  /**
+   * Returns [bitmap] in this orientation. If that needs a new bitmap, [bitmap] is recycled so that
+   * the unrotated pixels don't stay in memory until it's garbage collected.
+   */
+  fun applyTo(bitmap: Bitmap): Bitmap {
+    if (rotationDegrees == 0 && !isFlipped) {
+      return bitmap
+    }
+    val matrix =
+      Matrix().apply {
+        if (isFlipped) {
+          postScale(-1f, 1f)
+        }
+        if (rotationDegrees != 0) {
+          postRotate(rotationDegrees.toFloat())
+        }
+      }
+    val orientedBitmap =
+      Bitmap.createBitmap(
+        bitmap,
+        /* x= */ 0,
+        /* y= */ 0,
+        bitmap.width,
+        bitmap.height,
+        matrix,
+        /* filter= */ false,
+      )
+    if (orientedBitmap !== bitmap) {
+      bitmap.recycle()
+    }
+    return orientedBitmap
+  }
+
+  companion object {
+    val NORMAL = ExifOrientation(rotationDegrees = 0, isFlipped = false)
+  }
 }
 
 // The URI may be untrusted (e.g. MediaMetadata.artworkUri set by another app's session), but its

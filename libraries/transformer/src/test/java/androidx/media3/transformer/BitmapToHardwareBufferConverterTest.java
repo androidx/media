@@ -16,21 +16,29 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import androidx.media3.common.Format;
 import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.HardwareBufferJniWrapper;
+import androidx.media3.test.utils.FakeHardwareBufferNativeHelpers;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,33 +50,23 @@ import org.robolectric.annotation.Config;
 @Config(minSdk = 26) // HardwareBuffers only exist on API26+.
 public final class BitmapToHardwareBufferConverterTest {
 
-  private ExecutorService executorService;
+  private static final long TEST_TIMEOUT_MS = 5_000L;
+
   private BitmapToHardwareBufferConverter converter;
   private HardwareBufferJniWrapper mockJniWrapper;
 
   @Before
   public void setUp() {
-    executorService = Executors.newSingleThreadExecutor();
     mockJniWrapper = mock(HardwareBufferJniWrapper.class);
     when(mockJniWrapper.nativeCopyBitmapToHardwareBuffer(any(), any())).thenReturn(true);
 
-    converter =
-        new BitmapToHardwareBufferConverter(
-            mockJniWrapper,
-            /* internalExecutor= */ executorService,
-            /* errorExecutor= */ directExecutor(),
-            /* errorCallback= */ e -> {
-              throw new AssertionError(e);
-            });
+    converter = new BitmapToHardwareBufferConverter(mockJniWrapper);
   }
 
   @After
   public void tearDown() {
     if (converter != null) {
       converter.close();
-    }
-    if (executorService != null) {
-      executorService.shutdown();
     }
   }
 
@@ -124,6 +122,80 @@ public final class BitmapToHardwareBufferConverterTest {
     Bitmap bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
 
     assertThrows(IllegalStateException.class, () -> convert(bitmap));
+  }
+
+  @Test
+  @Config(minSdk = 28) // HardwareBuffer#isClosed was added in API 28.
+  public void release_nonNullFenceAfterClose_awaitsAndClosesFenceFirst() throws Exception {
+    Bitmap bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+    List<String> events = Collections.synchronizedList(new ArrayList<>());
+    AtomicBoolean bufferClosedDuringAwait = new AtomicBoolean(/* initialValue= */ true);
+    AtomicBoolean bufferClosedDuringFenceClose = new AtomicBoolean(/* initialValue= */ true);
+    CountDownLatch fenceAwaitStarted = new CountDownLatch(1);
+    CountDownLatch allowFenceSignal = new CountDownLatch(1);
+    CountDownLatch onFrameReleasedLatch = new CountDownLatch(1);
+    HardwareBufferFrame frame =
+        (HardwareBufferFrame)
+            converter.convert(
+                bitmap,
+                /* contentTimeUs= */ 0,
+                new Format.Builder().build(),
+                /* metadata= */ ImmutableMap.of(),
+                directExecutor(),
+                /* onFrameReleased= */ unused -> {
+                  events.add("on_frame_released");
+                  onFrameReleasedLatch.countDown();
+                });
+    HardwareBuffer hardwareBuffer = checkNotNull(frame.getHardwareBuffer());
+    SyncFenceWrapper releaseFence =
+        SyncFenceWrapper.of(
+            /* eglDisplayHandle= */ 1L,
+            /* eglSyncHandle= */ 1L,
+            new FakeHardwareBufferNativeHelpers() {
+              @Override
+              public boolean nativeClientWaitEglSync(
+                  long displayHandle, long eglSyncHandle, long timeoutNs) {
+                events.add("fence_await_started");
+                fenceAwaitStarted.countDown();
+                try {
+                  boolean signaled = allowFenceSignal.await(TEST_TIMEOUT_MS, MILLISECONDS);
+                  bufferClosedDuringAwait.set(hardwareBuffer.isClosed());
+                  events.add("fence_await_finished");
+                  return signaled;
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return false;
+                }
+              }
+
+              @Override
+              public void nativeDestroyEglSync(long displayHandle, long eglSyncHandle) {
+                bufferClosedDuringFenceClose.set(hardwareBuffer.isClosed());
+                events.add("fence_closed");
+              }
+            });
+    converter.close();
+
+    try {
+      releaseIfNeeded(frame, releaseFence);
+
+      assertThat(fenceAwaitStarted.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+      assertThat(onFrameReleasedLatch.getCount()).isEqualTo(1);
+      assertThat(hardwareBuffer.isClosed()).isFalse();
+      allowFenceSignal.countDown();
+
+      assertThat(onFrameReleasedLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    } finally {
+      allowFenceSignal.countDown();
+    }
+
+    assertThat(bufferClosedDuringAwait.get()).isFalse();
+    assertThat(bufferClosedDuringFenceClose.get()).isFalse();
+    assertThat(hardwareBuffer.isClosed()).isTrue();
+    assertThat(events)
+        .containsExactly(
+            "fence_await_started", "fence_await_finished", "fence_closed", "on_frame_released")
+        .inOrder();
   }
 
   private HardwareBufferFrame convert(Bitmap bitmap) {

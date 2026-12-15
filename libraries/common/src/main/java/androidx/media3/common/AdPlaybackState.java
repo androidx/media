@@ -1301,16 +1301,6 @@ public final class AdPlaybackState {
   }
 
   /**
-   * @deprecated Use {@link #withAvailableAdMediaItem} instead.
-   */
-  @Deprecated
-  @CheckResult
-  public AdPlaybackState withAvailableAdUri(
-      @IntRange(from = 0) int adGroupIndex, @IntRange(from = 0) int adIndexInAdGroup, Uri uri) {
-    return withAvailableAdMediaItem(adGroupIndex, adIndexInAdGroup, MediaItem.fromUri(uri));
-  }
-
-  /**
    * Returns an instance with the specified ad {@link MediaItem} and the ad marked as {@linkplain
    * #AD_STATE_AVAILABLE available}.
    *

@@ -63,6 +63,7 @@ import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.text.vobsub.VobsubParser;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
+import com.google.common.math.LongMath;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
 import java.math.RoundingMode;
@@ -130,11 +131,11 @@ public final class BoxParser {
   private static final int MAX_GAPLESS_TRIM_SIZE_SAMPLES = 4;
 
   /**
-   * A small tolerance for comparing track durations, in timescale units. This is to account for
-   * small rounding errors that can be introduced when scaling edit list durations from the movie
-   * timescale to the track timescale.
+   * The minimum tolerance for comparing track durations, in track timescale units, to account for
+   * small rounding errors when scaling edit list durations from the movie timescale to the track
+   * timescale.
    */
-  private static final int EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
+  private static final int MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
 
   /** The magic signature for an Opus Identification header, as defined in RFC-7845. */
   private static final byte[] opusMagic = Util.getUtf8Bytes("OpusHead");
@@ -814,6 +815,8 @@ public final class BoxParser {
 
     if (track.editListDurations.length() == 1
         && track.type == C.TRACK_TYPE_AUDIO
+        && track.format.sampleRate > 0
+        && track.movieTimescale > 0
         && timestamps.length >= 2) {
       long editStartTime = checkNotNull(track.editListMediaTimes).get(0);
       long editEndTime =
@@ -838,10 +841,12 @@ public final class BoxParser {
           isLastAacSampleShortened
               ? timestamps[timestamps.length - 1] + previousSampleDuration
               : duration;
-      if (canApplyEditWithGaplessInfo(timestamps, decodedDuration, editStartTime, editEndTime)) {
+      long movieTimescaleUnit = Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
+      long editEndTolerance =
+          max(MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS, movieTimescaleUnit);
+      if (canApplyEditWithGaplessInfo(
+          timestamps, decodedDuration, editStartTime, editEndTime, editEndTolerance)) {
         long paddingTimeUnits;
-        long movieTimescaleUnit =
-            Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
         if (isLastAacSampleShortened && abs(editEndTime - duration) <= max(1, movieTimescaleUnit)) {
           // The edit ends at the shortened stts duration to within the precision of the movie
           // timescale, so the shortened stts entry gives the padding exactly.
@@ -2891,7 +2896,11 @@ public final class BoxParser {
 
   /** Returns whether it's possible to apply the specified edit using gapless playback info. */
   private static boolean canApplyEditWithGaplessInfo(
-      long[] timestamps, long duration, long editStartTime, long editEndTime) {
+      long[] timestamps,
+      long duration,
+      long editStartTime,
+      long editEndTime,
+      long durationTolerance) {
     int lastIndex = timestamps.length - 1;
     int latestDelayIndex = Util.constrainValue(MAX_GAPLESS_TRIM_SIZE_SAMPLES, 0, lastIndex);
     int earliestPaddingIndex =
@@ -2899,7 +2908,7 @@ public final class BoxParser {
     return timestamps[0] <= editStartTime
         && editStartTime < timestamps[latestDelayIndex]
         && timestamps[earliestPaddingIndex] < editEndTime
-        && editEndTime <= duration + EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS;
+        && editEndTime <= LongMath.saturatedAdd(duration, durationTolerance);
   }
 
   private BoxParser() {

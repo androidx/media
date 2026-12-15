@@ -920,4 +920,87 @@ public final class ExoPlayerAdPlaybackEnforcementTest {
     assertThat(capturedNewPositions.get(0).adIndexInAdGroup).isEqualTo(C.INDEX_UNSET);
     player.release();
   }
+
+  @Test
+  public void timelineRefresh_earlierAdAvailableNotEnforced_continuesCurrentAd() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setEnforceAdPlaybackOnTimelineRefresh(false)
+            .build();
+    long firstSampleTimeUs = DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+    AdPlaybackState initialAdPlaybackState =
+        new AdPlaybackState("adsId", firstSampleTimeUs)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 0,
+                MediaItem.fromUri("http://www.example.com/ad0"))
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0,
+                /* adIndexInAdGroup= */ 1,
+                MediaItem.fromUri("http://www.example.com/ad1"))
+            .withContentResumeOffsetUs(
+                /* adGroupIndex= */ 0, /* contentResumeOffsetUs= */ 2_000_000L);
+    List<PositionInfo> capturedOldPositions = new ArrayList<>();
+    List<PositionInfo> capturedNewPositions = new ArrayList<>();
+    List<Integer> capturedReasons = new ArrayList<>();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, int reason) {
+            capturedOldPositions.add(oldPosition);
+            capturedNewPositions.add(newPosition);
+            capturedReasons.add(reason);
+          }
+        });
+    Timeline contentTimeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setUid("window")
+                .setDurationUs(10_000_000L)
+                .build());
+    FakeMediaSource contentMediaSource = new FakeMediaSource(contentTimeline);
+    FakeAdsLoader fakeAdsLoader = new FakeAdsLoader();
+    fakeAdsLoader.setInitialAdPlaybackState("adsId", initialAdPlaybackState);
+    AdsMediaSource adsMediaSource =
+        new AdsMediaSource(
+            contentMediaSource,
+            new DataSpec(Uri.EMPTY),
+            "adsId",
+            new FakeMediaSourceFactory(
+                new TimelineWindowDefinition.Builder()
+                    .setWindowPositionInFirstPeriodUs(0)
+                    .setDurationUs(1_000_000L)),
+            fakeAdsLoader,
+            /* adViewProvider= */ () -> null);
+    player.setMediaSource(adsMediaSource);
+    player.prepare();
+    player.play();
+    advance(player).untilPlayingAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
+    Timeline refreshedContentTimeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder()
+                .setUid("window")
+                .setDurationUs(11_000_000L)
+                .build());
+
+    contentMediaSource.setNewSourceInfo(refreshedContentTimeline);
+    advance(player).untilState(STATE_ENDED);
+
+    assertThat(capturedReasons)
+        .containsExactly(DISCONTINUITY_REASON_AUTO_TRANSITION, DISCONTINUITY_REASON_AUTO_TRANSITION)
+        .inOrder();
+    assertThat(capturedOldPositions.get(0).adGroupIndex).isEqualTo(0);
+    assertThat(capturedOldPositions.get(0).adIndexInAdGroup).isEqualTo(0);
+    assertThat(capturedNewPositions.get(0).adGroupIndex).isEqualTo(0);
+    assertThat(capturedNewPositions.get(0).adIndexInAdGroup).isEqualTo(1);
+    assertThat(capturedOldPositions.get(1).adGroupIndex).isEqualTo(0);
+    assertThat(capturedOldPositions.get(1).adIndexInAdGroup).isEqualTo(1);
+    assertThat(capturedOldPositions.get(1).positionMs).isEqualTo(1_000L);
+    assertThat(capturedNewPositions.get(1).adGroupIndex).isEqualTo(C.INDEX_UNSET);
+    assertThat(capturedNewPositions.get(1).adIndexInAdGroup).isEqualTo(C.INDEX_UNSET);
+    assertThat(capturedNewPositions.get(1).positionMs).isEqualTo(2_000L);
+    player.release();
+  }
 }

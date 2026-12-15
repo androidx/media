@@ -600,6 +600,23 @@ public final class Mp4ExtractorNonParameterizedTest {
   }
 
   @Test
+  public void extract_editListWithCoarseMovieTimescale_populatesEncoderDelay() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    Mp4Extractor mp4Extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromFile(
+            mp4Extractor, context, "media/mp4/sample_edit_list_only_preroll_sync_sample.mp4");
+
+    assertThat(output.numberOfTracks).isEqualTo(2);
+    FakeTrackOutput audioTrack = output.trackOutputs.get(1);
+    assertThat(audioTrack.lastFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_AAC);
+    assertThat(audioTrack.getSampleCount()).isEqualTo(26);
+    assertThat(audioTrack.lastFormat.encoderDelay).isEqualTo(1_440);
+    assertThat(audioTrack.lastFormat.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
   public void seek_resetsSubtitleParser() throws Exception {
     List<SubtitleParser> createdParsers = new ArrayList<>();
     SubtitleParser.Factory subtitleParserFactory =

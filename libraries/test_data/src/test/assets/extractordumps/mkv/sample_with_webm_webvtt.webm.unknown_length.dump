@@ -1,0 +1,63 @@
+seekMap:
+  isSeekable = true
+  duration = 1500000
+  getPosition(0) = [[timeUs=0, position=657]]
+  getPosition(1) = [[timeUs=0, position=657]]
+  getPosition(750000) = [[timeUs=0, position=657]]
+  getPosition(1500000) = [[timeUs=0, position=657]]
+numberOfTracks = 3
+track 1:
+  total output bytes = 58
+  sample count = 3
+  format 0:
+    id = 1
+    containerMimeType = video/webm
+    sampleMimeType = video/x-vnd.on2.vp9
+    width = 16
+    height = 16
+    colorInfo:
+      colorRange = 2
+      lumaBitdepth = 8
+      chromaBitdepth = 8
+    language = und
+    metadata = entries=[ThumbnailMetadata: presentationTimeUs=0]
+  sample 0:
+    time = 0
+    flags = 1
+    data = length 28, hash D379A5BE
+  sample 1:
+    time = 500000
+    flags = 0
+    data = length 15, hash 945C2B7A
+  sample 2:
+    time = 1000000
+    flags = 0
+    data = length 15, hash 6FADB198
+track 2:
+  total output bytes = 79
+  sample count = 1
+  format 0:
+    id = 2
+    containerMimeType = video/webm
+    sampleMimeType = text/vtt
+    selectionFlags = [default]
+    roleFlags = [subtitle]
+    language = und
+  sample 0:
+    time = 250000
+    flags = 1
+    data = length 79, hash A5EBB85D
+track 3:
+  total output bytes = 79
+  sample count = 1
+  format 0:
+    id = 3
+    containerMimeType = video/webm
+    sampleMimeType = text/vtt
+    roleFlags = [caption]
+    language = und
+  sample 0:
+    time = 250000
+    flags = 1
+    data = length 79, hash A5EBB85D
+tracksEnded = true

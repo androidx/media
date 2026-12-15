@@ -906,10 +906,22 @@ import org.jspecify.annotations.Nullable;
         if (resolvedPeriodId.isAd()
             && oldPeriodId.periodUid.equals(resolvedPeriodId.periodUid)
             && oldPeriodId.windowSequenceNumber == resolvedPeriodId.windowSequenceNumber
-            && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex
-            && resolvedPeriodId.adIndexInAdGroup >= oldPeriodId.adIndexInAdGroup) {
-          // Keep playing the current ad or advance to the next unplayed ad in the same ad group.
-          return resolvedPeriodId;
+            && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex) {
+          int nextAdIndexInAdGroup =
+              period.getNextAdIndexToPlay(
+                  oldPeriodId.adGroupIndex,
+                  /* lastPlayedAdIndex= */ oldPeriodId.adIndexInAdGroup - 1);
+          int adCountInAdGroup = period.getAdCountInAdGroup(oldPeriodId.adGroupIndex);
+          if (adCountInAdGroup == C.LENGTH_UNSET || nextAdIndexInAdGroup < adCountInAdGroup) {
+            // Keep playing the current ad or advance to the next unplayed ad in the same ad group.
+            return nextAdIndexInAdGroup == oldPeriodId.adIndexInAdGroup
+                ? oldPeriodId
+                : new MediaPeriodId(
+                    oldPeriodId.periodUid,
+                    oldPeriodId.adGroupIndex,
+                    nextAdIndexInAdGroup,
+                    oldPeriodId.windowSequenceNumber);
+          }
         }
       }
       // If not enforced, we only make sure windowSequenceNumber and nextAdGroupIndex are correct.

@@ -335,16 +335,6 @@ public final class Tracks {
   }
 
   /**
-   * @deprecated Use {@link #containsType(int)} and {@link #isTypeSupported(int)}.
-   */
-  @Deprecated
-  @UnstableApi
-  @SuppressWarnings("deprecation")
-  public boolean isTypeSupportedOrEmpty(@C.TrackType int trackType) {
-    return isTypeSupportedOrEmpty(trackType, /* allowExceedsCapabilities= */ false);
-  }
-
-  /**
    * @deprecated Use {@link #containsType(int)} and {@link #isTypeSupported(int, boolean)}.
    */
   @Deprecated

@@ -15,7 +15,6 @@
  */
 package androidx.media3.inspector;
 
-import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_OMIT_SAMPLE_DATA;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_PEEK;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_REQUIRE_FORMAT;
@@ -52,6 +51,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
+import androidx.media3.container.NalUnitUtil;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSourceUtil;
 import androidx.media3.datasource.DataSpec;
@@ -69,6 +69,7 @@ import androidx.media3.exoplayer.source.SampleStream.ReadDataResult;
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
+import androidx.media3.extractor.Av1Config;
 import androidx.media3.extractor.DiscardingTrackOutput;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.Extractor.ReadResult;
@@ -124,7 +125,9 @@ import org.jspecify.annotations.Nullable;
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
   private @Nullable DataSource currentDataSource;
+  private boolean isCurrentDataSourceOpen;
   private boolean isCurrentDataSourceNetwork;
+  private @Nullable Uri currentUri;
   private @Nullable MediaDataSource currentMediaDataSource;
   private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
@@ -191,10 +194,10 @@ import org.jspecify.annotations.Nullable;
    *
    * @param uri The content {@link Uri} to extract from.
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(Uri uri, long offset) throws IOException {
     setDataSource(uri, offset, /* headers= */ null);
@@ -208,10 +211,10 @@ import org.jspecify.annotations.Nullable;
    * do so immediately after this method returns.
    *
    * @param assetFileDescriptor The {@link AssetFileDescriptor} for the file to extract from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(AssetFileDescriptor assetFileDescriptor) throws IOException {
     // Using getDeclaredLength() to match platform behavior, even though it may result in reading
@@ -235,10 +238,10 @@ import org.jspecify.annotations.Nullable;
    * immediately after this method returns.
    *
    * @param fileDescriptor The {@link FileDescriptor} for the file to extract from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(FileDescriptor fileDescriptor) throws IOException {
     setDataSource(fileDescriptor, /* offset= */ 0, /* length= */ C.LENGTH_UNSET);
@@ -255,14 +258,14 @@ import org.jspecify.annotations.Nullable;
    * @param offset The offset into the file where the data to be extracted starts, in bytes.
    * @param length The length of the data to be extracted, in bytes, or {@link C#LENGTH_UNSET} if it
    *     is unknown.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
-    checkState(!hasBeenPrepared);
+    checkDataSourceNotSet();
     try {
       duplicatedFileDescriptor = Os.dup(fileDescriptor);
     } catch (ErrnoException e) {
@@ -281,13 +284,14 @@ import org.jspecify.annotations.Nullable;
    * @param uri The {@linkplain Uri content URI} of the media to extract from.
    * @param headers An optional {@link Map} of HTTP request headers to include when fetching the
    *     data, or {@code null} if no headers are to be included.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(Context context, Uri uri, @Nullable Map<String, String> headers)
       throws IOException {
+    checkDataSourceNotSet();
     if (Util.isLocalFileUri(uri)) {
       setDataSource(uri, /* offset= */ 0);
       return;
@@ -313,10 +317,10 @@ import org.jspecify.annotations.Nullable;
    * Sets the data source using the media stream obtained from the given file path or HTTP URL.
    *
    * @param path The path of the file, or the HTTP URL, to extract media from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(String path) throws IOException {
     setDataSource(path, /* headers= */ null);
@@ -329,10 +333,10 @@ import org.jspecify.annotations.Nullable;
    * @param path The path of the file, or the HTTP URL, to extract media from.
    * @param headers An optional {@link Map} of HTTP request headers to include when fetching the
    *     data, or {@code null} if no headers are to be included.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(String path, @Nullable Map<String, String> headers)
       throws IOException {
@@ -348,13 +352,20 @@ import org.jspecify.annotations.Nullable;
    * #release()} is called, or if setting the data source fails.
    *
    * @param mediaDataSource The {@link MediaDataSource} to extract media from.
-   * @throws IOException If an error occurs while extracting the media.
+   * @throws IOException If an error occurs while extracting the media, or if {@code setDataSource}
+   *     has already been called on this instance.
    * @throws UnrecognizedInputFormatException If none of the available extractors successfully
    *     sniffs the input.
-   * @throws IllegalStateException If this method is called twice on the same instance.
    */
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
-    checkState(!hasBeenPrepared);
+    try {
+      checkDataSourceNotSet();
+    } catch (IOException e) {
+      // Like the platform, close a MediaDataSource that is rejected.
+      Util.closeQuietly(mediaDataSource);
+      throw e;
+    }
+    checkNotNull(mediaDataSource);
     currentMediaDataSource = mediaDataSource;
     // Platform MediaExtractor treats MediaDataSource as uncached (getCachedDuration returns -1),
     // so mark the adapter as non-network.
@@ -365,10 +376,16 @@ import org.jspecify.annotations.Nullable;
 
   private void setDataSource(Uri uri, long offset, @Nullable Map<String, String> headers)
       throws IOException {
-    checkState(!hasBeenPrepared);
+    checkDataSourceNotSet();
     httpRequestHeaders = headers;
     prepareDataSource(
         dataSourceFactory.createDataSource(), buildDataSpec(uri, /* position= */ offset));
+  }
+
+  private void checkDataSourceNotSet() throws IOException {
+    if (hasBeenPrepared) {
+      throw new IOException("setDataSource() can only be called once per instance.");
+    }
   }
 
   private void prepareDataSource(DataSource dataSource, DataSpec dataSpec) throws IOException {
@@ -377,17 +394,12 @@ import org.jspecify.annotations.Nullable;
     hasBeenPrepared = true;
     offsetInCurrentFile = dataSpec.position;
     currentDataSource = dataSource;
+    currentUri = dataSpec.uri;
 
     try {
       currentDataSource.addTransferListener(transferListener);
-      long length = currentDataSource.open(dataSpec);
-      progressiveMediaExtractor.init(
-          currentDataSource,
-          checkNotNull(currentDataSource.getUri()),
-          currentDataSource.getResponseHeaders(),
-          /* position= */ 0,
-          length,
-          new ExtractorOutputImpl());
+      long length = openCurrentDataSource(dataSpec);
+      initProgressiveMediaExtractor(/* position= */ 0, length);
 
       boolean preparing = true;
       Throwable error = null;
@@ -443,9 +455,10 @@ import org.jspecify.annotations.Nullable;
     seekMap = null;
     pendingSeek = null;
     httpRequestHeaders = null;
-    DataSourceUtil.closeQuietly(currentDataSource);
+    closeCurrentDataSourceQuietly();
     currentDataSource = null;
     isCurrentDataSourceNetwork = false;
+    currentUri = null;
     Util.closeQuietly(currentMediaDataSource);
     currentMediaDataSource = null;
     if (duplicatedFileDescriptor != null) {
@@ -893,8 +906,9 @@ import org.jspecify.annotations.Nullable;
     }
     try {
       maybeResolvePendingSeek();
-    } catch (IOException e) {
+    } catch (Exception | OutOfMemoryError e) {
       Log.w(TAG, "Treating exception as the end of input.", e);
+      hasReachedEndOfInput = true;
       return false;
     }
 
@@ -939,22 +953,66 @@ import org.jspecify.annotations.Nullable;
   }
 
   private void reopenCurrentDataSource(long newPositionInStream) throws IOException {
-    DataSource currentDataSource = checkNotNull(this.currentDataSource);
-    Uri currentUri = checkNotNull(currentDataSource.getUri());
-    DataSourceUtil.closeQuietly(currentDataSource);
-    long length =
-        currentDataSource.open(
-            buildDataSpec(currentUri, offsetInCurrentFile + newPositionInStream));
-    if (length != C.LENGTH_UNSET) {
-      length += newPositionInStream;
+    Uri currentUri = checkNotNull(this.currentUri);
+    if (newPositionInStream < 0 || newPositionInStream > Long.MAX_VALUE - offsetInCurrentFile) {
+      throw ParserException.createForMalformedContainer(
+          "Invalid seek position: " + newPositionInStream, /* cause= */ null);
     }
-    progressiveMediaExtractor.init(
-        currentDataSource,
-        currentUri,
-        currentDataSource.getResponseHeaders(),
-        newPositionInStream,
-        length,
-        new ExtractorOutputImpl());
+    closeCurrentDataSourceQuietly();
+    long length =
+        openCurrentDataSource(buildDataSpec(currentUri, offsetInCurrentFile + newPositionInStream));
+    if (length != C.LENGTH_UNSET) {
+      if (length > Long.MAX_VALUE - newPositionInStream) {
+        length = C.LENGTH_UNSET;
+      } else {
+        length += newPositionInStream;
+      }
+    }
+    initProgressiveMediaExtractor(newPositionInStream, length);
+  }
+
+  private long openCurrentDataSource(DataSpec dataSpec) throws IOException {
+    DataSource currentDataSource = checkNotNull(this.currentDataSource);
+    isCurrentDataSourceOpen = true;
+    try {
+      long length = currentDataSource.open(dataSpec);
+      return length < 0 ? C.LENGTH_UNSET : length;
+    } catch (IOException e) {
+      closeCurrentDataSourceQuietly();
+      throw e;
+    } catch (Exception | OutOfMemoryError e) {
+      closeCurrentDataSourceQuietly();
+      // Wrap unchecked exceptions and OutOfMemoryError so that failures opening the source surface
+      // as an IOException, matching the platform MediaExtractor.
+      throw new IOException("Exception encountered while opening data source.", e);
+    }
+  }
+
+  private void closeCurrentDataSourceQuietly() {
+    if (isCurrentDataSourceOpen) {
+      isCurrentDataSourceOpen = false;
+      DataSourceUtil.closeQuietly(currentDataSource);
+    }
+  }
+
+  private void initProgressiveMediaExtractor(long position, long length) throws IOException {
+    DataSource currentDataSource = checkNotNull(this.currentDataSource);
+    try {
+      progressiveMediaExtractor.init(
+          currentDataSource,
+          checkNotNull(currentDataSource.getUri()),
+          currentDataSource.getResponseHeaders(),
+          position,
+          length,
+          new ExtractorOutputImpl());
+    } catch (IOException e) {
+      throw e;
+    } catch (Exception | OutOfMemoryError e) {
+      // Wrap unchecked exceptions and OutOfMemoryError like the read loop does, so that failures
+      // while sniffing or initializing the extractor surface as a ParserException.
+      throw ParserException.createForMalformedContainer(
+          "Exception encountered while initializing extractor.", /* cause= */ e);
+    }
   }
 
   private void onSampleQueueFormatInitialized(
@@ -983,9 +1041,9 @@ import org.jspecify.annotations.Nullable;
       return; // Nothing to do.
     }
     SeekPoint pendingSeek = checkNotNull(this.pendingSeek);
+    this.pendingSeek = null;
     progressiveMediaExtractor.seek(pendingSeek.position, pendingSeek.timeUs);
     reopenCurrentDataSource(pendingSeek.position);
-    this.pendingSeek = null;
   }
 
   /**
@@ -1054,10 +1112,17 @@ import org.jspecify.annotations.Nullable;
       this.compatibilityTrackMimeType = compatibilityTrackMimeType;
     }
 
-    @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_CODECS_STRING
     private MediaFormat createDownstreamMediaFormat(
         FormatHolder scratchFormatHolder, DecoderInputBuffer scratchNoDataDecoderInputBuffer) {
       Format format = getFormat(scratchFormatHolder, scratchNoDataDecoderInputBuffer);
+      if (compatibilityTrackMimeType != null) {
+        format =
+            format
+                .buildUpon()
+                .setSampleMimeType(compatibilityTrackMimeType)
+                .setCodecs(getCompatibilityTrackCodecs(format, compatibilityTrackMimeType))
+                .build();
+      }
       // MediaExtractor exposes the frame rate as an integer, and omits it if it rounds to zero.
       int frameRate = Math.round(format.frameRate);
       if (frameRate <= 0 && format.frameRate != Format.NO_VALUE) {
@@ -1074,12 +1139,6 @@ import org.jspecify.annotations.Nullable;
         mediaFormatResult.setString(
             MediaFormat.KEY_LANGUAGE, Util.bcp47LanguageTagToIso3(format.language));
       }
-      if (compatibilityTrackMimeType != null) {
-        if (SDK_INT >= 29) {
-          mediaFormatResult.removeKey(MediaFormat.KEY_CODECS_STRING);
-        }
-        mediaFormatResult.setString(MediaFormat.KEY_MIME, compatibilityTrackMimeType);
-      }
       Pair<Integer, Integer> profileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
       if (profileAndLevel != null) {
@@ -1092,6 +1151,41 @@ import org.jspecify.annotations.Nullable;
         }
       }
       return mediaFormatResult;
+    }
+
+    /** Returns the codecs string of a compatibility track, or {@code null} if it is unknown. */
+    private static @Nullable String getCompatibilityTrackCodecs(
+        Format upstreamFormat, String compatibilityTrackMimeType) {
+      if (upstreamFormat.initializationData.isEmpty()) {
+        return null;
+      }
+      byte[] firstBuffer = upstreamFormat.initializationData.get(0);
+      switch (compatibilityTrackMimeType) {
+        case MimeTypes.VIDEO_H264:
+          // The header of the SPS NAL unit is followed by the profile, constraint flags and level.
+          int spsOffset =
+              NalUnitUtil.findNalUnit(firstBuffer, 0, firstBuffer.length, new boolean[3]) + 3;
+          if (spsOffset + 4 > firstBuffer.length
+              || (firstBuffer[spsOffset] & 0x9F) != NalUnitUtil.H264_NAL_UNIT_TYPE_SPS) {
+            return null;
+          }
+          return CodecSpecificDataUtil.buildAvcCodecString(
+              firstBuffer[spsOffset + 1] & 0xFF,
+              firstBuffer[spsOffset + 2] & 0xFF,
+              firstBuffer[spsOffset + 3] & 0xFF);
+        case MimeTypes.VIDEO_H265:
+          return NalUnitUtil.getH265BaseLayerCodecsString(upstreamFormat.initializationData);
+        case MimeTypes.VIDEO_AV1:
+          try {
+            @Nullable Av1Config av1Config = Av1Config.parse(firstBuffer);
+            return av1Config != null ? av1Config.codecs : null;
+          } catch (ParserException e) {
+            Log.w(TAG, "Ignoring malformed AV1 initialization data.", e);
+            return null;
+          }
+        default:
+          return null;
+      }
     }
 
     private Format getFormat(

@@ -242,6 +242,55 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_mediaDataSourceReadAtThrowsRuntimeException_throwsIOException() {
+    AtomicBoolean readAtCalled = new AtomicBoolean(false);
+    MediaDataSource mediaDataSource =
+        new MediaDataSource() {
+          @Override
+          public int readAt(long position, byte[] buffer, int offset, int size) {
+            readAtCalled.set(true);
+            throw new IllegalStateException();
+          }
+
+          @Override
+          public long getSize() {
+            // Report a non-empty source so that reads are attempted.
+            return 1024;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+    assertThat(readAtCalled.get()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_mediaDataSourceGetSizeThrowsRuntimeException_throwsIOException() {
+    AtomicBoolean getSizeCalled = new AtomicBoolean(false);
+    MediaDataSource mediaDataSource =
+        new MediaDataSource() {
+          @Override
+          public int readAt(long position, byte[] buffer, int offset, int size) {
+            return -1;
+          }
+
+          @Override
+          public long getSize() {
+            getSizeCalled.set(true);
+            throw new IllegalStateException();
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+    assertThat(getSizeCalled.get()).isTrue();
+  }
+
+  @Test
   public void release_withMediaDataSource_closesMediaDataSource() throws IOException {
     ByteArrayMediaDataSource mediaDataSource =
         new ByteArrayMediaDataSource(
@@ -686,6 +735,66 @@ public class MediaExtractorContractTest {
     assertThat(audioFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
   }
 
+  // Before API 30, platform MediaExtractor exposes a single track for a Dolby Vision stream.
+  @Test
+  @SdkSuppress(minSdkVersion = 30)
+  public void getTrackFormat_avcCompatibilityTrack_returnsAvcProfileAndLevel() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/video_dovi_1920x1080_60fps_dvav_09.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat dolbyVisionFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat compatibilityFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(dolbyVisionFormat.getString(MediaFormat.KEY_MIME))
+        .isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCLevel42);
+  }
+
+  // Before API 33, platform MediaExtractor reports HEVCProfileMain10HDR10 for this HLG stream.
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void getTrackFormat_hevcCompatibilityTrack_returnsHevcProfileAndLevel() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_edit_list.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat dolbyVisionFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    MediaFormat compatibilityFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 1);
+
+    assertThat(dolbyVisionFormat.getString(MediaFormat.KEY_MIME))
+        .isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(compatibilityFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+    assertThat(compatibilityFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4);
+  }
+
+  @Test
+  public void getTrackFormat_mvHevcStream_returnsHevcProfileAndLevel() throws Exception {
+    // Uses a MediaDataSource because openFd() only works for assets that are stored uncompressed.
+    mediaExtractorProxy.setDataSource(
+        new ByteArrayMediaDataSource(
+            TestUtil.getByteArray(
+                context, /* fileName= */ "media/mp4/water_180_mvhevc_5frames.mov")));
+    // Unlike the platform, MediaExtractorCompat exposes an MV-HEVC track before the HEVC track.
+    int hevcTrackIndex = mediaExtractorProxy.getTrackCount() - 1;
+
+    MediaFormat hevcFormat = mediaExtractorProxy.getTrackFormat(hevcTrackIndex);
+
+    assertThat(hevcFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H265);
+    assertThat(hevcFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain);
+    assertThat(hevcFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel52);
+  }
+
   @Test
   // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
   @SdkSuppress(minSdkVersion = 26)
@@ -820,6 +929,35 @@ public class MediaExtractorContractTest {
     assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
 
     assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(0);
+  }
+
+  @Test
+  public void setDataSource_calledTwice_throwsIOException() throws Exception {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+    String path = file.getAbsolutePath();
+    mediaExtractorProxy.setDataSource(path);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(path));
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      FileDescriptor fileDescriptor = inputStream.getFD();
+      assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(fileDescriptor));
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_calledTwice_closesSecondMediaDataSource() throws Exception {
+    byte[] data = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+    ByteArrayMediaDataSource firstMediaDataSource = new ByteArrayMediaDataSource(data);
+    ByteArrayMediaDataSource secondMediaDataSource = new ByteArrayMediaDataSource(data);
+    mediaExtractorProxy.setDataSource(firstMediaDataSource);
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(secondMediaDataSource));
+
+    assertThat(secondMediaDataSource.isClosed()).isTrue();
+    assertThat(firstMediaDataSource.isClosed()).isFalse();
   }
 
   @Test

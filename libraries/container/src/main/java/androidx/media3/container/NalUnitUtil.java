@@ -618,19 +618,6 @@ public final class NalUnitUtil {
   }
 
   /**
-   * @deprecated Use {@link #isNalUnitSei(Format, byte[], int)} in order to support {@link
-   *     MimeTypes#VIDEO_DOLBY_VISION} tracks with backwards compatible {@link MimeTypes#VIDEO_H264}
-   *     or {@link MimeTypes#VIDEO_H265} data.
-   */
-  @Deprecated
-  public static boolean isNalUnitSei(@Nullable String mimeType, byte nalUnitHeaderFirstByte) {
-    return (MimeTypes.VIDEO_H264.equals(mimeType)
-            && (nalUnitHeaderFirstByte & 0x1F) == H264_NAL_UNIT_TYPE_SEI)
-        || (MimeTypes.VIDEO_H265.equals(mimeType)
-            && ((nalUnitHeaderFirstByte & 0x7E) >> 1) == H265_NAL_UNIT_TYPE_PREFIX_SEI);
-  }
-
-  /**
    * @deprecated Use {@link #isNalUnitSei(Format, byte[], int)} instead.
    */
   @Deprecated

@@ -18,6 +18,7 @@ package androidx.media3.demo.motionphoto.layout
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +38,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
@@ -56,7 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
-import androidx.media3.ui.compose.material3.R
+import androidx.media3.demo.motionphoto.R
+import androidx.media3.ui.compose.material3.R as Material3R
 import androidx.media3.ui.compose.motionphoto.MotionPhotoConfig
 import androidx.media3.ui.compose.motionphoto.MotionPhotoState
 import java.util.Locale
@@ -64,14 +69,23 @@ import java.util.Locale
 private const val OFFSET_STEP_MS = 500L
 private const val MAX_OFFSET_MS = 2_000L
 
-private class Preset(val label: String, val config: MotionPhotoConfig)
+private class Preset(val label: String, val supportingText: String, val config: MotionPhotoConfig)
 
 private val PRESETS =
   listOf(
-    Preset("Default", MotionPhotoConfig.DEFAULT),
-    Preset("Play to photo", MotionPhotoConfig.PLAY_TO_PHOTO),
-    Preset("Loop", MotionPhotoConfig.LOOP),
+    Preset("Default", "Plays full video once", MotionPhotoConfig.DEFAULT),
+    Preset(
+      "Play to photo",
+      "Plays from video start to photo frame",
+      MotionPhotoConfig.PLAY_TO_PHOTO,
+    ),
+    Preset("Loop", "Loops full video from start", MotionPhotoConfig.LOOP),
   )
+
+private enum class ConfigSheet {
+  PRESETS,
+  CUSTOM,
+}
 
 private val BOUNDARIES =
   listOf(
@@ -90,7 +104,7 @@ private val LOOP_MODES =
   )
 
 /**
- * Displays a row of preset [FilterChip]s and a `Custom…` chip that opens a bottom sheet for editing
+ * Displays `Presets` and `Custom…` [FilterChip]s that each open a bottom sheet for editing
  * [MotionPhotoState.config] with a live [PlaybackRangeIndicator].
  *
  * @param player The [Player] providing video duration, photo frame metadata, and error state for
@@ -98,42 +112,46 @@ private val LOOP_MODES =
  * @param motionPhotoState The [MotionPhotoState] whose [MotionPhotoState.config] is controlled.
  * @param modifier The [Modifier] to be applied to the chip row.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MotionPhotoConfigControls(
   player: Player?,
   motionPhotoState: MotionPhotoState,
   modifier: Modifier = Modifier,
 ) {
-  var showCustomSheet by remember(motionPhotoState) { mutableStateOf(false) }
+  var activeSheet by remember(motionPhotoState) { mutableStateOf<ConfigSheet?>(null) }
+  val config = motionPhotoState.config
+  val photoFrameTimestampMs = config.photoFrameTimestampMs
+  val activePreset = PRESETS.firstOrNull {
+    it.config.copy(photoFrameTimestampMs = photoFrameTimestampMs) == config
+  }
 
   val chipColors = motionPhotoChipColors()
-  val photoFrameTimestampMs = motionPhotoState.config.photoFrameTimestampMs
 
   FlowRow(
     modifier = modifier,
     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    for (preset in PRESETS) {
-      val presetConfig = preset.config.copy(photoFrameTimestampMs = photoFrameTimestampMs)
-      FilterChip(
-        selected = motionPhotoState.config == presetConfig,
-        onClick = { motionPhotoState.config = presetConfig },
-        label = { Text(preset.label) },
-        colors = chipColors,
-      )
-    }
     FilterChip(
-      selected =
-        PRESETS.none {
-          it.config.copy(photoFrameTimestampMs = photoFrameTimestampMs) == motionPhotoState.config
-        },
-      onClick = { showCustomSheet = true },
+      selected = activePreset != null,
+      onClick = { activeSheet = ConfigSheet.PRESETS },
+      label = { Text(if (activePreset != null) "Presets: ${activePreset.label}" else "Presets") },
+      trailingIcon = {
+        Icon(
+          painterResource(R.drawable.ic_arrow_drop_down),
+          contentDescription = null,
+          modifier = Modifier.size(FilterChipDefaults.IconSize),
+        )
+      },
+      colors = chipColors,
+    )
+    FilterChip(
+      selected = activePreset == null,
+      onClick = { activeSheet = ConfigSheet.CUSTOM },
       label = { Text("Custom…") },
       trailingIcon = {
         Icon(
-          painterResource(R.drawable.media3_icon_settings),
+          painterResource(Material3R.drawable.media3_icon_settings),
           contentDescription = null,
           modifier = Modifier.size(FilterChipDefaults.IconSize),
         )
@@ -142,29 +160,39 @@ internal fun MotionPhotoConfigControls(
     )
   }
 
-  if (showCustomSheet) {
-    ModalBottomSheet(
-      onDismissRequest = { showCustomSheet = false },
-      sheetState =
-        rememberBottomSheetState(
-          initialValue = SheetValue.Hidden,
-          enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        ),
-    ) {
-      val config = motionPhotoState.config
-      PlaybackRangeIndicator(
+  when (activeSheet) {
+    ConfigSheet.PRESETS -> {
+      ConfigBottomSheet(
         player = player,
         config = config,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
-      )
-      HorizontalDivider(modifier = Modifier.padding(horizontal = 24.dp))
-      Column(
-        modifier =
-          Modifier.fillMaxWidth()
-            .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState())
-            .padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        onDismissRequest = { activeSheet = null },
+      ) {
+        Text("Presets", style = MaterialTheme.typography.labelLarge)
+        Column(
+          modifier = Modifier.selectableGroup(),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          for (preset in PRESETS) {
+            PresetOptionRow(
+              label = preset.label,
+              supportingText = preset.supportingText,
+              selected = preset == activePreset,
+              onClick = {
+                motionPhotoState.config =
+                  preset.config.copy(
+                    photoFrameTimestampMs = motionPhotoState.config.photoFrameTimestampMs
+                  )
+              },
+            )
+          }
+        }
+      }
+    }
+    ConfigSheet.CUSTOM -> {
+      ConfigBottomSheet(
+        player = player,
+        config = config,
+        onDismissRequest = { activeSheet = null },
       ) {
         BoundaryControl(
           title = "Start",
@@ -198,6 +226,70 @@ internal fun MotionPhotoConfigControls(
         )
       }
     }
+    null -> Unit
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConfigBottomSheet(
+  player: Player?,
+  config: MotionPhotoConfig,
+  onDismissRequest: () -> Unit,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  ModalBottomSheet(
+    onDismissRequest = onDismissRequest,
+    sheetState =
+      rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+      ),
+  ) {
+    PlaybackRangeIndicator(
+      player = player,
+      config = config,
+      modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
+    )
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 24.dp))
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .weight(1f, fill = false)
+          .verticalScroll(rememberScrollState())
+          .padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      content = content,
+    )
+  }
+}
+
+@Composable
+private fun PresetOptionRow(
+  label: String,
+  supportingText: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+        .minimumInteractiveComponentSize(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+      Text(label, style = MaterialTheme.typography.bodyLarge)
+      Text(
+        supportingText,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    RadioButton(selected = selected, onClick = null)
   }
 }
 
@@ -242,7 +334,7 @@ private fun BoundaryControl(
         enabled = boundary.offsetMs - OFFSET_STEP_MS >= -MAX_OFFSET_MS,
       ) {
         Icon(
-          painterResource(R.drawable.media3_icon_minus),
+          painterResource(Material3R.drawable.media3_icon_minus),
           contentDescription = "Decrease ${title.lowercase(Locale.ROOT)} offset",
         )
       }
@@ -256,7 +348,7 @@ private fun BoundaryControl(
         enabled = boundary.offsetMs + OFFSET_STEP_MS <= MAX_OFFSET_MS,
       ) {
         Icon(
-          painterResource(R.drawable.media3_icon_plus),
+          painterResource(Material3R.drawable.media3_icon_plus),
           contentDescription = "Increase ${title.lowercase(Locale.ROOT)} offset",
         )
       }
