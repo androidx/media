@@ -35,6 +35,7 @@ import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -344,6 +345,46 @@ public final class DtsUtil {
   }
 
   /**
+   * Returns the sample rate in Hz associated with the DTS core sample count, or {@link
+   * C#RATE_UNSET_INT} if the core sync word or rate field is missing or invalid.
+   *
+   * <p>The buffer must be positioned at the beginning of the core. A DTS-HD extension can describe
+   * a different sample rate. This method reads only the core header prefix and does not change the
+   * buffer position or determine the output device's sample rate.
+   */
+  public static int parseDtsCoreSampleRate(ByteBuffer buffer) {
+    if (buffer.remaining() < 10) {
+      return C.RATE_UNSET_INT;
+    }
+    int offset = buffer.position();
+    int syncWord = buffer.getInt(offset);
+    if (buffer.order() == ByteOrder.LITTLE_ENDIAN) {
+      syncWord = Integer.reverseBytes(syncWord);
+    }
+    // SFREQ starts at bit 66 of the unpacked header (ETSI TS 102 114, section 5.4.1).
+    // In the 14-bit packing it occupies the low nibble of the fifth word.
+    int sfreq;
+    switch (syncWord) {
+      case SYNC_VALUE_BE:
+        sfreq = (buffer.get(offset + 8) >> 2) & 0x0F;
+        break;
+      case SYNC_VALUE_LE:
+        sfreq = (buffer.get(offset + 9) >> 2) & 0x0F;
+        break;
+      case SYNC_VALUE_14B_BE:
+        sfreq = buffer.get(offset + 9) & 0x0F;
+        break;
+      case SYNC_VALUE_14B_LE:
+        sfreq = buffer.get(offset + 8) & 0x0F;
+        break;
+      default:
+        return C.RATE_UNSET_INT;
+    }
+    int sampleRate = SAMPLE_RATE_BY_SFREQ[sfreq];
+    return sampleRate > 0 ? sampleRate : C.RATE_UNSET_INT;
+  }
+
+  /**
    * Like {@link #parseDtsAudioSampleCount(byte[])} but reads from a {@link ByteBuffer}. The
    * buffer's position is not modified.
    *
@@ -351,19 +392,19 @@ public final class DtsUtil {
    * @return The number of audio samples represented by the syncframe.
    */
   public static int parseDtsAudioSampleCount(ByteBuffer buffer) {
-    if ((buffer.getInt(0) == SYNC_VALUE_UHD_FTOC_SYNC_LE)
-        || (buffer.getInt(0) == SYNC_VALUE_UHD_FTOC_NONSYNC_LE)) {
+    int position = buffer.position();
+    int syncWord = buffer.getInt(position);
+    if (syncWord == SYNC_VALUE_UHD_FTOC_SYNC_LE || syncWord == SYNC_VALUE_UHD_FTOC_NONSYNC_LE) {
       // Check for DTS:X Profile 2 sync or non sync word and return 1024 if found. This is the only
       // audio sample count that is used by DTS:X Streaming Encoder.
       return 1024;
-    } else if (buffer.getInt(0) == SYNC_VALUE_EXTSS_LE) {
+    } else if (syncWord == SYNC_VALUE_EXTSS_LE) {
       // Check for DTS Express sync word and return 4096 if found. This is the only audio sample
       // count that is used by DTS Streaming Encoder.
       return 4096;
     }
 
     // See ETSI TS 102 114 subsection 5.4.1.
-    int position = buffer.position();
     int nblks;
     switch (buffer.get(position)) {
       case FIRST_BYTE_LE:
