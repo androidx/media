@@ -49,22 +49,23 @@ import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
-/** Non-parameterized tests for {@link Mp4Extractor}. */
-@RunWith(AndroidJUnit4.class)
-public final class Mp4ExtractorNonParameterizedTest {
+/** Unit tests for {@link Mp4Extractor}. */
+@RunWith(RobolectricTestParameterInjector.class)
+public final class Mp4ExtractorTest {
 
   @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
@@ -173,10 +174,15 @@ public final class Mp4ExtractorNonParameterizedTest {
   }
 
   @Test
-  public void extract_fileHavingAuxiliaryTracksWithReadAuxiliaryTracksFlag_extractsAuxiliaryTracks()
+  public void extract_withReadAuxiliaryTracksFlag_extractsAuxiliaryTracks(
+      @TestParameter({
+            "sample_with_fake_auxiliary_tracks.mp4",
+            "sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4"
+          })
+          String inputFileName)
       throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
-    String inputFilePath = "media/mp4/sample_with_fake_auxiliary_tracks.mp4";
+    String inputFilePath = "media/mp4/" + inputFileName;
     Mp4Extractor mp4Extractor =
         new Mp4Extractor(
             new DefaultSubtitleParserFactory(), Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS);
@@ -262,24 +268,6 @@ public final class Mp4ExtractorNonParameterizedTest {
             expectedTrack.getSampleCryptoData(sampleIndex));
       }
     }
-  }
-
-  @Test
-  public void
-      extract_fileHavingAuxiliaryTracksInterleavedWithPrimaryVideoTracksWithReadAuxiliaryTracksFlag_extractsAuxiliaryTracks()
-          throws Exception {
-    Context context = ApplicationProvider.getApplicationContext();
-    String inputFilePath =
-        "media/mp4/sample_with_fake_auxiliary_tracks_interleaved_with_primary_video_tracks.mp4";
-    Mp4Extractor mp4Extractor =
-        new Mp4Extractor(
-            new DefaultSubtitleParserFactory(), Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS);
-
-    FakeExtractorOutput auxiliaryTracksOutput =
-        TestUtil.extractAllSamplesFromFile(mp4Extractor, context, inputFilePath);
-
-    String dumpFilePath = getDumpFilePath(inputFilePath, "_with_flag_read_auxiliary_tracks");
-    DumpFileAsserts.assertOutput(context, auxiliaryTracksOutput, dumpFilePath);
   }
 
   @Test
@@ -480,39 +468,33 @@ public final class Mp4ExtractorNonParameterizedTest {
   }
 
   @Test
-  public void extract_trackDuration_prefersMdhdOnlyWhenNoEditListIsApplied() throws Exception {
+  public void extract_trackDurationWithEditList_prefersMdhdOnlyWhenEditListIgnored(
+      @TestParameter boolean ignoreEditLists) throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
-    Mp4Extractor mp4Extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+    Mp4Extractor mp4Extractor =
+        new Mp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED,
+            ignoreEditLists ? Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS : 0);
 
     FakeExtractorOutput output =
         TestUtil.extractAllSamplesFromFile(
             mp4Extractor, context, "media/mp4/h265_4k_bframes_emulation_prevention.mp4");
 
     // Video track has an edit list: tkhd = 3_738_600 us, mdhd = 3_738_577 us.
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(3_738_600L);
+    assertThat(output.trackOutputs.get(0).getDurationUs())
+        .isEqualTo(ignoreEditLists ? 3_738_577L : 3_738_600L);
     // Audio track has no edit list: tkhd = 3_711_900 us, mdhd = 3_711_937 us.
     assertThat(output.trackOutputs.get(1).getDurationUs()).isEqualTo(3_711_937L);
   }
 
   @Test
-  public void extract_withIgnoreEditLists_prefersMdhdTrackDuration() throws Exception {
-    Context context = ApplicationProvider.getApplicationContext();
-    Mp4Extractor mp4Extractor =
-        new Mp4Extractor(
-            SubtitleParser.Factory.UNSUPPORTED, Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS);
-
-    FakeExtractorOutput output =
-        TestUtil.extractAllSamplesFromFile(
-            mp4Extractor, context, "media/mp4/h265_4k_bframes_emulation_prevention.mp4");
-
-    // Video track's edit list is ignored: tkhd = 3_738_600 us, mdhd = 3_738_577 us.
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(3_738_577L);
-  }
-
-  @Test
-  public void
-      extract_mdhdShorterThanTkhdByMoreThanOneMovieTimescaleTick_fallsBackToTkhdTrackDuration()
-          throws Exception {
+  public void extract_mdhdShorterThanTkhd_fallsBackToTkhdOnlyWhenFlagEnabled(
+      @TestParameter boolean ignoreShortMdhdDuration) throws Exception {
+    if (ignoreShortMdhdDuration) {
+      Flags.enableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
+    } else {
+      Flags.disableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
+    }
     byte[] data =
         TestUtil.getByteArray(
             ApplicationProvider.getApplicationContext(),
@@ -527,25 +509,8 @@ public final class Mp4ExtractorNonParameterizedTest {
 
     FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(mp4Extractor, data);
 
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(1_003_000L);
-    assertThat(output.trackOutputs.get(1).getDurationUs()).isEqualTo(1_002_785L);
-  }
-
-  @Test
-  public void extract_mdhdShorterThanTkhdWithIgnoreShortMdhdFlagDisabled_prefersMdhdTrackDuration()
-      throws Exception {
-    Flags.disableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
-    byte[] data =
-        TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(),
-            "media/mp4/sample_with_mebx_hagc_track.mp4");
-    int mdhdTypeIndex = Bytes.indexOf(data, "mdhd".getBytes(US_ASCII));
-    System.arraycopy(Ints.toByteArray(5_744), 0, data, mdhdTypeIndex + 20, 4);
-    Mp4Extractor mp4Extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
-
-    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(mp4Extractor, data);
-
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(500_000L);
+    assertThat(output.trackOutputs.get(0).getDurationUs())
+        .isEqualTo(ignoreShortMdhdDuration ? 1_003_000L : 500_000L);
     assertThat(output.trackOutputs.get(1).getDurationUs()).isEqualTo(1_002_785L);
   }
 
