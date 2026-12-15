@@ -3321,6 +3321,52 @@ public class RemoteCastPlayerTest {
   }
 
   @Test
+  public void onSessionStartFailed_activeSession_notifiesUnavailableWithDisconnectedReason() {
+    startCastSession();
+    remoteCastPlayer.setSessionAvailabilityListener(mockSessionAvailabilityListener);
+
+    sessionManagerListener.onSessionStartFailed(mockCastSession, CastStatusCodes.NETWORK_ERROR);
+
+    assertThat(remoteCastPlayer.isCastSessionAvailable()).isFalse();
+    verify(mockSessionAvailabilityListener)
+        .onCastSessionUnavailable(
+            SessionAvailabilityListener.SESSION_UNAVAILABLE_REASON_DISCONNECTED);
+  }
+
+  @Test
+  public void onSessionResumeFailed_activeSession_notifiesUnavailableWithDisconnectedReason() {
+    startCastSession();
+    remoteCastPlayer.setSessionAvailabilityListener(mockSessionAvailabilityListener);
+
+    sessionManagerListener.onSessionResumeFailed(mockCastSession, CastStatusCodes.NETWORK_ERROR);
+
+    assertThat(remoteCastPlayer.isCastSessionAvailable()).isFalse();
+    verify(mockSessionAvailabilityListener)
+        .onCastSessionUnavailable(
+            SessionAvailabilityListener.SESSION_UNAVAILABLE_REASON_DISCONNECTED);
+  }
+
+  @Test
+  public void onSessionStartFailed_noActiveSession_doesNotNotifyUnavailable() {
+    remoteCastPlayer.setSessionAvailabilityListener(mockSessionAvailabilityListener);
+
+    sessionManagerListener.onSessionStartFailed(mockCastSession, CastStatusCodes.NETWORK_ERROR);
+
+    assertThat(remoteCastPlayer.isCastSessionAvailable()).isFalse();
+    verify(mockSessionAvailabilityListener, never()).onCastSessionUnavailable(anyInt());
+  }
+
+  @Test
+  public void onSessionResumeFailed_noActiveSession_doesNotNotifyUnavailable() {
+    remoteCastPlayer.setSessionAvailabilityListener(mockSessionAvailabilityListener);
+
+    sessionManagerListener.onSessionResumeFailed(mockCastSession, CastStatusCodes.NETWORK_ERROR);
+
+    assertThat(remoteCastPlayer.isCastSessionAvailable()).isFalse();
+    verify(mockSessionAvailabilityListener, never()).onCastSessionUnavailable(anyInt());
+  }
+
+  @Test
   @SuppressWarnings("deprecation") // Testing deprecated listener method.
   public void onCastSessionUnavailable_notifiesLegacyListener() {
     startCastSession();

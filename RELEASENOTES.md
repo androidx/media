@@ -404,6 +404,11 @@
         [intent to join](https://developers.google.com/cast/docs/android_sender/intent_to_join),
         automatically deferring session startup if `Cast` initialization is
         still in progress.
+    *   Fix an issue where `RemoteCastPlayer` retained a disconnected
+        `CastSession` when `SessionManagerListener.onSessionStartFailed()` or
+        `onSessionResumeFailed()` was called for an active session, preventing
+        `CastPlayer` from transferring playback back to the local player
+        ([#3580](https://github.com/androidx/media/issues/3580)).
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.
