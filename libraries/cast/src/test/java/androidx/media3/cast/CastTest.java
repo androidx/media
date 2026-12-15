@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -52,6 +53,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowApplication;
 import org.robolectric.shadows.ShadowLooper;
@@ -62,7 +64,7 @@ public final class CastTest {
 
   private static final String FAKE_RECEIVER_APP_ID = "1234ABCD";
 
-  @Rule public final MockitoRule mocks = MockitoJUnit.rule();
+  @Rule public final MockitoRule mocks = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
   @Mock private CastContext mockCastContext;
   @Mock private SessionManager mockSessionManager;
@@ -89,11 +91,15 @@ public final class CastTest {
             .setRemoteToLocalEnabled(true)
             .setShowSystemOutputSwitcherOnCastButtonClick(false)
             .build();
-    when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
     castContextTaskCompletionSource = new TaskCompletionSource<>();
-    when(mockCastContextInitializer.init()).thenReturn(castContextTaskCompletionSource.getTask());
     mediaRouteSelector = new MediaRouteSelector.Builder().addControlCategory("category").build();
-    when(mockCastContext.getMergedSelector()).thenReturn(mediaRouteSelector);
+    // Shared defaults are stubbed leniently so STRICT_STUBS won't fail tests that don't use them,
+    // while still catching unused stubbings in individual tests.
+    lenient().when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
+    lenient()
+        .when(mockCastContextInitializer.init())
+        .thenReturn(castContextTaskCompletionSource.getTask());
+    lenient().when(mockCastContext.getMergedSelector()).thenReturn(mediaRouteSelector);
   }
 
   @After

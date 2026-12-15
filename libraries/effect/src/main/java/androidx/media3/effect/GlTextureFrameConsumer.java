@@ -39,6 +39,10 @@ import java.util.concurrent.Executor;
   /**
    * Attempts to queue a frame for processing.
    *
+   * <p>If this method returns {@code true}, the consumer takes ownership of {@code frame} and is
+   * responsible for releasing it. If this method returns {@code false} or throws an exception, the
+   * caller retains ownership of {@code frame} and is responsible for releasing it.
+   *
    * <p>If the consumer is at capacity, it returns {@code false} and the {@code wakeupListener} will
    * be invoked on the {@code listenerExecutor} when capacity becomes available.
    *
@@ -47,12 +51,18 @@ import java.util.concurrent.Executor;
    *     execute synchronously (e.g., must not be a direct executor) to avoid re-entrant calls to
    *     {@code queue()}.
    * @param wakeupListener The callback invoked when capacity is freed.
-   * @return true if queued successfully, false if at capacity.
+   * @return true if queued successfully, false if at capacity or closed.
    */
   boolean queue(GlTextureFrame frame, Executor listenerExecutor, Runnable wakeupListener)
       throws VideoFrameProcessingException;
 
-  /** Notifies the current stream has ended. */
+  /**
+   * Notifies this consumer that the current stream has ended.
+   *
+   * <p>No more frames may be queued for the current stream after calling this method. More frames
+   * may only be queued after a frame discontinuity starts a new stream (see {@link
+   * DefaultGlFrameProcessor#KEY_FRAME_DISCONTINUITY_NUMBER}).
+   */
   void signalEndOfStream();
 
   @Override

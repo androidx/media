@@ -40,6 +40,7 @@ import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_PLAY_W
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_POSITION_DISCONTINUITY;
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_RENDERED_FIRST_FRAME;
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_RENDERER_READY_CHANGED;
+import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_SURFACE_SIZE_CHANGED;
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_TIMELINE_CHANGED;
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_TRACKS_CHANGED;
 import static androidx.media3.exoplayer.analytics.AnalyticsListener.EVENT_VIDEO_DECODER_INITIALIZED;
@@ -59,6 +60,7 @@ import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUnti
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilPlaybackState;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilTimelineChanged;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyFloat;
@@ -72,6 +74,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.shadows.ShadowLooper.idleMainLooper;
 import static org.robolectric.shadows.ShadowLooper.runMainLooperToNextTask;
 
 import android.graphics.SurfaceTexture;
@@ -81,6 +84,7 @@ import android.view.Surface;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Metadata;
@@ -88,6 +92,7 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
+import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Timeline.Window;
 import androidx.media3.common.Tracks;
@@ -121,6 +126,7 @@ import androidx.media3.test.utils.FakeRenderer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.FakeVideoRenderer;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.ReleaseListener;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.media3.test.utils.TestUtil;
@@ -129,25 +135,33 @@ import androidx.media3.test.utils.robolectric.TestPlayerRunHelper;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import com.google.common.testing.GcFinalization;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.robolectric.annotation.Config;
 
 /** Integration test for {@link DefaultAnalyticsCollector}. */
 @RunWith(AndroidJUnit4.class)
 public final class DefaultAnalyticsCollectorTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   // Deprecated event constants.
   private static final long EVENT_PLAYER_STATE_CHANGED = Long.MIN_VALUE;
@@ -186,6 +200,9 @@ public final class DefaultAnalyticsCollectorTest {
           .setMultiSession(true)
           .build(new EmptyDrmCallback());
 
+  private final List<ExoPlayer> playersToRelease = new ArrayList<>();
+  private final List<Surface> surfacesToRelease = new ArrayList<>();
+
   private EventWindowAndPeriodId period0;
   private EventWindowAndPeriodId period1;
   private EventWindowAndPeriodId period0Seq0;
@@ -195,6 +212,18 @@ public final class DefaultAnalyticsCollectorTest {
   private EventWindowAndPeriodId period1Seq2;
   private EventWindowAndPeriodId window0Period1Seq0;
   private EventWindowAndPeriodId window1Period0Seq1;
+
+  @After
+  public void tearDown() {
+    for (ExoPlayer player : playersToRelease) {
+      player.release();
+    }
+    playersToRelease.clear();
+    for (Surface surface : surfacesToRelease) {
+      surface.release();
+    }
+    surfacesToRelease.clear();
+  }
 
   /**
    * Verify that {@link DefaultAnalyticsCollector} explicitly overrides all {@link Player.Listener}
@@ -2073,6 +2102,407 @@ public final class DefaultAnalyticsCollectorTest {
     assertThat(releasedEventTime.getValue().realtimeMs).isGreaterThan(videoDisableTimeMs);
   }
 
+  // Heap reachability is SDK-independent; run full-GC leak checks only on NEWEST_SDK.
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void onEvents_notifiedToAllListeners_releasesTimeline() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    analyticsCollector.addListener(new AnalyticsListener() {});
+    analyticsCollector.addListener(new AnalyticsListener() {});
+
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, EVENT_IS_PLAYING_CHANGED);
+
+    GcFinalization.awaitFullGc();
+    assertThat(timelineRef.get()).isNotNull();
+
+    idleMainLooper();
+
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Test
+  public void onEvents_eventSentFromEventCallback_reportsAllEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener eventSendingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onIsPlayingChanged(EventTime eventTime, boolean isPlaying) {
+            analyticsCollector.onSurfaceSizeChanged(/* width= */ 0, /* height= */ 0);
+          }
+        };
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(eventSendingListener);
+    analyticsCollector.addListener(listener);
+
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.EventTime> surfaceSizeEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> events =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listener).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(listener).onSurfaceSizeChanged(surfaceSizeEventTime.capture(), eq(0), eq(0));
+    verify(listener).onEvents(any(), events.capture());
+    assertThat(events.getValue().size()).isEqualTo(2);
+    assertThat(events.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(events.getValue().getEventTime(EVENT_SURFACE_SIZE_CHANGED))
+        .isSameInstanceAs(surfaceSizeEventTime.getValue());
+  }
+
+  @Test
+  public void onEvents_eventSentFromOnEvents_reportsAllEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener eventSendingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onEvents(Player player, Events events) {
+            if (events.contains(EVENT_IS_PLAYING_CHANGED)) {
+              analyticsCollector.onSurfaceSizeChanged(/* width= */ 0, /* height= */ 0);
+            }
+          }
+        };
+    AnalyticsListener listenerNotifiedFirst = mock(AnalyticsListener.class);
+    AnalyticsListener listenerNotifiedLast = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(listenerNotifiedFirst);
+    analyticsCollector.addListener(eventSendingListener);
+    analyticsCollector.addListener(listenerNotifiedLast);
+
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.EventTime> surfaceSizeEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> eventsNotifiedFirst =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    ArgumentCaptor<AnalyticsListener.Events> eventsNotifiedLast =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listenerNotifiedLast).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(listenerNotifiedLast).onSurfaceSizeChanged(surfaceSizeEventTime.capture(), eq(0), eq(0));
+    // The first listener is notified before and after the new event is sent from onEvents.
+    verify(listenerNotifiedFirst, atLeastOnce()).onEvents(any(), eventsNotifiedFirst.capture());
+    List<AnalyticsListener.Events> allEventsNotifiedFirst = eventsNotifiedFirst.getAllValues();
+    assertThat(allEventsNotifiedFirst).hasSize(2);
+    assertThat(allEventsNotifiedFirst.get(0).size()).isEqualTo(1);
+    assertThat(allEventsNotifiedFirst.get(0).getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(allEventsNotifiedFirst.get(1).size()).isEqualTo(1);
+    assertThat(allEventsNotifiedFirst.get(1).getEventTime(EVENT_SURFACE_SIZE_CHANGED))
+        .isSameInstanceAs(surfaceSizeEventTime.getValue());
+    // The last listener is only notified once with the event times of both events.
+    verify(listenerNotifiedLast).onEvents(any(), eventsNotifiedLast.capture());
+    assertThat(eventsNotifiedLast.getValue().size()).isEqualTo(2);
+    assertThat(eventsNotifiedLast.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(eventsNotifiedLast.getValue().getEventTime(EVENT_SURFACE_SIZE_CHANGED))
+        .isSameInstanceAs(surfaceSizeEventTime.getValue());
+  }
+
+  @Test
+  public void onEvents_eventSentFromLastOnEvents_reportsAllEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    List<AnalyticsListener.Events> eventsOfEventSendingListener = new ArrayList<>();
+    AnalyticsListener eventSendingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onEvents(Player player, Events events) {
+            eventsOfEventSendingListener.add(events);
+            if (events.contains(EVENT_IS_PLAYING_CHANGED)) {
+              analyticsCollector.onSurfaceSizeChanged(/* width= */ 0, /* height= */ 0);
+            }
+          }
+        };
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(listener);
+    analyticsCollector.addListener(eventSendingListener);
+
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> surfaceSizeEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    verify(listener).onSurfaceSizeChanged(surfaceSizeEventTime.capture(), eq(0), eq(0));
+    // The event sent from the last onEvents callback is reported in a second onEvents callback.
+    assertThat(eventsOfEventSendingListener).hasSize(2);
+    assertThat(eventsOfEventSendingListener.get(1).size()).isEqualTo(1);
+    assertThat(eventsOfEventSendingListener.get(1).getEventTime(EVENT_SURFACE_SIZE_CHANGED))
+        .isSameInstanceAs(surfaceSizeEventTime.getValue());
+  }
+
+  @Test
+  public void onEvents_listenerRemovedFromEventCallback_reportsEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener selfRemovingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onIsPlayingChanged(EventTime eventTime, boolean isPlaying) {
+            analyticsCollector.removeListener(this);
+          }
+        };
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(selfRemovingListener);
+    analyticsCollector.addListener(listener);
+
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> events =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listener).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(listener).onEvents(any(), events.capture());
+    assertThat(events.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+  }
+
+  @Test
+  public void onEvents_listenerRemovedWithPendingEvents_reportsEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener removedListener = mock(AnalyticsListener.class);
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(removedListener);
+    analyticsCollector.addListener(listener);
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+
+    analyticsCollector.removeListener(removedListener);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> removedListenerEvents =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    ArgumentCaptor<AnalyticsListener.Events> events =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listener).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(removedListener).onEvents(any(), removedListenerEvents.capture());
+    verify(listener).onEvents(any(), events.capture());
+    assertThat(removedListenerEvents.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(events.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+  }
+
+  @Test
+  public void onEvents_eventSentWhileRemovingListener_reportsAllEventTimes() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener removedListener =
+        new AnalyticsListener() {
+          @Override
+          public void onEvents(Player player, Events events) {
+            analyticsCollector.onSurfaceSizeChanged(/* width= */ 0, /* height= */ 0);
+          }
+        };
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(listener);
+    analyticsCollector.addListener(removedListener);
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+
+    analyticsCollector.removeListener(removedListener);
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.EventTime> surfaceSizeEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> events =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listener).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(listener).onSurfaceSizeChanged(surfaceSizeEventTime.capture(), eq(0), eq(0));
+    verify(listener).onEvents(any(), events.capture());
+    assertThat(events.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(events.getValue().getEventTime(EVENT_SURFACE_SIZE_CHANGED))
+        .isSameInstanceAs(surfaceSizeEventTime.getValue());
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void onEvents_listenerAddedFromEventCallback_releasesTimeline() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener addedListener = new AnalyticsListener() {};
+    AnalyticsListener listenerAddingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onIsPlayingChanged(EventTime eventTime, boolean isPlaying) {
+            analyticsCollector.addListener(addedListener);
+          }
+        };
+    analyticsCollector.addListener(listenerAddingListener);
+
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, EVENT_IS_PLAYING_CHANGED);
+    idleMainLooper();
+
+    // The added listener didn't receive the event and must not keep its event time alive.
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void onIsPlayingChanged_withoutListeners_doesNotRetainTimeline() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, EVENT_IS_PLAYING_CHANGED);
+    idleMainLooper();
+
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void notifySeekStarted_eventWithoutFlag_doesNotRetainTimeline() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AtomicBoolean seekStartedCalled = new AtomicBoolean();
+    analyticsCollector.addListener(
+        new AnalyticsListener() {
+          @Override
+          public void onSeekStarted(EventTime eventTime) {
+            seekStartedCalled.set(true);
+          }
+        });
+
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, C.INDEX_UNSET);
+
+    // Events without a flag are not part of onEvents, so their event time is never retained.
+    assertThat(seekStartedCalled.get()).isTrue();
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void release_withPendingEvents_notifiesListenersAndReleasesTimeline() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AtomicBoolean releasedEventReported = new AtomicBoolean();
+    analyticsCollector.addListener(
+        new AnalyticsListener() {
+          @Override
+          public void onEvents(Player player, Events events) {
+            if (events.contains(EVENT_PLAYER_RELEASED)) {
+              releasedEventReported.set(true);
+            }
+          }
+        });
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, EVENT_IS_PLAYING_CHANGED);
+
+    analyticsCollector.release();
+    idleMainLooper();
+
+    assertThat(releasedEventReported.get()).isTrue();
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void onEvents_whenListenerThrows_retainsTimelineUntilRelease() {
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AtomicBoolean secondListenerNotified = new AtomicBoolean();
+    AtomicBoolean secondListenerOnEventsCalled = new AtomicBoolean();
+    AnalyticsListener secondListener =
+        new AnalyticsListener() {
+          @Override
+          public void onIsPlayingChanged(EventTime eventTime, boolean isPlaying) {
+            secondListenerNotified.set(true);
+          }
+
+          @Override
+          public void onEvents(Player player, Events events) {
+            secondListenerOnEventsCalled.set(true);
+          }
+        };
+    AnalyticsListener throwingListener =
+        new AnalyticsListener() {
+          @Override
+          public void onIsPlayingChanged(EventTime eventTime, boolean isPlaying) {
+            throw new IllegalStateException("listener failure");
+          }
+        };
+    analyticsCollector.addListener(secondListener);
+    analyticsCollector.addListener(throwingListener);
+
+    WeakReference<Timeline> timelineRef =
+        sendEventWithWeakTimeline(analyticsCollector, EVENT_SURFACE_SIZE_CHANGED);
+    assertThrows(
+        IllegalStateException.class,
+        () -> analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true));
+    idleMainLooper();
+
+    assertThat(secondListenerNotified.get()).isTrue();
+    assertThat(secondListenerOnEventsCalled.get()).isTrue();
+    // Because sending threw while flushingEvents was non-empty in ListenerSet, eventTimes stay
+    // retained even after pending onEvents drain, until release() clears them.
+    GcFinalization.awaitFullGc();
+    assertThat(timelineRef.get()).isNotNull();
+
+    analyticsCollector.release();
+    idleMainLooper();
+    GcFinalization.awaitClear(timelineRef);
+    analyticsCollector.release();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void playback_ofSubsequentMediaSources_doesNotRetainPreviousTimeline() throws Exception {
+    ExoPlayer player = setupPlayer();
+    player.addAnalyticsListener(new AnalyticsListener() {});
+    WeakReference<Timeline> firstTimelineRef = setMediaSourceWithWeakTimeline(player);
+    player.prepare();
+    player.play();
+    runUntilPlaybackState(player, Player.STATE_ENDED);
+
+    // Replace the media to verify that event times of the previous timeline are not kept.
+    player.setMediaSource(
+        new FakeMediaSource(
+            SINGLE_PERIOD_TIMELINE,
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    runUntilPlaybackState(player, Player.STATE_ENDED);
+    idleMainLooper();
+
+    GcFinalization.awaitClear(firstTimelineRef);
+    player.release();
+  }
+
+  @Test
+  public void onEvents_flagDisabled_reportsEventTimes() {
+    Flags.disableFlag(Flags.FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES);
+    DefaultAnalyticsCollector analyticsCollector = createAnalyticsCollector();
+    AnalyticsListener listener = mock(AnalyticsListener.class);
+    analyticsCollector.addListener(listener);
+
+    analyticsCollector.onIsPlayingChanged(/* isPlaying= */ true);
+    analyticsCollector.notifySeekStarted();
+    idleMainLooper();
+
+    ArgumentCaptor<AnalyticsListener.EventTime> isPlayingEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.EventTime> seekStartedEventTime =
+        ArgumentCaptor.forClass(AnalyticsListener.EventTime.class);
+    ArgumentCaptor<AnalyticsListener.Events> events =
+        ArgumentCaptor.forClass(AnalyticsListener.Events.class);
+    verify(listener).onIsPlayingChanged(isPlayingEventTime.capture(), eq(true));
+    verify(listener).onSeekStarted(seekStartedEventTime.capture());
+    verify(listener).onEvents(any(), events.capture());
+    assertThat(events.getValue().size()).isEqualTo(1);
+    assertThat(events.getValue().getEventTime(EVENT_IS_PLAYING_CHANGED))
+        .isSameInstanceAs(isPlayingEventTime.getValue());
+    assertThat(seekStartedEventTime.getValue()).isNotNull();
+  }
+
   @Test
   public void onVolumeChanged_afterStopDuringLiveStreamPrerollAd_reportsEventTimeWithAdTimeline()
       throws Exception {
@@ -2207,7 +2637,60 @@ public final class DefaultAnalyticsCollectorTest {
     }
   }
 
-  private static ExoPlayer setupPlayer() throws TimeoutException {
+  private static DefaultAnalyticsCollector createAnalyticsCollector() {
+    DefaultAnalyticsCollector analyticsCollector = new DefaultAnalyticsCollector(Clock.DEFAULT);
+    analyticsCollector.setPlayer(createDummyPlayer(), Looper.myLooper());
+    return analyticsCollector;
+  }
+
+  private static WeakReference<Timeline> sendEventWithWeakTimeline(
+      DefaultAnalyticsCollector analyticsCollector, int eventFlag) {
+    Timeline timeline = new FakeTimeline();
+    AnalyticsListener.EventTime eventTime =
+        new AnalyticsListener.EventTime(
+            /* realtimeMs= */ 0,
+            timeline,
+            /* windowIndex= */ 0,
+            /* mediaPeriodId= */ null,
+            /* eventPlaybackPositionMs= */ 0,
+            Timeline.EMPTY,
+            /* currentWindowIndex= */ 0,
+            /* currentMediaPeriodId= */ null,
+            /* currentPlaybackPositionMs= */ 0,
+            /* totalBufferedDurationMs= */ 0);
+    if (eventFlag == C.INDEX_UNSET) {
+      analyticsCollector.sendEvent(
+          eventTime, C.INDEX_UNSET, listener -> listener.onSeekStarted(eventTime));
+    } else if (eventFlag == EVENT_SURFACE_SIZE_CHANGED) {
+      analyticsCollector.sendEvent(
+          eventTime,
+          EVENT_SURFACE_SIZE_CHANGED,
+          listener -> listener.onSurfaceSizeChanged(eventTime, /* width= */ 0, /* height= */ 0));
+    } else {
+      analyticsCollector.sendEvent(
+          eventTime, eventFlag, listener -> listener.onIsPlayingChanged(eventTime, true));
+    }
+    return new WeakReference<>(timeline);
+  }
+
+  private static WeakReference<Timeline> setMediaSourceWithWeakTimeline(ExoPlayer player) {
+    Timeline timeline = new FakeTimeline();
+    player.setMediaSource(
+        new FakeMediaSource(
+            timeline, ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT));
+    return new WeakReference<>(timeline);
+  }
+
+  private static Player createDummyPlayer() {
+    return new SimpleBasePlayer(Looper.myLooper()) {
+      @Override
+      protected State getState() {
+        return new State.Builder().build();
+      }
+    };
+  }
+
+  private ExoPlayer setupPlayer() throws TimeoutException {
     Clock clock = new FakeClock(/* isAutoAdvancing= */ true);
     return setupPlayer(
         /* renderersFactory= */ (eventHandler,
@@ -2225,18 +2708,20 @@ public final class DefaultAnalyticsCollectorTest {
         clock);
   }
 
-  private static ExoPlayer setupPlayer(RenderersFactory renderersFactory) throws TimeoutException {
+  private ExoPlayer setupPlayer(RenderersFactory renderersFactory) throws TimeoutException {
     return setupPlayer(renderersFactory, new FakeClock(/* isAutoAdvancing= */ true));
   }
 
-  private static ExoPlayer setupPlayer(RenderersFactory renderersFactory, Clock clock)
+  private ExoPlayer setupPlayer(RenderersFactory renderersFactory, Clock clock)
       throws TimeoutException {
     Surface surface = new Surface(new SurfaceTexture(/* texName= */ 0));
+    surfacesToRelease.add(surface);
     ExoPlayer player =
         new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
             .setClock(clock)
             .setRenderersFactory(renderersFactory)
             .build();
+    playersToRelease.add(player);
     player.setVideoSurface(surface);
     advance(player).untilPendingCommandsAreFullyHandled();
     return player;

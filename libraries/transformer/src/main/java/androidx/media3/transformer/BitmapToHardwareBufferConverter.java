@@ -16,7 +16,6 @@
 package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
-import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import android.graphics.Bitmap;
@@ -24,18 +23,12 @@ import android.graphics.Bitmap.Config;
 import android.hardware.HardwareBuffer;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.Format;
-import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.ReleaseCallback;
-import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.HardwareBufferJniWrapper;
-import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
 // TODO: b/475511702 - Handle HDR bitmaps.
@@ -55,34 +48,16 @@ import org.jspecify.annotations.Nullable;
 /* package */ final class BitmapToHardwareBufferConverter
     extends BitmapToFrameConverter<DefaultHardwareBufferFrame> {
 
-  private static final Duration RELEASE_TIMEOUT = Duration.ofMillis(500);
-
   private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
-  private final ExecutorService internalExecutor;
-  private final Executor errorExecutor;
-  private final Consumer<VideoFrameProcessingException> errorCallback;
 
   /**
    * Creates an instance.
    *
    * @param hardwareBufferJniWrapper The {@link HardwareBufferJniWrapper} that supplies the native
    *     helpers needed by this class.
-   * @param internalExecutor The {@link ExecutorService} that waits for the release fence to signal
-   *     before closing created {@link HardwareBuffer}s. Will be {@link ExecutorService#shutdown()}
-   *     when this class is {@linkplain #close() closed}.
-   * @param errorExecutor The {@link Executor} on which the {@link #errorCallback} will be called.
-   * @param errorCallback The {@link Consumer<VideoFrameProcessingException>} called when waiting or
-   *     closing the created {@link HardwareBuffer}s fails.
    */
-  /* package */ BitmapToHardwareBufferConverter(
-      HardwareBufferJniWrapper hardwareBufferJniWrapper,
-      ExecutorService internalExecutor,
-      Executor errorExecutor,
-      Consumer<VideoFrameProcessingException> errorCallback) {
+  /* package */ BitmapToHardwareBufferConverter(HardwareBufferJniWrapper hardwareBufferJniWrapper) {
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
-    this.internalExecutor = internalExecutor;
-    this.errorExecutor = errorExecutor;
-    this.errorCallback = errorCallback;
   }
 
   @Override
@@ -119,11 +94,14 @@ import org.jspecify.annotations.Nullable;
       return new DefaultHardwareBufferFrame.Builder(
               buffer,
               /* releaseExecutor= */ directExecutor(),
+              // FrameSharedState awaits and closes all release fences before invoking
+              // ReleaseCallback, so fence is always null here. Close defensively if non-null.
               /* releaseCallback= */ fence -> {
-                if (shouldCloseBuffer) {
-                  releaseBuffer(currentBuffer, fence);
-                } else if (fence != null) {
+                if (fence != null) {
                   fence.close();
+                }
+                if (shouldCloseBuffer) {
+                  currentBuffer.close();
                 }
               })
           .build();
@@ -165,11 +143,6 @@ import org.jspecify.annotations.Nullable;
   @Override
   protected void releaseCachedValue(DefaultHardwareBufferFrame cachedFrame) {
     cachedFrame.release(/* releaseFence= */ null);
-  }
-
-  @Override
-  protected void onClose() {
-    internalExecutor.shutdown();
   }
 
   /**
@@ -218,30 +191,5 @@ import org.jspecify.annotations.Nullable;
       }
     }
     return HardwareBuffer.RGBA_8888;
-  }
-
-  private void releaseBuffer(HardwareBuffer buffer, @Nullable SyncFenceWrapper releaseFence) {
-    if (releaseFence == null) {
-      buffer.close();
-      return;
-    }
-    try {
-      internalExecutor.execute(() -> {
-        try {
-          // Wait on the fence on the executor thread to avoid blocking the caller.
-          checkState(releaseFence.await(RELEASE_TIMEOUT));
-        } catch (IllegalStateException e) {
-          errorExecutor.execute(() -> errorCallback.accept(new VideoFrameProcessingException(e)));
-        } finally {
-          releaseFence.close();
-          buffer.close();
-        }
-      });
-    } catch (RejectedExecutionException e) {
-      // This class has been released, shut down the fence without waiting on it to avoid leaking
-      // it.
-      releaseFence.close();
-      buffer.close();
-    }
   }
 }

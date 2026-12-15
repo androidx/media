@@ -248,6 +248,7 @@ object Media3Modules {
       "lib-ui-leanback" to
         Media3Module("libraries/ui_leanback", "media3-ui-leanback", "Media3 Leanback UI module"),
       "test-data" to Media3Module("libraries/test_data", null, null),
+      "test-robolectric-config" to Media3Module("libraries/test_robolectric_config", null, null),
       "test-utils" to
         Media3Module("libraries/test_utils", "media3-test-utils", "Media3 test utils module"),
       "test-utils-robolectric" to

@@ -15,20 +15,24 @@
  */
 package androidx.media3.extractor.text.webvtt;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
+import androidx.media3.common.C;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 /** Utility methods for parsing WebVTT data. */
 @UnstableApi
 public final class WebvttParserUtil {
 
-  private static final Pattern COMMENT = Pattern.compile("^NOTE([ \t].*)?$");
+  private static final String TAG = "WebvttParserUtil";
   private static final String WEBVTT_HEADER = "WEBVTT";
+  private static final String STYLE_START = "STYLE";
 
   private WebvttParserUtil() {}
 
@@ -106,18 +110,148 @@ public final class WebvttParserUtil {
    *     2 and 3 of the returned matcher contain the start time, end time and settings list.
    */
   public static @Nullable Matcher findNextCueHeader(ParsableByteArray input) {
-    @Nullable String line;
-    while ((line = input.readLine()) != null) {
-      if (COMMENT.matcher(line).matches()) {
-        // Skip until the end of the comment block.
-        while ((line = input.readLine()) != null && !line.isEmpty()) {}
-      } else {
-        Matcher cueHeaderMatcher = WebvttCueParser.CUE_HEADER_PATTERN.matcher(line);
-        if (cueHeaderMatcher.matches()) {
-          return cueHeaderMatcher;
+    @Nullable WebvttBlock block;
+    while ((block = findNextBlock(input)) != null) {
+      if (block.cueHeaderMatcher != null) {
+        return block.cueHeaderMatcher;
+      }
+      skipToEndOfBlock(input);
+    }
+    return null;
+  }
+
+  /**
+   * Advances {@code input} past empty lines, comments, and malformed blocks to the next cue or
+   * {@code STYLE} block.
+   *
+   * <p>When a cue block is returned, {@code input} is positioned at the start of the cue payload
+   * text. When a {@code STYLE} block is returned ({@link WebvttBlock#cueHeaderMatcher} is {@code
+   * null}), {@code input} is positioned at the start of the CSS rules.
+   */
+  /* package */ static @Nullable WebvttBlock findNextBlock(ParsableByteArray input) {
+    @Nullable String firstLine;
+    while ((firstLine = input.readLine()) != null) {
+      if (firstLine.isEmpty()) {
+        continue;
+      }
+      if (firstLine.contains("-->")) {
+        @Nullable WebvttBlock cueBlock = parseCueHeader(/* cueId= */ null, firstLine);
+        if (cueBlock != null) {
+          return cueBlock;
         }
+        skipToEndOfBlock(input);
+        continue;
+      }
+      int secondLinePosition = input.getPosition();
+      @Nullable String secondLine = input.readLine();
+      if (secondLine == null) {
+        return null;
+      }
+      if (secondLine.isEmpty()) {
+        continue;
+      }
+      if (secondLine.contains("-->")) {
+        @Nullable WebvttBlock cueBlock = parseCueHeader(firstLine.trim(), secondLine);
+        if (cueBlock != null) {
+          return cueBlock;
+        }
+        skipToEndOfBlock(input);
+      } else if (firstLine.startsWith(STYLE_START)
+          && isWhitespace(firstLine, STYLE_START.length(), firstLine.length())) {
+        // Rewind so the caller starts from secondLine (already read above to check for "-->").
+        input.setPosition(secondLinePosition);
+        return WebvttBlock.STYLE;
+      } else {
+        // Ignore comments (NOTE), REGION blocks, and other non-cue blocks.
+        skipToEndOfBlock(input);
       }
     }
     return null;
+  }
+
+  /**
+   * Reads lines from {@code input} until an empty line, end of input, or a line containing {@code
+   * "-->"} is reached. In the last case, {@code input} is rewound to the start of the line
+   * containing {@code "-->"} so the next block begins there.
+   */
+  /* package */ static void skipToEndOfBlock(ParsableByteArray input) {
+    while (true) {
+      int lineStartPosition = input.getPosition();
+      @Nullable String line = input.readLine();
+      if (line == null || line.isEmpty()) {
+        return;
+      }
+      if (line.contains("-->")) {
+        input.setPosition(lineStartPosition);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Returns whether all characters in {@code s} from {@code startIndex} (inclusive) to {@code
+   * endIndex} (exclusive) are ASCII whitespace as defined by WebVTT ({@code ' '}, {@code '\t'},
+   * {@code '\n'}, {@code '\f'}, or {@code '\r'}).
+   */
+  /* package */ static boolean isWhitespace(String s, int startIndex, int endIndex) {
+    for (int i = startIndex; i < endIndex; i++) {
+      if (!isWhitespace(s.charAt(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether {@code c} is ASCII whitespace as defined by WebVTT ({@code ' '}, {@code '\t'},
+   * {@code '\n'}, {@code '\f'}, or {@code '\r'}).
+   */
+  /* package */ static boolean isWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+  }
+
+  private static @Nullable WebvttBlock parseCueHeader(@Nullable String cueId, String line) {
+    Matcher matcher = WebvttCueParser.CUE_HEADER_PATTERN.matcher(line);
+    if (!matcher.matches()) {
+      return null;
+    }
+    try {
+      long startTimeUs = parseTimestampUs(checkNotNull(matcher.group(1)));
+      long endTimeUs = parseTimestampUs(checkNotNull(matcher.group(2)));
+      return new WebvttBlock(cueId, matcher, startTimeUs, endTimeUs);
+    } catch (IllegalArgumentException e) {
+      Log.w(TAG, "Skipping cue with bad header: " + matcher.group());
+      return null;
+    }
+  }
+
+  /** A parsed WebVTT block header returned by {@link #findNextBlock(ParsableByteArray)}. */
+  /* package */ static final class WebvttBlock {
+
+    private static final WebvttBlock STYLE =
+        new WebvttBlock(
+            /* cueId= */ null,
+            /* cueHeaderMatcher= */ null,
+            /* startTimeUs= */ C.TIME_UNSET,
+            /* endTimeUs= */ C.TIME_UNSET);
+
+    /* package */ final @Nullable String cueId;
+
+    /** The matched cue header, or {@code null} if this block is a {@code STYLE} block. */
+    /* package */ final @Nullable Matcher cueHeaderMatcher;
+
+    /* package */ final long startTimeUs;
+    /* package */ final long endTimeUs;
+
+    private WebvttBlock(
+        @Nullable String cueId,
+        @Nullable Matcher cueHeaderMatcher,
+        long startTimeUs,
+        long endTimeUs) {
+      this.cueId = cueId;
+      this.cueHeaderMatcher = cueHeaderMatcher;
+      this.startTimeUs = startTimeUs;
+      this.endTimeUs = endTimeUs;
+    }
   }
 }

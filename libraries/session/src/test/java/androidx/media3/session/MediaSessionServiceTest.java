@@ -1094,6 +1094,92 @@ public class MediaSessionServiceTest {
         .isEqualTo(MediaSession.ControllerInfo.TYPE_CRASH_RECOVERY);
     assertThat(service.getSessions()).isEmpty();
     assertThat(Shadows.shadowOf(service).isStoppedBySelf()).isTrue();
+    assertThat(Shadows.shadowOf(service).getStopSelfId()).isEqualTo(1);
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_mediaButtonRejected_stopsSelfWithStartId() {
+    Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+
+    int firstStartResult =
+        service.onStartCommand(mediaButtonIntent, /* flags= */ 0, /* startId= */ 3);
+    int firstStopSelfId = Shadows.shadowOf(service).getStopSelfId();
+    int secondStartResult =
+        service.onStartCommand(mediaButtonIntent, /* flags= */ 0, /* startId= */ 4);
+
+    assertThat(firstStartResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(secondStartResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(Shadows.shadowOf(service).isStoppedBySelf()).isTrue();
+    assertThat(Shadows.shadowOf(service).isForegroundStopped()).isTrue();
+    assertThat(firstStopSelfId).isEqualTo(3);
+    assertThat(Shadows.shadowOf(service).getStopSelfId()).isEqualTo(4);
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_nullCustomAction_stopsSelfWithStartId() {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    Intent customIntent = new Intent("androidx.media3.session.CUSTOM_NOTIFICATION_ACTION");
+    customIntent.setData(session.getUri());
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.addSession(session);
+
+    int startResult = service.onStartCommand(customIntent, /* flags= */ 0, /* startId= */ 5);
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(Shadows.shadowOf(service).isStoppedBySelf()).isTrue();
+    assertThat(Shadows.shadowOf(service).isForegroundStopped()).isTrue();
+    assertThat(Shadows.shadowOf(service).getStopSelfId()).isEqualTo(5);
+    session.release();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_staleSelfIntent_stopsSelfWithStartId() {
+    Intent staleSelfIntent =
+        new Intent().putExtra(MediaNotificationManager.SELF_INTENT_UID_KEY, "stale-uid");
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+
+    int startResult = service.onStartCommand(staleSelfIntent, /* flags= */ 0, /* startId= */ 7);
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(Shadows.shadowOf(service).isStoppedBySelf()).isTrue();
+    assertThat(Shadows.shadowOf(service).isForegroundStopped()).isTrue();
+    assertThat(Shadows.shadowOf(service).getStopSelfId()).isEqualTo(7);
+    serviceController.destroy();
+  }
+
+  @Test
+  public void onStartCommand_rejectedThenPlaybackPaused_keepsForegroundServiceTimeout()
+      throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.setForegroundServiceTimeoutMs(10_000);
+    int startResult =
+        service.onStartCommand(
+            new Intent(Intent.ACTION_MEDIA_BUTTON), /* flags= */ 0, /* startId= */ 1);
+    service.addSession(session);
+    player.setMediaItem(MediaItem.fromUri("asset:///media/mp4/sample.mp4"));
+    player.prepare();
+    player.play();
+    runMainLooperUntil(service::isPlaybackOngoing);
+
+    player.pause();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(startResult).isEqualTo(MediaSessionService.START_STICKY);
+    assertThat(Shadows.shadowOf(service).isForegroundStopped()).isFalse();
+    session.release();
+    player.release();
     serviceController.destroy();
   }
 

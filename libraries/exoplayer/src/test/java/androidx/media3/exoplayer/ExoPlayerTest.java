@@ -53,6 +53,7 @@ import static androidx.media3.common.Player.COMMAND_STOP;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
+import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.format;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static androidx.media3.test.utils.FakeTimeline.FAKE_MEDIA_ITEM;
 import static androidx.media3.test.utils.TestUtil.assertTimelinesSame;
@@ -162,6 +163,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
 import androidx.media3.exoplayer.metadata.MetadataOutput;
 import androidx.media3.exoplayer.source.ClippingMediaSource;
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource;
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.ForwardingTimeline;
 import androidx.media3.exoplayer.source.MaskingMediaSource;
 import androidx.media3.exoplayer.source.MediaPeriod;
@@ -227,6 +229,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1851,6 +1854,488 @@ public final class ExoPlayerTest {
     assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
 
     allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  @Test
+  public void seekTo_inPlayingPeriodWhileAudioReadAhead_doesNotDisableVideoRenderer()
+      throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public boolean isEnded() {
+            return allowVideoEndOfStream.get() && super.isEnded();
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          protected void onStreamChanged(
+              Format[] formats,
+              long startPositionUs,
+              long offsetUs,
+              MediaSource.MediaPeriodId mediaPeriodId)
+              throws ExoPlaybackException {
+            super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+            if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+              audioAdvancedToPeriod2.set(true);
+            }
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        createMediaSourceHoldingVideoEndOfStream(
+            allowVideoEndOfStream,
+            ExoPlayerTestRunner.AUDIO_FORMAT,
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource mediaSource2 =
+        new FakeMediaSource(
+            new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player).untilBackgroundThreadCondition(audioAdvancedToPeriod2::get);
+    player.seekTo(/* positionMs= */ 1_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(videoRenderer.enabledCount).isEqualTo(1);
+    assertThat(videoRenderer.positionResetCount).isEqualTo(2);
+    assertThat(audioRenderer.enabledCount).isEqualTo(2);
+    assertThat(player.getPlaybackState()).isEqualTo(Player.STATE_READY);
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+    assertThat(player.getCurrentPosition()).isAtLeast(1_000L);
+
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  // In-period seek after read-ahead audio was disabled for period 2 re-enables audio without
+  // disabling video.
+  @Test
+  public void seekTo_readAheadAudioDisabled_reenablesOnlyAudio() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean audioDisabled = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public boolean isEnded() {
+            return allowVideoEndOfStream.get() && super.isEnded();
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          protected void onDisabled() {
+            super.onDisabled();
+            audioDisabled.set(true);
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        createMediaSourceHoldingVideoEndOfStream(
+            allowVideoEndOfStream,
+            ExoPlayerTestRunner.AUDIO_FORMAT,
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource mediaSource2 =
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player).untilBackgroundThreadCondition(audioDisabled::get);
+    player.seekTo(/* positionMs= */ 1_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(videoRenderer.enabledCount).isEqualTo(1);
+    assertThat(videoRenderer.positionResetCount).isEqualTo(2);
+    assertThat(audioRenderer.enabledCount).isEqualTo(2);
+    assertThat(player.getPlaybackState()).isEqualTo(Player.STATE_READY);
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  // In-period seek while audio's reading period has advanced (e.g., due to preroll on period 2)
+  // but audio is still draining period 1 resets both renderers in place without disabling either.
+  @Test
+  public void seekTo_audioDrainingPlayingPeriod_disablesNoRenderers() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean allowAudioEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean audioReadPeriod1ToEnd = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public boolean isEnded() {
+            return allowVideoEndOfStream.get() && super.isEnded();
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          public void render(long positionUs, long elapsedRealtimeUs) throws ExoPlaybackException {
+            super.render(positionUs, elapsedRealtimeUs);
+            if (hasReadStreamToEnd()) {
+              audioReadPeriod1ToEnd.set(true);
+            }
+          }
+
+          @Override
+          public boolean isEnded() {
+            return allowAudioEndOfStream.get() && super.isEnded();
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        createMediaSourceHoldingVideoEndOfStream(
+            allowVideoEndOfStream,
+            ExoPlayerTestRunner.AUDIO_FORMAT,
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource mediaSource2 = createMediaSourceWithPrerollFlag(C.TRACK_TYPE_AUDIO);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(
+            () -> audioReadPeriod1ToEnd.get() && audioRenderer.isCurrentStreamFinal());
+    player.seekTo(/* positionMs= */ 1_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(videoRenderer.enabledCount).isEqualTo(1);
+    assertThat(videoRenderer.positionResetCount).isEqualTo(2);
+    assertThat(audioRenderer.enabledCount).isEqualTo(1);
+    assertThat(audioRenderer.positionResetCount).isEqualTo(2);
+    assertThat(player.getPlaybackState()).isEqualTo(Player.STATE_READY);
+
+    allowAudioEndOfStream.set(true);
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  @Test
+  public void seekTo_scrubbingWhileStreamFinal_resetsSampleStreamToKeyFrame() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean videoReadPeriod1ToEnd = new AtomicBoolean(false);
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    AtomicBoolean videoResetWithKeyFrameReset = new AtomicBoolean(false);
+    AtomicBoolean seekStarted = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public void render(long positionUs, long elapsedRealtimeUs) throws ExoPlaybackException {
+            super.render(positionUs, elapsedRealtimeUs);
+            if (hasReadStreamToEnd()) {
+              videoReadPeriod1ToEnd.set(true);
+            }
+          }
+
+          @Override
+          public boolean supportsResetPositionWithoutKeyFrameReset(long positionUs) {
+            return true;
+          }
+
+          @Override
+          protected void onPositionReset(
+              long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
+              throws ExoPlaybackException {
+            super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+            if (seekStarted.get()) {
+              videoResetWithKeyFrameReset.set(sampleStreamIsResetToKeyFrame);
+            }
+          }
+
+          @Override
+          public boolean isEnded() {
+            return allowVideoEndOfStream.get() && super.isEnded();
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          protected void onStreamChanged(
+              Format[] formats,
+              long startPositionUs,
+              long offsetUs,
+              MediaSource.MediaPeriodId mediaPeriodId)
+              throws ExoPlaybackException {
+            super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+            if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+              audioAdvancedToPeriod2.set(true);
+            }
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        new FakeMediaSource(
+            new FakeTimeline(),
+            DrmSessionManager.DRM_UNSUPPORTED,
+            /* trackDataFactory= */ null,
+            /* syncSampleTimesUs= */ new long[] {0L},
+            new TrackGroupArray(
+                new TrackGroup(ExoPlayerTestRunner.VIDEO_FORMAT),
+                new TrackGroup(ExoPlayerTestRunner.AUDIO_FORMAT))) {};
+    MediaSource mediaSource2 = createMediaSourceWithPrerollFlag(C.TRACK_TYPE_VIDEO);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player)
+        .untilBackgroundThreadCondition(() ->
+            videoReadPeriod1ToEnd.get()
+                && videoRenderer.isCurrentStreamFinal()
+                && audioAdvancedToPeriod2.get());
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    // Wait for video to reach EOS again after setScrubbingModeEnabled reselects tracks.
+    advance(player).untilBackgroundThreadCondition(videoRenderer::isCurrentStreamFinal);
+    int videoEnabledCountBeforeSeek = videoRenderer.enabledCount;
+    seekStarted.set(true);
+    player.seekTo(/* positionMs= */ 1_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(videoResetWithKeyFrameReset.get()).isTrue();
+    assertThat(videoRenderer.isCurrentStreamFinal()).isFalse();
+    assertThat(videoRenderer.enabledCount).isEqualTo(videoEnabledCountBeforeSeek);
+
+    player.setScrubbingModeEnabled(false);
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  private static MediaSource createMediaSourceWithPrerollFlag(@C.TrackType int trackType) {
+    return new FakeMediaSource(
+        new FakeTimeline(),
+        DrmSessionManager.DRM_UNSUPPORTED,
+        /* trackDataFactory= */ null,
+        /* syncSampleTimesUs= */ null,
+        new TrackGroupArray(
+            new TrackGroup(ExoPlayerTestRunner.VIDEO_FORMAT),
+            new TrackGroup(ExoPlayerTestRunner.AUDIO_FORMAT))) {
+      @Override
+      protected MediaPeriod createMediaPeriod(
+          MediaPeriodId id,
+          TrackGroupArray trackGroupArray,
+          Allocator allocator,
+          MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+          DrmSessionManager drmSessionManager,
+          DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+          TransferListener transferListener) {
+        return new FakeMediaPeriod(
+            trackGroupArray,
+            allocator,
+            FakeMediaPeriod.TrackDataFactory.singleSampleWithTimeUs(0),
+            mediaSourceEventDispatcher,
+            drmSessionManager,
+            drmEventDispatcher,
+            /* deferOnPrepared= */ false) {
+          @Override
+          public boolean supportsStreamPrerollFlags() {
+            return true;
+          }
+
+          @Override
+          protected FakeSampleStream createSampleStream(
+              Allocator allocator,
+              MediaSourceEventListener.@Nullable EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              Format initialFormat,
+              List<FakeSampleStream.FakeSampleStreamItem> fakeSampleStreamItems) {
+            FakeSampleStream sampleStream =
+                super.createSampleStream(
+                    allocator,
+                    mediaSourceEventDispatcher,
+                    drmSessionManager,
+                    drmEventDispatcher,
+                    initialFormat,
+                    fakeSampleStreamItems);
+            if (MimeTypes.getTrackType(initialFormat.sampleMimeType) == trackType) {
+              sampleStream.setFlags(SampleStream.FLAG_HAS_PREROLL);
+            }
+            return sampleStream;
+          }
+        };
+      }
+    };
+  }
+
+  // Per-stream reading-period advancement waits until within 3s of the next period.
+  @Test
+  public void play_perStreamMoreThan3sLeft_advancesAudioOnlyWithin3s() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean allowVideoEndOfStream = new AtomicBoolean(false);
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public boolean isEnded() {
+            return allowVideoEndOfStream.get() && super.isEnded();
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          protected void onStreamChanged(
+              Format[] formats,
+              long startPositionUs,
+              long offsetUs,
+              MediaSource.MediaPeriodId mediaPeriodId)
+              throws ExoPlaybackException {
+            super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+            if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+              audioAdvancedToPeriod2.set(true);
+            }
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        createMediaSourceHoldingVideoEndOfStream(
+            allowVideoEndOfStream,
+            ExoPlayerTestRunner.AUDIO_FORMAT,
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource mediaSource2 =
+        new FakeMediaSource(
+            new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 6_000);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(audioAdvancedToPeriod2.get()).isFalse();
+
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 7_500);
+    advance(player).untilBackgroundThreadCondition(audioAdvancedToPeriod2::get);
+
+    assertThat(audioAdvancedToPeriod2.get()).isTrue();
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+    assertThat(player.getCurrentPosition()).isLessThan(9_000L);
+
+    allowVideoEndOfStream.set(true);
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getPlayerError()).isNull();
+    player.release();
+  }
+
+  // Unified reading-period advancement when all renderers finish still uses the 10s threshold.
+  @Test
+  public void play_allRenderersFinishedMoreThan3sLeft_advancesWithin10s() throws Exception {
+    if (!perStreamMediaProgressionEnabled) {
+      return;
+    }
+    AtomicBoolean audioAdvancedToPeriod2 = new AtomicBoolean(false);
+    AtomicBoolean videoAdvancedToPeriod2 = new AtomicBoolean(false);
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onStreamChanged(
+              Format[] formats,
+              long startPositionUs,
+              long offsetUs,
+              MediaSource.MediaPeriodId mediaPeriodId)
+              throws ExoPlaybackException {
+            super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+            if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+              videoAdvancedToPeriod2.set(true);
+            }
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          protected void onStreamChanged(
+              Format[] formats,
+              long startPositionUs,
+              long offsetUs,
+              MediaSource.MediaPeriodId mediaPeriodId)
+              throws ExoPlaybackException {
+            super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+            if (getTimeline().getIndexOfPeriod(mediaPeriodId.periodUid) == 1) {
+              audioAdvancedToPeriod2.set(true);
+            }
+          }
+        };
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer, audioRenderer))
+            .build();
+    MediaSource mediaSource1 =
+        new FakeMediaSource(
+            new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT);
+    MediaSource mediaSource2 =
+        new FakeMediaSource(
+            new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT);
+    player.setMediaSources(ImmutableList.of(mediaSource1, mediaSource2));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 5_000);
+    advance(player)
+        .untilBackgroundThreadCondition(
+            () -> audioAdvancedToPeriod2.get() && videoAdvancedToPeriod2.get());
+
+    assertThat(audioAdvancedToPeriod2.get()).isTrue();
+    assertThat(videoAdvancedToPeriod2.get()).isTrue();
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+    assertThat(player.getCurrentPosition()).isLessThan(7_000L);
+
     advance(player).untilState(Player.STATE_ENDED);
 
     assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
@@ -4707,17 +5192,25 @@ public final class ExoPlayerTest {
 
   @Test
   public void switchSurfaceOnEndedState() throws Exception {
-    ActionSchedule.Builder scheduleBuilder =
-        new ActionSchedule.Builder(TAG).waitForPlaybackState(Player.STATE_ENDED);
-    ActionSchedule waitForEndedAndSwitchSchedule = addSurfaceSwitch(scheduleBuilder).build();
-    parameterizeExoPlayerTestRunnerBuilder(
-            new ExoPlayerTestRunner.Builder(context)
-                .setTimeline(Timeline.EMPTY)
-                .setActionSchedule(waitForEndedAndSwitchSchedule))
-        .build()
-        .start()
-        .blockUntilActionScheduleFinished(TIMEOUT_MS)
-        .blockUntilEnded(TIMEOUT_MS);
+    Surface surface1 = new Surface(new SurfaceTexture(/* texName= */ 0));
+    Surface surface2 = new Surface(new SurfaceTexture(/* texName= */ 1));
+    try {
+      ActionSchedule.Builder scheduleBuilder =
+          new ActionSchedule.Builder(TAG).waitForPlaybackState(Player.STATE_ENDED);
+      ActionSchedule waitForEndedAndSwitchSchedule =
+          addSurfaceSwitch(scheduleBuilder, surface1, surface2).build();
+      parameterizeExoPlayerTestRunnerBuilder(
+              new ExoPlayerTestRunner.Builder(context)
+                  .setTimeline(Timeline.EMPTY)
+                  .setActionSchedule(waitForEndedAndSwitchSchedule))
+          .build()
+          .start()
+          .blockUntilActionScheduleFinished(TIMEOUT_MS)
+          .blockUntilEnded(TIMEOUT_MS);
+    } finally {
+      surface1.release();
+      surface2.release();
+    }
   }
 
   @Test
@@ -5281,10 +5774,10 @@ public final class ExoPlayerTest {
         new FakeTimeline(
             new TimelineWindowDefinition.Builder().setDurationUs(C.TIME_UNSET).build());
     Timeline timelineSetDuration = new FakeTimeline();
-    MediaSource mediaSource =
-        new ConcatenatingMediaSource(
-            new FakeMediaSource(timelineUnsetDuration, ExoPlayerTestRunner.VIDEO_FORMAT),
-            new FakeMediaSource(timelineSetDuration, ExoPlayerTestRunner.AUDIO_FORMAT));
+    MediaSource videoSource =
+        new FakeMediaSource(timelineUnsetDuration, ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource audioSource =
+        new FakeMediaSource(timelineSetDuration, ExoPlayerTestRunner.AUDIO_FORMAT);
     ActionSchedule actionSchedule =
         new ActionSchedule.Builder(TAG)
             .pause()
@@ -5296,7 +5789,7 @@ public final class ExoPlayerTest {
     List<Tracks> tracksList = new ArrayList<>();
     parameterizeExoPlayerTestRunnerBuilder(
             new ExoPlayerTestRunner.Builder(context)
-                .setMediaSources(mediaSource)
+                .setMediaSources(videoSource, audioSource)
                 .setSupportedFormats(
                     ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT)
                 .setActionSchedule(actionSchedule)
@@ -5455,7 +5948,8 @@ public final class ExoPlayerTest {
     Player.Listener playerListener =
         new Player.Listener() {
           @Override
-          public void onPositionDiscontinuity(@DiscontinuityReason int reason) {
+          public void onPositionDiscontinuity(
+              PositionInfo oldPosition, PositionInfo newPosition, @DiscontinuityReason int reason) {
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
               if (bufferedPositionAtFirstDiscontinuityMs.get() == C.TIME_UNSET) {
                 bufferedPositionAtFirstDiscontinuityMs.set(
@@ -9319,6 +9813,325 @@ public final class ExoPlayerTest {
     assertThat(playbackStateAfterPause.get()).isEqualTo(Player.STATE_ENDED);
     assertThat(mediaItemIndexAfterPause.get()).isEqualTo(0);
     assertThat(positionAfterPause.get()).isEqualTo(10_000);
+  }
+
+  @Test
+  public void pauseAtEndOfMediaItems_withShortLastPeriod_pausesBeforeNextItem() throws Exception {
+    Format secondItemFormat =
+        ExoPlayerTestRunner.VIDEO_FORMAT.buildUpon().setId("second-item").build();
+    AtomicBoolean readSecondItemFormat = new AtomicBoolean();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onFormatChanged(Format format) {
+            if (format.equals(secondItemFormat)) {
+              readSecondItemFormat.set(true);
+            }
+          }
+        };
+    MediaSource firstItemSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(
+                new FakeMediaSource.Builder()
+                    .setTimeline(
+                        new FakeTimeline(
+                            new TimelineWindowDefinition.Builder()
+                                .setDurationUs(2_000_000)
+                                .setWindowPositionInFirstPeriodUs(0)
+                                .build()))
+                    .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
+                    .setTrackDataFactory((format, mediaPeriodId) ->
+                        ImmutableList.of(
+                            format(format),
+                            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                            oneByteSample(/* timeUs= */ 1_800_000, C.BUFFER_FLAG_KEY_FRAME),
+                            END_OF_STREAM_ITEM))
+                    .build())
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+                    ExoPlayerTestRunner.VIDEO_FORMAT))
+            .build();
+    MediaSource secondItemSource =
+        new FakeMediaSource.Builder()
+            .setTimeline(
+                new FakeTimeline(
+                    new TimelineWindowDefinition.Builder()
+                        .setDurationUs(2_000_000)
+                        .setWindowPositionInFirstPeriodUs(0)
+                        .build()))
+            .setFormats(secondItemFormat)
+            .setTrackDataFactory((format, mediaPeriodId) ->
+                ImmutableList.of(
+                    format(format),
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 1_500_000, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM))
+            .build();
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer))
+            .build();
+    Player.Listener listener = mock(Player.Listener.class);
+    player.addListener(listener);
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+    @Player.State int playbackStateAtPause = player.getPlaybackState();
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtPauseMs = player.getContentPosition();
+    boolean readSecondItemBeforeResume = readSecondItemFormat.get();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(playbackStateAtPause).isEqualTo(Player.STATE_READY);
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(contentPositionAtPauseMs).isEqualTo(2_100);
+    assertThat(readSecondItemBeforeResume).isFalse();
+    assertThat(readSecondItemFormat.get()).isTrue();
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
+    verify(listener, times(2))
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM);
+  }
+
+  @Test
+  public void
+      setPauseAtEndOfMediaItems_enabledWhileReadingAfterShortLastPeriod_pausesBeforeNextItem()
+          throws Exception {
+    Format secondItemFormat =
+        ExoPlayerTestRunner.VIDEO_FORMAT.buildUpon().setId("second-item").build();
+    AtomicBoolean readSecondItemFormat = new AtomicBoolean();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onFormatChanged(Format format) {
+            if (format.equals(secondItemFormat)) {
+              readSecondItemFormat.set(true);
+            }
+          }
+        };
+    MediaSource firstItemSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(
+                new FakeMediaSource.Builder()
+                    .setTimeline(
+                        new FakeTimeline(
+                            new TimelineWindowDefinition.Builder()
+                                .setDurationUs(2_000_000)
+                                .setWindowPositionInFirstPeriodUs(0)
+                                .build()))
+                    .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
+                    .setTrackDataFactory((format, mediaPeriodId) ->
+                        ImmutableList.of(
+                            format(format),
+                            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                            oneByteSample(/* timeUs= */ 1_800_000, C.BUFFER_FLAG_KEY_FRAME),
+                            END_OF_STREAM_ITEM))
+                    .build())
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+                    ExoPlayerTestRunner.VIDEO_FORMAT))
+            .build();
+    MediaSource secondItemSource =
+        new FakeMediaSource.Builder()
+            .setTimeline(
+                new FakeTimeline(
+                    new TimelineWindowDefinition.Builder()
+                        .setDurationUs(2_000_000)
+                        .setWindowPositionInFirstPeriodUs(0)
+                        .build()))
+            .setFormats(secondItemFormat)
+            .setTrackDataFactory((format, mediaPeriodId) ->
+                ImmutableList.of(
+                    format(format),
+                    oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                    oneByteSample(/* timeUs= */ 1_500_000, C.BUFFER_FLAG_KEY_FRAME),
+                    END_OF_STREAM_ITEM))
+            .build();
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer))
+            .build();
+    Player.Listener listener = mock(Player.Listener.class);
+    player.addListener(listener);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource));
+
+    player.prepare();
+    player.play();
+    // Wait until the renderer has already read past the short last period into the second item
+    // while playback is still in the first period of the first item.
+    advance(player).untilBackgroundThreadCondition(readSecondItemFormat::get);
+    long positionWhenEnabledMs = player.getContentPosition();
+    player.setPauseAtEndOfMediaItems(true);
+    advance(player).untilPlayWhenReadyIs(false);
+    @Player.State int playbackStateAtPause = player.getPlaybackState();
+    int mediaItemIndexAtPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtPauseMs = player.getContentPosition();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(positionWhenEnabledMs).isLessThan(2_000);
+    assertThat(playbackStateAtPause).isEqualTo(Player.STATE_READY);
+    assertThat(mediaItemIndexAtPause).isEqualTo(0);
+    assertThat(contentPositionAtPauseMs).isEqualTo(2_100);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
+    verify(listener, times(2))
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM);
+  }
+
+  @Test
+  public void
+      pauseAtEndOfMediaItems_withShortSecondItem_pausesBeforeSecondItemAndDoesNotReadThirdItem()
+          throws Exception {
+    Format secondItemFormat =
+        ExoPlayerTestRunner.VIDEO_FORMAT.buildUpon().setId("second-item").build();
+    Format thirdItemFormat =
+        ExoPlayerTestRunner.VIDEO_FORMAT.buildUpon().setId("third-item").build();
+    AtomicBoolean readSecondItemFormat = new AtomicBoolean();
+    AtomicBoolean readThirdItemFormat = new AtomicBoolean();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onFormatChanged(Format format) {
+            if (format.equals(secondItemFormat)) {
+              readSecondItemFormat.set(true);
+            } else if (format.equals(thirdItemFormat)) {
+              readThirdItemFormat.set(true);
+            }
+          }
+        };
+    MediaSource firstItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build()),
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    MediaSource secondItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+            secondItemFormat);
+    MediaSource thirdItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(1_000_000).build()),
+            thirdItemFormat);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer))
+            .build();
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource, thirdItemSource));
+
+    player.prepare();
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+    int mediaItemIndexAtFirstPause = player.getCurrentMediaItemIndex();
+    // While paused at the end of the first item, allow the reading period to advance into the
+    // short second item and finish reading it.
+    advance(player).untilBackgroundThreadCondition(readSecondItemFormat::get);
+    advance(player).untilBackgroundThreadCondition(videoRenderer::hasReadStreamToEnd);
+    boolean readThirdItemDuringFirstPause = readThirdItemFormat.get();
+    player.play();
+    advance(player).untilPlayWhenReadyIs(false);
+    int mediaItemIndexAtSecondPause = player.getCurrentMediaItemIndex();
+    long contentPositionAtSecondPauseMs = player.getContentPosition();
+    boolean readThirdItemAtSecondPause = readThirdItemFormat.get();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(mediaItemIndexAtFirstPause).isEqualTo(0);
+    assertThat(readThirdItemDuringFirstPause).isFalse();
+    assertThat(mediaItemIndexAtSecondPause).isEqualTo(1);
+    assertThat(contentPositionAtSecondPauseMs).isEqualTo(100);
+    assertThat(readThirdItemAtSecondPause).isFalse();
+    assertThat(readThirdItemFormat.get()).isTrue();
+    assertThat(mediaItemIndexAtEnd).isEqualTo(2);
+  }
+
+  @Test
+  public void setPauseAtEndOfMediaItems_disabledWhileReadingShortLastPeriod_doesNotPause()
+      throws Exception {
+    Format lastPeriodFormat =
+        ExoPlayerTestRunner.VIDEO_FORMAT.buildUpon().setId("last-period").build();
+    AtomicBoolean readLastPeriodFormat = new AtomicBoolean();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onFormatChanged(Format format) {
+            if (format.equals(lastPeriodFormat)) {
+              readLastPeriodFormat.set(true);
+            }
+          }
+        };
+    MediaSource firstItemSource =
+        new ConcatenatingMediaSource2.Builder()
+            .add(
+                new FakeMediaSource.Builder()
+                    .setTimeline(
+                        new FakeTimeline(
+                            new TimelineWindowDefinition.Builder()
+                                .setDurationUs(2_000_000)
+                                .setWindowPositionInFirstPeriodUs(0)
+                                .build()))
+                    .setFormats(ExoPlayerTestRunner.VIDEO_FORMAT)
+                    .setTrackDataFactory((format, mediaPeriodId) ->
+                        ImmutableList.of(
+                            format(format),
+                            oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                            oneByteSample(/* timeUs= */ 1_800_000, C.BUFFER_FLAG_KEY_FRAME),
+                            END_OF_STREAM_ITEM))
+                    .build())
+            .add(
+                new FakeMediaSource(
+                    new FakeTimeline(
+                        new TimelineWindowDefinition.Builder().setDurationUs(100_000).build()),
+                    lastPeriodFormat))
+            .build();
+    MediaSource secondItemSource =
+        new FakeMediaSource(
+            new FakeTimeline(
+                new TimelineWindowDefinition.Builder().setDurationUs(2_000_000).build()),
+            ExoPlayerTestRunner.VIDEO_FORMAT);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setRenderers(videoRenderer))
+            .build();
+    Player.Listener listener = mock(Player.Listener.class);
+    player.addListener(listener);
+    player.setPauseAtEndOfMediaItems(true);
+    player.setMediaSources(ImmutableList.of(firstItemSource, secondItemSource));
+
+    player.prepare();
+    player.play();
+    // Wait until the renderer has finished reading the short last period (and marked it final)
+    // while playback is still in the first period.
+    advance(player)
+        .untilBackgroundThreadCondition(
+            () -> readLastPeriodFormat.get() && videoRenderer.isCurrentStreamFinal());
+    long positionWhenDisabledMs = player.getContentPosition();
+    player.setPauseAtEndOfMediaItems(false);
+    advance(player).untilState(Player.STATE_ENDED);
+    int mediaItemIndexAtEnd = player.getCurrentMediaItemIndex();
+    player.release();
+
+    assertThat(positionWhenDisabledMs).isLessThan(2_000);
+    assertThat(mediaItemIndexAtEnd).isEqualTo(1);
+    verify(listener, never())
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM);
   }
 
   @Test
@@ -13410,6 +14223,159 @@ public final class ExoPlayerTest {
 
     // Assert that playing works without getting stuck due to the memory used by the back buffer.
 
+    player.release();
+  }
+
+  @Test
+  public void loadControlBackBuffer_changedDuringPlayback_updatesDiscardBuffer() throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(0);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(false);
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 4_000L);
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    long positionBeforeChangeUs = Util.msToUs(player.getCurrentPosition());
+    Pair<Long, Boolean> discardBeforeChange = getLast(discardBufferCalls);
+
+    discardBufferCalls.clear();
+    backBufferDurationUs.set(3_000_000L);
+    retainBackBufferFromKeyframe.set(true);
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 5_500L);
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    long positionAfterChangeUs = Util.msToUs(player.getCurrentPosition());
+    assertThat(discardBeforeChange.first)
+        .isIn(
+            Range.closed(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionBeforeChangeUs
+                    - 1_000_000L,
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionBeforeChangeUs
+                    + 1_000L));
+    assertThat(discardBeforeChange.second).isFalse();
+    assertThat(discardBufferCalls).isNotEmpty();
+    Pair<Long, Boolean> discardAfterChange = getLast(discardBufferCalls);
+    assertThat(discardAfterChange.first)
+        .isIn(
+            Range.closed(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionAfterChangeUs
+                    - 3_000_000L
+                    - 1_000_000L,
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                    + positionAfterChangeUs
+                    - 3_000_000L
+                    + 1_000L));
+    assertThat(discardAfterChange.second).isTrue();
+    player.release();
+  }
+
+  @Test
+  public void loadControlBackBuffer_changedBeforeSeek_updatesDiscardBuffer() throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(4_000_000L);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(true);
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+
+    discardBufferCalls.clear();
+    backBufferDurationUs.set(1_000_000L);
+    retainBackBufferFromKeyframe.set(false);
+    player.seekTo(/* positionMs= */ 5_000L);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(discardBufferCalls).isNotEmpty();
+    assertThat(discardBufferCalls.get(0))
+        .isEqualTo(
+            Pair.create(
+                TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US + 4_000_000L,
+                false));
+    player.release();
+  }
+
+  @Test
+  public void loadControlBackBuffer_increasedWhenLoadingBlocked_clearsBackBuffer()
+      throws Exception {
+    AtomicLong backBufferDurationUs = new AtomicLong(0);
+    AtomicBoolean retainBackBufferFromKeyframe = new AtomicBoolean(false);
+    List<Pair<Long, Boolean>> discardBufferCalls = new CopyOnWriteArrayList<>();
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl() {
+          @Override
+          public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+            return discardBufferCalls.stream()
+                .anyMatch(call ->
+                    call.first >= TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US
+                        && !call.second);
+          }
+
+          @Override
+          public long getBackBufferDurationUs(PlayerId playerId) {
+            return backBufferDurationUs.get();
+          }
+
+          @Override
+          public boolean retainBackBufferFromKeyframe(PlayerId playerId) {
+            return retainBackBufferFromKeyframe.get();
+          }
+        };
+    FakeMediaSource mediaSource = createDiscardTrackingMediaSource(discardBufferCalls);
+    ExoPlayer player =
+        parameterizeTestExoPlayerBuilder(
+                new TestExoPlayerBuilder(context).setLoadControl(loadControl))
+            .build();
+    player.setMediaSource(mediaSource);
+
+    backBufferDurationUs.set(1_000_000_000L);
+    retainBackBufferFromKeyframe.set(true);
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(discardBufferCalls)
+        .contains(
+            Pair.create(TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US, false));
     player.release();
   }
 
@@ -17851,9 +18817,8 @@ public final class ExoPlayerTest {
                 .onAudioFocusChange(focusChange));
   }
 
-  private static ActionSchedule.Builder addSurfaceSwitch(ActionSchedule.Builder builder) {
-    final Surface surface1 = new Surface(new SurfaceTexture(/* texName= */ 0));
-    final Surface surface2 = new Surface(new SurfaceTexture(/* texName= */ 1));
+  private static ActionSchedule.Builder addSurfaceSwitch(
+      ActionSchedule.Builder builder, Surface surface1, Surface surface2) {
     return builder
         .executeRunnable(
             new PlayerRunnable() {
@@ -17874,6 +18839,38 @@ public final class ExoPlayerTest {
   private static FakeMediaSource createFakeMediaSource(Object id) {
     return new FakeMediaSource(
         new FakeTimeline(new TimelineWindowDefinition.Builder().setUid(id).build()));
+  }
+
+  private static FakeMediaSource createDiscardTrackingMediaSource(
+      List<Pair<Long, Boolean>> discardBufferCalls) {
+    return new FakeMediaSource(
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(10_000_000L).build()),
+        ExoPlayerTestRunner.VIDEO_FORMAT) {
+      @Override
+      protected MediaPeriod createMediaPeriod(
+          MediaPeriodId id,
+          TrackGroupArray trackGroupArray,
+          Allocator allocator,
+          MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+          DrmSessionManager drmSessionManager,
+          DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+          @Nullable TransferListener transferListener) {
+        return new FakeMediaPeriod(
+            trackGroupArray,
+            allocator,
+            FakeMediaPeriod.TrackDataFactory.singleSampleWithTimeUs(0),
+            mediaSourceEventDispatcher,
+            drmSessionManager,
+            drmEventDispatcher,
+            /* deferOnPrepared= */ false) {
+          @Override
+          public void discardBuffer(long positionUs, boolean toKeyframe) {
+            discardBufferCalls.add(Pair.create(positionUs, toKeyframe));
+            super.discardBuffer(positionUs, toKeyframe);
+          }
+        };
+      }
+    };
   }
 
   private static void deliverBroadcast(Intent intent) {

@@ -250,6 +250,10 @@ import org.jspecify.annotations.Nullable;
 
   /** Releases any resources held by this release control. */
   private void releaseRetainedFrames() {
+    @Nullable ImmutableList<AsyncFrame> packet;
+    while ((packet = packetQueue.poll()) != null) {
+      releasePacket(packet);
+    }
     inFlightFrameManager.releaseAll();
     releasePacket(lastQueuedPacket);
     lastQueuedPacket = null;

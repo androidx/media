@@ -668,6 +668,19 @@ public final class MediaCodecUtilTest {
   }
 
   @Test
+  public void getExtensionDecoderInfos_forAudioOpusWithoutExtensionBundled_returnsEmpty() {
+    Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
+
+    List<MediaCodecInfo> decoders =
+        MediaCodecUtil.getExtensionDecoderInfos(
+            MimeTypes.AUDIO_OPUS,
+            /* requiresSecureDecoder= */ false,
+            /* requiresTunnelingDecoder= */ false);
+
+    assertThat(decoders).isEmpty();
+  }
+
+  @Test
   public void getExtensionDecoderInfos_forNullMimeType_returnsEmpty() {
     Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
 

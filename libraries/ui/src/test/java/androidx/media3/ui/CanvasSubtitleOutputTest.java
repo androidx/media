@@ -26,6 +26,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextDirectionHeuristic;
 import android.text.TextDirectionHeuristics;
+import android.text.style.AbsoluteSizeSpan;
 import android.text.style.UnderlineSpan;
 import android.view.View.MeasureSpec;
 import androidx.media3.common.Flags;
@@ -184,6 +185,27 @@ public final class CanvasSubtitleOutputTest {
 
     assertThat(firstTarget.getPixel(10, 10)).isEqualTo(Color.RED);
     assertThat(secondTarget.getPixel(10, 10)).isEqualTo(Color.RED);
+  }
+
+  @Test
+  @Config(qualifiers = "xhdpi") // Density 2.
+  public void dispatchDraw_withDipAbsoluteSizeSpan_scalesSizeByDisplayDensity() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    updateWindowOnlyCues(
+        output,
+        ImmutableList.of(
+            createSpannedTextCue(
+                "Subtitle",
+                new AbsoluteSizeSpan(/* size= */ 20, /* dip= */ true),
+                /* lineFraction= */ 0f,
+                /* windowColor= */ Color.BLUE)));
+    Bitmap target = createTargetBitmap();
+
+    output.dispatchDraw(new Canvas(target));
+
+    // 20dp at density 2 is 40px text, so the window is at least 40px tall. If the density were
+    // ignored, the text would be 20px and the window about 28px tall.
+    assertThat(findColorBounds(target, Color.BLUE).height()).isAtLeast(40);
   }
 
   @Test

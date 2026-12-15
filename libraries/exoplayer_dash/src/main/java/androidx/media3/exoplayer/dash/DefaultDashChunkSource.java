@@ -749,7 +749,7 @@ public class DefaultDashChunkSource implements DashChunkSource {
   }
 
   private long getNowPeriodTimeUs(long nowUnixTimeUs) {
-    return manifest.availabilityStartTimeMs == C.TIME_UNSET
+    return !manifest.dynamic || manifest.availabilityStartTimeMs == C.TIME_UNSET
         ? C.TIME_UNSET
         : nowUnixTimeUs
             - Util.msToUs(
@@ -1189,13 +1189,18 @@ public class DefaultDashChunkSource implements DashChunkSource {
     }
 
     public boolean isSegmentAvailableAtFullNetworkSpeed(long segmentNum, long nowPeriodTimeUs) {
-      if (checkNotNull(segmentIndex).isExplicit()) {
-        // We don't support segment availability for explicit indices (internal ref: b/172894901).
-        // Hence, also assume all segments in explicit indices are always available at full network
-        // speed even if they end in the future.
+      if (nowPeriodTimeUs == C.TIME_UNSET) {
         return true;
       }
-      return nowPeriodTimeUs == C.TIME_UNSET || getSegmentEndTimeUs(segmentNum) <= nowPeriodTimeUs;
+      long availabilityTimeOffsetUs = checkNotNull(segmentIndex).getAvailabilityTimeOffsetUs();
+      if (availabilityTimeOffsetUs == C.TIME_UNSET || availabilityTimeOffsetUs <= 0) {
+        // TIME_UNSET means all segments are immediately available (e.g.,
+        // availabilityTimeOffset="INF") or availability offsets do not apply. With a non-positive
+        // offset, segments cannot be available before their end time, so any future end time is
+        // assumed to be clock drift (internal ref: b/172894901).
+        return true;
+      }
+      return getSegmentEndTimeUs(segmentNum) <= nowPeriodTimeUs;
     }
   }
 }

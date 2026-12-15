@@ -105,11 +105,13 @@ public final class WifiLockManager {
       // When we are about to release a Wifi lock, add emergency safeguard on main thread in case
       // the lock handler thread is unresponsive.
       AtomicBoolean emergencyReleaseNeeded = new AtomicBoolean(true);
+      Runnable emergencyReleaseRunnable =
+          () -> wifiLockManagerInternal.forceReleaseWifiLock(emergencyReleaseNeeded);
       mainHandler.postDelayed(
-          () -> wifiLockManagerInternal.forceReleaseWifiLock(emergencyReleaseNeeded),
-          UNREACTIVE_WIFILOCK_HANDLER_RELEASE_DELAY_MS);
+          emergencyReleaseRunnable, UNREACTIVE_WIFILOCK_HANDLER_RELEASE_DELAY_MS);
       wifiLockHandler.post(() -> {
         emergencyReleaseNeeded.set(false);
+        mainHandler.removeCallbacks(emergencyReleaseRunnable);
         wifiLockManagerInternal.updateWifiLock(enabled, stayAwake);
       });
     }
@@ -119,7 +121,10 @@ public final class WifiLockManager {
     return enabled && stayAwake;
   }
 
-  /** Internal methods called on the wifi lock Looper. */
+  /**
+   * Internal wifi lock state, accessed from the wifi lock Looper, main Looper, and emergency
+   * release thread.
+   */
   private static final class WifiLockManagerInternal {
 
     private final Context applicationContext;
@@ -131,7 +136,7 @@ public final class WifiLockManager {
     }
 
     @SuppressWarnings("deprecation") // WIFI_MODE_FULL_HIGH_PERF is still functional before API 34.
-    public void updateWifiLock(boolean enabled, boolean stayAwake) {
+    private synchronized void updateWifiLock(boolean enabled, boolean stayAwake) {
       if (enabled && wifiLock == null) {
         if (applicationContext.checkSelfPermission(Manifest.permission.WAKE_LOCK)
             != PackageManager.PERMISSION_GRANTED) {

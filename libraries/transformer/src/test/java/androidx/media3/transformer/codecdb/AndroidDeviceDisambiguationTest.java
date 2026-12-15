@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.database.sqlite.SQLiteDatabase;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -86,6 +87,11 @@ public final class AndroidDeviceDisambiguationTest {
             + " 12345);");
 
     embeddedDatabase = new AndroidEmbeddedDatabase(db);
+  }
+
+  @After
+  public void tearDown() {
+    db.close();
   }
 
   @Test

@@ -37,8 +37,8 @@ import androidx.media3.test.session.common.MainLooperTestRule;
 import androidx.media3.test.session.common.PollingCheck;
 import androidx.media3.test.session.common.SurfaceActivity;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.filters.LargeTest;
-import androidx.test.rule.ActivityTestRule;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -137,8 +137,8 @@ public class MediaControllerSurfaceSizeChangeTest {
   private final AtomicReference<Player.Events> eventsRef;
 
   @Rule
-  public ActivityTestRule<SurfaceActivity> activityRule =
-      new ActivityTestRule<>(SurfaceActivity.class);
+  public ActivityScenarioRule<SurfaceActivity> activityRule =
+      new ActivityScenarioRule<>(SurfaceActivity.class);
 
   private SurfaceActivity activity;
   private RemoteMediaSession remoteSession;
@@ -150,7 +150,7 @@ public class MediaControllerSurfaceSizeChangeTest {
 
   @Before
   public void setUp() throws Exception {
-    activity = activityRule.getActivity();
+    activityRule.getScenario().onActivity(activity -> this.activity = activity);
     remoteSession =
         new RemoteMediaSession(
             DEFAULT_TEST_NAME, ApplicationProvider.getApplicationContext(), null);
@@ -278,7 +278,7 @@ public class MediaControllerSurfaceSizeChangeTest {
     int targetWidth = viewForPrecondition.getWidth();
     int targetHeight = viewForPrecondition.getHeight();
 
-    activityRule.runOnUiThread(() -> {
+    MainLooperTestRule.runOnMainSync(() -> {
       LayoutParams layoutParams = viewForAction.getLayoutParams();
       layoutParams.width = targetWidth;
       layoutParams.height = targetHeight;

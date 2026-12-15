@@ -15,10 +15,12 @@
  */
 package androidx.media3.datasource;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.max;
 
 import android.text.TextUtils;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
@@ -35,6 +37,13 @@ import org.jspecify.annotations.Nullable;
 /** Utility methods for HTTP. */
 @UnstableApi
 public final class HttpUtil {
+
+  /**
+   * The maximum number of bytes read from an HTTP error response body for {@link
+   * HttpDataSource.InvalidResponseCodeException#responseBody}.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static final int MAX_ERROR_RESPONSE_BODY_BYTES = 64 * 1024;
 
   private static final String TAG = "HttpUtil";
   private static final Pattern CONTENT_RANGE_WITH_START_AND_END =

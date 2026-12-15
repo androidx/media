@@ -15,7 +15,12 @@
  */
 package androidx.media3.common;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
+
+import android.hardware.DataSpace;
 import android.os.Bundle;
+import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -412,6 +417,18 @@ public final class ColorInfo {
   }
 
   /**
+   * Returns the packed {@link DataSpace} corresponding to this instance's color space, transfer,
+   * and range.
+   *
+   * <p>Unset or unmapped fields are packed as unspecified.
+   */
+  @RequiresApi(33)
+  @RestrictTo(LIBRARY_GROUP)
+  public int toDataSpace() {
+    return Api33.toDataSpace(colorSpace, colorTransfer, colorRange);
+  }
+
+  /**
    * Returns a prettier {@link String} than {@link #toString()}, intended for logging.
    *
    * @see Format#toLogString(Format)
@@ -570,5 +587,71 @@ public final class ColorInfo {
         bundle.getByteArray(FIELD_HDR_STATIC_INFO),
         bundle.getInt(FIELD_LUMA_BITDEPTH, Format.NO_VALUE),
         bundle.getInt(FIELD_CHROMA_BITDEPTH, Format.NO_VALUE));
+  }
+
+  @RequiresApi(33)
+  private static final class Api33 {
+    private static int toDataSpace(
+        @C.ColorSpace int colorSpace,
+        @C.ColorTransfer int colorTransfer,
+        @C.ColorRange int colorRange) {
+      return DataSpace.pack(
+          colorSpaceToDataSpaceStandard(colorSpace),
+          colorTransferToDataSpaceTransfer(colorTransfer),
+          colorRangeToDataSpaceRange(colorRange));
+    }
+
+    private static int colorSpaceToDataSpaceStandard(@C.ColorSpace int colorSpace) {
+      // LINT.IfChange(color_space_to_dataspace)
+      switch (colorSpace) {
+        case C.COLOR_SPACE_BT709:
+          return DataSpace.STANDARD_BT709;
+        case C.COLOR_SPACE_BT601:
+          return DataSpace.STANDARD_BT601_625;
+        case C.COLOR_SPACE_BT2020:
+          return DataSpace.STANDARD_BT2020;
+        case C.COLOR_SPACE_DISPLAY_P3:
+        case Format.NO_VALUE:
+        default:
+          return DataSpace.STANDARD_UNSPECIFIED;
+      }
+      // LINT.ThenChange(C.java:color_space)
+    }
+
+    private static int colorTransferToDataSpaceTransfer(@C.ColorTransfer int colorTransfer) {
+      // LINT.IfChange(color_transfer_to_dataspace)
+      switch (colorTransfer) {
+        case C.COLOR_TRANSFER_ST2084:
+          return DataSpace.TRANSFER_ST2084;
+        case C.COLOR_TRANSFER_HLG:
+          return DataSpace.TRANSFER_HLG;
+        case C.COLOR_TRANSFER_SDR:
+          return DataSpace.TRANSFER_SMPTE_170M;
+        case C.COLOR_TRANSFER_SRGB:
+          return DataSpace.TRANSFER_SRGB;
+        case C.COLOR_TRANSFER_GAMMA_2_2:
+          return DataSpace.TRANSFER_GAMMA2_2;
+        case C.COLOR_TRANSFER_LINEAR:
+          return DataSpace.TRANSFER_LINEAR;
+        case Format.NO_VALUE:
+        default:
+          return DataSpace.TRANSFER_UNSPECIFIED;
+      }
+      // LINT.ThenChange(C.java:color_transfer)
+    }
+
+    private static int colorRangeToDataSpaceRange(@C.ColorRange int colorRange) {
+      // LINT.IfChange(color_range_to_dataspace)
+      switch (colorRange) {
+        case C.COLOR_RANGE_FULL:
+          return DataSpace.RANGE_FULL;
+        case C.COLOR_RANGE_LIMITED:
+          return DataSpace.RANGE_LIMITED;
+        case Format.NO_VALUE:
+        default:
+          return DataSpace.RANGE_UNSPECIFIED;
+      }
+      // LINT.ThenChange(C.java:color_range)
+    }
   }
 }

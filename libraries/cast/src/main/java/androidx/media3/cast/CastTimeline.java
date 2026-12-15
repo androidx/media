@@ -250,7 +250,8 @@ import org.jspecify.annotations.Nullable;
         durationsUs[periodIndex],
         /* positionInWindowUs= */ 0,
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
   }
 
   @Override

@@ -19,18 +19,23 @@ import static androidx.media3.extractor.Extractor.RESULT_CONTINUE;
 import static androidx.media3.extractor.Extractor.RESULT_END_OF_INPUT;
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.Util;
+import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
@@ -42,12 +47,17 @@ import androidx.media3.test.utils.Dumper;
 import androidx.media3.test.utils.FakeExtractorInput;
 import androidx.media3.test.utils.FakeExtractorInput.SimulatedIOException;
 import androidx.media3.test.utils.FakeExtractorOutput;
+import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
+import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -67,6 +77,57 @@ public class MatroskaExtractorTest {
   private static final int SEGMENT_CONTENT_POSITION = 52;
   private static final int SAMPLE_CUES_SEEK_POSITION_OFFSET = 100;
 
+  @Test
+  public void read_webmWebVttRawSubtitleOutput_reconstructsCue() throws Exception {
+    MatroskaExtractor extractor =
+        new MatroskaExtractor(
+            SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA);
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromFile(
+            extractor,
+            ApplicationProvider.getApplicationContext(),
+            "media/mkv/sample_with_webm_webvtt.webm");
+
+    ImmutableList<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
+    assertThat(textTracks).hasSize(2);
+    for (FakeTrackOutput track : textTracks) {
+      assertThat(Util.fromUtf8Bytes(track.getSampleData(0)))
+          .isEqualTo(
+              "WEBVTT\n\n"
+                  + "first-cue\n"
+                  + "00:00:00.000 --> 00:00:00.875 line:18%\n"
+                  + "First line\n"
+                  + "Second line");
+    }
+  }
+
+  @Test
+  public void read_malformedWebmWebVttBlock_skipsSample(
+      @TestParameter({
+            "",
+            "only-one-line",
+            "id\nmissing-second-newline",
+            "00:00:01.000 --> 00:00:02.000\n\nCue"
+          })
+          String malformedPayload,
+      @TestParameter boolean parseSubtitlesDuringExtraction)
+      throws Exception {
+    byte[] webmBytes =
+        buildWebmWithWebVttBlocks(
+            malformedPayload.getBytes(UTF_8), "id\n\nValid cue".getBytes(UTF_8));
+    MatroskaExtractor extractor =
+        parseSubtitlesDuringExtraction
+            ? new MatroskaExtractor(new DefaultSubtitleParserFactory())
+            : new MatroskaExtractor(
+                SubtitleParser.Factory.UNSUPPORTED, MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, webmBytes);
+
+    ImmutableList<FakeTrackOutput> textTracks = output.getTrackOutputsForType(C.TRACK_TYPE_TEXT);
+    assertThat(textTracks).hasSize(1);
+    assertThat(textTracks.get(0).getSampleTimesUs()).containsExactly(1_000_000L);
+  }
 
   @Test
   public void seek_afterSeekMapSent_seekMapRemainsValid() throws Exception {
@@ -142,6 +203,12 @@ public class MatroskaExtractorTest {
     DIVX_UPPER("DIVX", MimeTypes.VIDEO_DIVX),
     DIVX_LOWER("divx", MimeTypes.VIDEO_DIVX),
     DIVX_MIXED("DiVx", MimeTypes.VIDEO_DIVX),
+    DX50_UPPER("DX50", MimeTypes.VIDEO_MP4V),
+    DX50_LOWER("dx50", MimeTypes.VIDEO_MP4V),
+    XVID_UPPER("XVID", MimeTypes.VIDEO_MP4V),
+    XVID_LOWER("xvid", MimeTypes.VIDEO_MP4V),
+    FMP4_UPPER("FMP4", MimeTypes.VIDEO_MP4V),
+    FMP4_LOWER("fmp4", MimeTypes.VIDEO_MP4V),
     H263_UPPER("H263", MimeTypes.VIDEO_H263),
     H263_LOWER("h263", MimeTypes.VIDEO_H263),
     UNKNOWN("UNKN", MimeTypes.VIDEO_UNKNOWN);
@@ -167,6 +234,79 @@ public class MatroskaExtractorTest {
     assertThat(format).isNotNull();
     assertThat(format.sampleMimeType).isEqualTo(testCase.expectedMimeType);
     assertThat(format.initializationData).isEmpty();
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithExtraData_setsInitializationData(
+      @TestParameter({"DX50", "dx50", "XVID", "xvid", "FMP4", "fmp4"}) String fourCc)
+      throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1, 0, 0, 1, 0x20, 0x00};
+    byte[] mkvBytes = buildMkvWithFourCcTrack(createFourCcCodecPrivate(fourCc, expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithOddHeaderSizePadding_trimsTrailingByte() throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1};
+    byte[] paddedExtraData = Bytes.concat(expectedInitData, new byte[] {0});
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate(
+                "XVID", /* bitmapInfoHeaderSize= */ 40 + expectedInitData.length, paddedExtraData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithOddHeaderSizeWithoutPadding_preservesData() throws Exception {
+    byte[] expectedInitData = new byte[] {0, 0, 1, (byte) 0xB0, 1};
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate(
+                "XVID",
+                /* bitmapInfoHeaderSize= */ 40 + expectedInitData.length,
+                expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
+  }
+
+  @Test
+  public void read_mpeg4FourCcWithEvenHeaderSizeOneByteShort_preservesData() throws Exception {
+    byte[] expectedInitData = new byte[] {0};
+    byte[] mkvBytes =
+        buildMkvWithFourCcTrack(
+            createFourCcCodecPrivate("XVID", /* bitmapInfoHeaderSize= */ 40, expectedInitData));
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(format.initializationData).hasSize(1);
+    assertThat(format.initializationData.get(0)).isEqualTo(expectedInitData);
   }
 
   @Test
@@ -206,14 +346,52 @@ public class MatroskaExtractorTest {
         ParserException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, mkvBytes));
   }
 
+  // Opus always decodes at 48 kHz. The Matroska spec requires the track's SamplingFrequency to be
+  // the OpusHead input sample rate (the original source rate), so it must not be used as-is.
+  @Test
+  public void read_opusTrackWithNon48kHzSamplingFrequency_uses48kHzSampleRate() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mkv/sample_with_opus_audio.mkv");
+    // Overwrite the 64-bit SamplingFrequency element (ID 0xB5, VINT size 0x88) from 48 kHz to
+    // 44.1 kHz.
+    byte[] samplingFrequency48kHz =
+        Bytes.concat(
+            new byte[] {(byte) 0xB5, (byte) 0x88},
+            Longs.toByteArray(Double.doubleToRawLongBits(48_000.0)));
+    int samplingFrequencyIndex = Bytes.indexOf(data, samplingFrequency48kHz);
+    checkState(samplingFrequencyIndex != -1);
+    System.arraycopy(
+        Longs.toByteArray(Double.doubleToRawLongBits(44_100.0)),
+        /* srcPos= */ 0,
+        data,
+        /* destPos= */ samplingFrequencyIndex + 2,
+        /* length= */ 8);
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_OPUS);
+    assertThat(format.sampleRate).isEqualTo(OpusUtil.SAMPLE_RATE);
+  }
+
   private static byte[] createFourCcCodecPrivate(String fourCc, byte... extraData) {
+    return createFourCcCodecPrivate(fourCc, /* bitmapInfoHeaderSize= */ 40, extraData);
+  }
+
+  private static byte[] createFourCcCodecPrivate(
+      String fourCc, int bitmapInfoHeaderSize, byte... extraData) {
     byte[] fourCcBytes = fourCc.getBytes(US_ASCII);
     checkArgument(fourCcBytes.length == 4);
-    // 40-byte BITMAPINFOHEADER with the 4-byte biCompression FourCC at offset 16.
-    byte[] bitmapInfoHeader = new byte[40];
-    System.arraycopy(
-        fourCcBytes, /* srcPos= */ 0, bitmapInfoHeader, /* destPos= */ 16, fourCcBytes.length);
-    return Bytes.concat(bitmapInfoHeader, extraData);
+    // 40-byte BITMAPINFOHEADER with its size at offset 0 and the 4-byte compression FourCC at
+    // offset 16.
+    ByteBuffer bitmapInfoHeader = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
+    bitmapInfoHeader.putInt(/* index= */ 0, bitmapInfoHeaderSize);
+    bitmapInfoHeader.position(16);
+    bitmapInfoHeader.put(fourCcBytes);
+    return Bytes.concat(bitmapInfoHeader.array(), extraData);
   }
 
   private static byte[] buildMkvWithFourCcTrack(byte[] codecPrivate) {
@@ -239,6 +417,64 @@ public class MatroskaExtractorTest {
         ebmlElement(/* id= */ new byte[] {0x16, 0x54, (byte) 0xAE, 0x6B}, trackEntry); // Tracks
     byte[] segment =
         ebmlElement(/* id= */ new byte[] {0x18, 0x53, (byte) 0x80, 0x67}, tracks); // Segment
+    return Bytes.concat(ebmlHeader, segment);
+  }
+
+  private static byte[] buildWebmWithWebVttBlocks(byte[]... blockPayloads) {
+    byte[] ebmlHeader =
+        ebmlElement(
+            /* id= */ new byte[] {0x1A, 0x45, (byte) 0xDF, (byte) 0xA3}, // EBML
+            ebmlElement(
+                /* id= */ new byte[] {0x42, (byte) 0x82}, // DocType
+                "webm".getBytes(US_ASCII)));
+    byte[] info =
+        ebmlElement(
+            /* id= */ new byte[] {0x15, 0x49, (byte) 0xA9, 0x66}, // Info
+            ebmlElement(
+                /* id= */ new byte[] {0x2A, (byte) 0xD7, (byte) 0xB1}, // TimecodeScale = 1ms
+                new byte[] {0x0F, 0x42, 0x40}));
+    byte[] trackEntry =
+        ebmlElement(
+            /* id= */ new byte[] {(byte) 0xAE}, // TrackEntry
+            Bytes.concat(
+                ebmlElement(/* id= */ new byte[] {(byte) 0xD7}, new byte[] {1}), // TrackNumber = 1
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x83}, new byte[] {0x11}), // TrackType = subtitle
+                ebmlElement(
+                    /* id= */ new byte[] {(byte) 0x86}, // CodecID
+                    "D_WEBVTT/SUBTITLES".getBytes(US_ASCII))));
+    byte[] tracks =
+        ebmlElement(/* id= */ new byte[] {0x16, 0x54, (byte) 0xAE, 0x6B}, trackEntry); // Tracks
+    byte[] clusterPayload =
+        ebmlElement(/* id= */ new byte[] {(byte) 0xE7}, new byte[] {0}); // Timecode = 0
+    for (int i = 0; i < blockPayloads.length; i++) {
+      int relativeTimecodeMs = i * 1000;
+      byte[] blockHeader =
+          new byte[] {
+            (byte) 0x81, // TrackNumber = 1 (VINT)
+            (byte) (relativeTimecodeMs >> 8),
+            (byte) relativeTimecodeMs,
+            0x00 // Flags (no lacing)
+          };
+      byte[] blockGroup =
+          ebmlElement(
+              /* id= */ new byte[] {(byte) 0xA0}, // BlockGroup
+              Bytes.concat(
+                  ebmlElement(
+                      /* id= */ new byte[] {(byte) 0xA1}, // Block
+                      Bytes.concat(blockHeader, blockPayloads[i])),
+                  ebmlElement(
+                      /* id= */ new byte[] {(byte) 0x9B}, // BlockDuration = 500ms
+                      new byte[] {0x01, (byte) 0xF4})));
+      clusterPayload = Bytes.concat(clusterPayload, blockGroup);
+    }
+    byte[] cluster =
+        ebmlElement(
+            /* id= */ new byte[] {0x1F, 0x43, (byte) 0xB6, 0x75}, clusterPayload); // Cluster
+    byte[] segment =
+        ebmlElement(
+            /* id= */ new byte[] {0x18, 0x53, (byte) 0x80, 0x67}, // Segment
+            Bytes.concat(info, tracks, cluster));
     return Bytes.concat(ebmlHeader, segment);
   }
 

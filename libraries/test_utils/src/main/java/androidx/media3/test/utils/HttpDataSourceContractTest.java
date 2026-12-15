@@ -1,0 +1,847 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package androidx.media3.test.utils;
+
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.base.Strings.isNullOrEmpty;
+import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
+
+import android.net.Uri;
+import androidx.media3.common.C;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSourceException;
+import androidx.media3.datasource.DataSourceUtil;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
+import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
+import androidx.media3.datasource.TransferListener;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.net.HttpHeaders;
+import com.google.errorprone.annotations.ForOverride;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.jspecify.annotations.Nullable;
+import org.junit.Ignore;
+import org.junit.Rule;
+import org.junit.Test;
+
+/**
+ * A collection of contract tests for {@link HttpDataSource} implementations.
+ *
+ * <p>Subclasses should only include the logic necessary to construct the {@link
+ * HttpDataSource.Factory} (overriding either {@link #createHttpDataSourceFactory()} or {@link
+ * #createHttpDataSourceFactories()}). They shouldn't include any new {@link Test @Test} methods -
+ * implementation-specific tests should be in a separate class.
+ *
+ * <p>Most implementations should pass all these tests. If necessary, subclasses can disable tests
+ * by overriding the {@link Test @Test} method with a no-op implementation. It's recommended (but
+ * not required) to also annotate this {@link Ignore @Ignore} so that JUnit correctly reports the
+ * test as skipped/ignored instead of passing.
+ */
+@UnstableApi
+public abstract class HttpDataSourceContractTest extends DataSourceContractTest {
+
+  @Rule public final HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+
+  /**
+   * Creates and returns an instance of {@link HttpDataSource.Factory}.
+   *
+   * <p>Only one of {@link #createHttpDataSourceFactory()} and {@link
+   * #createHttpDataSourceFactories()} should be implemented.
+   */
+  @ForOverride
+  protected HttpDataSource.Factory createHttpDataSourceFactory() throws Exception {
+    throw new UnsupportedOperationException(
+        "Either createHttpDataSourceFactory or createHttpDataSourceFactories must be implemented.");
+  }
+
+  /**
+   * Creates and returns a list of instances of {@link HttpDataSource.Factory}.
+   *
+   * <p>Only one of {@link #createHttpDataSourceFactory()} and {@link
+   * #createHttpDataSourceFactories()} should be implemented.
+   */
+  @ForOverride
+  protected List<HttpDataSource.Factory> createHttpDataSourceFactories() throws Exception {
+    throw new UnsupportedOperationException(
+        "Either createHttpDataSourceFactory or createHttpDataSourceFactories must be implemented.");
+  }
+
+  @Override
+  protected final DataSource createDataSource() throws Exception {
+    return super.createDataSource();
+  }
+
+  @Override
+  protected final ImmutableList<DataSource> createDataSources() throws Exception {
+    List<HttpDataSource.Factory> factories = createHttpDataSourceFactoriesInternal();
+    ImmutableList.Builder<DataSource> dataSources = ImmutableList.builder();
+    for (int i = 0; i < factories.size(); i++) {
+      dataSources.add(factories.get(i).createDataSource());
+    }
+    return dataSources.build();
+  }
+
+  @Override
+  protected ImmutableList<TestResource> getTestResources() {
+    return httpDataSourceTestEnv.getServedResources();
+  }
+
+  @Override
+  protected List<TestResource> getNotFoundResources() {
+    return httpDataSourceTestEnv.getNotFoundResources();
+  }
+
+  @Test
+  public void getResponseCode_open200_returns200OnlyWhileOpen() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("hello"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+
+      int beforeOpen = dataSource.getResponseCode();
+      dataSource.open(dataSpec);
+      int whileOpen = dataSource.getResponseCode();
+      dataSource.close();
+      int afterClose = dataSource.getResponseCode();
+
+      assertThat(beforeOpen).isLessThan(0);
+      assertThat(whileOpen).isEqualTo(200);
+      assertThat(afterClose).isLessThan(0);
+    });
+  }
+
+  @Test
+  public void getResponseCode_open206_returns206OnlyWhileOpen() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(206)
+              .setHeader(HttpHeaders.CONTENT_RANGE, "bytes 5-9/10")
+              .setBody("56789"));
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/test").toString())
+              .setPosition(5)
+              .build();
+
+      int beforeOpen = dataSource.getResponseCode();
+      dataSource.open(dataSpec);
+      int whileOpen = dataSource.getResponseCode();
+      dataSource.close();
+      int afterClose = dataSource.getResponseCode();
+
+      assertThat(beforeOpen).isLessThan(0);
+      assertThat(whileOpen).isEqualTo(206);
+      assertThat(afterClose).isLessThan(0);
+    });
+  }
+
+  @Test
+  public void open_invalidResponseCode_throwsInvalidResponseCodeException() throws Exception {
+    for (int statusCode : new int[] {404, 500}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) -> {
+            mockWebServer.enqueue(
+                new MockResponse()
+                    .setResponseCode(statusCode)
+                    .addHeader("X-Error-Header", "error-value")
+                    .setBody("error body"));
+            DataSpec dataSpec =
+                new DataSpec.Builder().setUri(mockWebServer.url("/error").toString()).build();
+
+            InvalidResponseCodeException exception =
+                assertThrows(InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+            int responseCodeBeforeClose = dataSource.getResponseCode();
+            dataSource.close();
+            int responseCodeAfterClose = dataSource.getResponseCode();
+
+            assertThat(exception.responseCode).isEqualTo(statusCode);
+            assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS);
+            assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+            assertThat(exception.dataSpec).isEqualTo(dataSpec);
+            assertThat(exception.responseBody).isEqualTo(Util.getUtf8Bytes("error body"));
+            assertThat(exception.headerFields.get("X-Error-Header")).containsExactly("error-value");
+            assertThat(exception.headerFields.get("x-error-header")).containsExactly("error-value");
+            assertThat(responseCodeBeforeClose).isEqualTo(statusCode);
+            assertThat(responseCodeAfterClose).isLessThan(0);
+          });
+    }
+  }
+
+  @Test
+  public void open_positionOutOfRange416_throwsInvalidResponseCodeException() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(416)
+              .setHeader(HttpHeaders.CONTENT_RANGE, "bytes */20"));
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/range").toString())
+              .setPosition(25)
+              .build();
+
+      InvalidResponseCodeException exception =
+          assertThrows(InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+      int responseCodeBeforeClose = dataSource.getResponseCode();
+      dataSource.close();
+      int responseCodeAfterClose = dataSource.getResponseCode();
+
+      assertThat(exception.responseCode).isEqualTo(416);
+      assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS);
+      assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+      assertThat(DataSourceException.isCausedByPositionOutOfRange(exception)).isTrue();
+      assertThat(responseCodeBeforeClose).isEqualTo(416);
+      assertThat(responseCodeAfterClose).isLessThan(0);
+    });
+  }
+
+  @Test
+  public void open_connectionFailed_throwsHttpDataSourceException() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String unreachableUrl = mockWebServer.url("/unreachable").toString();
+      mockWebServer.shutdown();
+      DataSpec dataSpec = new DataSpec.Builder().setUri(unreachableUrl).build();
+
+      int responseCodeBeforeOpen = dataSource.getResponseCode();
+      HttpDataSourceException exception =
+          assertThrows(HttpDataSourceException.class, () -> dataSource.open(dataSpec));
+      int responseCodeAfterFailure = dataSource.getResponseCode();
+      dataSource.close();
+      int responseCodeAfterClose = dataSource.getResponseCode();
+
+      assertThat(responseCodeBeforeOpen).isLessThan(0);
+      assertThat(exception).isNotInstanceOf(InvalidResponseCodeException.class);
+      assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+      assertThat(exception.reason)
+          .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+      assertThat(exception.dataSpec).isEqualTo(dataSpec);
+      assertThat(responseCodeAfterFailure).isLessThan(0);
+      assertThat(responseCodeAfterClose).isLessThan(0);
+    });
+  }
+
+  @Test
+  public void setDefaultRequestProperties_appliesToExistingAndNewSources() throws Exception {
+    forAllHttpDataSourceFactories((mockWebServer, factory) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      HttpDataSource dataSourceBefore = factory.createDataSource();
+      Map<String, String> defaultProperties = new HashMap<>();
+      defaultProperties.put("X-Default-1", "value1");
+      defaultProperties.put("X-Default-2", "value2");
+      factory.setDefaultRequestProperties(defaultProperties);
+      defaultProperties.put("X-Default-1", "mutated");
+      defaultProperties.put("X-Mutated", "extra");
+      HttpDataSource dataSourceAfter = factory.createDataSource();
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+
+      try {
+        dataSourceBefore.open(dataSpec);
+      } finally {
+        dataSourceBefore.close();
+      }
+      try {
+        dataSourceAfter.open(dataSpec);
+      } finally {
+        dataSourceAfter.close();
+      }
+      factory.setDefaultRequestProperties(ImmutableMap.of("X-Default-2", "updated"));
+      try {
+        dataSourceBefore.open(dataSpec);
+      } finally {
+        dataSourceBefore.close();
+      }
+      RecordedRequest request1 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      RecordedRequest request2 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      RecordedRequest request3 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request1.getHeaders().values("X-Default-1")).containsExactly("value1");
+      assertThat(request1.getHeaders().values("X-Default-2")).containsExactly("value2");
+      assertThat(request1.getHeaders().values("X-Mutated")).isEmpty();
+      assertThat(request2.getHeaders().values("X-Default-1")).containsExactly("value1");
+      assertThat(request2.getHeaders().values("X-Default-2")).containsExactly("value2");
+      assertThat(request2.getHeaders().values("X-Mutated")).isEmpty();
+      assertThat(request3.getHeaders().values("X-Default-2")).containsExactly("updated");
+      assertThat(request3.getHeaders().values("X-Default-1")).isEmpty();
+    });
+  }
+
+  @Test
+  public void open_requestHeaderPrecedence_dataSpecOverridesInstanceAndFactory() throws Exception {
+    forAllHttpDataSourceFactories((mockWebServer, factory) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      factory.setDefaultRequestProperties(
+          ImmutableMap.of(
+              "X-Factory",
+              "factory",
+              "X-Instance",
+              "factory",
+              "X-DataSpec",
+              "factory",
+              "X-DataSpec-Over-Factory",
+              "factory"));
+      HttpDataSource dataSource = factory.createDataSource();
+      dataSource.setRequestProperty("X-Instance", "instance");
+      dataSource.setRequestProperty("X-DataSpec", "instance");
+      dataSource.setRequestProperty("X-Instance-Only", "instance");
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/test").toString())
+              .setHttpRequestHeaders(
+                  ImmutableMap.of(
+                      "X-DataSpec",
+                      "dataspec",
+                      "X-DataSpec-Over-Factory",
+                      "dataspec",
+                      "X-DataSpec-Only",
+                      "dataspec"))
+              .build();
+
+      try {
+        dataSource.open(dataSpec);
+      } finally {
+        dataSource.close();
+      }
+      RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request.getHeaders().values("X-Factory")).containsExactly("factory");
+      assertThat(request.getHeaders().values("X-Instance")).containsExactly("instance");
+      assertThat(request.getHeaders().values("X-DataSpec")).containsExactly("dataspec");
+      assertThat(request.getHeaders().values("X-DataSpec-Over-Factory"))
+          .containsExactly("dataspec");
+      assertThat(request.getHeaders().values("X-Instance-Only")).containsExactly("instance");
+      assertThat(request.getHeaders().values("X-DataSpec-Only")).containsExactly("dataspec");
+    });
+  }
+
+  @Test
+  public void clearRequestProperty_removesOnlySpecifiedInstanceProperty() throws Exception {
+    forAllHttpDataSourceFactories((mockWebServer, factory) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      factory.setDefaultRequestProperties(ImmutableMap.of("X-Shadowed", "factory"));
+      HttpDataSource dataSource = factory.createDataSource();
+      dataSource.setRequestProperty("X-Shadowed", "instance");
+      dataSource.setRequestProperty("X-First", "first");
+      dataSource.setRequestProperty("X-Second", "second");
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+
+      dataSource.clearRequestProperty("X-Shadowed");
+      dataSource.clearRequestProperty("X-First");
+      try {
+        dataSource.open(dataSpec);
+      } finally {
+        dataSource.close();
+      }
+      RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request.getHeaders().values("X-Shadowed")).containsExactly("factory");
+      assertThat(request.getHeaders().values("X-First")).isEmpty();
+      assertThat(request.getHeaders().values("X-Second")).containsExactly("second");
+    });
+  }
+
+  @Test
+  public void clearAllRequestProperties_removesInstancePropertiesOnly() throws Exception {
+    forAllHttpDataSourceFactories((mockWebServer, factory) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200));
+      factory.setDefaultRequestProperties(
+          ImmutableMap.of("X-Factory", "factory", "X-Shadowed", "factory"));
+      HttpDataSource dataSource = factory.createDataSource();
+      dataSource.setRequestProperty("X-Shadowed", "instance");
+      dataSource.setRequestProperty("X-Instance", "instance");
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+
+      dataSource.clearAllRequestProperties();
+      try {
+        dataSource.open(dataSpec);
+      } finally {
+        dataSource.close();
+      }
+      RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request.getHeaders().values("X-Factory")).containsExactly("factory");
+      assertThat(request.getHeaders().values("X-Shadowed")).containsExactly("factory");
+      assertThat(request.getHeaders().values("X-Instance")).isEmpty();
+    });
+  }
+
+  @Test
+  public void open_rangeDataSpec_sendsExpectedRangeHeader() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("0123456789abcdef"));
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(206)
+              .setHeader(HttpHeaders.CONTENT_RANGE, "bytes 5-15/16")
+              .setBody("56789abcdef"));
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(206)
+              .setHeader(HttpHeaders.CONTENT_RANGE, "bytes 0-9/16")
+              .setBody("0123456789"));
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(206)
+              .setHeader(HttpHeaders.CONTENT_RANGE, "bytes 5-14/16")
+              .setBody("56789abcde"));
+      String url = mockWebServer.url("/range").toString();
+
+      long length1;
+      byte[] bytes1;
+      try {
+        length1 =
+            dataSource.open(
+                new DataSpec.Builder()
+                    .setUri(url)
+                    .setPosition(0)
+                    .setLength(C.LENGTH_UNSET)
+                    .build());
+        bytes1 = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+      long length2;
+      byte[] bytes2;
+      try {
+        length2 =
+            dataSource.open(
+                new DataSpec.Builder()
+                    .setUri(url)
+                    .setPosition(5)
+                    .setLength(C.LENGTH_UNSET)
+                    .build());
+        bytes2 = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+      long length3;
+      byte[] bytes3;
+      try {
+        length3 =
+            dataSource.open(
+                new DataSpec.Builder().setUri(url).setPosition(0).setLength(10).build());
+        bytes3 = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+      long length4;
+      byte[] bytes4;
+      try {
+        length4 =
+            dataSource.open(
+                new DataSpec.Builder().setUri(url).setPosition(5).setLength(10).build());
+        bytes4 = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+      RecordedRequest request1 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      RecordedRequest request2 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      RecordedRequest request3 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      RecordedRequest request4 = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request1.getHeaders().values(HttpHeaders.RANGE)).isEmpty();
+      assertThat(length1).isEqualTo(16);
+      assertThat(bytes1).isEqualTo(Util.getUtf8Bytes("0123456789abcdef"));
+      assertThat(request2.getHeaders().values(HttpHeaders.RANGE)).containsExactly("bytes=5-");
+      assertThat(length2).isEqualTo(11);
+      assertThat(bytes2).isEqualTo(Util.getUtf8Bytes("56789abcdef"));
+      assertThat(request3.getHeaders().values(HttpHeaders.RANGE)).containsExactly("bytes=0-9");
+      assertThat(length3).isEqualTo(10);
+      assertThat(bytes3).isEqualTo(Util.getUtf8Bytes("0123456789"));
+      assertThat(request4.getHeaders().values(HttpHeaders.RANGE)).containsExactly("bytes=5-14");
+      assertThat(length4).isEqualTo(10);
+      assertThat(bytes4).isEqualTo(Util.getUtf8Bytes("56789abcde"));
+    });
+  }
+
+  @Test
+  public void open_headRequest_returnsContentLengthAndReadsNoBytes() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(200)
+              .setHeader(HttpHeaders.CONTENT_LENGTH, "20")
+              .addHeader("X-Head-Header", "head-value"));
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/head").toString())
+              .setHttpMethod(DataSpec.HTTP_METHOD_HEAD)
+              .build();
+
+      long length;
+      int responseCode;
+      @Nullable List<String> headHeaderValues;
+      int readResult;
+      try {
+        length = dataSource.open(dataSpec);
+        responseCode = dataSource.getResponseCode();
+        @Nullable List<String> values = dataSource.getResponseHeaders().get("X-Head-Header");
+        headHeaderValues = values != null ? ImmutableList.copyOf(values) : null;
+        readResult = dataSource.read(new byte[16], /* offset= */ 0, /* length= */ 16);
+      } finally {
+        dataSource.close();
+      }
+      RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+
+      assertThat(request.getMethod()).isEqualTo("HEAD");
+      assertThat(length).isEqualTo(20);
+      assertThat(responseCode).isEqualTo(200);
+      assertThat(headHeaderValues).containsExactly("head-value");
+      assertThat(readResult).isEqualTo(C.RESULT_END_OF_INPUT);
+    });
+  }
+
+  @Test
+  public void open_sameProtocolGetRedirects_followsRedirectAndUpdatesUri() throws Exception {
+    for (int statusCode : new int[] {301, 302, 303, 307, 308}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) -> {
+            String targetUrl = mockWebServer.url("/target").toString();
+            mockWebServer.enqueue(
+                redirectResponse(statusCode, targetUrl)
+                    .addHeader("X-Redirect-Header", "redirect-only"));
+            mockWebServer.enqueue(
+                new MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("X-Target-Header", "target-value")
+                    .setBody("redirected body"));
+            DataSpec dataSpec =
+                new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+            @Nullable Uri resolvedUri;
+            int responseCode;
+            @Nullable List<String> redirectHeaderValues;
+            @Nullable List<String> targetHeaderValues;
+            byte[] body;
+            try {
+              dataSource.open(dataSpec);
+              resolvedUri = dataSource.getUri();
+              responseCode = dataSource.getResponseCode();
+              Map<String, List<String>> responseHeaders = dataSource.getResponseHeaders();
+              @Nullable List<String> rawRedirectValues = responseHeaders.get("X-Redirect-Header");
+              redirectHeaderValues =
+                  rawRedirectValues != null ? ImmutableList.copyOf(rawRedirectValues) : null;
+              @Nullable List<String> values = responseHeaders.get("X-Target-Header");
+              targetHeaderValues = values != null ? ImmutableList.copyOf(values) : null;
+              body = DataSourceUtil.readToEnd(dataSource);
+            } finally {
+              dataSource.close();
+            }
+
+            assertThat(resolvedUri).isEqualTo(Uri.parse(targetUrl));
+            assertThat(responseCode).isEqualTo(200);
+            assertThat(redirectHeaderValues).isNull();
+            assertThat(targetHeaderValues).containsExactly("target-value");
+            assertThat(body).isEqualTo(Util.getUtf8Bytes("redirected body"));
+            assertThat(takeAllRequestPaths(mockWebServer))
+                .containsExactly("/original", "/target")
+                .inOrder();
+          });
+    }
+  }
+
+  @Test
+  public void open_chainedRelativeRedirect_followsToFinalUri() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String finalUrl = mockWebServer.url("/final").toString();
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, "/step1"));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 307, finalUrl));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("final"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/start").toString()).build();
+
+      @Nullable Uri resolvedUri;
+      byte[] body;
+      try {
+        dataSource.open(dataSpec);
+        resolvedUri = dataSource.getUri();
+        body = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+
+      assertThat(resolvedUri).isEqualTo(Uri.parse(finalUrl));
+      assertThat(body).isEqualTo(Util.getUtf8Bytes("final"));
+      assertThat(takeAllRequestPaths(mockWebServer))
+          .containsExactly("/start", "/step1", "/final")
+          .inOrder();
+    });
+  }
+
+  @Test
+  public void open_reusedInstance_readsSubsequentResourceAndClearsOldHeaders() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String secondUrl = mockWebServer.url("/second").toString();
+      mockWebServer.enqueue(
+          new MockResponse().setResponseCode(200).addHeader("X-First", "1").setBody("first"));
+      mockWebServer.enqueue(
+          new MockResponse().setResponseCode(200).addHeader("X-Second", "2").setBody("second"));
+      DataSpec firstSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/first").toString()).build();
+      DataSpec secondSpec = new DataSpec.Builder().setUri(secondUrl).build();
+
+      try {
+        dataSource.open(firstSpec);
+        DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+      @Nullable Uri secondUri;
+      int secondResponseCode;
+      @Nullable List<String> firstHeaderValues;
+      @Nullable List<String> secondHeaderValues;
+      byte[] secondBytes;
+      try {
+        dataSource.open(secondSpec);
+        secondUri = dataSource.getUri();
+        secondResponseCode = dataSource.getResponseCode();
+        Map<String, List<String>> responseHeaders = dataSource.getResponseHeaders();
+        @Nullable List<String> rawFirstValues = responseHeaders.get("X-First");
+        firstHeaderValues = rawFirstValues != null ? ImmutableList.copyOf(rawFirstValues) : null;
+        @Nullable List<String> values = responseHeaders.get("X-Second");
+        secondHeaderValues = values != null ? ImmutableList.copyOf(values) : null;
+        secondBytes = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+
+      assertThat(secondUri).isEqualTo(Uri.parse(secondUrl));
+      assertThat(secondResponseCode).isEqualTo(200);
+      assertThat(firstHeaderValues).isNull();
+      assertThat(secondHeaderValues).containsExactly("2");
+      assertThat(secondBytes).isEqualTo(Util.getUtf8Bytes("second"));
+    });
+  }
+
+  @Test
+  public void open_afterFailedOpenAndClose_succeedsOnSameInstance() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String okUrl = mockWebServer.url("/ok").toString();
+      mockWebServer.enqueue(new MockResponse().setResponseCode(404).setBody("not found"));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("recovered"));
+      DataSpec errorSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/error").toString()).build();
+      DataSpec okSpec = new DataSpec.Builder().setUri(okUrl).build();
+
+      try {
+        assertThrows(InvalidResponseCodeException.class, () -> dataSource.open(errorSpec));
+      } finally {
+        dataSource.close();
+      }
+      @Nullable Uri recoveredUri;
+      int recoveredResponseCode;
+      byte[] recoveredBytes;
+      try {
+        dataSource.open(okSpec);
+        recoveredUri = dataSource.getUri();
+        recoveredResponseCode = dataSource.getResponseCode();
+        recoveredBytes = DataSourceUtil.readToEnd(dataSource);
+      } finally {
+        dataSource.close();
+      }
+
+      assertThat(recoveredUri).isEqualTo(Uri.parse(okUrl));
+      assertThat(recoveredResponseCode).isEqualTo(200);
+      assertThat(recoveredBytes).isEqualTo(Util.getUtf8Bytes("recovered"));
+    });
+  }
+
+  @Test
+  public void transferListener_reportsIsNetworkTrue() throws Exception {
+    forAllHttpDataSourceFactories((mockWebServer, factory) -> {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("hello"));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(404).setBody("error"));
+      HttpDataSource okSource = factory.createDataSource();
+      HttpDataSource errorSource = factory.createDataSource();
+      RecordingTransferListener okListener = new RecordingTransferListener();
+      RecordingTransferListener errorListener = new RecordingTransferListener();
+      okSource.addTransferListener(okListener);
+      errorSource.addTransferListener(errorListener);
+      DataSpec okSpec = new DataSpec.Builder().setUri(mockWebServer.url("/ok").toString()).build();
+      DataSpec errorSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/error").toString()).build();
+
+      try {
+        okSource.open(okSpec);
+        DataSourceUtil.readToEnd(okSource);
+      } finally {
+        okSource.close();
+      }
+      try {
+        assertThrows(InvalidResponseCodeException.class, () -> errorSource.open(errorSpec));
+      } finally {
+        errorSource.close();
+      }
+
+      assertThat(okListener.initializingIsNetwork).containsExactly(true);
+      assertThat(okListener.startIsNetwork).containsExactly(true);
+      assertThat(okListener.bytesTransferredIsNetwork).isNotEmpty();
+      assertThat(okListener.bytesTransferredIsNetwork).doesNotContain(false);
+      assertThat(okListener.endIsNetwork).containsExactly(true);
+      assertThat(errorListener.initializingIsNetwork).containsExactly(true);
+      assertThat(errorListener.startIsNetwork).isEmpty();
+      assertThat(errorListener.bytesTransferredIsNetwork).isEmpty();
+      assertThat(errorListener.endIsNetwork).isEmpty();
+    });
+  }
+
+  private List<HttpDataSource.Factory> createHttpDataSourceFactoriesInternal() throws Exception {
+    try {
+      List<HttpDataSource.Factory> factories = createHttpDataSourceFactories();
+      checkState(!factories.isEmpty(), "Must provide at least one HttpDataSource.Factory");
+      assertThrows(UnsupportedOperationException.class, this::createHttpDataSourceFactory);
+      return factories;
+    } catch (UnsupportedOperationException e) {
+      // Expected if createHttpDataSourceFactories is not implemented.
+      try {
+        return ImmutableList.of(createHttpDataSourceFactory());
+      } catch (UnsupportedOperationException factoryNotImplemented) {
+        throw new IllegalStateException(
+            "Either createHttpDataSourceFactory or createHttpDataSourceFactories must be"
+                + " implemented.",
+            factoryNotImplemented);
+      }
+    }
+  }
+
+  private void forAllHttpDataSourceFactories(HttpDataSourceFactoryTest test) throws Exception {
+    forAllHttpDataSourceFactories(/* extraFailureInfo= */ null, test);
+  }
+
+  private void forAllHttpDataSourceFactories(
+      @Nullable String extraFailureInfo, HttpDataSourceFactoryTest test) throws Exception {
+    List<HttpDataSource.Factory> factories = createHttpDataSourceFactoriesInternal();
+    for (int i = 0; i < factories.size(); i++) {
+      additionalFailureInfo.setInfo(getFailureLabel(factories, i, extraFailureInfo));
+      try (MockWebServer mockWebServer = new MockWebServer()) {
+        mockWebServer.start();
+        test.run(mockWebServer, factories.get(i));
+      }
+      additionalFailureInfo.setInfo(null);
+    }
+  }
+
+  private void forAllHttpDataSources(HttpDataSourceTest test) throws Exception {
+    forAllHttpDataSources(/* extraFailureInfo= */ null, test);
+  }
+
+  private void forAllHttpDataSources(@Nullable String extraFailureInfo, HttpDataSourceTest test)
+      throws Exception {
+    forAllHttpDataSourceFactories(
+        extraFailureInfo,
+        (mockWebServer, factory) -> {
+          HttpDataSource dataSource = factory.createDataSource();
+          try {
+            test.run(mockWebServer, dataSource);
+          } finally {
+            dataSource.close();
+          }
+        });
+  }
+
+  private static @Nullable String getFailureLabel(
+      List<HttpDataSource.Factory> factories, int factoryIndex, @Nullable String extraFailureInfo) {
+    String factoryLabel = getFactoryLabel(factories, factoryIndex);
+    if (isNullOrEmpty(extraFailureInfo)) {
+      return factoryLabel.isEmpty() ? null : factoryLabel;
+    } else if (factoryLabel.isEmpty()) {
+      return extraFailureInfo;
+    } else {
+      return factoryLabel + ", " + extraFailureInfo;
+    }
+  }
+
+  private static String getFactoryLabel(List<HttpDataSource.Factory> factories, int factoryIndex) {
+    if (factories.size() == 1) {
+      return "";
+    }
+    return String.format("httpDataSourceFactory[%s]", factoryIndex);
+  }
+
+  private static MockResponse redirectResponse(int responseCode, String location) {
+    return new MockResponse()
+        .setResponseCode(responseCode)
+        .addHeader(HttpHeaders.LOCATION, location);
+  }
+
+  private static List<String> takeAllRequestPaths(MockWebServer mockWebServer)
+      throws InterruptedException {
+    int count = mockWebServer.getRequestCount();
+    List<String> paths = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+      paths.add(checkNotNull(request.getPath()));
+    }
+    return paths;
+  }
+
+  private interface HttpDataSourceFactoryTest {
+    void run(MockWebServer mockWebServer, HttpDataSource.Factory factory) throws Exception;
+  }
+
+  private interface HttpDataSourceTest {
+    void run(MockWebServer mockWebServer, HttpDataSource dataSource) throws Exception;
+  }
+
+  private static final class RecordingTransferListener implements TransferListener {
+    private final List<Boolean> initializingIsNetwork = new ArrayList<>();
+    private final List<Boolean> startIsNetwork = new ArrayList<>();
+    private final List<Boolean> bytesTransferredIsNetwork = new ArrayList<>();
+    private final List<Boolean> endIsNetwork = new ArrayList<>();
+
+    @Override
+    public void onTransferInitializing(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+      initializingIsNetwork.add(isNetwork);
+    }
+
+    @Override
+    public void onTransferStart(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+      startIsNetwork.add(isNetwork);
+    }
+
+    @Override
+    public void onBytesTransferred(
+        DataSource source, DataSpec dataSpec, boolean isNetwork, int bytesTransferred) {
+      bytesTransferredIsNetwork.add(isNetwork);
+    }
+
+    @Override
+    public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {
+      endIsNetwork.add(isNetwork);
+    }
+  }
+}

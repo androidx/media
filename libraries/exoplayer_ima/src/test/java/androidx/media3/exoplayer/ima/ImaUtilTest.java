@@ -73,7 +73,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline singlePeriodTimeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(/* periodCount= */ 3, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(3)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, singlePeriodTimeline);
@@ -89,7 +92,10 @@ public class ImaUtilTest {
     AdPlaybackState adPlaybackState = new AdPlaybackState(/* adsId= */ "adsId");
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(/* periodCount= */ 11, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(11)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -115,8 +121,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -150,8 +158,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -180,8 +190,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -211,8 +223,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -242,8 +256,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -274,8 +290,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -305,8 +323,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -345,8 +365,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 2, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -382,8 +404,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 1, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -413,8 +437,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -446,8 +472,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -485,8 +513,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 2, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -523,8 +553,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -546,8 +578,10 @@ public class ImaUtilTest {
             .withIsServerSideInserted(/* adGroupIndex= */ 0, true);
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(
-                /* periodCount= */ periodCount, /* id= */ 0L));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(periodCount)
+                .setUid(0L)
+                .build());
 
     ImmutableMap<Object, AdPlaybackState> adPlaybackStates =
         ImaUtil.splitAdPlaybackStateForPeriods(adPlaybackState, timeline);
@@ -1952,7 +1986,10 @@ public class ImaUtilTest {
   public void getAdGroupAndIndexInVodMultiPeriodTimeline_correctAdGroupIndexAndAdIndexInAdGroup() {
     FakeTimeline timeline =
         new FakeTimeline(
-            new FakeTimeline.TimelineWindowDefinition(/* periodCount= */ 9, new Object()));
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(9)
+                .setUid(new Object())
+                .build());
     long periodDurationUs = DEFAULT_WINDOW_DURATION_US / 9;
     // [ad, ad, content, ad, ad, ad, content, ad, ad]
     AdPlaybackState adPlaybackState =

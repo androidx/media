@@ -301,9 +301,14 @@ public final class FrameworkMediaDrm implements ExoMediaDrm {
 
   @UnstableApi
   @Override
+  @SuppressWarnings("deprecation") // MediaDrm.close() is only available from API 28.
   public synchronized void release() {
     if (--referenceCount == 0) {
-      mediaDrm.release();
+      if (SDK_INT >= 28) {
+        mediaDrm.close();
+      } else {
+        mediaDrm.release();
+      }
     }
   }
 

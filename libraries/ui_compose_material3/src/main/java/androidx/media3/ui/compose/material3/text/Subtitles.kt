@@ -17,24 +17,21 @@
 package androidx.media3.ui.compose.material3.text
 
 import android.graphics.Rect
-import android.view.accessibility.CaptioningManager
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueUtil
-import androidx.media3.common.text.SubtitleStyle
+import androidx.media3.ui.compose.state.rememberCaptioningState
 import androidx.media3.ui.compose.state.rememberCuesState
 
 /**
@@ -42,10 +39,11 @@ import androidx.media3.ui.compose.state.rememberCuesState
  *
  * This view observes cue changes from the [Player] using [rememberCuesState].
  *
- * Text cues are styled using the user's system caption preferences (see [CaptioningManager]).
- * Styling embedded in the cue text (for example colors, bold or underline) is applied on top of the
- * caption style. Text cues with an unset or [Cue.LINE_TYPE_NUMBER] line are moved vertically so
- * they don't overlap other text cues.
+ * Text cues are styled using the user's system caption preferences (see
+ * [CaptioningManager][android.view.accessibility.CaptioningManager]), which are observed using
+ * [rememberCaptioningState]. Styling embedded in the cue text (for example colors, bold or
+ * underline) is applied on top of the caption style. Text cues with an unset or
+ * [Cue.LINE_TYPE_NUMBER] line are moved vertically so they don't overlap other text cues.
  *
  * This component currently only supports horizontal text and bitmap cues, support for vertical text
  * cues will be added later.
@@ -55,22 +53,14 @@ import androidx.media3.ui.compose.state.rememberCuesState
  */
 @Composable
 internal fun Subtitles(player: Player?, modifier: Modifier = Modifier) {
+  // Remembered before the early return, so it keeps observing while no cues are shown.
+  val captioningState = rememberCaptioningState()
   // Cues without content render nothing, so they're removed to keep one layout child per cue.
   val cues = rememberCuesState(player).cues.filter { it.hasContent() }
   if (cues.isEmpty()) return
 
-  val context = LocalContext.current
-  val captioningManager =
-    remember(context) { context.getSystemService(CaptioningManager::class.java) }
-  val subtitleStyle =
-    remember(captioningManager) {
-      captioningManager?.let { SubtitleStyle.fromCaptionStyle(it.userStyle) }
-        ?: SubtitleStyle.DEFAULT
-    }
-  val defaultTextSizeFraction =
-    remember(captioningManager) {
-      CueUtil.DEFAULT_TEXT_SIZE_FRACTION * (captioningManager?.fontScale ?: 1f)
-    }
+  val subtitleStyle = captioningState.subtitleStyle
+  val defaultTextSizeFraction = CueUtil.DEFAULT_TEXT_SIZE_FRACTION * captioningState.fontScale
 
   BoxWithConstraints(modifier = modifier) {
     val viewportSize = IntSize(constraints.maxWidth, constraints.maxHeight)

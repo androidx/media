@@ -267,7 +267,8 @@ import org.jspecify.annotations.Nullable;
         /* durationUs= */ msToUs(queuedMediaItem.durationMs),
         /* positionInWindowUs= */ 0,
         AdPlaybackState.NONE,
-        /* isPlaceholder= */ false);
+        /* isPlaceholder= */ false,
+        /* originalDurationUs= */ C.TIME_UNSET);
     return period;
   }
 

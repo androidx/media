@@ -700,11 +700,14 @@ import org.jspecify.annotations.Nullable;
             currentChunk.startTimeUs);
       }
       downstreamTrackFormat = trackFormat;
-    }
 
-    if (!mediaChunks.isEmpty() && !mediaChunks.get(0).isPublished()) {
-      // Don't read into preload chunks until we can be sure they are permanently published.
-      return C.RESULT_NOTHING_READ;
+      HlsMediaChunk lastChunk = getLast(mediaChunks);
+      if (!lastChunk.isPublished()
+          && sampleQueues[sampleQueueIndex].getReadIndex()
+              >= lastChunk.getFirstSampleIndex(sampleQueueIndex)) {
+        // Don't read into preload chunks until we can be sure they are permanently published.
+        return C.RESULT_NOTHING_READ;
+      }
     }
 
     int result =
@@ -1435,7 +1438,7 @@ import org.jspecify.annotations.Nullable;
     int chunkUid = chunk.uid;
     int sampleQueueCount = sampleQueues.length;
     for (int i = 0; i < sampleQueueCount; i++) {
-      if (sampleQueuesEnabledStates[i] && sampleQueues[i].peekSourceId() == chunkUid) {
+      if (sampleQueuesEnabledStates[i] && sampleQueues[i].peekSourceId() <= chunkUid) {
         return false;
       }
     }

@@ -25,7 +25,6 @@ import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.net.Uri;
-import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
@@ -42,7 +41,6 @@ import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Range;
 import org.junit.Before;
 import org.junit.Ignore;
@@ -75,22 +73,22 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     Player.Listener mockListener = mock(Player.Listener.class);
     player.addListener(mockListener);
     player.pause();
@@ -124,22 +122,22 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
 
     player.seekTo(18_000);
@@ -169,22 +167,22 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
     player.setMediaSource(new FakeMediaSource(timeline));
     player.prepare();
@@ -216,25 +214,23 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder()
-                            .setTargetOffsetMs(9_000)
-                            .setMaxOffsetMs(10_000)
-                            .build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .setMaxOffsetMs(10_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
     player.setMediaSource(new FakeMediaSource(timeline));
     player.prepare();
@@ -267,40 +263,40 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline initialTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     Timeline updatedTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs + 50_000),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(4_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs + 50_000))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs + 50_000))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(4_000)
+                                .build())
+                        .build())
+                .build());
     FakeMediaSource fakeMediaSource = new FakeMediaSource(initialTimeline);
     player.pause();
     player.setMediaSource(fakeMediaSource);
@@ -337,22 +333,22 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 20 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(20 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     Player.Listener mockListener = mock(Player.Listener.class);
     player.addListener(mockListener);
     player.pause();
@@ -390,22 +386,22 @@ public final class ExoPlayerTargetLiveOffsetTest {
     Timeline nonLiveTimeline = new FakeTimeline();
     Timeline liveTimeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
     player.addMediaSource(new FakeMediaSource(nonLiveTimeline));
     player.addMediaSource(new FakeMediaSource(liveTimeline));
@@ -435,40 +431,40 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline liveTimeline1 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     Timeline liveTimeline2 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(4_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(4_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
     player.addMediaSource(new FakeMediaSource(liveTimeline1));
     player.addMediaSource(new FakeMediaSource(liveTimeline2));
@@ -501,40 +497,40 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline liveTimeline1 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(9_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(9_000)
+                                .build())
+                        .build())
+                .build());
     Timeline liveTimeline2 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder()
-                    .setUri(Uri.EMPTY)
-                    .setLiveConfiguration(
-                        new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(4_000).build())
-                    .build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(
+                    new MediaItem.Builder()
+                        .setUri(Uri.EMPTY)
+                        .setLiveConfiguration(
+                            new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(4_000)
+                                .build())
+                        .build())
+                .build());
     player.pause();
     player.addMediaSource(new FakeMediaSource(liveTimeline1));
     player.addMediaSource(new FakeMediaSource(liveTimeline2));
@@ -607,18 +603,15 @@ public final class ExoPlayerTargetLiveOffsetTest {
             .build();
     Timeline liveTimelineWithoutTargetLiveOffset =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* periodCount= */ 1,
-                /* id= */ 0,
-                /* isSeekable= */ true,
-                /* isDynamic= */ true,
-                /* isLive= */ true,
-                /* isPlaceholder= */ false,
-                /* durationUs= */ 1000 * C.MICROS_PER_SECOND,
-                /* defaultPositionUs= */ 8 * C.MICROS_PER_SECOND,
-                /* windowOffsetInFirstPeriodUs= */ Util.msToUs(windowStartUnixTimeMs),
-                ImmutableList.of(AdPlaybackState.NONE),
-                new MediaItem.Builder().setUri(Uri.EMPTY).build()));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(1000 * C.MICROS_PER_SECOND)
+                .setDefaultPositionUs(8 * C.MICROS_PER_SECOND)
+                .setWindowStartTimeUs(Util.msToUs(windowStartUnixTimeMs))
+                .setWindowPositionInFirstPeriodUs(Util.msToUs(windowStartUnixTimeMs))
+                .setMediaItem(new MediaItem.Builder().setUri(Uri.EMPTY).build())
+                .build());
     player.pause();
     player.setMediaSource(new FakeMediaSource(liveTimelineWithoutTargetLiveOffset));
     player.prepare();

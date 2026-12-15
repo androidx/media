@@ -22,6 +22,7 @@ import android.media.LoudnessCodecController.OnLoudnessCodecUpdateListener;
 import android.media.MediaCodec;
 import android.os.Bundle;
 import androidx.annotation.RequiresApi;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -31,6 +32,8 @@ import org.jspecify.annotations.Nullable;
 @RequiresApi(35)
 @UnstableApi
 public final class LoudnessCodecController {
+
+  private static final String TAG = "LoudnessCodecController";
 
   /** Interface to intercept and modify loudness parameters before applying them to the codec. */
   public interface LoudnessParameterUpdateListener {
@@ -90,7 +93,16 @@ public final class LoudnessCodecController {
             });
     this.loudnessCodecController = loudnessCodecController;
     for (Iterator<MediaCodec> it = mediaCodecs.iterator(); it.hasNext(); ) {
-      boolean registered = loudnessCodecController.addMediaCodec(it.next());
+      boolean registered;
+      try {
+        registered = loudnessCodecController.addMediaCodec(it.next());
+      } catch (IllegalStateException e) {
+        // Re-registering existing codecs is best-effort so audio session updates can continue even
+        // if platform LoudnessCodecController.addMediaCodec() fails (for example, on
+        // already-released or reclaimed codecs; see b/595978922).
+        Log.w(TAG, "Failed to add MediaCodec to LoudnessCodecController.", e);
+        registered = false;
+      }
       if (!registered) {
         it.remove();
       }
@@ -118,7 +130,14 @@ public final class LoudnessCodecController {
   public void removeMediaCodec(MediaCodec mediaCodec) {
     boolean removedCodec = mediaCodecs.remove(mediaCodec);
     if (removedCodec && loudnessCodecController != null) {
-      loudnessCodecController.removeMediaCodec(mediaCodec);
+      try {
+        loudnessCodecController.removeMediaCodec(mediaCodec);
+      } catch (IllegalStateException | IllegalArgumentException e) {
+        // Removal is best-effort so callers can continue codec teardown even if platform
+        // LoudnessCodecController.removeMediaCodec() fails (for example, on already-released or
+        // reclaimed codecs or after format changes; see b/595978922).
+        Log.w(TAG, "Failed to remove MediaCodec from LoudnessCodecController.", e);
+      }
     }
   }
 

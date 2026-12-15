@@ -266,10 +266,7 @@ public final class MediaMetadataCompatTest {
 
   @Test
   public void getRating_withMalformedBundle_returnsNullAndClearsBundle() {
-    Bundle bundle = new Bundle();
-    bundle.putString(MediaMetadataCompat.METADATA_KEY_TITLE, "valid_title");
-    bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_RATING, new MalformedParcelable());
-    MediaMetadataCompat metadataCompat = createMediaMetadataCompatFromBundle(bundle);
+    MediaMetadataCompat metadataCompat = createMalformedMediaMetadataCompat();
 
     RatingCompat rating = metadataCompat.getRating(MediaMetadataCompat.METADATA_KEY_RATING);
 
@@ -278,11 +275,20 @@ public final class MediaMetadataCompatTest {
   }
 
   @Test
-  public void getMostRelevantArtworkBitmapData_withMalformedBundle_returnsNullAndClearsBundle() {
+  public void getRating_malformedParcelable_returnsNull() {
     Bundle bundle = new Bundle();
     bundle.putString(MediaMetadataCompat.METADATA_KEY_TITLE, "valid_title");
-    bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_ART, new MalformedParcelable());
+    bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_RATING, new MalformedParcelable());
     MediaMetadataCompat metadataCompat = createMediaMetadataCompatFromBundle(bundle);
+
+    RatingCompat rating = metadataCompat.getRating(MediaMetadataCompat.METADATA_KEY_RATING);
+
+    assertThat(rating).isNull();
+  }
+
+  @Test
+  public void getMostRelevantArtworkBitmapData_withMalformedBundle_returnsNullAndClearsBundle() {
+    MediaMetadataCompat metadataCompat = createMalformedMediaMetadataCompat();
 
     byte[] artworkData = metadataCompat.getMostRelevantArtworkBitmapData();
 
@@ -291,7 +297,29 @@ public final class MediaMetadataCompatTest {
   }
 
   @Test
+  public void getMostRelevantArtworkBitmapData_malformedParcelable_returnsNull() {
+    Bundle bundle = new Bundle();
+    bundle.putString(MediaMetadataCompat.METADATA_KEY_TITLE, "valid_title");
+    bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_ART, new MalformedParcelable());
+    MediaMetadataCompat metadataCompat = createMediaMetadataCompatFromBundle(bundle);
+
+    byte[] artworkData = metadataCompat.getMostRelevantArtworkBitmapData();
+
+    assertThat(artworkData).isNull();
+  }
+
+  @Test
   public void getMediaMetadata_withMalformedBundle_doesNotCrash() {
+    MediaMetadataCompat metadataCompat = createMalformedMediaMetadataCompat();
+
+    MediaMetadata mediaMetadata = metadataCompat.getMediaMetadata();
+
+    assertThat(mediaMetadata).isNotNull();
+    assertThat(metadataCompat.getBundle().isEmpty()).isTrue();
+  }
+
+  @Test
+  public void getMediaMetadata_malformedParcelable_doesNotCrash() {
     Bundle bundle = new Bundle();
     bundle.putString(MediaMetadataCompat.METADATA_KEY_TITLE, "valid_title");
     bundle.putParcelable(MediaMetadataCompat.METADATA_KEY_ART, new MalformedParcelable());
@@ -300,7 +328,6 @@ public final class MediaMetadataCompatTest {
     MediaMetadata mediaMetadata = metadataCompat.getMediaMetadata();
 
     assertThat(mediaMetadata).isNotNull();
-    assertThat(metadataCompat.getBundle().isEmpty()).isTrue();
   }
 
   private static MediaMetadataCompat createMediaMetadataCompatFromBundle(Bundle bundle) {

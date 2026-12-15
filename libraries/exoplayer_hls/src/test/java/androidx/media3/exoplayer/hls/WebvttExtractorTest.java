@@ -17,16 +17,20 @@ package androidx.media3.exoplayer.hls;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import androidx.media3.common.C;
 import androidx.media3.common.util.TimestampAdjuster;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeExtractorInput;
 import androidx.media3.test.utils.FakeExtractorOutput;
+import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.Iterables;
 import java.io.EOFException;
 import java.io.IOException;
 import org.junit.Test;
@@ -68,6 +72,63 @@ public class WebvttExtractorTest {
     byte[] data =
         new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, 'W', 'e', 'B', 'V', 'T', 'T', '\n'};
     assertThat(sniffData(data)).isFalse();
+  }
+
+  @Test
+  public void read_noteCueId_usesCueStartTime() throws Exception {
+    byte[] data =
+        Util.getUtf8Bytes(
+            "WEBVTT\n\n"
+                + "STYLE\n"
+                + "::cue {\n"
+                + "  color: red;\n"
+                + "}\n\n"
+                + "NOTE comment\n"
+                + "left --> right\n"
+                + "extra line\n\n"
+                + "NOTE item\n"
+                + "00:01.000 --> 00:02.000\n"
+                + "Caption");
+    WebvttExtractor extractor =
+        new WebvttExtractor(
+            /* language= */ null,
+            new TimestampAdjuster(TimestampAdjuster.MODE_NO_OFFSET),
+            SubtitleParser.Factory.UNSUPPORTED,
+            /* parseSubtitlesDuringExtraction= */ false);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    FakeTrackOutput text =
+        Iterables.getOnlyElement(output.getTrackOutputsForType(C.TRACK_TYPE_TEXT));
+    assertThat(text.getSampleCount()).isEqualTo(1);
+    assertThat(text.getSampleTimeUs(0)).isEqualTo(1_000_000);
+  }
+
+  @Test
+  public void read_cueAfterMalformedArrowLineWithoutBlankLine_usesCueStartTime() throws Exception {
+    byte[] data =
+        Util.getUtf8Bytes(
+            "WEBVTT\n\n"
+                + "STYLE\n"
+                + "::cue {\n"
+                + "  color: red;\n"
+                + "}\n"
+                + "left --> right\n"
+                + "00:01.000 --> 00:02.000\n"
+                + "Caption");
+    WebvttExtractor extractor =
+        new WebvttExtractor(
+            /* language= */ null,
+            new TimestampAdjuster(TimestampAdjuster.MODE_NO_OFFSET),
+            SubtitleParser.Factory.UNSUPPORTED,
+            /* parseSubtitlesDuringExtraction= */ false);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+
+    FakeTrackOutput text =
+        Iterables.getOnlyElement(output.getTrackOutputsForType(C.TRACK_TYPE_TEXT));
+    assertThat(text.getSampleCount()).isEqualTo(1);
+    assertThat(text.getSampleTimeUs(0)).isEqualTo(1_000_000);
   }
 
   @Test

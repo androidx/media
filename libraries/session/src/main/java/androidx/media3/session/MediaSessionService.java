@@ -566,7 +566,7 @@ public abstract class MediaSessionService extends LifecycleService {
                     /* mediaButtonIntent= */ null, ControllerInfo.TYPE_CRASH_RECOVERY));
         if (session == null) {
           Log.w(TAG, "Ignoring null intent; onGetSession rejected crash recovery.");
-          stopSelf();
+          stopSelf(startId);
           return START_STICKY;
         }
         addSession(session);
@@ -584,7 +584,7 @@ public abstract class MediaSessionService extends LifecycleService {
           if (!initialStartIntentProcessed) {
             // The app rejected to provide a session and the service was never started yet. We need
             // to prevent the system from tearing down the service with an exception.
-            stopSelfSafely();
+            stopSelfSafely(startId);
           }
           return START_STICKY;
         }
@@ -610,7 +610,7 @@ public abstract class MediaSessionService extends LifecycleService {
             // We can't resolve an action that potentially can start the service into the
             // foreground, we need to stop the service to prevent the system from tearing down the
             // service with an exception.
-            stopSelfSafely();
+            stopSelfSafely(startId);
           }
           return START_STICKY;
         }
@@ -629,14 +629,14 @@ public abstract class MediaSessionService extends LifecycleService {
         // the first start Intent, we immediately stop the service instance that was only created
         // due to a race condition.
         Log.w(TAG, "Terminating service that was started by a stale start intent");
-        stopSelfSafely();
+        stopSelfSafely(startId);
       }
     }
     return START_STICKY;
   }
 
   @SuppressLint("InlinedApi") // Using compile time constant FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-  private void stopSelfSafely() {
+  private void stopSelfSafely(int startId) {
     try {
       Pair<Integer, Notification> shutdownNotification =
           getMediaNotificationManager().createShutdownNotification(/* context= */ this);
@@ -646,7 +646,6 @@ public abstract class MediaSessionService extends LifecycleService {
           /* notification= */ shutdownNotification.second,
           ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
           /* foregroundServiceManifestType= */ "mediaPlayback");
-      getMediaNotificationManager().disableUserEngagedTimeout();
       stopForeground(STOP_FOREGROUND_REMOVE);
     } catch (IllegalStateException e) {
       if (SDK_INT >= 31 && e instanceof ForegroundServiceStartNotAllowedException) {
@@ -655,7 +654,7 @@ public abstract class MediaSessionService extends LifecycleService {
         throw e;
       }
     } finally {
-      stopSelf();
+      stopSelf(startId);
     }
   }
 

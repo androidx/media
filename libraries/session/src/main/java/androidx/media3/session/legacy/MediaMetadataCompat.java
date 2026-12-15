@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import android.annotation.SuppressLint;
 import android.graphics.Bitmap;
 import android.media.MediaMetadata;
+import android.media.Rating;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcel;
@@ -29,6 +30,7 @@ import android.text.TextUtils;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.StringDef;
 import androidx.collection.ArrayMap;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.legacy.MediaControllerCompat.TransportControls;
 import java.io.ByteArrayOutputStream;
@@ -411,7 +413,8 @@ public final class MediaMetadataCompat implements Parcelable {
     try {
       // On platform version 19 or higher, bundle stores a Rating object. Convert it to
       // RatingCompat.
-      rating = RatingCompat.fromRating(bundle.getParcelable(key));
+      rating =
+          RatingCompat.fromRating(BundleCollectionUtil.getParcelable(bundle, key, Rating.class));
     } catch (Exception e) {
       // ignore, value was not a Rating
       Log.w(TAG, "Failed to retrieve a key as Rating.", e);
@@ -500,12 +503,13 @@ public final class MediaMetadataCompat implements Parcelable {
               builder.putLong(key, bundle.getLong(key));
               break;
             case METADATA_TYPE_BITMAP:
-              builder.putBitmap(key, bundle.getParcelable(key));
+              builder.putBitmap(key, BundleCollectionUtil.getParcelable(bundle, key, Bitmap.class));
               break;
             case METADATA_TYPE_RATING:
-              builder.putRating(key, bundle.getParcelable(key));
+              builder.putRating(key, BundleCollectionUtil.getParcelable(bundle, key, Rating.class));
               break;
             default:
+              @SuppressWarnings("deprecation") // Reading a value of unknown type.
               Object value = bundle.get(key);
               if (value == null || value instanceof CharSequence) {
                 builder.putText(key, (CharSequence) value);
@@ -601,7 +605,7 @@ public final class MediaMetadataCompat implements Parcelable {
   private @Nullable Bitmap getBitmap(@BitmapKey String key) {
     Bitmap bmp = null;
     try {
-      bmp = bundle.getParcelable(key);
+      bmp = BundleCollectionUtil.getParcelable(bundle, key, Bitmap.class);
     } catch (Exception e) {
       // ignore, value was not a bitmap
       Log.w(TAG, "Failed to retrieve a key as Bitmap.", e);

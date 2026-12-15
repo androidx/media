@@ -74,7 +74,7 @@ public final class ChannelMixingAudioProcessorTest {
   public void reconfigureWithDifferentMatrix_outputsCorrectChannelCount() throws Exception {
     AudioFormat outputAudioFormat = audioProcessor.configure(AUDIO_FORMAT_48KHZ_STEREO_16BIT);
     assertThat(outputAudioFormat.channelCount).isEqualTo(1);
-    audioProcessor.flush();
+    audioProcessor.flush(StreamMetadata.DEFAULT);
     audioProcessor.putChannelMixingMatrix(
         new ChannelMixingMatrix(
             /* inputChannelCount= */ 2,
@@ -120,7 +120,7 @@ public final class ChannelMixingAudioProcessorTest {
   public void queueInputGetOutput_frameCountMatches() throws Exception {
     AudioFormat inputAudioFormat = AUDIO_FORMAT_48KHZ_STEREO_16BIT;
     AudioFormat outputAudioFormat = audioProcessor.configure(inputAudioFormat);
-    audioProcessor.flush();
+    audioProcessor.flush(StreamMetadata.DEFAULT);
     audioProcessor.queueInput(
         ByteBuffer.allocateDirect(inputAudioFormat.sampleRate * inputAudioFormat.bytesPerFrame)
             .order(ByteOrder.nativeOrder()));
@@ -132,7 +132,7 @@ public final class ChannelMixingAudioProcessorTest {
   @Test
   public void stereoToMonoMixingMatrix_queueInput_outputIsMono() throws Exception {
     audioProcessor.configure(AUDIO_FORMAT_48KHZ_STEREO_16BIT);
-    audioProcessor.flush();
+    audioProcessor.flush(StreamMetadata.DEFAULT);
     audioProcessor.queueInput(getByteBufferFromShortValues(0, 0, 16383, 16383, 32767, 32767));
 
     assertThat(audioProcessor.getOutput()).isEqualTo(getByteBufferFromShortValues(0, 16383, 32767));
@@ -146,7 +146,7 @@ public final class ChannelMixingAudioProcessorTest {
             .scaleBy(0.5f));
 
     audioProcessor.configure(AUDIO_FORMAT_48KHZ_STEREO_16BIT);
-    audioProcessor.flush();
+    audioProcessor.flush(StreamMetadata.DEFAULT);
     audioProcessor.queueInput(getByteBufferFromShortValues(0, 0, 16383, 16383, 32767, 16383));
 
     assertThat(audioProcessor.getOutput())
@@ -156,7 +156,7 @@ public final class ChannelMixingAudioProcessorTest {
   @Test
   public void queueInputMultipleTimes_getOutputAsExpected() throws Exception {
     audioProcessor.configure(AUDIO_FORMAT_48KHZ_STEREO_16BIT);
-    audioProcessor.flush();
+    audioProcessor.flush(StreamMetadata.DEFAULT);
     audioProcessor.queueInput(getByteBufferFromShortValues(0, 32767, 0, 32767, 0, 0));
     audioProcessor.getOutput();
     audioProcessor.queueInput(getByteBufferFromShortValues(32767, 32767, 0, 0, 32767, 0));

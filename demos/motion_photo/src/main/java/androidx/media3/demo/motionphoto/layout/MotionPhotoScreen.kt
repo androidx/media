@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,13 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
@@ -80,6 +81,9 @@ internal fun MotionPhotoScreen(
   val boundPlayer = if (isStillPhotoSettled) player else null
   val motionPhotoState = rememberMotionPhotoState(player = boundPlayer, mediaItem = mediaItem)
 
+  var isPickingCustomFrame by remember(mediaItem) { mutableStateOf(false) }
+  var customPhotoFrame by remember(mediaItem) { mutableStateOf<CustomPhotoFrame?>(null) }
+
   LifecycleStartEffect(appContext, motionPhotoState) {
     val startedPlayer = createMotionPhotoPlayer(appContext)
     player = startedPlayer
@@ -93,6 +97,7 @@ internal fun MotionPhotoScreen(
   }
 
   val placeholderPainter = remember { ColorPainter(Color.Black) }
+  val contentDescription = mediaItem.mediaMetadata.title?.toString()
   val toggleClickLabel =
     stringResource(
       if (motionPhotoState.visualState.isPhotoVisible) {
@@ -110,57 +115,114 @@ internal fun MotionPhotoScreen(
       state = motionPhotoState,
       modifier =
         Modifier.fillMaxSize()
-          .noRippleClickable(onClickLabel = toggleClickLabel, onClick = motionPhotoState::toggle),
-      contentScale = ContentScale.Fit,
+          .noRippleClickable(
+            enabled = !isPickingCustomFrame,
+            onClickLabel = toggleClickLabel,
+            onClick = motionPhotoState::toggle,
+          ),
     ) {
       AsyncImage(
-        model = photoUri,
-        contentDescription = mediaItem.mediaMetadata.title?.toString(),
+        model = customPhotoFrame?.bitmap ?: photoUri,
+        contentDescription = contentDescription,
         placeholder = placeholderPainter,
         error = placeholderPainter,
         onSuccess = { isStillPhotoSettled = true },
         onError = { isStillPhotoSettled = true },
-        contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize(),
       )
     }
 
-    if (onBackClick != null) {
-      Row(
-        modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        FilledTonalIconButton(onClick = onBackClick) {
-          Icon(
-            painter = painterResource(R.drawable.ic_arrow_back),
-            contentDescription = stringResource(R.string.back),
-          )
-        }
-        val title = mediaItem.mediaMetadata.title?.toString()
-        if (!title.isNullOrEmpty()) {
-          Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier =
-              Modifier.background(
-                  color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                  shape = MaterialTheme.shapes.large,
-                )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-          )
+    if (isPickingCustomFrame) {
+      CustomPhotoFramePicker(
+        mediaItem = mediaItem,
+        customPhotoFrameTimestampMs = customPhotoFrame?.timestampMs ?: C.TIME_UNSET,
+        onFramePicked = { frame ->
+          customPhotoFrame = frame
+          motionPhotoState.config =
+            motionPhotoState.config.copy(photoFrameTimestampMs = frame.timestampMs)
+          isPickingCustomFrame = false
+        },
+        onDismiss = { isPickingCustomFrame = false },
+        modifier = Modifier.fillMaxSize(),
+        onResetFrame =
+          if (customPhotoFrame != null) {
+            {
+              customPhotoFrame = null
+              motionPhotoState.config =
+                motionPhotoState.config.copy(photoFrameTimestampMs = C.TIME_UNSET)
+              isPickingCustomFrame = false
+            }
+          } else {
+            null
+          },
+      )
+    } else {
+
+      if (onBackClick != null) {
+        Row(
+          modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FilledTonalIconButton(onClick = onBackClick) {
+            Icon(
+              painter = painterResource(R.drawable.ic_arrow_back),
+              contentDescription = stringResource(R.string.back),
+            )
+          }
+          if (!contentDescription.isNullOrEmpty()) {
+            Text(
+              text = contentDescription,
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier =
+                Modifier.background(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                    shape = MaterialTheme.shapes.large,
+                  )
+                  .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+          }
         }
       }
-    }
 
-    MotionPhotoConfigControls(
-      player = boundPlayer,
-      motionPhotoState = motionPhotoState,
-      modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-    )
+      FilledTonalIconButton(
+        onClick = {
+          motionPhotoState.showStillPhoto()
+          isPickingCustomFrame = true
+        },
+        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+        colors =
+          if (customPhotoFrame != null) {
+            IconButtonDefaults.filledTonalIconButtonColors(
+              containerColor = MaterialTheme.colorScheme.primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary,
+            )
+          } else {
+            IconButtonDefaults.filledTonalIconButtonColors()
+          },
+      ) {
+        Icon(
+          painter = painterResource(R.drawable.ic_edit),
+          contentDescription =
+            stringResource(
+              if (customPhotoFrame != null) {
+                R.string.change_custom_photo_frame
+              } else {
+                R.string.pick_custom_photo_frame
+              }
+            ),
+        )
+      }
+
+      MotionPhotoConfigControls(
+        player = boundPlayer,
+        motionPhotoState = motionPhotoState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+      )
+    }
   }
 }
 

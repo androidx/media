@@ -164,14 +164,6 @@ public final class AviExtractor implements Extractor {
   private boolean seekMapHasBeenOutput;
 
   /**
-   * @deprecated Use {@link #AviExtractor(int, SubtitleParser.Factory)} instead.
-   */
-  @Deprecated
-  public AviExtractor() {
-    this(FLAG_EMIT_RAW_SUBTITLE_DATA, SubtitleParser.Factory.UNSUPPORTED);
-  }
-
-  /**
    * Constructs an instance.
    *
    * @param extractorFlags Flags that control the extractor's behavior.

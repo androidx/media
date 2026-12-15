@@ -202,6 +202,144 @@ public class WebvttParserTest {
   }
 
   @Test
+  public void parse_noteAndStyleCueIds_outputsStyledCues() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE\n::cue(#NOTE) {\n  color: lime;\n}\n\n"
+            + "STYLE\n::cue(#STYLE) {\n  color: red;\n}\n\n"
+            + "NOTE\n00:00.000 --> 00:01.000\nFirst\n\n"
+            + "NOTE item\n00:01.000 --> 00:02.000\nSecond\n\n"
+            + "NOTE\titem\n00:02.000 --> 00:03.000\nThird\n\n"
+            + "NOTE-cue0\n00:03.000 --> 00:04.000\nFourth\n\n"
+            // Extra blank line before a cue ID.
+            + "\n"
+            + "STYLE\n00:04.000 --> 00:05.000\nFifth";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(5);
+    Spanned firstCueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(firstCueText.toString()).isEqualTo("First");
+    assertThat(firstCueText)
+        .hasForegroundColorSpanBetween(0, firstCueText.length())
+        .withColor(ColorParser.parseCssColor("lime"));
+    assertThat(getUniqueSpanTextAt(cues.get(1)).toString()).isEqualTo("Second");
+    assertThat(getUniqueSpanTextAt(cues.get(2)).toString()).isEqualTo("Third");
+    assertThat(getUniqueSpanTextAt(cues.get(3)).toString()).isEqualTo("Fourth");
+    Spanned fifthCueText = getUniqueSpanTextAt(cues.get(4));
+    assertThat(fifthCueText.toString()).isEqualTo("Fifth");
+    assertThat(fifthCueText)
+        .hasForegroundColorSpanBetween(0, fifthCueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_styleCueIdAsFirstBlock_outputsCue() {
+    String webvtt = "WEBVTT\n\nSTYLE\n00:00.000 --> 00:01.000\nFirst";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    assertThat(getUniqueSpanTextAt(cues.get(0)).toString()).isEqualTo("First");
+  }
+
+  @Test
+  public void parse_styleHeaderWithTrailingWhitespace_appliesStyle() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE \t\f\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}\n\n"
+            + " STYLE\n"
+            + "::cue {\n"
+            + "  color: lime;\n"
+            + "}\n\n"
+            + "00:00.000 --> 00:01.000\n"
+            + "First";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    Spanned cueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(cueText.toString()).isEqualTo("First");
+    assertThat(cueText)
+        .hasForegroundColorSpanBetween(0, cueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_nonTimestampArrowLines_recoversSubsequentCues() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "NOTE comment\n"
+            + "left --> right\n"
+            + "extra line\n\n"
+            + "left --> right\n"
+            + "00:01.000 --> 00:02.000\n"
+            + "First\n\n"
+            + "foo-->bar\n"
+            + "00:02.000 --> 00:03.000\n"
+            + "Second\n\n"
+            + "NOTE comment\n"
+            + "left --> right\n"
+            + "00:03.000 --> 00:04.000\n"
+            + "Third\n\n"
+            + "NOTE\n"
+            + "comment\n"
+            + "00:04.000 --> 00:05.000\n"
+            + "Fourth\n\n"
+            + "STYLE\n"
+            + "/* a --> b */\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(4);
+    assertThat(cues.get(0).startTimeUs).isEqualTo(1_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(0)).toString()).isEqualTo("First");
+    assertThat(cues.get(1).startTimeUs).isEqualTo(2_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(1)).toString()).isEqualTo("Second");
+    assertThat(cues.get(2).startTimeUs).isEqualTo(3_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(2)).toString()).isEqualTo("Third");
+    assertThat(cues.get(3).startTimeUs).isEqualTo(4_000_000L);
+    assertThat(getUniqueSpanTextAt(cues.get(3)).toString()).isEqualTo("Fourth");
+  }
+
+  @Test
+  public void parse_cueAfterStyleBlockWithoutBlankLine_appliesStyleAndOutputsCue() {
+    String webvtt =
+        "WEBVTT\n\n"
+            + "STYLE\n"
+            + "::cue {\n"
+            + "  color: red;\n"
+            + "}\n"
+            + "left --> right\n"
+            + "00:01.000 --> 00:02.000\n"
+            + "First";
+
+    ImmutableList<CuesWithTiming> cues = parseWebvtt(webvtt);
+
+    assertThat(cues).hasSize(1);
+    assertThat(cues.get(0).startTimeUs).isEqualTo(1_000_000L);
+    Spanned cueText = getUniqueSpanTextAt(cues.get(0));
+    assertThat(cueText.toString()).isEqualTo("First");
+    assertThat(cueText)
+        .hasForegroundColorSpanBetween(0, cueText.length())
+        .withColor(ColorParser.parseCssColor("red"));
+  }
+
+  @Test
+  public void parse_styleBlockAfterCue_throwsIllegalArgumentException() {
+    String webvtt =
+        "WEBVTT\n\n" + "00:00.000 --> 00:01.000\nFirst\n\n" + "STYLE\n::cue {\n  color: red;\n}";
+
+    assertThrows(IllegalArgumentException.class, () -> parseWebvtt(webvtt));
+  }
+
+  @Test
   public void parseTypicalWithComments() throws Exception {
     List<CuesWithTiming> allCues = getCuesForTestAsset(TYPICAL_WITH_COMMENTS_FILE);
 

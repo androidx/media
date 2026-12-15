@@ -38,6 +38,7 @@ import android.text.SpannedString;
 import android.text.TextUtils;
 import androidx.annotation.ColorInt;
 import androidx.annotation.IntDef;
+import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -954,7 +955,7 @@ public final class Cue {
     if (text != null) {
       builder.setText(text);
       @Nullable ArrayList<Bundle> customSpanBundles =
-          bundle.getParcelableArrayList(FIELD_CUSTOM_SPANS);
+          BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_CUSTOM_SPANS, Bundle.class);
       if (customSpanBundles != null) {
         SpannableString textWithCustomSpans = SpannableString.valueOf(text);
         for (Bundle customSpanBundle : customSpanBundles) {
@@ -963,16 +964,18 @@ public final class Cue {
         builder.setText(textWithCustomSpans);
       }
     }
-    @Nullable Alignment textAlignment = (Alignment) bundle.getSerializable(FIELD_TEXT_ALIGNMENT);
+    @Nullable Alignment textAlignment =
+        BundleCollectionUtil.getSerializable(bundle, FIELD_TEXT_ALIGNMENT, Alignment.class);
     if (textAlignment != null) {
       builder.setTextAlignment(textAlignment);
     }
     @Nullable Alignment multiRowAlignment =
-        (Alignment) bundle.getSerializable(FIELD_MULTI_ROW_ALIGNMENT);
+        BundleCollectionUtil.getSerializable(bundle, FIELD_MULTI_ROW_ALIGNMENT, Alignment.class);
     if (multiRowAlignment != null) {
       builder.setMultiRowAlignment(multiRowAlignment);
     }
-    @Nullable Bitmap bitmap = bundle.getParcelable(FIELD_BITMAP_PARCELABLE);
+    @Nullable Bitmap bitmap =
+        BundleCollectionUtil.getParcelable(bundle, FIELD_BITMAP_PARCELABLE, Bitmap.class);
     if (bitmap != null) {
       builder.setBitmap(bitmap);
     } else {

@@ -307,7 +307,6 @@ import org.jspecify.annotations.Nullable;
  */
 @UnstableApi
 public class PlayerControlView extends FrameLayout {
-  // TODO: b/422411856 - Add tests for PlayerControlView.
 
   static {
     MediaLibraryInfo.registerModule("media3.ui");
@@ -340,23 +339,6 @@ public class PlayerControlView extends FrameLayout {
      * @param bufferedPosition The current buffered position.
      */
     void onProgressUpdate(long position, long bufferedPosition);
-  }
-
-  /**
-   * @deprecated Register a {@link PlayerView.FullscreenButtonClickListener} via {@link
-   *     PlayerView#setFullscreenButtonClickListener(PlayerView.FullscreenButtonClickListener)}
-   *     instead. Using {@link PlayerControlView} as a standalone class without {@link PlayerView}
-   *     is deprecated.
-   */
-  @Deprecated
-  public interface OnFullScreenModeChangedListener {
-    /**
-     * Called to indicate a fullscreen mode change.
-     *
-     * @param isFullScreen {@code true} if the video rendering surface should be fullscreen {@code
-     *     false} otherwise.
-     */
-    void onFullScreenModeChanged(boolean isFullScreen);
   }
 
   /** The default show timeout, in milliseconds. */
@@ -459,10 +441,7 @@ public class PlayerControlView extends FrameLayout {
 
   private @Nullable Player player;
   private @Nullable ProgressUpdateListener progressUpdateListener;
-
-  @SuppressWarnings("deprecation") // Supporting deprecated listener
-  private @Nullable OnFullScreenModeChangedListener onFullScreenModeChangedListener;
-
+  private PlayerView.@Nullable FullscreenButtonClickListener fullscreenButtonClickListener;
   private @Nullable View settingsWindowAnchor;
   private boolean isFullscreen;
   private boolean isAttachedToWindow;
@@ -1235,17 +1214,9 @@ public class PlayerControlView extends FrameLayout {
         Util.constrainValue(minUpdateIntervalMs, 16, MAX_UPDATE_INTERVAL_MS);
   }
 
-  /**
-   * @deprecated Register a {@link PlayerView.FullscreenButtonClickListener} via {@link
-   *     PlayerView#setFullscreenButtonClickListener(PlayerView.FullscreenButtonClickListener)}
-   *     instead. Using {@link PlayerControlView} as a standalone class without {@link PlayerView}
-   *     is deprecated.
-   */
-  @SuppressWarnings("deprecation")
-  @Deprecated
-  public void setOnFullScreenModeChangedListener(
-      @Nullable OnFullScreenModeChangedListener listener) {
-    onFullScreenModeChangedListener = listener;
+  /* package */ void setFullscreenButtonClickListener(
+      PlayerView.@Nullable FullscreenButtonClickListener listener) {
+    this.fullscreenButtonClickListener = listener;
     updateFullscreenButtonVisibility(fullscreenButton, listener != null);
     updateFullscreenButtonVisibility(minimalFullscreenButton, listener != null);
   }
@@ -1737,8 +1708,8 @@ public class PlayerControlView extends FrameLayout {
     updateFullscreenButtonForState(fullscreenButton, isFullscreen);
     updateFullscreenButtonForState(minimalFullscreenButton, isFullscreen);
 
-    if (onFullScreenModeChangedListener != null) {
-      onFullScreenModeChangedListener.onFullScreenModeChanged(isFullscreen);
+    if (fullscreenButtonClickListener != null) {
+      fullscreenButtonClickListener.onFullscreenButtonClick(isFullscreen);
     }
   }
 

@@ -81,6 +81,10 @@ public class HardwareBufferSampleConsumerTest {
   @After
   public void tearDown() {
     sampleConsumer.release();
+    for (AsyncFrame frame : receivedFrames) {
+      releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+    }
+    shadowOf(handlerThread.getLooper()).idle();
     handlerThread.quit();
   }
 

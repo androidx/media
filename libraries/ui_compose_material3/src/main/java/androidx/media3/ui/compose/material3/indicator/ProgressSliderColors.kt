@@ -42,6 +42,14 @@ import androidx.media3.common.util.ExperimentalApi
  *   disabled.
  * @property disabledBufferedTrackColor The color of the buffered part of the track after the thumb
  *   when the slider is disabled.
+ * @property adMarkerColor The color of the markers of ad groups that still have ads to play.
+ *   [Color.Transparent] hides them.
+ * @property playedAdMarkerColor The color of the markers of ad groups whose ads have all been
+ *   played, skipped or failed. [Color.Transparent] hides them.
+ * @property disabledAdMarkerColor The color of the markers of ad groups that still have ads to play
+ *   when the slider is disabled.
+ * @property disabledPlayedAdMarkerColor The color of the markers of ad groups whose ads have all
+ *   been played, skipped or failed when the slider is disabled.
  */
 @Immutable
 @ExperimentalApi // TODO(b/490019662): Move to stable/unstable
@@ -56,6 +64,10 @@ class ProgressSliderColors(
   val disabledActiveTrackColor: Color,
   val disabledInactiveTrackColor: Color,
   val disabledBufferedTrackColor: Color,
+  val adMarkerColor: Color,
+  val playedAdMarkerColor: Color,
+  val disabledAdMarkerColor: Color,
+  val disabledPlayedAdMarkerColor: Color,
 ) {
 
   /** The Material3 [SliderColors] for the thumb and the track derived from these colors. */
@@ -89,6 +101,10 @@ class ProgressSliderColors(
     disabledActiveTrackColor: Color = Color.Unspecified,
     disabledInactiveTrackColor: Color = Color.Unspecified,
     disabledBufferedTrackColor: Color = Color.Unspecified,
+    adMarkerColor: Color = Color.Unspecified,
+    playedAdMarkerColor: Color = Color.Unspecified,
+    disabledAdMarkerColor: Color = Color.Unspecified,
+    disabledPlayedAdMarkerColor: Color = Color.Unspecified,
   ): ProgressSliderColors =
     ProgressSliderColors(
       thumbColor = thumbColor.takeOrElse { this.thumbColor },
@@ -104,10 +120,23 @@ class ProgressSliderColors(
         disabledInactiveTrackColor.takeOrElse { this.disabledInactiveTrackColor },
       disabledBufferedTrackColor =
         disabledBufferedTrackColor.takeOrElse { this.disabledBufferedTrackColor },
+      adMarkerColor = adMarkerColor.takeOrElse { this.adMarkerColor },
+      playedAdMarkerColor = playedAdMarkerColor.takeOrElse { this.playedAdMarkerColor },
+      disabledAdMarkerColor = disabledAdMarkerColor.takeOrElse { this.disabledAdMarkerColor },
+      disabledPlayedAdMarkerColor =
+        disabledPlayedAdMarkerColor.takeOrElse { this.disabledPlayedAdMarkerColor },
     )
 
   internal fun bufferedTrackColor(enabled: Boolean): Color =
     if (enabled) bufferedTrackColor else disabledBufferedTrackColor
+
+  internal fun adMarkerColor(enabled: Boolean, played: Boolean): Color =
+    when {
+      enabled && played -> playedAdMarkerColor
+      enabled -> adMarkerColor
+      played -> disabledPlayedAdMarkerColor
+      else -> disabledAdMarkerColor
+    }
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -121,7 +150,11 @@ class ProgressSliderColors(
       disabledThumbColor == other.disabledThumbColor &&
       disabledActiveTrackColor == other.disabledActiveTrackColor &&
       disabledInactiveTrackColor == other.disabledInactiveTrackColor &&
-      disabledBufferedTrackColor == other.disabledBufferedTrackColor
+      disabledBufferedTrackColor == other.disabledBufferedTrackColor &&
+      adMarkerColor == other.adMarkerColor &&
+      playedAdMarkerColor == other.playedAdMarkerColor &&
+      disabledAdMarkerColor == other.disabledAdMarkerColor &&
+      disabledPlayedAdMarkerColor == other.disabledPlayedAdMarkerColor
   }
 
   override fun hashCode(): Int {
@@ -135,6 +168,10 @@ class ProgressSliderColors(
     result = 31 * result + disabledActiveTrackColor.hashCode()
     result = 31 * result + disabledInactiveTrackColor.hashCode()
     result = 31 * result + disabledBufferedTrackColor.hashCode()
+    result = 31 * result + adMarkerColor.hashCode()
+    result = 31 * result + playedAdMarkerColor.hashCode()
+    result = 31 * result + disabledAdMarkerColor.hashCode()
+    result = 31 * result + disabledPlayedAdMarkerColor.hashCode()
     return result
   }
 }
