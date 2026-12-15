@@ -308,6 +308,10 @@
         control whether fragments must start at video key frames
         ([#3450](https://github.com/androidx/media/pull/3450)).
 *   IMA extension:
+    *   Fix an issue in `ImaAdsLoader` on Android TV where moving D-pad focus
+        back into the ad view group from outside during an active ad focused the
+        outer ad `WebView` instead of the skip button when
+        `setFocusSkipButtonWhenAvailable(true)` is enabled.
     *   Fix an issue in `ImaServerSideAdInsertionMediaSource` where calling
         `Player.replaceMediaItem` (or `replaceMediaItems`) could fail to
         preserve `Timeline.Window.tag` on timeline refreshes or prevent content
