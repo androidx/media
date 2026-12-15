@@ -1,6 +1,9 @@
 # Release notes
 
-### Unreleased changes
+### 1.11.2 (2026-12-15)
+
+This release includes the following changes since the
+[1.11.1 release](#1111-2026-09-10):
 
 *   Audio:
     *   Fix an issue during consecutive offloaded audio playback where
