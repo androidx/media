@@ -1,6 +1,11 @@
 # Release notes
 
-### Unreleased changes
+## 1.9
+
+### 1.9.5 (2026-12-15)
+
+This release includes the following changes since the
+[1.9.4 release](#194-2026-05-16):
 
 *   Audio:
     *   Fix an issue during consecutive offloaded audio playback where
@@ -8,7 +13,14 @@
         across a track transition, losing up to 10 seconds from the reported
         playback position.
 
-## 1.9
+### 1.9.4 (2026-05-16)
+
+This release includes the following changes since the
+[1.9.3 release](#193-2026-03-13):
+
+*   Effect:
+    *   Explicitly set `GL_DRAW_BUFFER` and `GL_READ_BUFFER` when transitioning
+        from surfaceless context.
 
 ### 1.9.3 (2026-03-13)
 
