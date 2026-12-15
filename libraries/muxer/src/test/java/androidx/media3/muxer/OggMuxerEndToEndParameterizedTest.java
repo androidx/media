@@ -22,6 +22,7 @@ import static androidx.media3.test.utils.AssetInfo.VORBIS_OGG_ASSET;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
+import androidx.media3.common.C;
 import androidx.media3.extractor.ogg.OggExtractor;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.FakeExtractorOutput;
@@ -30,6 +31,7 @@ import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.junit.After;
 import org.junit.Before;
@@ -76,6 +78,27 @@ public final class OggMuxerEndToEndParameterizedTest {
 
     FakeExtractorOutput fakeExtractorOutput =
         TestUtil.extractAllSamplesFromFilePath(new OggExtractor(), checkNotNull(outputPath));
+    DumpFileAsserts.assertOutput(
+        context,
+        fakeExtractorOutput,
+        MuxerTestUtil.getExpectedDumpFilePath(checkNotNull(inputFile)));
+  }
+
+  @Test
+  public void writeSampleData_withEndOfStreamSample_ignoresEmptySample() throws Exception {
+    try (OggMuxer oggMuxer =
+        new OggMuxer.Builder(outputStream.getChannel()).setVendorString("Media3 Muxer").build()) {
+      feedInputDataToMuxer(context, oggMuxer, checkNotNull(inputFile));
+      oggMuxer.writeSampleData(
+          /* trackId= */ 0,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 100_000_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(new OggExtractor(), checkNotNull(outputPath));
+    // The empty end of stream sample must not add any data to the output.
     DumpFileAsserts.assertOutput(
         context,
         fakeExtractorOutput,

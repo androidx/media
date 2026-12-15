@@ -39,6 +39,9 @@ import org.junit.runner.RunWith;
 /** End to end tests for {@link WavMuxer}. */
 @RunWith(AndroidJUnit4.class)
 public class WavMuxerEndToEndTest {
+  // RIFF chunk header (12 bytes) + fmt chunk for PCM (24 bytes) + data chunk header (8 bytes).
+  private static final int WAV_HEADER_SIZE_BYTES = 44;
+
   private static final Format RAW_AUDIO_FORMAT =
       new Format.Builder()
           .setSampleMimeType(MimeTypes.AUDIO_RAW)
@@ -123,8 +126,7 @@ public class WavMuxerEndToEndTest {
     }
 
     byte[] bytesFromOutputFile = TestUtil.getByteArrayFromFilePath(outputFilePath);
-    int fixedHeaderSize = 44;
-    assertThat(bytesFromOutputFile).hasLength(fixedHeaderSize + evenSizedSample.length);
+    assertThat(bytesFromOutputFile).hasLength(WAV_HEADER_SIZE_BYTES + evenSizedSample.length);
   }
 
   @Test
@@ -141,9 +143,9 @@ public class WavMuxerEndToEndTest {
     }
 
     byte[] bytesFromOutputFile = TestUtil.getByteArrayFromFilePath(outputFilePath);
-    int fixedHeaderSize = 44;
     int padding = 1;
-    assertThat(bytesFromOutputFile).hasLength(fixedHeaderSize + oddSizedSample.length + padding);
+    assertThat(bytesFromOutputFile)
+        .hasLength(WAV_HEADER_SIZE_BYTES + oddSizedSample.length + padding);
   }
 
   @Test
@@ -259,5 +261,27 @@ public class WavMuxerEndToEndTest {
     assertThat(exception).hasCauseThat().hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
     wavMuxer.close();
     assertThrows(IllegalStateException.class, () -> wavMuxer.addTrack(RAW_AUDIO_FORMAT));
+  }
+
+  @Test
+  public void createWavFile_withEndOfStreamSample_ignoresEmptySample() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    byte[] sample = new byte[] {1, 2, 3, 4};
+
+    try (WavMuxer wavMuxer = new WavMuxer(SeekableMuxerOutput.of(outputFilePath))) {
+      int trackId = wavMuxer.addTrack(RAW_AUDIO_FORMAT);
+      wavMuxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sample),
+          new BufferInfo(/* presentationTimeUs= */ 0, /* size= */ 4, /* flags= */ 0));
+      wavMuxer.writeSampleData(
+          trackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 10_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    byte[] bytesFromOutputFile = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    assertThat(bytesFromOutputFile).hasLength(WAV_HEADER_SIZE_BYTES + sample.length);
   }
 }

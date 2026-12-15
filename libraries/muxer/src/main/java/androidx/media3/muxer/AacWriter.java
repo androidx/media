@@ -15,6 +15,7 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.muxer.MuxerUtil.isEmptySample;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -79,6 +80,9 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   }
 
   public void writeSampleData(ByteBuffer byteBuffer, BufferInfo bufferInfo) throws IOException {
+    if (isEmptySample(byteBuffer, bufferInfo)) {
+      return;
+    }
     ByteBuffer adtsHeader = createAdtsHeader(bufferInfo.size + ADTS_HEADER_LENGTH);
     outputFileChannel.write(adtsHeader);
     outputFileChannel.write(byteBuffer);
