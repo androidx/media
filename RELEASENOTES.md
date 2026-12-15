@@ -1,14 +1,17 @@
 # Release notes
 
-### Unreleased changes
+## 1.10
+
+### 1.10.2 (2026-12-15)
+
+This release includes the following changes since the
+[1.10.1 release](#1101-2026-05-12):
 
 *   Audio:
     *   Fix an issue during consecutive offloaded audio playback where
         `AudioTrack` timestamps could continue polling at 10-second intervals
         across a track transition, losing up to 10 seconds from the reported
         playback position.
-
-## 1.10
 
 ### 1.10.1 (2026-05-12)
 
