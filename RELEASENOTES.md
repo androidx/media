@@ -17,6 +17,10 @@
         `StuckPlayerDetector` and the `Player` until the timeout elapsed.
     *   Add an `AudioBecomingNoisyManager` constructor taking a `Player` and a
         `release()` method so it automatically observes player state.
+    *   Trigger `Player.Listener.onTracksChanged` on period transitions in
+        `SimpleBasePlayer` even when the new period has equal non-empty
+        `Tracks`, matching `ExoPlayer` and the documented `Player.Listener`
+        contract.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -348,6 +352,9 @@
     *   Clean up the legacy browser service when a `MediaSession` is released. A
         released session no longer sends updates to connected legacy
         `MediaBrowserCompat` clients.
+    *   Trigger `Player.Listener.onTracksChanged` on period transitions in
+        `MediaController` even when the new period has equal non-empty `Tracks`,
+        matching `ExoPlayer` and the documented `Player.Listener` contract.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.

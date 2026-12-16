@@ -248,7 +248,10 @@ public interface AnalyticsListener {
    */
   @UnstableApi int EVENT_MEDIA_ITEM_TRANSITION = Player.EVENT_MEDIA_ITEM_TRANSITION;
 
-  /** {@link Player#getCurrentTracks()} changed. */
+  /**
+   * {@link Player#getCurrentTracks()} changed, or a new {@link Timeline.Period}, ad, or repeated
+   * item has known tracks.
+   */
   @UnstableApi int EVENT_TRACKS_CHANGED = Player.EVENT_TRACKS_CHANGED;
 
   /** {@link Player#isLoading()} ()} changed. */
@@ -801,6 +804,10 @@ public interface AnalyticsListener {
 
   /**
    * Called when the tracks change.
+   *
+   * <p>This is called whenever {@link Player#getCurrentTracks()} changes, and will also re-trigger
+   * when a new {@link Timeline.Period}, ad, or repeated item has known tracks, even if they are the
+   * same as the previous ones.
    *
    * @param eventTime The event time.
    * @param tracks The tracks. Never null, but may be of length zero.

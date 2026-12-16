@@ -155,6 +155,7 @@ import org.jspecify.annotations.Nullable;
   private long currentPositionMs;
   private long lastSetPlayWhenReadyCalledTimeMs;
   private @Nullable PlayerInfo pendingPlayerInfo;
+  private boolean hasPendingPeriodTransitionForTracks;
   private Bundle sessionExtras;
 
   public MediaControllerImplBase(
@@ -2463,6 +2464,12 @@ import org.jspecify.annotations.Nullable;
     // snapshot of previous and new states so that listener invocations are triggered correctly.
     PlayerInfo oldPlayerInfo = this.playerInfo;
     this.playerInfo = newPlayerInfo;
+    if (!pendingMaskingSequencedFutureNumbers.isEmpty()
+        && hasPeriodChanged(
+            oldPlayerInfo, newPlayerInfo, positionDiscontinuityReason, mediaItemTransitionReason)) {
+      // Defer period-transition track callbacks until the session confirms the new period's tracks.
+      hasPendingPeriodTransitionForTracks = true;
+    }
 
     notifyPlayerInfoListenersWithReasons(
         oldPlayerInfo,
@@ -2470,7 +2477,8 @@ import org.jspecify.annotations.Nullable;
         timelineChangeReason,
         playWhenReadyChangeReason,
         positionDiscontinuityReason,
-        mediaItemTransitionReason);
+        mediaItemTransitionReason,
+        /* hasPeriodChangedForTracks= */ false);
   }
 
   @SuppressWarnings("deprecation") // Implementing and calling deprecated listener methods.
@@ -2480,7 +2488,8 @@ import org.jspecify.annotations.Nullable;
       @Player.TimelineChangeReason @Nullable Integer timelineChangeReason,
       @Player.PlayWhenReadyChangeReason @Nullable Integer playWhenReadyChangeReason,
       @Player.DiscontinuityReason @Nullable Integer positionDiscontinuityReason,
-      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason,
+      boolean hasPeriodChangedForTracks) {
 
     if (timelineChangeReason != null) {
       listeners.queueEvent(
@@ -2517,7 +2526,8 @@ import org.jspecify.annotations.Nullable;
             listener -> listener.onPlayerError(newPlayerError));
       }
     }
-    if (!oldPlayerInfo.currentTracks.equals(newPlayerInfo.currentTracks)) {
+    if (!oldPlayerInfo.currentTracks.equals(newPlayerInfo.currentTracks)
+        || (!newPlayerInfo.currentTracks.isEmpty() && hasPeriodChangedForTracks)) {
       listeners.queueEvent(
           /* eventFlag= */ Player.EVENT_TRACKS_CHANGED,
           listener -> listener.onTracksChanged(newPlayerInfo.currentTracks));
@@ -2984,13 +2994,58 @@ import org.jspecify.annotations.Nullable;
             ? finalPlayerInfo.playWhenReadyChangeReason
             : null;
 
+    boolean hasPeriodChangedForTracks =
+        hasPendingPeriodTransitionForTracks
+            || hasPeriodChanged(
+                oldPlayerInfo,
+                finalPlayerInfo,
+                positionDiscontinuityReason,
+                mediaItemTransitionReason);
+    hasPendingPeriodTransitionForTracks = false;
+
     notifyPlayerInfoListenersWithReasons(
         oldPlayerInfo,
         finalPlayerInfo,
         timelineChangeReason,
         playWhenReadyChangeReason,
         positionDiscontinuityReason,
-        mediaItemTransitionReason);
+        mediaItemTransitionReason,
+        hasPeriodChangedForTracks);
+  }
+
+  private static boolean hasPeriodChanged(
+      PlayerInfo oldPlayerInfo,
+      PlayerInfo newPlayerInfo,
+      @Player.DiscontinuityReason @Nullable Integer positionDiscontinuityReason,
+      @Player.MediaItemTransitionReason @Nullable Integer mediaItemTransitionReason) {
+    if (positionDiscontinuityReason == null) {
+      return false;
+    }
+    if (mediaItemTransitionReason != null) {
+      return true;
+    }
+    PositionInfo oldPositionInfo = oldPlayerInfo.sessionPositionInfo.positionInfo;
+    PositionInfo newPositionInfo = newPlayerInfo.sessionPositionInfo.positionInfo;
+    if (oldPositionInfo.adGroupIndex != newPositionInfo.adGroupIndex
+        || oldPositionInfo.adIndexInAdGroup != newPositionInfo.adIndexInAdGroup) {
+      return true;
+    }
+    @Nullable String oldPeriodUid = getPeriodUid(oldPlayerInfo);
+    @Nullable String newPeriodUid = getPeriodUid(newPlayerInfo);
+    if (oldPeriodUid != null && newPeriodUid != null) {
+      return !oldPeriodUid.equals(newPeriodUid);
+    }
+    return oldPositionInfo.mediaItemIndex != newPositionInfo.mediaItemIndex
+        || oldPositionInfo.periodIndex != newPositionInfo.periodIndex;
+  }
+
+  private static @Nullable String getPeriodUid(PlayerInfo playerInfo) {
+    int periodIndex = playerInfo.sessionPositionInfo.positionInfo.periodIndex;
+    if (periodIndex < 0 || periodIndex >= playerInfo.timeline.getPeriodCount()) {
+      return null;
+    }
+    Object periodUid = playerInfo.timeline.getUidOfPeriod(periodIndex);
+    return periodUid instanceof String ? (String) periodUid : null;
   }
 
   @SuppressWarnings("deprecation") // Calling deprecated listener method.
@@ -3496,7 +3551,7 @@ import org.jspecify.annotations.Nullable;
   private static Period getPeriodWithNewWindowIndex(
       Timeline timeline, int periodIndex, int windowIndex) {
     Period period = new Period();
-    timeline.getPeriod(periodIndex, period);
+    timeline.getPeriod(periodIndex, period, /* setIds= */ true);
     period.windowIndex = windowIndex;
     return period;
   }
