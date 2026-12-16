@@ -111,8 +111,7 @@ public class SequenceAssetLoaderTest {
             EditedMediaItemSequence.withVideoFrom(
                 ImmutableList.of(editedMediaItem, editedMediaItem)),
             assetLoaderFactory,
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false),
+            CompositionSettings.DEFAULT,
             listener,
             Clock.DEFAULT,
             Looper.myLooper());
@@ -176,8 +175,7 @@ public class SequenceAssetLoaderTest {
             sequence,
             new ExoPlayerAssetLoader.Factory(
                 context, new DefaultDecoderFactory.Builder(context).build(), clock),
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false),
+            CompositionSettings.DEFAULT,
             new SingleConsumerAssetLoaderListener(stallTrackingConsumer, exceptionRef),
             clock,
             looper);
