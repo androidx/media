@@ -563,7 +563,7 @@ public final class AudioTrackAudioOutputTest {
     assertThat(audioTrackAudioOutput.getPositionUs()).isEqualTo(isOffload ? 10_666 : 32_000);
   }
 
-  private static ByteBuffer createDtsHdBuffer(int coreBlockCount) {
+  /* package */ static ByteBuffer createDtsHdBuffer(int coreBlockCount) {
     ByteBuffer buffer = ByteBuffer.allocateDirect(160);
     buffer.putInt(0x7FFE8001).putInt(0xFC0007F0 | ((coreBlockCount - 1) << 18)).put((byte) 0x34);
     buffer.position(128);

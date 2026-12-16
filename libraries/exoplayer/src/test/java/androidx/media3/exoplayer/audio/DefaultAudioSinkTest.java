@@ -262,6 +262,42 @@ public final class DefaultAudioSinkTest {
         .onAudioSinkError(any(AudioSink.UnexpectedDiscontinuityException.class));
   }
 
+  @Config(sdk = 33)
+  @Test
+  public void handleBuffer_dtsHdWithDifferentCoreBlockCountsOffloaded_usesCachedCount()
+      throws Exception {
+    AtomicLong playoutPositionUs = new AtomicLong();
+    setUpPositionControlledAudioSink(playoutPositionUs, mock(AudioSink.Listener.class));
+    ShadowAudioSystem.setDirectPlaybackSupport(
+        Util.getAudioFormat(96_000, AudioFormat.CHANNEL_OUT_STEREO, C.ENCODING_DTS_HD),
+        AudioAttributes.DEFAULT.getPlatformAudioAttributes(),
+        AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED);
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
+            .setChannelCount(CHANNEL_COUNT_STEREO)
+            .setSampleRate(96_000)
+            .build();
+    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
+
+    assertThat(
+            defaultAudioSink.handleBuffer(
+                AudioTrackAudioOutputTest.createDtsHdBuffer(/* coreBlockCount= */ 16),
+                /* presentationTimeUs= */ 0,
+                /* encodedAccessUnitCount= */ 1))
+        .isTrue();
+    assertThat(
+            defaultAudioSink.handleBuffer(
+                AudioTrackAudioOutputTest.createDtsHdBuffer(/* coreBlockCount= */ 32),
+                /* presentationTimeUs= */ 10_666,
+                /* encodedAccessUnitCount= */ 1))
+        .isTrue();
+
+    playoutPositionUs.set(100_000);
+    assertThat(defaultAudioSink.getCurrentPositionUs(/* sourceEnded= */ false)).isEqualTo(10_666);
+  }
+
   @Test
   public void setOutputStreamOffset_withTimeline_updatesStreamMetadata() throws Exception {
     AtomicReference<AudioProcessor.StreamMetadata> streamMetadataReference =
