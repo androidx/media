@@ -354,6 +354,21 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   }
 
   /**
+   * Cancels any queued {@link #preload(long)} requests and, if a preloading {@link
+   * PreloadMediaPeriod} has continued loading after track selection, asynchronously stops active
+   * preloading and releases it on the preload thread.
+   *
+   * <p>Can be called from any thread, including while holding external locks, because clearing is
+   * always posted to the preload thread.
+   */
+  /* package */ void clearIfLoadedAsync() {
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+      preloadHandler.post(this::clearIfLoadedInternal);
+    }
+  }
+
+  /**
    * Cancels any queued {@link #preload(long)} requests and stops active preloading while preserving
    * any already-preloaded {@link PreloadMediaPeriod}.
    *
@@ -430,6 +445,13 @@ public final class PreloadMediaSource extends WrappingMediaSource {
     if (preloadingMediaPeriodAndKey != null) {
       mediaSource.releasePeriod(preloadingMediaPeriodAndKey.first.mediaPeriod);
       preloadingMediaPeriodAndKey = null;
+    }
+  }
+
+  private void clearIfLoadedInternal() {
+    if (preloadingMediaPeriodAndKey != null
+        && preloadingMediaPeriodAndKey.first.hasContinuedLoadingForCurrentTrackSelection()) {
+      clearInternal();
     }
   }
 

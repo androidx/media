@@ -147,6 +147,7 @@ public final class Flags {
    *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
    *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
    *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
+   *   <li>{@link #FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE}
    * </ul>
    */
   @Documented
@@ -187,6 +188,7 @@ public final class Flags {
         FLAG_MATCH_DASH_PERIODS_BY_ID,
         FLAG_STOP_PREEMPTED_PRELOADING,
         FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
+        FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE,
       })
   public @interface Flag {}
 
@@ -557,7 +559,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/449706805): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING = 32;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 33;
+  /**
+   * Flag to clear a loaded {@code PreloadMediaPeriod} in {@code DefaultPreloadManager} when its
+   * target preload status downgrades to {@code PreloadStatus.STAGE_TRACKS_SELECTED}.
+   *
+   * <p>When enabled, {@code DefaultPreloadManager} clears the {@code PreloadMediaPeriod} before
+   * re-preloading to {@code STAGE_TRACKS_SELECTED} if it has already continued loading samples
+   * after track selection, releasing buffered sample allocations. When disabled, the existing
+   * {@code PreloadMediaPeriod} and its buffered samples are retained.
+   */
+  @ExperimentalApi // TODO(b/597699114): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE = 33;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 34;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
