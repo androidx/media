@@ -123,6 +123,14 @@ import org.jspecify.annotations.Nullable;
     result.sendResult(/* result= */ null);
   }
 
+  public void release() {
+    connectedControllersManager.release();
+    for (ControllerInfo controller : connectedControllersManager.getConnectedControllers()) {
+      connectedControllersManager.removeController(controller);
+    }
+    onDestroy();
+  }
+
   public ControllerInfo createControllerInfo(RemoteUserInfo info, Bundle rootHints) {
     return new ControllerInfo(
         info,

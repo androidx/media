@@ -336,6 +336,9 @@
         legacy services only check for the presence of these keys. Similarly,
         remove these keys from `LibraryParams.extras` if they are `false` when a
         legacy `MediaBrowserCompat` connects to a `MediaLibraryService`.
+    *   Clean up the legacy browser service when a `MediaSession` is released. A
+        released session no longer sends updates to connected legacy
+        `MediaBrowserCompat` clients.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.

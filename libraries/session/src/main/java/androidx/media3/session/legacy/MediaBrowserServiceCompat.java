@@ -73,6 +73,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.collection.ArrayMap;
 import androidx.core.util.Pair;
 import androidx.media3.common.util.BundleCollectionUtil;
@@ -171,6 +172,8 @@ public abstract class MediaBrowserServiceCompat extends Service {
   }) // Using this before constructor completes
   final ServiceHandler handler = new ServiceHandler(/* service= */ this);
 
+  private volatile boolean released;
+
   MediaSessionCompat.@Nullable Token session;
 
   interface MediaBrowserServiceImpl {
@@ -244,6 +247,9 @@ public abstract class MediaBrowserServiceCompat extends Service {
 
     public @Nullable BrowserRoot onGetRoot(
         String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
+      if (released) {
+        return null;
+      }
       Bundle rootExtras = null;
       int clientPid = UNKNOWN_PID;
       if (Build.VERSION.SDK_INT >= 28) {
@@ -272,7 +278,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
       BrowserRoot root =
           MediaBrowserServiceCompat.this.onGetRoot(clientPackageName, clientUid, rootHints);
       curConnection = null;
-      if (root == null) {
+      if (root == null || released) {
         return null;
       }
       if (messenger != null) {
@@ -562,8 +568,11 @@ public abstract class MediaBrowserServiceCompat extends Service {
     @Override
     @MainThread
     public void handleMessage(Message msg) {
+      @Nullable MediaBrowserServiceCompat service = this.service;
       if (service != null) {
-        service.handleMessageInternal(msg);
+        if (!service.released) {
+          service.handleMessageInternal(msg);
+        }
       } else {
         removeCallbacksAndMessages(/* token= */ null);
       }
@@ -572,6 +581,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
     @MainThread
     public void release() {
       service = null;
+      removeCallbacksAndMessages(/* token= */ null);
     }
 
     @Override
@@ -861,7 +871,10 @@ public abstract class MediaBrowserServiceCompat extends Service {
             public void run() {
               final IBinder b = callbacks.asBinder();
               // Clear out the old subscriptions. We are getting new ones.
-              connections.remove(b);
+              ConnectionRecord old = connections.remove(b);
+              if (old != null) {
+                b.unlinkToDeath(old, 0);
+              }
 
               ConnectionRecord connection = null;
               Iterator<ConnectionRecord> iter = pendingConnections.iterator();
@@ -894,6 +907,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
                 b.linkToDeath(connection, 0);
               } catch (RemoteException e) {
                 Log.w(TAG, "IBinder is already dead.");
+                connections.remove(b);
               }
             }
           });
@@ -1089,11 +1103,35 @@ public abstract class MediaBrowserServiceCompat extends Service {
     impl.onCreate();
   }
 
+  /**
+   * Releases the service and cleans up all registered client connections.
+   *
+   * <p>May be called from any thread and is idempotent. The cleanup runs on the handler thread
+   * (synchronously if already on it, or posted to it otherwise).
+   */
   @CallSuper
-  @MainThread
   @Override
   public void onDestroy() {
+    released = true;
+    // Clear queued messages before posting releaseOnHandler so they do not run ahead of it;
+    // handler.release() repeats this to drop any messages queued after releaseOnHandler.
+    handler.removeCallbacksAndMessages(/* token= */ null);
+    handler.postOrRun(this::releaseOnHandler);
+  }
+
+  @VisibleForTesting
+  public boolean isReleased() {
+    return released;
+  }
+
+  @MainThread
+  private void releaseOnHandler() {
     handler.release();
+    for (int i = 0; i < connections.size(); i++) {
+      connections.keyAt(i).unlinkToDeath(connections.valueAt(i), /* flags= */ 0);
+    }
+    connections.clear();
+    pendingConnections.clear();
   }
 
   @Override

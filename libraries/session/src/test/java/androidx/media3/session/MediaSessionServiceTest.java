@@ -15,19 +15,27 @@
  */
 package androidx.media3.session;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.app.Application;
 import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.media.browse.MediaBrowser;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -40,8 +48,13 @@ import androidx.core.app.NotificationCompat;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
+import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.MediaLibraryService.LibraryParams;
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession;
+import androidx.media3.session.legacy.MediaBrowserServiceCompat;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
@@ -55,6 +68,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
@@ -1384,6 +1398,194 @@ public class MediaSessionServiceTest {
     serviceController.destroy();
   }
 
+  @Test
+  public void release_withBoundLegacyBrowserService_releasesLegacyBrowserService() {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+    service.onBind(new Intent(MediaBrowserServiceCompat.SERVICE_INTERFACE));
+    MediaSessionServiceLegacyStub legacyBrowserService =
+        session.getImpl().getLegacyBrowserService();
+    assertThat(legacyBrowserService).isNotNull();
+    assertThat(legacyBrowserService.isReleased()).isFalse();
+
+    session.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(legacyBrowserService.isReleased()).isTrue();
+    player.release();
+    serviceController.destroy();
+  }
+
+  @Test
+  public void getLegacyBrowserServiceBinder_afterRelease_returnsNullWithoutCreatingStub() {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    session.release();
+    ShadowLooper.idleMainLooper();
+
+    @Nullable IBinder binder = session.getLegacyBrowserServiceBinder();
+
+    assertThat(binder).isNull();
+    assertThat(session.getImpl().getLegacyBrowserService()).isNull();
+    player.release();
+  }
+
+  @Test
+  public void release_withConnectedLegacyBrowser_removesControllersAndReleasesFutures()
+      throws Exception {
+    AtomicBoolean onDisconnectedCalled = new AtomicBoolean();
+    ConnectedLegacyBrowser fixture =
+        connectLegacyBrowser(
+            "release_withConnectedLegacyBrowser",
+            new RootLibraryCallback() {
+              @Override
+              public void onDisconnected(
+                  MediaSession session, MediaSession.ControllerInfo controller) {
+                onDisconnectedCalled.set(true);
+              }
+            });
+    MediaSessionServiceLegacyStub legacyBrowserService =
+        fixture.session.getImpl().getLegacyBrowserService();
+    assertThat(legacyBrowserService).isNotNull();
+    ConnectedControllersManager<RemoteUserInfo> controllersManager =
+        legacyBrowserService.getConnectedControllersManager();
+    assertThat(controllersManager.getConnectedControllers()).hasSize(1);
+    MediaSession.ControllerInfo controller = controllersManager.getConnectedControllers().get(0);
+    SequencedFutureManager.SequencedFuture<SessionResult> pendingFuture =
+        controllersManager
+            .getSequencedFutureManager(controller)
+            .createSequencedFuture(new SessionResult(SessionError.ERROR_SESSION_DISCONNECTED));
+    assertThat(pendingFuture.isDone()).isFalse();
+
+    fixture.session.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(controllersManager.getConnectedControllers()).isEmpty();
+    assertThat(pendingFuture.isDone()).isTrue();
+    assertThat(pendingFuture.get().resultCode).isEqualTo(SessionError.ERROR_SESSION_DISCONNECTED);
+    assertThat(onDisconnectedCalled.get()).isFalse();
+    fixture.release();
+  }
+
+  @Test
+  public void frameworkLoad_afterSessionRelease_returnsNullWithoutCallingLibraryCallback() {
+    AtomicBoolean onGetChildrenCalled = new AtomicBoolean();
+    AtomicBoolean onGetItemCalled = new AtomicBoolean();
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaId("child_id")
+            .setMediaMetadata(
+                new MediaMetadata.Builder().setIsBrowsable(false).setIsPlayable(true).build())
+            .build();
+    ConnectedLegacyBrowser fixture =
+        connectLegacyBrowser(
+            "frameworkLoad_afterSessionRelease",
+            new RootLibraryCallback() {
+              @Override
+              public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(
+                  MediaLibrarySession session,
+                  MediaSession.ControllerInfo browser,
+                  String parentId,
+                  int page,
+                  int pageSize,
+                  @Nullable LibraryParams params) {
+                onGetChildrenCalled.set(true);
+                return immediateFuture(
+                    LibraryResult.ofItemList(ImmutableList.of(mediaItem), params));
+              }
+
+              @Override
+              public ListenableFuture<LibraryResult<MediaItem>> onGetItem(
+                  MediaLibrarySession session,
+                  MediaSession.ControllerInfo browser,
+                  String mediaId) {
+                onGetItemCalled.set(true);
+                return immediateFuture(LibraryResult.ofItem(mediaItem, /* params= */ null));
+              }
+            });
+    fixture.session.release();
+    ShadowLooper.idleMainLooper();
+    MediaBrowser.SubscriptionCallback subscriptionCallback =
+        spy(new MediaBrowser.SubscriptionCallback() {});
+    MediaBrowser.ItemCallback itemCallback = mock(MediaBrowser.ItemCallback.class);
+
+    fixture.browser.subscribe("parent_id", subscriptionCallback);
+    fixture.browser.getItem("item_id", itemCallback);
+    ShadowLooper.idleMainLooper();
+
+    assertThat(onGetChildrenCalled.get()).isFalse();
+    assertThat(onGetItemCalled.get()).isFalse();
+    verify(subscriptionCallback).onError("parent_id");
+    verify(subscriptionCallback, never()).onChildrenLoaded(any(), any());
+    if (SDK_INT >= 26) {
+      verify(itemCallback).onItemLoaded(/* item= */ null);
+      verify(itemCallback, never()).onError(any());
+    } else {
+      verify(itemCallback).onError("item_id");
+      verify(itemCallback, never()).onItemLoaded(any());
+    }
+    fixture.release();
+  }
+
+  @Test
+  public void release_whenApplicationThreadDead_removesLegacyBrowserControllers() throws Exception {
+    HandlerThread applicationThread = new HandlerThread("test-app-thread");
+    applicationThread.start();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(applicationThread.getLooper()) {
+          @Override
+          protected State getState() {
+            return new State.Builder().build();
+          }
+        };
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    service.session = session;
+    service.onBind(new Intent(MediaBrowserServiceCompat.SERVICE_INTERFACE));
+    MediaSessionServiceLegacyStub legacyBrowserService =
+        session.getImpl().getLegacyBrowserService();
+    assertThat(legacyBrowserService).isNotNull();
+    ConnectedControllersManager<RemoteUserInfo> controllersManager =
+        legacyBrowserService.getConnectedControllersManager();
+    RemoteUserInfo browserInfo =
+        new RemoteUserInfo(context.getPackageName(), /* pid= */ 1234, /* uid= */ 5678);
+    MediaSession.ControllerInfo controller =
+        legacyBrowserService.createControllerInfo(browserInfo, Bundle.EMPTY);
+    AtomicReference<SequencedFutureManager.SequencedFuture<SessionResult>> pendingFutureRef =
+        new AtomicReference<>();
+    CountDownLatch addedLatch = new CountDownLatch(1);
+    new Handler(applicationThread.getLooper())
+        .post(() -> {
+          controllersManager.addController(
+              browserInfo,
+              controller,
+              MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS,
+              MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS);
+          pendingFutureRef.set(
+              controllersManager
+                  .getSequencedFutureManager(controller)
+                  .createSequencedFuture(
+                      new SessionResult(SessionError.ERROR_SESSION_DISCONNECTED)));
+          addedLatch.countDown();
+        });
+    assertThat(addedLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    applicationThread.quit();
+    applicationThread.join(TIMEOUT_MS);
+    assertThat(applicationThread.isAlive()).isFalse();
+
+    session.release();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(legacyBrowserService.isReleased()).isTrue();
+    assertThat(controllersManager.getConnectedControllers()).isEmpty();
+    assertThat(pendingFutureRef.get().isDone()).isTrue();
+    serviceController.destroy();
+  }
+
   private void installPackage(String packageName, int uid) {
     ApplicationInfo applicationInfo = new ApplicationInfo();
     applicationInfo.packageName = packageName;
@@ -1409,6 +1611,87 @@ public class MediaSessionServiceTest {
       }
     }
     return null;
+  }
+
+  private ConnectedLegacyBrowser connectLegacyBrowser(
+      String sessionId, MediaLibrarySession.Callback callback) {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    MediaLibrarySession session =
+        new MediaLibrarySession.Builder(context, player, callback).setId(sessionId).build();
+    ServiceController<TestLibraryService> serviceController =
+        Robolectric.buildService(TestLibraryService.class);
+    TestLibraryService service = serviceController.create().get();
+    service.session = session;
+    IBinder binder = service.onBind(new Intent(MediaBrowserServiceCompat.SERVICE_INTERFACE));
+    ComponentName componentName = new ComponentName(context, TestLibraryService.class);
+    Shadows.shadowOf((Application) context)
+        .setComponentNameAndServiceForBindService(componentName, binder);
+    AtomicBoolean browserConnected = new AtomicBoolean();
+    MediaBrowser browser =
+        new MediaBrowser(
+            context,
+            componentName,
+            new MediaBrowser.ConnectionCallback() {
+              @Override
+              public void onConnected() {
+                browserConnected.set(true);
+              }
+            },
+            /* rootHints= */ null);
+    browser.connect();
+    ShadowLooper.idleMainLooper();
+    assertThat(browserConnected.get()).isTrue();
+    return new ConnectedLegacyBrowser(player, session, serviceController, browser);
+  }
+
+  private static class RootLibraryCallback implements MediaLibrarySession.Callback {
+    private static final MediaItem ROOT_ITEM =
+        new MediaItem.Builder()
+            .setMediaId("root_id")
+            .setMediaMetadata(
+                new MediaMetadata.Builder().setIsBrowsable(true).setIsPlayable(false).build())
+            .build();
+
+    @Override
+    public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(
+        MediaLibrarySession session,
+        MediaSession.ControllerInfo browser,
+        @Nullable LibraryParams params) {
+      return immediateFuture(LibraryResult.ofItem(ROOT_ITEM, params));
+    }
+  }
+
+  private static final class ConnectedLegacyBrowser {
+    private final ExoPlayer player;
+    private final MediaLibrarySession session;
+    private final ServiceController<TestLibraryService> serviceController;
+    private final MediaBrowser browser;
+
+    private ConnectedLegacyBrowser(
+        ExoPlayer player,
+        MediaLibrarySession session,
+        ServiceController<TestLibraryService> serviceController,
+        MediaBrowser browser) {
+      this.player = player;
+      this.session = session;
+      this.serviceController = serviceController;
+      this.browser = browser;
+    }
+
+    private void release() {
+      browser.disconnect();
+      player.release();
+      serviceController.destroy();
+    }
+  }
+
+  private static final class TestLibraryService extends MediaLibraryService {
+    private @Nullable MediaLibrarySession session;
+
+    @Override
+    public @Nullable MediaLibrarySession onGetSession(MediaSession.ControllerInfo controllerInfo) {
+      return session;
+    }
   }
 
   private static final class TestService extends MediaSessionService {
