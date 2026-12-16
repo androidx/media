@@ -18,6 +18,7 @@ package androidx.media3.exoplayer.audio;
 import static androidx.media3.exoplayer.audio.AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -25,22 +26,19 @@ import android.content.Context;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioProfile;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
+import androidx.media3.test.utils.FakeClock;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
-import org.robolectric.shadows.AudioDeviceInfoBuilder;
-import org.robolectric.shadows.AudioProfileBuilder;
 import org.robolectric.shadows.ShadowAudioTrack;
 
 /** Unit tests for {@link PassthroughAudioOutputProvider}. */
@@ -88,8 +86,7 @@ public final class PassthroughAudioOutputProviderTest {
     AudioOutput audioOutput = provider.getAudioOutput(outputConfig);
 
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_PCM_16BIT);
-    assertThat(outputConfig.channelMask)
-        .isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
+    assertThat(outputConfig.channelMask).isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
     assertThat(audioOutput).isInstanceOf(AudioTrackAudioOutput.class);
     audioOutput.release();
   }
@@ -111,7 +108,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31, maxSdk = 32)
   public void getFormatSupport_deviceWithTrueHdAndIec61937Encodings_isSupportedDirectly() {
     addOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_IEC61937);
 
@@ -123,7 +119,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31, maxSdk = 32)
   public void getFormatSupport_deviceWithTrueHdEncodingOnly_isNotSupportedDirectly() {
     addOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD);
 
@@ -133,7 +128,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31, maxSdk = 32)
   public void getFormatSupport_deviceWithIec61937EncodingOnly_isNotSupportedDirectly() {
     addOutputDevice(AudioFormat.ENCODING_IEC61937);
 
@@ -143,10 +137,30 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 33)
-  public void getFormatSupport_trueHdIec61937DirectProfile_isSupportedDirectly() {
-    addDeviceWithDirectProfile(
-        AudioFormat.ENCODING_DOLBY_TRUEHD, AudioProfile.AUDIO_ENCAPSULATION_TYPE_IEC61937);
+  public void getFormatSupport_deviceWithOtherEncodingsOnly_isNotSupportedDirectly() {
+    addOutputDevice(AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3);
+
+    assertThat(
+            provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build()).supportLevel)
+        .isNotEqualTo(FORMAT_SUPPORTED_DIRECTLY);
+  }
+
+  @Test
+  public void getFormatSupport_separateDevicesWithTrueHdAndIec61937_isNotSupportedDirectly() {
+    setOutputDevices(
+        createOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD),
+        createOutputDevice(AudioFormat.ENCODING_IEC61937));
+
+    assertThat(
+            provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build()).supportLevel)
+        .isNotEqualTo(FORMAT_SUPPORTED_DIRECTLY);
+  }
+
+  @Test
+  public void getFormatSupport_multipleDevicesWithOneSupportingBoth_isSupportedDirectly() {
+    setOutputDevices(
+        createOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD),
+        createOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_IEC61937));
 
     FormatSupport formatSupport =
         provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build());
@@ -156,40 +170,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 33)
-  public void getFormatSupport_trueHdDirectProfileWithoutEncapsulation_isNotSupportedDirectly() {
-    addDeviceWithDirectProfile(
-        AudioFormat.ENCODING_DOLBY_TRUEHD, AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE);
-
-    assertThat(
-            provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build()).supportLevel)
-        .isNotEqualTo(FORMAT_SUPPORTED_DIRECTLY);
-  }
-
-  @Test
-  @Config(minSdk = 33)
-  public void getFormatSupport_otherIec61937DirectProfile_isNotSupportedDirectly() {
-    addDeviceWithDirectProfile(
-        AudioFormat.ENCODING_E_AC3, AudioProfile.AUDIO_ENCAPSULATION_TYPE_IEC61937);
-
-    assertThat(
-            provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build()).supportLevel)
-        .isNotEqualTo(FORMAT_SUPPORTED_DIRECTLY);
-  }
-
-  @Test
-  @Config(minSdk = 33)
-  public void getFormatSupport_api33WithOnlyDeviceEncodings_isNotSupportedDirectly() {
-    // From API 33 only direct profiles are checked, not device encodings.
-    addOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_IEC61937);
-
-    assertThat(
-            provider.getFormatSupport(new FormatConfig.Builder(TRUEHD_FORMAT).build()).supportLevel)
-        .isNotEqualTo(FORMAT_SUPPORTED_DIRECTLY);
-  }
-
-  @Test
-  @Config(minSdk = 31)
   public void getOutputConfig_trueHd_returnsIec61937Config() throws Exception {
     addDeviceSupport();
     FormatConfig formatConfig =
@@ -203,8 +183,7 @@ public final class PassthroughAudioOutputProviderTest {
 
     assertThat(outputConfig.encoding).isEqualTo(C.ENCODING_DOLBY_TRUEHD);
     assertThat(outputConfig.sampleRate).isEqualTo(48_000);
-    assertThat(outputConfig.channelMask)
-        .isEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
+    assertThat(outputConfig.channelMask).isEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
     assertThat(outputConfig.bufferSize).isEqualTo(12 * TrueHdMatAudioOutput.IEC_61937_MAT_SIZE);
     assertThat(outputConfig.audioSessionId).isEqualTo(42);
     assertThat(outputConfig.isTunneling).isFalse();
@@ -213,7 +192,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31)
   public void getOutputConfig_trueHdWithPreferredBufferSize_usesPreferredBufferSize()
       throws Exception {
     addDeviceSupport();
@@ -224,7 +202,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31)
   public void getOutputConfig_trueHdWithTunneling_returnsTunnelingConfig() throws Exception {
     addDeviceSupport();
     FormatConfig formatConfig =
@@ -240,8 +217,7 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  public void getOutputConfig_trueHdWithoutDeviceSupport_doesNotUseIec61937ChannelMask()
-      throws Exception {
+  public void getOutputConfig_trueHdWithoutDeviceSupport_doesNotUseIec61937ChannelMask() {
     OutputConfig outputConfig;
     try {
       outputConfig = provider.getOutputConfig(new FormatConfig.Builder(TRUEHD_FORMAT).build());
@@ -250,12 +226,10 @@ public final class PassthroughAudioOutputProviderTest {
       return;
     }
 
-    assertThat(outputConfig.channelMask)
-        .isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
+    assertThat(outputConfig.channelMask).isNotEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
   }
 
   @Test
-  @Config(minSdk = 31)
   public void getAudioOutput_trueHd_returnsTrueHdMatAudioOutput() throws Exception {
     addDeviceSupport();
     OutputConfig outputConfig =
@@ -269,7 +243,6 @@ public final class PassthroughAudioOutputProviderTest {
   }
 
   @Test
-  @Config(minSdk = 31)
   public void getAudioOutput_trueHdWithTunneling_returnsTrueHdMatAudioOutput() throws Exception {
     addDeviceSupport();
     OutputConfig outputConfig =
@@ -286,42 +259,80 @@ public final class PassthroughAudioOutputProviderTest {
     audioOutput.release();
   }
 
-  /** Makes TrueHD IEC 61937 passthrough supported on the current API level. */
+  @Test
+  public void getAudioOutput_trueHdWithoutIec61937ChannelMask_isDelegated() throws Exception {
+    AudioOutputProvider delegate = mock(AudioOutputProvider.class);
+    AudioOutput delegatedOutput = mock(AudioOutput.class);
+    OutputConfig config =
+        new OutputConfig.Builder()
+            .setEncoding(C.ENCODING_DOLBY_TRUEHD)
+            .setSampleRate(48_000)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_7POINT1_SURROUND)
+            .build();
+    when(delegate.getAudioOutput(config)).thenReturn(delegatedOutput);
+    PassthroughAudioOutputProvider providerWithDelegate =
+        new PassthroughAudioOutputProvider(context, delegate);
+
+    AudioOutput audioOutput = providerWithDelegate.getAudioOutput(config);
+
+    assertThat(audioOutput).isSameInstanceAs(delegatedOutput);
+    verify(delegate).getAudioOutput(config);
+  }
+
+  @Test
+  public void setClock_delegatesToWrappedProvider() {
+    AudioOutputProvider delegate = mock(AudioOutputProvider.class);
+    PassthroughAudioOutputProvider providerWithDelegate =
+        new PassthroughAudioOutputProvider(context, delegate);
+    FakeClock clock = new FakeClock(/* initialTimeMs= */ 0);
+
+    providerWithDelegate.setClock(clock);
+
+    verify(delegate).setClock(clock);
+  }
+
+  @Test
+  public void getIec61937Header_returnsExpectedHeaderBytes() {
+    byte[] header =
+        PassthroughAudioOutputProvider.getIec61937Header(
+            TrueHdMatAudioOutput.TYPE_TRUEHD, (short) MatPacket.MAT_PACKET_SIZE);
+
+    assertThat(header)
+        .isEqualTo(
+            new byte[] {
+              (byte) 0xF8, 0x72, 0x4E, 0x1F, 0x00, 0x16, (byte) 0xEF, (byte) 0xF0
+            });
+  }
+
+  @Test
+  public void getIecSampleRate_returnsExpectedSampleRate() {
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(48_000)).isEqualTo(192_000);
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(96_000)).isEqualTo(192_000);
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(192_000)).isEqualTo(192_000);
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(44_100)).isEqualTo(176_400);
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(88_200)).isEqualTo(176_400);
+    assertThat(PassthroughAudioOutputProvider.getIecSampleRate(176_400)).isEqualTo(176_400);
+  }
+
+  /** Makes TrueHD IEC 61937 passthrough supported on the current output device. */
   private void addDeviceSupport() {
-    if (android.os.Build.VERSION.SDK_INT >= 33) {
-      addDeviceWithDirectProfile(
-          AudioFormat.ENCODING_DOLBY_TRUEHD, AudioProfile.AUDIO_ENCAPSULATION_TYPE_IEC61937);
-    } else {
-      addOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_IEC61937);
-    }
+    addOutputDevice(AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_IEC61937);
   }
 
   /** Adds an HDMI output device whose {@link AudioDeviceInfo#getEncodings()} returns encodings. */
   private void addOutputDevice(int... encodings) {
-    // Devices created by AudioDeviceInfoBuilder return null encodings before API 33, so mock it.
+    setOutputDevices(createOutputDevice(encodings));
+  }
+
+  private void setOutputDevices(AudioDeviceInfo... devices) {
+    shadowOf(audioManager).setOutputDevices(ImmutableList.copyOf(devices));
+  }
+
+  private static AudioDeviceInfo createOutputDevice(int... encodings) {
     AudioDeviceInfo device = mock(AudioDeviceInfo.class);
     when(device.getType()).thenReturn(AudioDeviceInfo.TYPE_HDMI);
     when(device.isSink()).thenReturn(true);
     when(device.getEncodings()).thenReturn(encodings);
-    shadowOf(audioManager).setOutputDevices(ImmutableList.of(device));
-  }
-
-  private void addDeviceWithDirectProfile(int encoding, int encapsulationType) {
-    AudioDeviceInfo device =
-        AudioDeviceInfoBuilder.newBuilder()
-            .setType(AudioDeviceInfo.TYPE_HDMI)
-            .setProfiles(ImmutableList.of(createProfile(encoding, encapsulationType)))
-            .build();
-    shadowOf(audioManager).addOutputDeviceWithDirectProfiles(device);
-  }
-
-  private static AudioProfile createProfile(int encoding, int encapsulationType) {
-    return AudioProfileBuilder.newBuilder()
-        .setFormat(encoding)
-        .setSamplingRates(new int[] {48_000, 192_000})
-        .setChannelMasks(new int[] {AudioFormat.CHANNEL_OUT_7POINT1_SURROUND})
-        .setChannelIndexMasks(new int[] {})
-        .setEncapsulationType(encapsulationType)
-        .build();
+    return device;
   }
 }

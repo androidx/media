@@ -15,14 +15,10 @@
  */
 package androidx.media3.exoplayer.audio;
 
-import static android.os.Build.VERSION.SDK_INT;
-
 import android.content.Context;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioProfile;
-import android.os.Build;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -30,7 +26,6 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
 import java.nio.ByteBuffer;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -105,37 +100,23 @@ public final class PassthroughAudioOutputProvider extends ForwardingAudioOutputP
 
   private boolean isTrueHdIec61937Supported(FormatConfig formatConfig) {
     if (audioManager != null) {
-      if (SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        // This is a likely point of failure in the future.  As far as I know, no device currently
-        // exists that meets true criteria.
-        List<AudioProfile> profiles =
-            audioManager.getDirectProfilesForAttributes(formatConfig.audioAttributes.getPlatformAudioAttributes());
-        for (AudioProfile profile : profiles) {
-          if (profile.getFormat() == AudioFormat.ENCODING_DOLBY_TRUEHD &&
-              profile.getEncapsulationType() == AudioProfile.AUDIO_ENCAPSULATION_TYPE_IEC61937) {
-            return true;
-          }
-        }
-        return false;
-      } else {
-        AudioDeviceInfo[] infos = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-        if (infos != null) {
+      AudioDeviceInfo[] infos = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+      if (infos != null) {
+        for (AudioDeviceInfo info : infos) {
           boolean trueHd = false;
           boolean iec61937 = false;
-          for (AudioDeviceInfo info : infos) {
-            for (int encoding : info.getEncodings()) {
-              switch (encoding) {
-                case AudioFormat.ENCODING_DOLBY_TRUEHD:
-                  trueHd = true;
-                  break;
-                case AudioFormat.ENCODING_IEC61937:
-                  iec61937 = true;
-                  break;
-              }
+          for (int encoding : info.getEncodings()) {
+            switch (encoding) {
+              case AudioFormat.ENCODING_DOLBY_TRUEHD:
+                trueHd = true;
+                break;
+              case AudioFormat.ENCODING_IEC61937:
+                iec61937 = true;
+                break;
             }
-            if (trueHd && iec61937) {
-              return true;
-            }
+          }
+          if (trueHd && iec61937) {
+            return true;
           }
         }
       }
