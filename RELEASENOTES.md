@@ -98,6 +98,12 @@
         is guarded by
         `Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING`, which is
         enabled in canary mode.
+    *   Keep tracks disabled by `ScrubbingModeParameters.disabledTrackTypes`
+        logically selected in `Player.getCurrentTracks()` and avoid
+        `Player.Listener.onTracksChanged` callbacks on scrubbing mode
+        transitions. This is guarded by
+        `Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING`, which is enabled in
+        canary mode.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

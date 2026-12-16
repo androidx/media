@@ -148,6 +148,7 @@ public final class Flags {
    *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
    *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
    *   <li>{@link #FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE}
+   *   <li>{@link #FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING}
    * </ul>
    */
   @Documented
@@ -189,6 +190,7 @@ public final class Flags {
         FLAG_STOP_PREEMPTED_PRELOADING,
         FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
         FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE,
+        FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING,
       })
   public @interface Flag {}
 
@@ -571,7 +573,23 @@ public final class Flags {
   @ExperimentalApi // TODO(b/597699114): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE = 33;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 34;
+  /**
+   * Flag to keep tracks disabled by {@code ScrubbingModeParameters.disabledTrackTypes} logically
+   * selected in {@link Player#getCurrentTracks()} during scrubbing mode.
+   *
+   * <p>When enabled, scrubbing mode disables streams and renderers for {@code
+   * ScrubbingModeParameters.disabledTrackTypes} internally without modifying {@code TrackSelector}
+   * parameters, so {@link Player#getCurrentTracks()} continues to reflect the logical track
+   * selection and redundant {@link Player.Listener#onTracksChanged(Tracks)} callbacks are omitted
+   * when {@link Tracks} is unchanged within the same period (including on scrubbing mode
+   * transitions). When disabled, scrubbing mode modifies {@code TrackSelector} parameters directly
+   * and exposes the deselected tracks via {@link Player#getCurrentTracks()} and {@link
+   * Player.Listener#onTracksChanged(Tracks)}.
+   */
+  @ExperimentalApi // TODO(b/596948039): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING = 34;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 35;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
