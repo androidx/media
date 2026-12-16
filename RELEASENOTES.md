@@ -391,6 +391,10 @@
         default.
     *   Fix an issue in `media3-ui-compose-material3` where moving D-pad focus
         horizontally onto `ProgressSlider` triggered an unintended seek.
+    *   Fix an issue in
+        `WearUnsuitableOutputPlaybackSuppressionResolverListener` where playback
+        paused by audio becoming noisy right before audio output became
+        unsuitable would not auto-resume when a suitable output reconnected.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
