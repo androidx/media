@@ -298,6 +298,9 @@
     *   Limit the error response body read into
         `HttpDataSource.InvalidResponseCodeException.responseBody` in
         `HttpDataSource` implementations to 64 KiB.
+    *   Fix `RawResourceDataSource` to accept negative integer resource IDs in
+        `android.resource://` URIs, such as resources in dynamic feature modules
+        ([#3628](https://github.com/androidx/media/issues/3628)).
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
