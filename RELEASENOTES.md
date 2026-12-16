@@ -470,6 +470,8 @@
     *   Remove `DefaultDrmSessionManagerProvider.setDrmUserAgent(String)`. Pass
         a custom `DataSource.Factory` to
         `setDrmHttpDataSourceFactory(DataSource.Factory)` instead.
+    *   Remove `DefaultMediaSourceFactory.AdsLoaderProvider`. Use
+        `AdsLoader.Provider` instead.
     *   Remove `DefaultMuxer.Factory(long)`. Use
         `DefaultMuxer.Factory.setVideoDurationUs(long)` instead.
     *   Remove
