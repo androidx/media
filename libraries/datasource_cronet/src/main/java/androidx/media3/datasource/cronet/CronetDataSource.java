@@ -41,6 +41,7 @@ import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpUtil;
 import androidx.media3.datasource.RedirectedUriCache;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.datasource.UnexpectedEndOfInputTracker;
 import com.google.common.base.Ascii;
 import com.google.common.base.Predicate;
 import com.google.common.net.HttpHeaders;
@@ -523,11 +524,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   private final @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
   private final RedirectedUriCache redirectedUriCache;
+  private final UnexpectedEndOfInputTracker unexpectedEndOfInputTracker;
 
   // Accessed by the calling thread only.
   private boolean transferStarted;
   private long bytesRemaining;
-  private boolean hasReadSinceOpen;
+  private long totalBytesRead;
   private @Nullable Map<String, String> pendingOpenRequestHeaders;
   private @Nullable DataSpec pendingOpenRequestDataSpec;
 
@@ -629,6 +631,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     clock = Clock.DEFAULT;
     this.readBufferSize = readBufferSize;
     this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
+    unexpectedEndOfInputTracker = new UnexpectedEndOfInputTracker(TAG);
     requestProperties = new RequestProperties();
     operation = new ConditionVariable();
   }
@@ -697,7 +700,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     operation.close();
     resetConnectTimeout();
     currentDataSpec = dataSpec;
-    hasReadSinceOpen = false;
+    unexpectedEndOfInputTracker.reset();
+    totalBytesRead = 0;
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
     DataSpec requestDataSpec =
@@ -810,16 +814,23 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
     // Calculate the content length.
     if (!isCompressed(responseInfo)) {
+      long contentLength =
+          HttpUtil.getContentLength(
+              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH),
+              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
       if (dataSpec.length != C.LENGTH_UNSET) {
         bytesRemaining = dataSpec.length;
       } else {
-        long contentLength =
-            HttpUtil.getContentLength(
-                getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH),
-                getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         bytesRemaining =
             contentLength != C.LENGTH_UNSET ? (contentLength - bytesToSkip) : C.LENGTH_UNSET;
       }
+      unexpectedEndOfInputTracker.onOpen(
+          dataSpec,
+          responseCode,
+          contentLength,
+          bytesToSkip,
+          /* hasTransferEncoding= */ getFirstHeader(responseHeaders, HttpHeaders.TRANSFER_ENCODING)
+              != null);
     } else {
       // If the response is compressed then the content length will be that of the compressed data
       // which isn't what we want. Always use the dataSpec length in this case.
@@ -854,11 +865,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       try {
         readInternal(readBuffer, castNonNull(currentDataSpec));
       } catch (HttpDataSourceException e) {
-        redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+        redirectedUriCache.onReadFailure(/* hasReadBytes= */ totalBytesRead > 0, e);
         throw e;
       }
 
       if (finished) {
+        unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
         bytesRemaining = 0;
         return C.RESULT_END_OF_INPUT;
       }
@@ -882,7 +894,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
-    hasReadSinceOpen = true;
+    totalBytesRead += bytesRead;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -933,7 +945,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
         if (bytesRemaining != C.LENGTH_UNSET) {
           bytesRemaining -= copyBytes;
         }
-        hasReadSinceOpen = true;
+        totalBytesRead += copyBytes;
         bytesTransferred(copyBytes);
         return copyBytes;
       }
@@ -944,11 +956,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     try {
       readInternal(buffer, castNonNull(currentDataSpec));
     } catch (HttpDataSourceException e) {
-      redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+      redirectedUriCache.onReadFailure(/* hasReadBytes= */ totalBytesRead > 0, e);
       throw e;
     }
 
     if (finished) {
+      unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
       bytesRemaining = 0;
       return C.RESULT_END_OF_INPUT;
     }
@@ -959,7 +972,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
-    hasReadSinceOpen = true;
+    totalBytesRead += bytesRead;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -975,7 +988,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     responseInfo = null;
     exception = null;
     finished = false;
-    hasReadSinceOpen = false;
+    unexpectedEndOfInputTracker.reset();
+    totalBytesRead = 0;
     redirectedUriCache.onClose();
     if (transferStarted) {
       transferStarted = false;

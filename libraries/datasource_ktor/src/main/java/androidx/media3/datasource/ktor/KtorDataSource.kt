@@ -28,6 +28,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
 import androidx.media3.datasource.RedirectedUriCache
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.UnexpectedEndOfInputTracker
 import com.google.common.base.Predicate
 import com.google.common.collect.ImmutableSortedSet
 import com.google.common.collect.Maps
@@ -70,6 +71,8 @@ private constructor(
   private val requestProperties: HttpDataSource.RequestProperties,
   reuseRedirectedUri: Boolean,
 ) : BaseDataSource(/* isNetwork= */ true), HttpDataSource {
+
+  private val unexpectedEndOfInputTracker = UnexpectedEndOfInputTracker(TAG)
 
   private var dataSpec: DataSpec? = null
   private var response: HttpResponse? = null
@@ -116,6 +119,7 @@ private constructor(
     this.dataSpec = dataSpec
     bytesRead = 0
     bytesToRead = 0
+    unexpectedEndOfInputTracker.reset()
     transferInitializing(dataSpec)
 
     val requestHeaders = buildRequestHeaders(dataSpec)
@@ -259,18 +263,25 @@ private constructor(
 
     val bytesToSkip = if (responseCode != 206 && dataSpec.position != 0L) dataSpec.position else 0L
 
+    val contentLength =
+      HttpUtil.getContentLength(
+        httpResponse.headers[HttpHeaders.CONTENT_LENGTH],
+        httpResponse.headers[HttpHeaders.CONTENT_RANGE],
+      )
     if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
       bytesToRead = dataSpec.length
     } else {
-      val contentLength =
-        HttpUtil.getContentLength(
-          httpResponse.headers[HttpHeaders.CONTENT_LENGTH],
-          httpResponse.headers[HttpHeaders.CONTENT_RANGE],
-        )
       bytesToRead =
         if (contentLength != C.LENGTH_UNSET.toLong()) contentLength - bytesToSkip
         else C.LENGTH_UNSET.toLong()
     }
+    unexpectedEndOfInputTracker.onOpen(
+      dataSpec,
+      responseCode,
+      contentLength,
+      bytesToSkip,
+      /* hasTransferEncoding= */ HttpHeaders.TRANSFER_ENCODING in httpResponse.headers,
+    )
 
     connectionEstablished = true
     transferStarted(dataSpec)
@@ -330,6 +341,7 @@ private constructor(
     redirectedUriCache.onClose()
     response = null
     dataSpec = null
+    unexpectedEndOfInputTracker.reset()
   }
 
   @Throws(HttpDataSource.HttpDataSourceException::class)
@@ -428,6 +440,7 @@ private constructor(
       // readAvailable also returns -1 if the channel was closed because of an error (e.g. the
       // connection was lost before the end of the response body), so rethrow the cause if present.
       channel.closedCause?.let { throw it }
+      unexpectedEndOfInputTracker.onEndOfInput(bytesRead)
       return C.RESULT_END_OF_INPUT
     }
 

@@ -373,6 +373,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
   /** The default read timeout, in milliseconds. */
   @UnstableApi public static final int DEFAULT_READ_TIMEOUT_MILLIS = 8 * 1000;
 
+  private static final String TAG = "HttpEngineDataSource";
+
   // The size of read buffer passed to cronet UrlRequest.read().
   private static final int READ_BUFFER_SIZE_BYTES = 32 * 1024;
 
@@ -392,11 +394,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
   private @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
   private final RedirectedUriCache redirectedUriCache;
+  private final UnexpectedEndOfInputTracker unexpectedEndOfInputTracker;
 
   // Accessed by the calling thread only.
   private boolean transferStarted;
   private long bytesRemaining;
-  private boolean hasReadSinceOpen;
+  private long totalBytesRead;
 
   private @Nullable DataSpec currentDataSpec;
   private @Nullable UrlRequestWrapper currentUrlRequestWrapper;
@@ -443,6 +446,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     this.contentTypePredicate = contentTypePredicate;
     this.keepPostFor302Redirects = keepPostFor302Redirects;
     this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
+    unexpectedEndOfInputTracker = new UnexpectedEndOfInputTracker(TAG);
     clock = Clock.DEFAULT;
     requestProperties = new RequestProperties();
     operation = new ConditionVariable();
@@ -512,7 +516,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     operation.close();
     resetConnectTimeout();
     currentDataSpec = dataSpec;
-    hasReadSinceOpen = false;
+    unexpectedEndOfInputTracker.reset();
+    totalBytesRead = 0;
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
     UrlRequestWrapper urlRequestWrapper;
@@ -616,16 +621,23 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
 
     // Calculate the content length.
     if (!isCompressed(responseInfo)) {
+      long contentLength =
+          HttpUtil.getContentLength(
+              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH),
+              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
       if (dataSpec.length != C.LENGTH_UNSET) {
         bytesRemaining = dataSpec.length;
       } else {
-        long contentLength =
-            HttpUtil.getContentLength(
-                getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH),
-                getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         bytesRemaining =
             contentLength != C.LENGTH_UNSET ? (contentLength - bytesToSkip) : C.LENGTH_UNSET;
       }
+      unexpectedEndOfInputTracker.onOpen(
+          dataSpec,
+          responseCode,
+          contentLength,
+          bytesToSkip,
+          /* hasTransferEncoding= */ getFirstHeader(responseHeaders, HttpHeaders.TRANSFER_ENCODING)
+              != null);
     } else {
       // If the response is compressed then the content length will be that of the compressed data
       // which isn't what we want. Always use the dataSpec length in this case.
@@ -660,11 +672,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
       try {
         readInternal(readBuffer, castNonNull(currentDataSpec));
       } catch (HttpDataSourceException e) {
-        redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+        redirectedUriCache.onReadFailure(/* hasReadBytes= */ totalBytesRead > 0, e);
         throw e;
       }
 
       if (finished) {
+        unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
         bytesRemaining = 0;
         return C.RESULT_END_OF_INPUT;
       }
@@ -688,7 +701,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
-    hasReadSinceOpen = true;
+    totalBytesRead += bytesRead;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -739,7 +752,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         if (bytesRemaining != C.LENGTH_UNSET) {
           bytesRemaining -= copyBytes;
         }
-        hasReadSinceOpen = true;
+        totalBytesRead += copyBytes;
         bytesTransferred(copyBytes);
         return copyBytes;
       }
@@ -750,11 +763,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     try {
       readInternal(buffer, castNonNull(currentDataSpec));
     } catch (HttpDataSourceException e) {
-      redirectedUriCache.onReadFailure(hasReadSinceOpen, e);
+      redirectedUriCache.onReadFailure(/* hasReadBytes= */ totalBytesRead > 0, e);
       throw e;
     }
 
     if (finished) {
+      unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
       bytesRemaining = 0;
       return C.RESULT_END_OF_INPUT;
     }
@@ -765,7 +779,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     if (bytesRemaining != C.LENGTH_UNSET) {
       bytesRemaining -= bytesRead;
     }
-    hasReadSinceOpen = true;
+    totalBytesRead += bytesRead;
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -784,7 +798,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     responseInfo = null;
     exception = null;
     finished = false;
-    hasReadSinceOpen = false;
+    unexpectedEndOfInputTracker.reset();
+    totalBytesRead = 0;
     redirectedUriCache.onClose();
     if (transferStarted) {
       transferStarted = false;
