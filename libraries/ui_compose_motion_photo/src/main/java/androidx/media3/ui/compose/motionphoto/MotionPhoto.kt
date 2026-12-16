@@ -23,6 +23,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -127,10 +128,16 @@ fun MotionPhoto(
         ),
       label = "photoAlpha",
     )
-  val isPhotoOpaque by remember(photoAlphaState) { derivedStateOf { photoAlphaState.value >= 1f } }
+  val isVideoExposed by remember { derivedStateOf { photoAlphaState.value < 1f } }
+  if (isVideoExposed) {
+    DisposableEffect(state) {
+      val overlay = state.registerNonOpaqueOverlay()
+      onDispose { overlay.complete(Unit) }
+    }
+  }
   var retainContentFrameForClear by remember { mutableStateOf(false) }
   Box(modifier = modifier) {
-    if (state.player != null || retainContentFrameForClear || !isPhotoOpaque) {
+    if (state.player != null || retainContentFrameForClear || isVideoExposed) {
       ContentFrame(
         player = state.player,
         surfaceType = surfaceType,

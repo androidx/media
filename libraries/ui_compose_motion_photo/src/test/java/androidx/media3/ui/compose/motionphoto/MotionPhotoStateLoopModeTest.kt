@@ -158,6 +158,7 @@ class MotionPhotoStateLoopModeTest {
           player,
           initialConfig = MotionPhotoConfig(rangeEnd = Boundary.START_OF_VIDEO.plusMs(500L)),
         )
+      state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(400L)
       player.setPositionSupplierDrivenBy(mainClock.scheduler)
@@ -351,14 +352,14 @@ class MotionPhotoStateLoopModeTest {
           ),
       )
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 200L)
+    val overlay = state.registerNonOpaqueOverlay()
     mainClock.autoAdvance = false
     player.setPosition(750L)
     player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
     state.showStillPhoto()
-    mainClock.advanceTimeBy(100L)
     val positionMidTransitionMs = player.currentPosition
-    mainClock.advanceTimeBy(100L)
+    completePhotoCrossfade(overlay)
 
     assertThat(positionMidTransitionMs).isEqualTo(750L)
     assertThat(player.currentPosition).isEqualTo(400L)
@@ -824,15 +825,15 @@ class MotionPhotoStateLoopModeTest {
           ),
       )
     renderFirstFrameAndCompleteTransition(player, transitionDurationMs = 200L)
+    val overlay = state.registerNonOpaqueOverlay()
     mainClock.autoAdvance = false
     player.setPosition(750L)
     player.setPositionSupplierDrivenBy(mainClock.scheduler)
     state.showStillPhoto()
-    mainClock.advanceTimeBy(100L)
 
     state.config = state.config.copy(loopMode = MotionPhotoConfig.LOOP_MODE_FROM_PHOTO_FRAME)
     val positionMidTransitionMs = runOnIdle { player.currentPosition }
-    mainClock.advanceTimeBy(100L)
+    completePhotoCrossfade(overlay)
 
     assertThat(positionMidTransitionMs).isEqualTo(750L)
     assertThat(player.currentPosition).isEqualTo(400L)
@@ -856,16 +857,16 @@ class MotionPhotoStateLoopModeTest {
             resumeVideoFromPreviousPosition = true,
           ),
       )
+    val overlay = state.registerNonOpaqueOverlay()
     player.renderFirstFrame(true)
     runOnIdle { state.showStillPhoto() }
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
 
     runOnIdle { assertThat(seekPositionsMs).isEmpty() }
 
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+    completePhotoCrossfade(overlay)
 
     assertThat(seekPositionsMs).containsExactly(600L)
   }
@@ -888,9 +889,9 @@ class MotionPhotoStateLoopModeTest {
             resumeVideoFromPreviousPosition = true,
           ),
       )
+    state.registerNonOpaqueOverlay()
     player.renderFirstFrame(true)
     runOnIdle { state.showStillPhoto() }
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val listener = mock(Player.Listener::class.java)
     player.addListener(listener)
     player.setTracks(createTracksWithMotionPhotoMetadata(photoPresentationTimestampUs = 600_000L))
