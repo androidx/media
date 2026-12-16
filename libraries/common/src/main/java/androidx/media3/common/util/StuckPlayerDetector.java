@@ -59,6 +59,7 @@ public final class StuckPlayerDetector {
   private final StuckPlayingDetector stuckPlayingDetector;
   private final StuckPlayingNotEndingDetector stuckPlayingNotEndingDetector;
   private final StuckSuppressedDetector stuckSuppressedDetector;
+  private boolean released;
 
   /**
    * Creates the stuck player detector.
@@ -110,11 +111,15 @@ public final class StuckPlayerDetector {
 
   /** Releases the stuck player detector. */
   public void release() {
+    released = true;
     handler.removeCallbacksAndMessages(/* token= */ null);
     player.removeListener(playerListener);
   }
 
   private void onPlayerEvents() {
+    if (released) {
+      return;
+    }
     stuckBufferingDetector.update();
     stuckPlayingDetector.update();
     stuckPlayingNotEndingDetector.update();

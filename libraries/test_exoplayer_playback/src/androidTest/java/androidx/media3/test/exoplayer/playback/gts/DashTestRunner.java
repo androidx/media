@@ -20,6 +20,7 @@ import static androidx.media3.test.exoplayer.playback.gts.GtsTestUtil.isL1Widevi
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
+import android.app.Activity;
 import android.content.Context;
 import android.os.Build;
 import android.view.Display;
@@ -412,16 +413,24 @@ import org.jspecify.annotations.Nullable;
       }
     }
 
-    private static float getMaxDisplayRefreshRate(@Nullable Context context) {
-      if (context == null) {
+    private static float getMaxDisplayRefreshRate(@Nullable Activity activity) {
+      if (activity == null) {
         return Format.NO_VALUE;
       }
-      WindowManager windowManager =
-          (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-      if (windowManager == null || windowManager.getDefaultDisplay() == null) {
+      @Nullable Display display;
+      if (Build.VERSION.SDK_INT >= 30) {
+        display = activity.getDisplay();
+      } else {
+        WindowManager windowManager =
+            (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
+        @SuppressWarnings("deprecation") // Activity.getDisplay() is only available from API 30.
+        @Nullable Display defaultDisplay =
+            windowManager != null ? windowManager.getDefaultDisplay() : null;
+        display = defaultDisplay;
+      }
+      if (display == null) {
         return Format.NO_VALUE;
       }
-      Display display = windowManager.getDefaultDisplay();
       float maxRefreshRate = display.getMode().getRefreshRate();
       if (Build.VERSION.SDK_INT >= 31) {
         for (float alternativeRefreshRate : display.getMode().getAlternativeRefreshRates()) {

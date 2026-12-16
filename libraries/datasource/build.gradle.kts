@@ -37,5 +37,6 @@ dependencies {
   testImplementation(libs.truth)
   testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)
+  testImplementation(libs.test.parameter.injector)
   testImplementation(project(":test-utils"))
 }

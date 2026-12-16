@@ -22,6 +22,7 @@ androidXLeanbackVersion = "1.0.0"
 androidxAnnotationExperimentalVersion = "1.3.1"
 androidxAnnotationVersion = "1.6.0"
 androidxAppCompatVersion = "1.7.0"
+androidxCollectionComposeVersion = "1.5.0"
 androidxCollectionVersion = "1.2.0"
 # See https://developer.android.com/develop/ui/compose/bom/bom-mapping
 androidxComposeBomVersion = "2026.11.01"
@@ -80,7 +81,7 @@ playServicesMediaEffectEnhancementVersion = "16.0.0-beta08"
 playServicesMediaEffectStudioSoundVersion = "16.0.0-beta02"
 playServicesTfliteVersion = "16.1.0"
 protobufVersion = "4.31.1"
-robolectricVersion = "4.17"
+robolectricVersion = "4.18.1"
 runnerVersion = "1.7.0"
 testParameterInjectorVersion = "1.22"
 truthVersion = "1.4.0"
@@ -96,6 +97,7 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 androidx-annotation-experimental = { group = "androidx.annotation", name = "annotation-experimental", version.ref = "androidxAnnotationExperimentalVersion" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppCompatVersion" }
 androidx-collection = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionVersion" }
+androidx-collection-compose = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionComposeVersion" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBomVersion" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation"}
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3"}
@@ -170,7 +172,6 @@ mockito-core = { group = "org.mockito", name = "mockito-core", version.ref = "mo
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttpVersion" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttpVersion" }
 okhttp-mockwebserver3 = { group = "com.squareup.okhttp3", name = "mockwebserver3", version.ref = "okhttpMockwebserver3Version" }
-okhttp-urlconnection = { group = "com.squareup.okhttp3", name = "okhttp-urlconnection", version.ref = "okhttpVersion" }
 play-services-cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "playServicesCronetVersion" }
 play-services-media-effect-enhancement = { group = "com.google.android.gms", name = "play-services-media-effect-enhancement", version.ref = "playServicesMediaEffectEnhancementVersion" }
 play-services-media-effect-studiosound = { group = "com.google.android.gms", name = "play-services-media-effect-studiosound", version.ref = "playServicesMediaEffectStudioSoundVersion" }

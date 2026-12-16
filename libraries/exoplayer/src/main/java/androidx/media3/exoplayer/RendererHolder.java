@@ -863,7 +863,9 @@ import org.jspecify.annotations.Nullable;
   public boolean supportsResetPositionWithoutKeyFrameReset(
       MediaPeriodHolder playingPeriod, long positionUs) {
     Renderer renderer = getRendererReadingFromPeriod(playingPeriod);
-    return renderer != null && renderer.supportsResetPositionWithoutKeyFrameReset(positionUs);
+    return renderer != null
+        && !renderer.isCurrentStreamFinal()
+        && renderer.supportsResetPositionWithoutKeyFrameReset(positionUs);
   }
 
   /**

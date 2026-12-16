@@ -324,7 +324,8 @@ public class DashManifestParserTest {
                 ApplicationProvider.getApplicationContext(),
                 SAMPLE_MPD_LIVE_LOCATION_REDIRECT_RELATIVE));
     Uri expectedLocation = Uri.parse("https://example.com/a/relative/redirect.mpd");
-    assertThat(manifest.location).isEqualTo(expectedLocation);
+    assertThat(manifest.locations).hasSize(1);
+    assertThat(manifest.locations.get(0).url).isEqualTo(expectedLocation);
   }
 
   @Test
@@ -337,7 +338,8 @@ public class DashManifestParserTest {
                 ApplicationProvider.getApplicationContext(),
                 SAMPLE_MPD_LIVE_LOCATION_REDIRECT_ABSOLUTE));
     Uri expectedLocation = Uri.parse("https://example2.com/absolute/redirect.mpd");
-    assertThat(manifest.location).isEqualTo(expectedLocation);
+    assertThat(manifest.locations).hasSize(1);
+    assertThat(manifest.locations.get(0).url).isEqualTo(expectedLocation);
   }
 
   @Test
@@ -1913,10 +1915,8 @@ public class DashManifestParserTest {
 
   private static long getAvailabilityTimeOffsetUs(AdaptationSet adaptationSet) {
     assertThat(adaptationSet.representations).isNotEmpty();
-    Representation representation = adaptationSet.representations.get(0);
-    assertThat(representation).isInstanceOf(Representation.MultiSegmentRepresentation.class);
-    SegmentBase.MultiSegmentBase segmentBase =
-        ((Representation.MultiSegmentRepresentation) representation).segmentBase;
-    return segmentBase.availabilityTimeOffsetUs;
+    DashSegmentIndex index = adaptationSet.representations.get(0).getIndex();
+    assertThat(index).isNotNull();
+    return index.getAvailabilityTimeOffsetUs();
   }
 }

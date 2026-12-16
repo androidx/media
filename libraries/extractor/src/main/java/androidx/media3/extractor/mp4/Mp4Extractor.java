@@ -517,10 +517,14 @@ public final class Mp4Extractor implements Extractor {
         enterReadingAtomHeaderState();
       }
     } else if (shouldParseLeafAtom(atomType)) {
-      // We don't support parsing of leaf atoms that define extended atom sizes, or that have
-      // lengths greater than Integer.MAX_VALUE.
-      checkState(atomHeaderBytesRead == Mp4Box.HEADER_SIZE);
-      checkState(atomSize <= Integer.MAX_VALUE);
+      if (atomHeaderBytesRead != Mp4Box.HEADER_SIZE) {
+        throw ParserException.createForUnsupportedContainerFeature(
+            "Leaf atom defines extended atom size (unsupported).");
+      }
+      if (atomSize > Integer.MAX_VALUE) {
+        throw ParserException.createForUnsupportedContainerFeature(
+            "Leaf atom with length > 2147483647 (unsupported).");
+      }
       ParsableByteArray atomData = new ParsableByteArray((int) atomSize);
       System.arraycopy(atomHeader.getData(), 0, atomData.getData(), 0, Mp4Box.HEADER_SIZE);
       this.atomData = atomData;

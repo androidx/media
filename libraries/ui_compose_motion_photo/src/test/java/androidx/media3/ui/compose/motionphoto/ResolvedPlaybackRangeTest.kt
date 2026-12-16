@@ -19,6 +19,7 @@ package androidx.media3.ui.compose.motionphoto
 import androidx.media3.common.C
 import androidx.media3.ui.compose.motionphoto.MotionPhotoConfig.Boundary
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.common.testing.EqualsTester
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,12 +40,11 @@ class ResolvedPlaybackRangeTest {
 
     assertThat(range)
       .isEqualTo(
-        ResolvedPlaybackRange(
+        ResolvedPlaybackRange.NonEmpty(
           startPositionUs = 0L,
           endPositionUs = C.TIME_END_OF_SOURCE,
           clippingEndPositionUs = C.TIME_END_OF_SOURCE,
           startSeekPositionMs = 0L,
-          isEmpty = false,
           didFallbackToEndOfVideo = false,
         )
       )
@@ -62,12 +62,11 @@ class ResolvedPlaybackRangeTest {
 
     assertThat(range)
       .isEqualTo(
-        ResolvedPlaybackRange(
+        ResolvedPlaybackRange.NonEmpty(
           startPositionUs = 0L,
           endPositionUs = 400_000L,
           clippingEndPositionUs = 400_000L + PHOTO_FRAME_TIMESTAMP_TOLERANCE_US,
           startSeekPositionMs = 0L,
-          isEmpty = false,
           didFallbackToEndOfVideo = false,
         )
       )
@@ -83,8 +82,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = false,
       )
 
-    assertThat(range.isEmpty).isTrue()
-    assertThat(range.didFallbackToEndOfVideo).isFalse()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -99,12 +97,11 @@ class ResolvedPlaybackRangeTest {
 
     assertThat(range)
       .isEqualTo(
-        ResolvedPlaybackRange(
+        ResolvedPlaybackRange.NonEmpty(
           startPositionUs = 0L,
           endPositionUs = C.TIME_END_OF_SOURCE,
           clippingEndPositionUs = C.TIME_END_OF_SOURCE,
           startSeekPositionMs = 0L,
-          isEmpty = false,
           didFallbackToEndOfVideo = true,
         )
       )
@@ -122,9 +119,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startPositionUs).isEqualTo(0L)
-    assertThat(range.endPositionUs).isEqualTo(C.TIME_END_OF_SOURCE)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = C.TIME_END_OF_SOURCE,
+          clippingEndPositionUs = C.TIME_END_OF_SOURCE,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -139,7 +143,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -158,7 +162,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -173,7 +177,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -188,7 +192,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -208,8 +212,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startSeekPositionMs).isEqualTo(300L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 900_000L,
+          clippingEndPositionUs = 900_000L,
+          startSeekPositionMs = 300L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -225,8 +237,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startSeekPositionMs).isEqualTo(0L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = 400_000L,
+          clippingEndPositionUs = 400_000L + PHOTO_FRAME_TIMESTAMP_TOLERANCE_US,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -241,8 +261,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startSeekPositionMs).isEqualTo(0L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = C.TIME_END_OF_SOURCE,
+          clippingEndPositionUs = C.TIME_END_OF_SOURCE,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -261,11 +289,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.didFallbackToEndOfVideo).isTrue()
-    assertThat(range.startPositionUs).isEqualTo(700_000L)
-    assertThat(range.endPositionUs).isEqualTo(C.TIME_END_OF_SOURCE)
-    assertThat(range.clippingEndPositionUs).isEqualTo(C.TIME_END_OF_SOURCE)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 700_000L,
+          endPositionUs = C.TIME_END_OF_SOURCE,
+          clippingEndPositionUs = C.TIME_END_OF_SOURCE,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = true,
+        )
+      )
   }
 
   @Test
@@ -280,9 +313,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.endPositionUs).isEqualTo(500_000L)
-    assertThat(range.clippingEndPositionUs).isEqualTo(500_000L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 500_000L,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -301,8 +341,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startSeekPositionMs).isEqualTo(0L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 400_000L,
+          endPositionUs = C.TIME_END_OF_SOURCE,
+          clippingEndPositionUs = C.TIME_END_OF_SOURCE,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -317,8 +365,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
-    assertThat(range.endPositionUs).isEqualTo(0L)
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -333,8 +380,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
-    assertThat(range.didFallbackToEndOfVideo).isTrue()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = true))
   }
 
   @Test
@@ -347,9 +393,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
-    assertThat(range.endPositionUs).isEqualTo(0L)
-    assertThat(range.clippingEndPositionUs).isEqualTo(0L)
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -364,10 +408,16 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isFalse()
-    assertThat(range.startPositionUs).isEqualTo(0L)
-    assertThat(range.endPositionUs).isEqualTo(800_000L)
-    assertThat(range.clippingEndPositionUs).isEqualTo(800_000L)
+    assertThat(range)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = 800_000L,
+          clippingEndPositionUs = 800_000L,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
   }
 
   @Test
@@ -389,12 +439,11 @@ class ResolvedPlaybackRangeTest {
 
     assertThat(range)
       .isEqualTo(
-        ResolvedPlaybackRange(
+        ResolvedPlaybackRange.NonEmpty(
           startPositionUs = 0L,
           endPositionUs = 750_000L,
           clippingEndPositionUs = 750_000L,
           startSeekPositionMs = 650L,
-          isEmpty = false,
           didFallbackToEndOfVideo = false,
         )
       )
@@ -414,12 +463,11 @@ class ResolvedPlaybackRangeTest {
 
     assertThat(range)
       .isEqualTo(
-        ResolvedPlaybackRange(
+        ResolvedPlaybackRange.NonEmpty(
           startPositionUs = 0L,
           endPositionUs = 450_000L,
           clippingEndPositionUs = 450_000L + PHOTO_FRAME_TIMESTAMP_TOLERANCE_US,
           startSeekPositionMs = 0L,
-          isEmpty = false,
           didFallbackToEndOfVideo = false,
         )
       )
@@ -437,8 +485,7 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(range.isEmpty).isTrue()
-    assertThat(range.didFallbackToEndOfVideo).isFalse()
+    assertThat(range).isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
   }
 
   @Test
@@ -466,8 +513,95 @@ class ResolvedPlaybackRangeTest {
         areTracksKnownOrUnavailable = true,
       )
 
-    assertThat(startAtPhotoRange.isEmpty).isTrue()
-    assertThat(loopFromPhotoRange.isEmpty).isFalse()
-    assertThat(loopFromPhotoRange.startSeekPositionMs).isEqualTo(0L)
+    assertThat(startAtPhotoRange)
+      .isEqualTo(ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false))
+    assertThat(loopFromPhotoRange)
+      .isEqualTo(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 0L,
+          endPositionUs = C.TIME_END_OF_SOURCE,
+          clippingEndPositionUs = C.TIME_END_OF_SOURCE,
+          startSeekPositionMs = 0L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+  }
+
+  @Test
+  fun resolvedPlaybackRange_equalsAndHashCode_useAllProperties() {
+    val baseNonEmpty =
+      ResolvedPlaybackRange.NonEmpty(
+        startPositionUs = 100_000L,
+        endPositionUs = 500_000L,
+        clippingEndPositionUs = 501_000L,
+        startSeekPositionMs = 200L,
+        didFallbackToEndOfVideo = false,
+      )
+
+    EqualsTester()
+      .addEqualityGroup(
+        ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false),
+        ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = false),
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = true),
+        ResolvedPlaybackRange.Empty(didFallbackToEndOfVideo = true),
+      )
+      .addEqualityGroup(
+        baseNonEmpty,
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 501_000L,
+          startSeekPositionMs = 200L,
+          didFallbackToEndOfVideo = false,
+        ),
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 200_000L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 501_000L,
+          startSeekPositionMs = 200L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 600_000L,
+          clippingEndPositionUs = 501_000L,
+          startSeekPositionMs = 200L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 502_000L,
+          startSeekPositionMs = 200L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 501_000L,
+          startSeekPositionMs = 300L,
+          didFallbackToEndOfVideo = false,
+        )
+      )
+      .addEqualityGroup(
+        ResolvedPlaybackRange.NonEmpty(
+          startPositionUs = 100_000L,
+          endPositionUs = 500_000L,
+          clippingEndPositionUs = 501_000L,
+          startSeekPositionMs = 200L,
+          didFallbackToEndOfVideo = true,
+        )
+      )
+      .testEquals()
   }
 }

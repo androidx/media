@@ -24,8 +24,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.media.ResourceBusyException;
 import android.os.Looper;
 import androidx.media3.common.C;
 import androidx.media3.common.DrmInitData;
@@ -36,14 +39,20 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionManager.DrmSessionReference;
 import androidx.media3.exoplayer.drm.ExoMediaDrm.AppManagedProvider;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.test.utils.FakeExoMediaDrm;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -76,7 +85,8 @@ public class DefaultDrmSessionManagerTest {
 
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
     drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
     drmSessionManager.prepare();
@@ -187,7 +197,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -212,7 +223,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -234,7 +246,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -258,7 +271,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -281,7 +295,7 @@ public class DefaultDrmSessionManagerTest {
   public void managerRelease_mediaDrmNotReleasedUntilLastSessionReleased() throws Exception {
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
             .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, new AppManagedProvider(exoMediaDrm))
@@ -417,6 +431,331 @@ public class DefaultDrmSessionManagerTest {
   }
 
   @Test(timeout = 10_000)
+  public void maxConcurrentSessionsExceeded_recoverableRetry_doesNotReportSessionManagerError() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormatWithDrmInitData =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setMaxConcurrentSessions(1).build())
+            .setSessionKeepaliveMs(10_000)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DrmSession firstDrmSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(firstDrmSession);
+    firstDrmSession.release(/* eventDispatcher= */ null);
+
+    DrmSessionEventListener eventListener = mock(DrmSessionEventListener.class);
+    DrmSessionEventListener.EventDispatcher eventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), eventListener);
+    DrmSession secondDrmSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(eventDispatcher, secondFormatWithDrmInitData));
+    waitForOpenedWithKeys(secondDrmSession);
+    ShadowLooper.idleMainLooper();
+
+    verify(eventListener, never()).onDrmSessionManagerError(anyInt(), any(), any());
+    secondDrmSession.release(eventDispatcher);
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void preacquireSession_maxConcurrentSessionsExceeded_doesNotEvictPreacquired() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormatWithDrmInitData =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setMaxConcurrentSessions(1).build())
+            .setSessionKeepaliveMs(C.TIME_UNSET)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    AtomicBoolean firstKeysLoaded = new AtomicBoolean();
+    DrmSessionEventListener.EventDispatcher firstEventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    firstEventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(),
+        new DrmSessionEventListener() {
+          @Override
+          public void onDrmKeysLoaded(
+              int windowIndex,
+              MediaSource.@Nullable MediaPeriodId mediaPeriodId,
+              KeyRequestInfo keyRequestInfo) {
+            firstKeysLoaded.set(true);
+          }
+        });
+    DrmSessionReference firstReference =
+        drmSessionManager.preacquireSession(firstEventDispatcher, FORMAT_WITH_DRM_INIT_DATA);
+    while (!firstKeysLoaded.get()) {
+      ShadowLooper.idleMainLooper();
+    }
+    DrmSessionEventListener secondEventListener = mock(DrmSessionEventListener.class);
+    DrmSessionEventListener.EventDispatcher secondEventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    secondEventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(), secondEventListener);
+
+    DrmSessionReference secondReference =
+        drmSessionManager.preacquireSession(secondEventDispatcher, secondFormatWithDrmInitData);
+    ShadowLooper.idleMainLooper();
+
+    ArgumentCaptor<Exception> errorCaptor = ArgumentCaptor.forClass(Exception.class);
+    verify(secondEventListener).onDrmSessionManagerError(anyInt(), any(), errorCaptor.capture());
+    assertThat(errorCaptor.getValue()).isInstanceOf(ResourceBusyException.class);
+    DrmSession firstSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    assertThat(firstSession.getState()).isEqualTo(DrmSession.STATE_OPENED_WITH_KEYS);
+    assertThat(licenseServer.getReceivedSchemeDatas()).hasSize(1);
+    firstSession.release(/* eventDispatcher= */ null);
+    firstReference.release();
+    secondReference.release();
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void acquireSession_unrecoverableResourceBusy_transitionsToErrorAndNotifies() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormatWithDrmInitData =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setMaxConcurrentSessions(1).build())
+            .setSessionKeepaliveMs(10_000)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DrmSession firstSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(firstSession);
+    DrmSessionEventListener eventListener = mock(DrmSessionEventListener.class);
+    DrmSessionEventListener.EventDispatcher eventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), eventListener);
+
+    DrmSession secondSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(eventDispatcher, secondFormatWithDrmInitData));
+    ShadowLooper.idleMainLooper();
+
+    assertThat(firstSession.getState()).isEqualTo(DrmSession.STATE_OPENED_WITH_KEYS);
+    assertThat(secondSession.getState()).isEqualTo(DrmSession.STATE_ERROR);
+    assertThat(secondSession.getError()).hasCauseThat().isInstanceOf(ResourceBusyException.class);
+    ArgumentCaptor<Exception> errorCaptor = ArgumentCaptor.forClass(Exception.class);
+    verify(eventListener).onDrmSessionManagerError(anyInt(), any(), errorCaptor.capture());
+    assertThat(errorCaptor.getValue()).isInstanceOf(ResourceBusyException.class);
+    firstSession.release(/* eventDispatcher= */ null);
+    secondSession.release(eventDispatcher);
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void onProvisionCompleted_sessionReleasedWhileQueued_doesNotReopen() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormatWithDrmInitData =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setProvisionsRequired(1).build())
+            .setSessionKeepaliveMs(C.TIME_UNSET)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    AtomicReference<@Nullable DrmSession> firstSessionRef = new AtomicReference<>();
+    AtomicReference<@Nullable DrmSession> secondSessionRef = new AtomicReference<>();
+    DrmSessionEventListener.EventDispatcher firstEventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    DrmSessionEventListener.EventDispatcher secondEventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    firstEventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(),
+        new DrmSessionEventListener() {
+          @Override
+          public void onDrmSessionAcquired(
+              int windowIndex, MediaSource.@Nullable MediaPeriodId mediaPeriodId, int state) {
+            @Nullable DrmSession secondSession = secondSessionRef.get();
+            if (secondSession != null && secondSession.getState() != DrmSession.STATE_RELEASED) {
+              secondSession.release(secondEventDispatcher);
+            }
+          }
+        });
+    secondEventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(),
+        new DrmSessionEventListener() {
+          @Override
+          public void onDrmSessionAcquired(
+              int windowIndex, MediaSource.@Nullable MediaPeriodId mediaPeriodId, int state) {
+            @Nullable DrmSession firstSession = firstSessionRef.get();
+            if (firstSession != null && firstSession.getState() != DrmSession.STATE_RELEASED) {
+              firstSession.release(firstEventDispatcher);
+            }
+          }
+        });
+
+    DrmSession firstSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(firstEventDispatcher, FORMAT_WITH_DRM_INIT_DATA));
+    firstSessionRef.set(firstSession);
+    DrmSession secondSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(secondEventDispatcher, secondFormatWithDrmInitData));
+    secondSessionRef.set(secondSession);
+    while (firstSession.getState() != DrmSession.STATE_OPENED_WITH_KEYS
+        && secondSession.getState() != DrmSession.STATE_OPENED_WITH_KEYS) {
+      ShadowLooper.idleMainLooper();
+    }
+    ShadowLooper.idleMainLooper();
+
+    assertThat(ImmutableList.of(firstSession.getState(), secondSession.getState()))
+        .containsExactly(DrmSession.STATE_OPENED_WITH_KEYS, DrmSession.STATE_RELEASED);
+    if (firstSession.getState() != DrmSession.STATE_RELEASED) {
+      firstSession.release(firstEventDispatcher);
+    }
+    if (secondSession.getState() != DrmSession.STATE_RELEASED) {
+      secondSession.release(secondEventDispatcher);
+    }
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void keepaliveEnabled_unopenedSessionReleased_releasesImmediately() {
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setProvisionsRequired(1).build())
+            .setSessionKeepaliveMs(10_000)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DrmSession pendingSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    assertThat(pendingSession.getState()).isEqualTo(DrmSession.STATE_OPENING);
+
+    pendingSession.release(/* eventDispatcher= */ null);
+
+    assertThat(pendingSession.getState()).isEqualTo(DrmSession.STATE_RELEASED);
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void keepaliveEnabled_errorSessionReleased_releasesImmediately() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormat =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID,
+                uuid -> new FakeExoMediaDrm.Builder().setMaxConcurrentSessions(1).build())
+            .setSessionKeepaliveMs(10_000)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DrmSession firstSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(firstSession);
+    DrmSession failedSession =
+        checkNotNull(drmSessionManager.acquireSession(/* eventDispatcher= */ null, secondFormat));
+    assertThat(failedSession.getState()).isEqualTo(DrmSession.STATE_ERROR);
+
+    failedSession.release(/* eventDispatcher= */ null);
+
+    assertThat(failedSession.getState()).isEqualTo(DrmSession.STATE_RELEASED);
+    firstSession.release(/* eventDispatcher= */ null);
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void onProvisionCompleted_preacquiredSessionAlsoAcquiredThenReleased_doesNotReleaseSelf() {
+    ImmutableList<DrmInitData.SchemeData> secondSchemeDatas =
+        ImmutableList.of(DRM_SCHEME_DATAS.get(0).copyWithData(TestUtil.createByteArray(4, 5, 6)));
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS, secondSchemeDatas);
+    Format secondFormat =
+        new Format.Builder().setDrmInitData(new DrmInitData(secondSchemeDatas)).build();
+    FakeExoMediaDrm exoMediaDrm =
+        new FakeExoMediaDrm.Builder().setMaxConcurrentSessions(1).setProvisionsRequired(1).build();
+    DrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, new AppManagedProvider(exoMediaDrm))
+            .setSessionKeepaliveMs(C.TIME_UNSET)
+            .setMultiSession(true)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DrmSession firstSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(firstSession);
+    ShadowLooper.idleMainLooper();
+    exoMediaDrm.resetProvisioning();
+
+    DrmSessionReference secondPreacquiredReference =
+        drmSessionManager.preacquireSession(/* eventDispatcher= */ null, secondFormat);
+    shadowOf(Looper.getMainLooper()).runOneTask();
+    DrmSession secondSession =
+        checkNotNull(drmSessionManager.acquireSession(/* eventDispatcher= */ null, secondFormat));
+    secondSession.release(/* eventDispatcher= */ null);
+    while (secondSession.getState() == DrmSession.STATE_OPENING) {
+      ShadowLooper.idleMainLooper();
+    }
+
+    assertThat(firstSession.getState()).isEqualTo(DrmSession.STATE_OPENED_WITH_KEYS);
+    assertThat(secondSession.getState()).isEqualTo(DrmSession.STATE_ERROR);
+    assertThat(secondSession.getError()).hasCauseThat().isInstanceOf(ResourceBusyException.class);
+    secondPreacquiredReference.release();
+    firstSession.release(/* eventDispatcher= */ null);
+    drmSessionManager.release();
+    exoMediaDrm.release();
+  }
+
+  @Test(timeout = 10_000)
   public void maxConcurrentSessionsExceeded_allPreacquiredAndKeepaliveSessionsEagerlyReleased()
       throws Exception {
     maxConcurrentSessionsExceededAllPreacquiredAndKeepaliveSessionsEagerlyReleased(
@@ -547,7 +886,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .setSessionKeepaliveMs(10_000)
             .build(/* mediaDrmCallback= */ licenseServer);
 
@@ -595,7 +935,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -640,7 +981,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -676,7 +1018,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             // Disable keepalive
             .setSessionKeepaliveMs(C.TIME_UNSET)
             .build(/* mediaDrmCallback= */ licenseServer);
@@ -717,7 +1060,7 @@ public class DefaultDrmSessionManagerTest {
 
   @Test(timeout = 10_000)
   public void keyRefreshEvent_triggersKeyRefresh() throws Exception {
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
@@ -758,7 +1101,7 @@ public class DefaultDrmSessionManagerTest {
 
   @Test(timeout = 10_000)
   public void keyRefreshEvent_whileManagerIsReleasing_triggersKeyRefresh() throws Exception {
-    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm();
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
     FakeExoMediaDrm.LicenseServer licenseServer =
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DrmSessionManager drmSessionManager =
@@ -796,6 +1139,212 @@ public class DefaultDrmSessionManagerTest {
 
     drmSession.release(/* eventDispatcher= */ null);
     exoMediaDrm.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void keyRefreshEvent_superseded_ignoresCompletedStaleResponse() throws Exception {
+    FakeExoMediaDrm exoMediaDrm = new FakeExoMediaDrm.Builder().build();
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
+    AtomicInteger keyRequestCount = new AtomicInteger();
+    MediaDrmCallback callback =
+        new MediaDrmCallback() {
+          @Override
+          public Response executeProvisionRequest(UUID uuid, ExoMediaDrm.ProvisionRequest request)
+              throws MediaDrmCallbackException {
+            return licenseServer.executeProvisionRequest(uuid, request);
+          }
+
+          @Override
+          public Response executeKeyRequest(UUID uuid, ExoMediaDrm.KeyRequest request)
+              throws MediaDrmCallbackException {
+            if (keyRequestCount.incrementAndGet() == 2) {
+              // Return an invalid key response for the first renewal; if not ignored as stale,
+              // FakeExoMediaDrm.provideKeyResponse throws IllegalArgumentException.
+              return new Response(TestUtil.createByteArray(9, 9, 9));
+            }
+            return licenseServer.executeKeyRequest(uuid, request);
+          }
+        };
+    AtomicInteger keysLoadedCount = new AtomicInteger();
+    AtomicInteger errorCount = new AtomicInteger();
+    DrmSessionEventListener.EventDispatcher eventDispatcher =
+        new DrmSessionEventListener.EventDispatcher();
+    eventDispatcher.addEventListener(
+        Util.createHandlerForCurrentLooper(),
+        new DrmSessionEventListener() {
+          @Override
+          public void onDrmKeysLoaded(
+              int windowIndex,
+              MediaSource.@Nullable MediaPeriodId mediaPeriodId,
+              KeyRequestInfo keyRequestInfo) {
+            keysLoadedCount.incrementAndGet();
+          }
+
+          @Override
+          public void onDrmSessionManagerError(
+              int windowIndex, MediaSource.@Nullable MediaPeriodId mediaPeriodId, Exception error) {
+            errorCount.incrementAndGet();
+          }
+        });
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, new AppManagedProvider(exoMediaDrm))
+            .build(callback);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    DefaultDrmSession drmSession =
+        (DefaultDrmSession)
+            checkNotNull(
+                drmSessionManager.acquireSession(eventDispatcher, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(drmSession);
+    ShadowLooper mainLooper = shadowOf(Looper.getMainLooper());
+    mainLooper.idle();
+
+    // Start the first renewal and wait until its future completes and enqueues its playback
+    // callback before superseding it with a second renewal.
+    drmSession.onMediaDrmEvent(ExoMediaDrm.EVENT_KEY_REQUIRED);
+    while (mainLooper.isIdle()) {
+      // Wait for the background renewal request to post its catchingAsync completion onto
+      // mainLooper.
+    }
+    // Complete the catchingAsync future so FutureCallback.onSuccess is enqueued onto mainLooper
+    // before superseding it.
+    mainLooper.runOneTask();
+    drmSession.onMediaDrmEvent(ExoMediaDrm.EVENT_KEY_REQUIRED);
+    while (keysLoadedCount.get() < 2) {
+      assertThat(errorCount.get()).isEqualTo(0);
+      mainLooper.idle();
+    }
+
+    assertThat(keyRequestCount.get()).isEqualTo(3);
+    assertThat(keysLoadedCount.get()).isEqualTo(2);
+    assertThat(errorCount.get()).isEqualTo(0);
+    assertThat(drmSession.getError()).isNull();
+    drmSession.release(eventDispatcher);
+    drmSessionManager.release();
+    exoMediaDrm.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void keyRequest_retried_callsLoadErrorPolicyOnPlaybackThread() throws Exception {
+    Thread playbackThread = Thread.currentThread();
+    List<Thread> policyThreads = new CopyOnWriteArrayList<>();
+    List<String> policyCalls = new CopyOnWriteArrayList<>();
+    List<Long> retryTaskIds = new CopyOnWriteArrayList<>();
+    List<Long> concludedTaskIds = new CopyOnWriteArrayList<>();
+    LoadErrorHandlingPolicy recordingPolicy =
+        new DefaultLoadErrorHandlingPolicy() {
+          @Override
+          public int getMinimumLoadableRetryCount(int dataType) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("getMinimumLoadableRetryCount");
+            return super.getMinimumLoadableRetryCount(dataType);
+          }
+
+          @Override
+          public long getRetryDelayMsFor(LoadErrorInfo loadErrorInfo) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("getRetryDelayMsFor");
+            retryTaskIds.add(loadErrorInfo.loadEventInfo.loadTaskId);
+            return 0;
+          }
+
+          @Override
+          public void onLoadTaskConcluded(long loadTaskId) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("onLoadTaskConcluded");
+            concludedTaskIds.add(loadTaskId);
+          }
+        };
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        new FakeExoMediaDrm.LicenseServer.Builder()
+            .addAllowedSchemeDatas(DRM_SCHEME_DATAS)
+            .setFailedRequestCount(1)
+            .build();
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
+            .setLoadErrorHandlingPolicy(recordingPolicy)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+
+    DrmSession drmSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    waitForOpenedWithKeys(drmSession);
+
+    assertThat(ImmutableSet.copyOf(policyThreads)).containsExactly(playbackThread);
+    assertThat(policyCalls)
+        .containsExactly(
+            "getMinimumLoadableRetryCount", "getRetryDelayMsFor", "onLoadTaskConcluded")
+        .inOrder();
+    assertThat(retryTaskIds).hasSize(1);
+    assertThat(concludedTaskIds).containsExactlyElementsIn(retryTaskIds);
+    drmSession.release(/* eventDispatcher= */ null);
+    drmSessionManager.release();
+  }
+
+  @Test(timeout = 10_000)
+  public void release_duringFailingKeyRequest_concludesOnPlaybackThread() {
+    Thread playbackThread = Thread.currentThread();
+    List<Thread> policyThreads = new CopyOnWriteArrayList<>();
+    List<String> policyCalls = new CopyOnWriteArrayList<>();
+    LoadErrorHandlingPolicy recordingPolicy =
+        new DefaultLoadErrorHandlingPolicy() {
+          @Override
+          public int getMinimumLoadableRetryCount(int dataType) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("getMinimumLoadableRetryCount");
+            return super.getMinimumLoadableRetryCount(dataType);
+          }
+
+          @Override
+          public long getRetryDelayMsFor(LoadErrorInfo loadErrorInfo) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("getRetryDelayMsFor");
+            return 0;
+          }
+
+          @Override
+          public void onLoadTaskConcluded(long loadTaskId) {
+            policyThreads.add(Thread.currentThread());
+            policyCalls.add("onLoadTaskConcluded");
+          }
+        };
+    FakeExoMediaDrm.LicenseServer licenseServer =
+        new FakeExoMediaDrm.LicenseServer.Builder()
+            .addAllowedSchemeDatas(DRM_SCHEME_DATAS)
+            .setFailedRequestCount(1)
+            .build();
+    DefaultDrmSessionManager drmSessionManager =
+        new DefaultDrmSessionManager.Builder()
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
+            .setSessionKeepaliveMs(C.TIME_UNSET)
+            .setLoadErrorHandlingPolicy(recordingPolicy)
+            .build(/* mediaDrmCallback= */ licenseServer);
+    drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);
+    drmSessionManager.prepare();
+    ShadowLooper mainLooper = shadowOf(Looper.getMainLooper());
+    mainLooper.idle();
+
+    DrmSession drmSession =
+        checkNotNull(
+            drmSessionManager.acquireSession(
+                /* eventDispatcher= */ null, FORMAT_WITH_DRM_INIT_DATA));
+    while (mainLooper.isIdle()) {
+      // Wait for the failed attempt to post its catchingAsync callback onto mainLooper.
+    }
+    drmSession.release(/* eventDispatcher= */ null);
+    mainLooper.idle();
+
+    assertThat(ImmutableSet.copyOf(policyThreads)).containsExactly(playbackThread);
+    assertThat(policyCalls).containsExactly("onLoadTaskConcluded");
+    drmSessionManager.release();
   }
 
   @Test
@@ -1053,7 +1602,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
 
     assertThrows(
@@ -1074,7 +1624,8 @@ public class DefaultDrmSessionManagerTest {
         FakeExoMediaDrm.LicenseServer.allowingSchemeDatas(DRM_SCHEME_DATAS);
     DefaultDrmSessionManager drmSessionManager =
         new DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm())
+            .setUuidAndExoMediaDrmProvider(
+                DRM_SCHEME_UUID, uuid -> new FakeExoMediaDrm.Builder().build())
             .build(/* mediaDrmCallback= */ licenseServer);
 
     drmSessionManager.setPlayer(/* playbackLooper= */ Looper.myLooper(), PlayerId.UNSET);

@@ -19,12 +19,17 @@ import static androidx.media3.common.C.FORMAT_EXCEEDS_CAPABILITIES;
 import static androidx.media3.common.C.FORMAT_HANDLED;
 import static androidx.media3.common.C.FORMAT_UNSUPPORTED_SUBTYPE;
 import static androidx.media3.common.C.FORMAT_UNSUPPORTED_TYPE;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_REQUIRED;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_ONLY;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED;
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_NOT_SEAMLESS;
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_NOT_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_SEAMLESS;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED;
+import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.DECODER_SUPPORT_FALLBACK;
@@ -35,8 +40,9 @@ import static androidx.media3.exoplayer.RendererCapabilities.HARDWARE_ACCELERATI
 import static androidx.media3.exoplayer.RendererCapabilities.TUNNELING_NOT_SUPPORTED;
 import static androidx.media3.exoplayer.RendererConfiguration.DEFAULT;
 import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_DISABLED;
-import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED;
-import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED;
+import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED;
+import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED;
+import static androidx.media3.exoplayer.audio.AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -64,6 +70,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.RendererCapabilities.AudioOffloadSupport;
 import androidx.media3.exoplayer.RendererCapabilities.Capabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
@@ -235,6 +242,7 @@ public final class DefaultTrackSelectorTest {
   }
 
   /** Tests that a null override clears a track selection. */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithNullOverride() throws ExoPlaybackException {
     trackSelector.setParameters(
@@ -402,6 +410,7 @@ public final class DefaultTrackSelectorTest {
   }
 
   /** Tests that an override is not applied for a different set of available track groups. */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithNullOverrideForDifferentTracks() throws ExoPlaybackException {
     TrackGroup videoGroup0 = VIDEO_TRACK_GROUP.copyWithId("0");
@@ -2442,6 +2451,7 @@ public final class DefaultTrackSelectorTest {
         result.selections[0], trackGroups.get(0), /* expectedTracks...= */ 0, 1);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithMultipleAudioTracksOverrideReturnsAdaptiveTrackSelection()
       throws Exception {
@@ -2708,6 +2718,7 @@ public final class DefaultTrackSelectorTest {
     assertAdaptiveSelection(result.selections[0], trackGroups.get(0), 3, 2, 0);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   @Test
   public void selectTracksWithMultipleVideoTracksOverrideReturnsAdaptiveTrackSelection()
       throws Exception {
@@ -3434,7 +3445,7 @@ public final class DefaultTrackSelectorTest {
 
     assertFixedSelection(result.selections[0], trackGroups, formatAAC);
     assertThat(result.rendererConfigurations[0].offloadModePreferred)
-        .isEqualTo(OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
   }
 
   @Test
@@ -3512,7 +3523,7 @@ public final class DefaultTrackSelectorTest {
     assertThat(result.length).isEqualTo(1);
     assertFixedSelection(result.selections[0], trackGroups, format1);
     assertThat(result.rendererConfigurations[0].offloadModePreferred)
-        .isEqualTo(OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
   }
 
   @Test
@@ -3590,7 +3601,7 @@ public final class DefaultTrackSelectorTest {
     assertThat(result.selections[0]).isNull();
     assertFixedSelection(result.selections[1], trackGroups, AUDIO_FORMAT);
     assertThat(result.rendererConfigurations[1].offloadModePreferred)
-        .isEqualTo(OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
   }
 
   @Test
@@ -3680,7 +3691,7 @@ public final class DefaultTrackSelectorTest {
     assertThat(result.length).isEqualTo(1);
     assertFixedSelection(result.selections[0], trackGroups, formatAac);
     assertThat(result.rendererConfigurations[0].offloadModePreferred)
-        .isEqualTo(OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
   }
 
   @Test
@@ -3722,79 +3733,439 @@ public final class DefaultTrackSelectorTest {
   }
 
   @Test
-  public void
-      selectTracks_withOnlyPcmOffloadSupportedAndOffloadPreferenceEnabled_returnsConfigOffloadDisabled()
-          throws Exception {
+  public void selectTracks_offloadDisabledWithPcmOnlyAndPcmSupported_returnsConfigOffloadDisabled()
+      throws Exception {
     Format formatPcm =
         new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_RAW).build();
-    TrackGroupArray trackGroups = new TrackGroupArray(new TrackGroup(formatPcm));
-    trackSelector.setParameters(
-        trackSelector
-            .buildUponParameters()
-            .setAudioOffloadPreferences(
-                new AudioOffloadPreferences.Builder()
-                    .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
-                    .setIsGaplessSupportRequired(false)
-                    .setIsSpeedChangeSupportRequired(false)
-                    .build())
-            .build());
-    RendererCapabilities capabilitiesPcmOffloadSupport =
-        new FakeRendererCapabilities(
-            C.TRACK_TYPE_AUDIO,
-            RendererCapabilities.create(
-                FORMAT_HANDLED,
-                ADAPTIVE_NOT_SEAMLESS,
-                TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_PCM_SUPPORTED));
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_DISABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build();
 
     TrackSelectorResult result =
-        trackSelector.selectTracks(
-            new RendererCapabilities[] {capabilitiesPcmOffloadSupport},
-            trackGroups,
-            periodId,
-            TIMELINE);
+        selectSingleAudioTrack(
+            formatPcm,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_PCM_SUPPORTED);
 
     assertThat(result.length).isEqualTo(1);
-    assertFixedSelection(result.selections[0], trackGroups, formatPcm);
+    assertFixedSelection(result.selections[0], wrapFormats(formatPcm), formatPcm);
     assertThat(result.rendererConfigurations[0].offloadModePreferred)
         .isEqualTo(OFFLOAD_MODE_DISABLED);
   }
 
   @Test
   public void
-      selectTracks_withOnlyPcmOffloadSupportedAndOffloadPreferenceRequired_returnsEmptySelection()
+      selectTracks_offloadEnabledWithEncodedOnlyAndPcmSupportedOnly_returnsConfigOffloadDisabled()
           throws Exception {
     Format formatPcm =
         new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_RAW).build();
-    TrackGroupArray trackGroups = new TrackGroupArray(new TrackGroup(formatPcm));
+    // The path preference is left at its default, OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY.
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatPcm,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatPcm), formatPcm);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadEnabledWithEncodedOnlyAndBothSupported_returnsConfigEncodedOffload()
+          throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    // The path preference is left at its default, OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY.
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadEnabledWithEncodedPreferredAndBothSupported_returnsConfigEncodedOffload()
+          throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
+  }
+
+  @Test
+  public void selectTracks_offloadEnabledWithPcmPreferredAndBothSupported_returnsConfigPcmOffload()
+      throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  public void selectTracks_offloadEnabledWithPcmOnlyAndBothSupported_returnsConfigPcmOffload()
+      throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadEnabledWithPcmOnlyAndEncodedSupportedOnly_returnsConfigOffloadDisabled()
+          throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED
+                | AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  public void selectTracks_offloadRequiredWithEncodedOnlyAndPcmSupportedOnly_returnsEmptySelection()
+      throws Exception {
+    Format formatPcm =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_RAW).build();
+    // The path preference is left at its default, OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY.
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatPcm,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.selections).hasLength(1);
+    assertThat(result.selections[0]).isNull();
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithEncodedOnlyAndOneTrackEncodedSupported_selectsSupportedTrack()
+          throws Exception {
+    // The track without encoded offload support comes first, so it would be selected if it were
+    // not rejected.
+    Format encodedFormatWithPcmOffloadSupportOnly =
+        AUDIO_FORMAT.buildUpon().setId("pcmOffloadSupportOnly").build();
+    Format encodedFormatWithBothOffloadSupport =
+        AUDIO_FORMAT.buildUpon().setId("bothOffloadSupport").build();
+    TrackGroupArray trackGroups =
+        wrapFormats(encodedFormatWithPcmOffloadSupportOnly, encodedFormatWithBothOffloadSupport);
+    // The path preference is left at its default, OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY.
     trackSelector.setParameters(
         trackSelector
             .buildUponParameters()
             .setAudioOffloadPreferences(
                 new AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
-                    .setIsGaplessSupportRequired(false)
-                    .setIsSpeedChangeSupportRequired(false)
                     .build())
             .build());
-    RendererCapabilities capabilitiesPcmOffloadSupport =
-        new FakeRendererCapabilities(
-            C.TRACK_TYPE_AUDIO,
-            RendererCapabilities.create(
-                FORMAT_HANDLED,
-                ADAPTIVE_NOT_SEAMLESS,
-                TUNNELING_NOT_SUPPORTED,
-                AUDIO_OFFLOAD_PCM_SUPPORTED));
+    Map<String, Integer> mappedCapabilities = new HashMap<>();
+    mappedCapabilities.put(
+        encodedFormatWithPcmOffloadSupportOnly.id,
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            AUDIO_OFFLOAD_PCM_SUPPORTED));
+    mappedCapabilities.put(
+        encodedFormatWithBothOffloadSupport.id,
+        RendererCapabilities.create(
+            FORMAT_HANDLED,
+            ADAPTIVE_NOT_SEAMLESS,
+            TUNNELING_NOT_SUPPORTED,
+            AUDIO_OFFLOAD_ENCODED_SUPPORTED | AUDIO_OFFLOAD_PCM_SUPPORTED));
+    RendererCapabilities mappedAudioRendererCapabilities =
+        new FakeMappedRendererCapabilities(C.TRACK_TYPE_AUDIO, mappedCapabilities);
 
     TrackSelectorResult result =
         trackSelector.selectTracks(
-            new RendererCapabilities[] {capabilitiesPcmOffloadSupport},
+            new RendererCapabilities[] {mappedAudioRendererCapabilities},
             trackGroups,
             periodId,
             TIMELINE);
 
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], trackGroups, encodedFormatWithBothOffloadSupport);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithEncodedPreferredAndPcmSupportedOnly_returnsConfigPcmOffload()
+          throws Exception {
+    Format formatAac =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_AAC).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatAac,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatAac), formatAac);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithEncodedPreferredAndEncodedFailsGaplessConstraint_returnsConfigPcmOffload()
+          throws Exception {
+    Format gaplessFormat =
+        new Format.Builder()
+            .setId("0")
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderDelay(100)
+            .build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsGaplessSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            gaplessFormat,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(gaplessFormat), gaplessFormat);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithEncodedPreferredAndEncodedFailsSpeedChangeConstraint_returnsConfigPcmOffload()
+          throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsSpeedChangeSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithEncodedPreferredAndNeitherPathUsable_returnsEmptySelection()
+          throws Exception {
+    Format gaplessFormat =
+        new Format.Builder()
+            .setId("0")
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderDelay(100)
+            .build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsGaplessSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            gaplessFormat,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED);
+
     assertThat(result.selections).hasLength(1);
     assertThat(result.selections[0]).isNull();
+  }
+
+  @Test
+  public void
+      selectTracks_offloadRequiredWithPcmPreferredAndEncodedSupportedOnly_returnsConfigEncodedOffload()
+          throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsGaplessSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(formatMp3), formatMp3);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
+  }
+
+  @Test
+  public void selectTracks_offloadRequiredWithPcmOnlyAndEncodedSupportedOnly_returnsEmptySelection()
+      throws Exception {
+    Format formatMp3 =
+        new Format.Builder().setId("0").setSampleMimeType(MimeTypes.AUDIO_MPEG).build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            formatMp3,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_ENCODED_SUPPORTED
+                | AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED
+                | AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED);
+
+    assertThat(result.selections).hasLength(1);
+    assertThat(result.selections[0]).isNull();
+  }
+
+  @Test
+  public void
+      selectTracks_offloadAndGaplessAndSpeedChangeRequiredWithPcmOnlyAndPcmSupportedOnly_returnsConfigPcmOffload()
+          throws Exception {
+    // Verifies that the gapless and speed change requirements in AudioOffloadPreferences only apply
+    // to the encoded offload path and do not prevent PCM offload selection.
+    Format gaplessFormat =
+        new Format.Builder()
+            .setId("0")
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderDelay(100)
+            .build();
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_REQUIRED)
+            .setIsGaplessSupportRequired(true)
+            .setIsSpeedChangeSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build();
+
+    TrackSelectorResult result =
+        selectSingleAudioTrack(
+            gaplessFormat,
+            audioOffloadPreferences,
+            /* audioOffloadSupport= */ AUDIO_OFFLOAD_PCM_SUPPORTED);
+
+    assertThat(result.length).isEqualTo(1);
+    assertFixedSelection(result.selections[0], wrapFormats(gaplessFormat), gaplessFormat);
+    assertThat(result.rendererConfigurations[0].offloadModePreferred)
+        .isEqualTo(OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
   }
 
   /**
@@ -4314,6 +4685,7 @@ public final class DefaultTrackSelectorTest {
    * increase the probability of such tests failing if they accidentally compare mismatched
    * variables.
    */
+  @SuppressWarnings("deprecation") // Testing deprecated selection override methods
   private static Parameters buildParametersForEqualsTest() {
     return Parameters.DEFAULT
         .buildUpon()
@@ -4378,6 +4750,28 @@ public final class DefaultTrackSelectorTest {
                 /* trackIndices= */ ImmutableList.of(0, 2, 3)))
         .setDisabledTrackTypes(ImmutableSet.of(C.TRACK_TYPE_AUDIO))
         .build();
+  }
+
+  private TrackSelectorResult selectSingleAudioTrack(
+      Format format,
+      AudioOffloadPreferences audioOffloadPreferences,
+      @AudioOffloadSupport int audioOffloadSupport)
+      throws Exception {
+    trackSelector.setParameters(
+        trackSelector
+            .buildUponParameters()
+            .setAudioOffloadPreferences(audioOffloadPreferences)
+            .build());
+    RendererCapabilities capabilities =
+        new FakeRendererCapabilities(
+            C.TRACK_TYPE_AUDIO,
+            RendererCapabilities.create(
+                FORMAT_HANDLED,
+                ADAPTIVE_NOT_SEAMLESS,
+                TUNNELING_NOT_SUPPORTED,
+                audioOffloadSupport));
+    return trackSelector.selectTracks(
+        new RendererCapabilities[] {capabilities}, wrapFormats(format), periodId, TIMELINE);
   }
 
   /**

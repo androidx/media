@@ -2049,6 +2049,7 @@ public final class RemoteCastPlayer extends BasePlayer {
               + statusCode
               + ": "
               + CastUtils.getLogString(statusCode));
+      setCastSession(null, SessionAvailabilityListener.SESSION_UNAVAILABLE_REASON_DISCONNECTED);
     }
 
     @Override
@@ -2064,6 +2065,7 @@ public final class RemoteCastPlayer extends BasePlayer {
               + statusCode
               + ": "
               + CastUtils.getLogString(statusCode));
+      setCastSession(null, SessionAvailabilityListener.SESSION_UNAVAILABLE_REASON_DISCONNECTED);
     }
 
     @Override
@@ -2245,9 +2247,9 @@ public final class RemoteCastPlayer extends BasePlayer {
     public void mediaQueueChanged() {
       if (getMediaStatus() == null) {
         // When a session disconnects without calling onSessionEnding (for example, when the
-        // receiver app stops), the Cast SDK clears MediaStatus and MediaQueue before firing
-        // onSessionEnded. Ignore this update so the timeline is preserved for transfer to the local
-        // player.
+        // receiver app stops or a connection drops), the Cast SDK clears MediaStatus and MediaQueue
+        // before firing onSessionEnded or onSessionStartFailed. Ignore this update so the timeline
+        // is preserved for transfer to the local player.
         return;
       }
       updateTimelineAndNotifyIfChanged();

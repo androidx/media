@@ -27,6 +27,7 @@ import androidx.media3.common.MediaItem.ClippingConfiguration;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.effect.GlEffect;
 import androidx.media3.effect.Presentation;
+import androidx.media3.test.utils.TestSpeedProvider;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -621,6 +622,87 @@ public class TransformerSpeedAdjustmentTest {
             3_400_000L,
             3_433_333L,
             3_466_666L)
+        .inOrder();
+  }
+
+  @Test
+  public void setSpeed_withSlowThenFastSpeedAndTargetFrameRate_outputFrameCountIsCorrect()
+      throws Exception {
+    Transformer transformer = new Transformer.Builder(context).build();
+    EditedMediaItem item =
+        new EditedMediaItem.Builder(
+                MediaItem.fromUri(MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.uri))
+            .setSpeed(
+                TestSpeedProvider.createWithStartTimes(
+                    new long[] {0, 500_000L}, new float[] {0.25f, 5f}))
+            .setFrameRate(30)
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer).build().run(testId, item);
+
+    ImmutableList<Long> videoSampleTimesUs = getVideoSampleTimesUs(result.filePath);
+    // (0.5 sec at 0.25X = 2 sec at 15fps, so no frames are dropped) + (4.5 sec at 5X = 0.9 sec,
+    // dropped to 30fps) = 2.9 sec = ~57 frames
+    assertThat(videoSampleTimesUs)
+        .containsExactly(
+            0L,
+            66_666L,
+            133_333L,
+            200_000L,
+            266_666L,
+            333_333L,
+            400_000L,
+            466_666L,
+            533_333L,
+            600_000L,
+            666_666L,
+            733_333L,
+            800_000L,
+            866_666L,
+            933_333L,
+            1_000_000L,
+            1_066_666L,
+            1_133_333L,
+            1_200_000L,
+            1_266_666L,
+            1_333_333L,
+            1_400_000L,
+            1_466_666L,
+            1_533_333L,
+            1_600_000L,
+            1_666_666L,
+            1_733_333L,
+            1_800_000L,
+            1_866_666L,
+            1_933_333L,
+            2_000_000L,
+            2_033_333L,
+            2_066_666L,
+            2_100_000L,
+            2_133_333L,
+            2_166_666L,
+            2_200_000L,
+            2_233_333L,
+            2_266_666L,
+            2_300_000L,
+            2_333_333L,
+            2_366_666L,
+            2_400_000L,
+            2_433_333L,
+            2_466_666L,
+            2_500_000L,
+            2_533_333L,
+            2_566_666L,
+            2_600_000L,
+            2_633_333L,
+            2_666_666L,
+            2_700_000L,
+            2_733_333L,
+            2_766_666L,
+            2_800_000L,
+            2_833_333L,
+            2_866_666L)
         .inOrder();
   }
 

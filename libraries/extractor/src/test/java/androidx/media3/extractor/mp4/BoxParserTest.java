@@ -33,19 +33,20 @@ import androidx.media3.container.Mp4TrackReferenceData;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.GaplessInfoHolder;
 import androidx.media3.extractor.metadata.Chapter;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Tests for {@link BoxParser}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class BoxParserTest {
 
   private static final String ATOM_HEADER = "000000000000000000000000";
@@ -272,19 +273,79 @@ public final class BoxParserTest {
   }
 
   @Test
-  public void stz2Parsing4BitFieldSize() {
+  public void stz2Parsing4BitFieldSize() throws Exception {
     verifyStz2Parsing(new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(FOUR_BIT_STZ2)));
   }
 
   @Test
-  public void stz2Parsing8BitFieldSize() {
+  public void stz2Parsing8BitFieldSize() throws Exception {
     verifyStz2Parsing(new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(EIGHT_BIT_STZ2)));
   }
 
   @Test
-  public void stz2Parsing16BitFieldSize() {
+  public void stz2Parsing16BitFieldSize() throws Exception {
     verifyStz2Parsing(
         new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(SIXTEEN_BIT_STZ2)));
+  }
+
+  @Test
+  public void stz2Parsing_odd4BitSampleCount_succeeds() throws Exception {
+    byte[] oddFourBitStz2 =
+        Util.getBytesFromHexString(ATOM_HEADER + "00000004" + "00000003" + "1230");
+
+    BoxParser.Stz2SampleSizeBox box =
+        new BoxParser.Stz2SampleSizeBox(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_stz2, new ParsableByteArray(oddFourBitStz2)));
+
+    assertThat(box.getSampleCount()).isEqualTo(3);
+    assertThat(box.readNextSampleSize()).isEqualTo(1);
+    assertThat(box.readNextSampleSize()).isEqualTo(2);
+    assertThat(box.readNextSampleSize()).isEqualTo(3);
+  }
+
+  @Test
+  public void stz2Parsing_sampleCountExceedsBoxSize_throwsParserException(
+      @TestParameter({"4", "8", "16"}) int fieldSize) {
+    int entryBytes = 2;
+    int oversizedSampleCount = (entryBytes * 8) / fieldSize + 1;
+    byte[] truncatedStz2 =
+        ByteBuffer.allocate(Mp4Box.FULL_HEADER_SIZE + 8 + entryBytes)
+            .put(new byte[Mp4Box.FULL_HEADER_SIZE])
+            .putInt(fieldSize)
+            .putInt(oversizedSampleCount)
+            .put(new byte[entryBytes])
+            .array();
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                new BoxParser.Stz2SampleSizeBox(
+                    new Mp4Box.LeafBox(Mp4Box.TYPE_stz2, new ParsableByteArray(truncatedStz2))));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void stz2Parsing_invalidFieldSize_throwsParserException(
+      @TestParameter({"0", "1", "12", "32"}) int fieldSize) {
+    byte[] invalidFieldSizeStz2 =
+        ByteBuffer.allocate(Mp4Box.FULL_HEADER_SIZE + 10)
+            .put(new byte[Mp4Box.FULL_HEADER_SIZE])
+            .putInt(fieldSize)
+            .putInt(1)
+            .put(new byte[2])
+            .array();
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                new BoxParser.Stz2SampleSizeBox(
+                    new Mp4Box.LeafBox(
+                        Mp4Box.TYPE_stz2, new ParsableByteArray(invalidFieldSizeStz2))));
+
+    assertThat(exception.contentIsMalformed).isTrue();
   }
 
   @Test
@@ -670,6 +731,108 @@ public final class BoxParserTest {
     assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
   }
 
+  @Test
+  public void parseStbl_coarseMovieTimescaleWithinOneUnit_appliesGaplessInfo() throws Exception {
+    // Edit ends 48 ticks (1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(10);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_coarseMovieTimescalePastOneUnit_skipsGaplessInfo() throws Exception {
+    // Edit ends 49 ticks (> 1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_025,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(9);
+  }
+
+  @Test
+  public void parseStbl_finerMovieTimescaleWithinTwoTicks_appliesGaplessInfo() throws Exception {
+    // Edit ends 2 ticks past the track (1 movie unit is 0 ticks).
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 90_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 3_844);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 3, 3, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(3);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_unsetAudioSampleRate_skipsGaplessInfo() throws Exception {
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(48_000)
+            .setMovieTimescale(1_000)
+            .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_IAMF).build())
+            .setEditListDurations(ImmutableLongArray.of(4_000))
+            .setEditListMediaTimes(ImmutableLongArray.of(96_000))
+            .build();
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 48_000);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(4);
+  }
+
+  @Test
+  public void parseStbl_zeroMovieTimescaleAndZeroEditDuration_skipsGaplessInfo() throws Exception {
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 0,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 0);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(6);
+  }
+
   private static Track createAudioTrack(
       String sampleMimeType,
       int timescale,
@@ -846,7 +1009,7 @@ public final class BoxParserTest {
     return new ParsableByteArray(data);
   }
 
-  private static void verifyStz2Parsing(Mp4Box.LeafBox stz2Atom) {
+  private static void verifyStz2Parsing(Mp4Box.LeafBox stz2Atom) throws ParserException {
     BoxParser.Stz2SampleSizeBox box = new BoxParser.Stz2SampleSizeBox(stz2Atom);
     assertThat(box.getSampleCount()).isEqualTo(4);
     assertThat(box.getFixedSampleSize()).isEqualTo(C.LENGTH_UNSET);
@@ -983,6 +1146,189 @@ public final class BoxParserTest {
   }
 
   @Test
+  public void parseStbl_stszSampleCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    // Variable sample size (0), sample_count = 0x10000003, but only 1 entry (4 bytes) follows.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 0, 0x10000003, 100));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_fixedStszCountExceedsChunks_clampsToChunkCount(
+      @TestParameter boolean omitTrackSampleTable) throws Exception {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    // Fixed sample size (100), declares 0x10000003 samples, but chunks only cover 3 samples.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 0x10000003));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 2, 1000, 2000));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 2, 1, 2, 1, 2, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 3, 1000));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, new GaplessInfoHolder(), omitTrackSampleTable);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(3);
+    if (omitTrackSampleTable) {
+      assertThat(sampleTable.offsets).isEmpty();
+      assertThat(sampleTable.sizes).isEmpty();
+    } else {
+      assertThat(sampleTable.offsets).isEqualTo(new long[] {1000, 1100, 2000});
+      assertThat(sampleTable.sizes).isEqualTo(new int[] {100, 100, 100});
+    }
+  }
+
+  @Test
+  public void parseStbl_emptyStcoWithEditList_returnsEmptySampleTable(
+      @TestParameter({MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_RAW}) String sampleMimeType,
+      @TestParameter boolean omitTrackSampleTable)
+      throws Exception {
+    Format.Builder format = new Format.Builder().setSampleMimeType(sampleMimeType);
+    if (sampleMimeType.equals(MimeTypes.AUDIO_RAW)) {
+      format.setPcmEncoding(C.ENCODING_PCM_16BIT).setChannelCount(2);
+    }
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(1_000)
+            .setMovieTimescale(1_000)
+            .setFormat(format.build())
+            .setEditListDurations(ImmutableLongArray.of(500))
+            .setEditListMediaTimes(ImmutableLongArray.of(0))
+            .build();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 4, 10));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 10, 100));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, new GaplessInfoHolder(), omitTrackSampleTable);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(0);
+    assertThat(sampleTable.offsets).isEmpty();
+    assertThat(sampleTable.durationUs).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_stcoEntryCountExceedsBoxSize_throwsParserException() {
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(48_000)
+            .setFormat(
+                new Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                    .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                    .setChannelCount(2)
+                    .build())
+            .build();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 4, 10));
+    // Declares 0x10000003 chunk offsets in a box with only 1 entry.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 0x10000003, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 10, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 10, 1));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_co64EntryCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    // Declares 2 64-bit offsets (16 bytes required), but box only holds 1 (8 bytes).
+    stblBox.add(createFullBox(Mp4Box.TYPE_co64, 2, 0, 1000));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_stscEntryCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    // Declares 0x10000003 stsc entries, but box only holds 1 entry.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0x10000003, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_nonEmptyStcoWithEmptyStsc_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_stscNonMonotonicFirstChunk_clampsUsingActiveRun() throws Exception {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 10));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 2, 1000, 2000));
+    // Second entry repeats first_chunk=1, so chunk 2 keeps the active run (2 samples/chunk).
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 2, 1, 2, 1, 1, 5, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 4, 1000));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(
+            track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(4);
+    assertThat(sampleTable.offsets).isEqualTo(new long[] {1000, 1100, 2000, 2100});
+  }
+
+  @Test
   public void parseTrackReference_withEmptyPayload_returnsNull() {
     byte[] emptyRndrBytes = BoxUtils.wrapIntoBox("rndr");
     Mp4Box.LeafBox rndrBox =
@@ -991,6 +1337,14 @@ public final class BoxParserTest {
     Mp4TrackReferenceData trackReference = BoxParser.parseTrackReference(rndrBox);
 
     assertThat(trackReference).isNull();
+  }
+
+  private static Track createSimpleAudioTrack() {
+    return new Track.Builder()
+        .setType(C.TRACK_TYPE_AUDIO)
+        .setTimescale(48_000)
+        .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build())
+        .build();
   }
 
   private static byte[] createSetuPayload(byte[] identifier) {

@@ -38,6 +38,22 @@ you made on top of `main` using
 $ git diff -U0 main... | google-java-format-diff.py -p1 -i
 ```
 
+### Nullness checks
+
+Java library modules use
+[JSpecify `@Nullable`](https://jspecify.dev/docs/api/org/jspecify/annotations/Nullable.html)
+annotations (with `@NullMarked` packages) and are verified with the
+[EISOP Checker Framework](https://eisop.github.io/) nullness checker. You can
+run nullness checks with Gradle before opening a PR:
+
+```shell
+# Single module (e.g. ExoPlayer)
+$ ./gradlew :lib-exoplayer:nullnessCheck
+
+# All enabled modules
+$ ./gradlew nullnessCheck
+```
+
 ### Push access to PR branches
 
 Please ensure maintainers of this repository have push access to your PR branch

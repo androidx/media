@@ -18,7 +18,6 @@ package androidx.media3.transformer;
 import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
 import android.graphics.Bitmap;
@@ -44,10 +43,6 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeoutException;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.junit.After;
 import org.junit.AssumptionViolatedException;
@@ -71,9 +66,7 @@ public final class BitmapToHardwareBufferConverterTest {
 
   private static final float MAX_AVG_PIXEL_DIFFERENCE = 1.0f;
   private static final String INPUT_PATH = "media/png/first_frame_1920x1080.png";
-  private static final long TEST_TIMEOUT_MS = 1000L;
 
-  private @MonotonicNonNull ExecutorService executorService;
   private @MonotonicNonNull BitmapToHardwareBufferConverter converter;
   private @MonotonicNonNull List<AutoCloseable> resourcesToClose;
 
@@ -81,15 +74,7 @@ public final class BitmapToHardwareBufferConverterTest {
 
   @Before
   public void setUp() {
-    executorService = Executors.newSingleThreadExecutor();
-    converter =
-        new BitmapToHardwareBufferConverter(
-            HardwareBufferJni.INSTANCE,
-            /* internalExecutor= */ executorService,
-            /* errorExecutor= */ directExecutor(),
-            /* errorCallback= */ e -> {
-              throw new AssertionError(e);
-            });
+    converter = new BitmapToHardwareBufferConverter(HardwareBufferJni.INSTANCE);
     resourcesToClose = new ArrayList<>();
   }
 
@@ -97,9 +82,6 @@ public final class BitmapToHardwareBufferConverterTest {
   public void tearDown() throws Exception {
     if (converter != null) {
       converter.close();
-    }
-    if (executorService != null) {
-      executorService.shutdown();
     }
     for (AutoCloseable resource : resourcesToClose) {
       resource.close();
@@ -179,7 +161,7 @@ public final class BitmapToHardwareBufferConverterTest {
   @Test
   public void convert_differentSoftwareBitmap_createsNewBufferAndClosesOldBuffer(
       @TestParameter({"ARGB_8888", "RGBA_1010102", "RGBA_F16"}) BitmapType bitmapType)
-      throws IOException, ExecutionException, InterruptedException, TimeoutException {
+      throws IOException {
     checkBitmapTypeSupported(bitmapType);
 
     Bitmap bitmap1 = readBitmap(bitmapType);
@@ -198,8 +180,6 @@ public final class BitmapToHardwareBufferConverterTest {
     assertThat(buffer1.isClosed()).isFalse();
 
     releaseIfNeeded(outputFrame1, /* releaseFence= */ null);
-    // Ensure there are no pending tasks left on the executor.
-    executorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     assertThat(buffer1.isClosed()).isTrue();
 
@@ -209,7 +189,7 @@ public final class BitmapToHardwareBufferConverterTest {
   @Test
   @SdkSuppress(minSdkVersion = 26, maxSdkVersion = 30)
   public void convert_differentHardwareBitmap_belowApi31_createsNewBufferAndClosesOldBuffer()
-      throws IOException, ExecutionException, InterruptedException, TimeoutException {
+      throws IOException {
     Bitmap bitmap1 = readBitmap(BitmapType.HARDWARE);
     Bitmap bitmap2 = readBitmap(BitmapType.HARDWARE);
 
@@ -226,8 +206,6 @@ public final class BitmapToHardwareBufferConverterTest {
     assertThat(buffer1.isClosed()).isFalse();
 
     releaseIfNeeded(outputFrame1, /* releaseFence= */ null);
-    // Ensure there are no pending tasks left on the executor.
-    executorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     assertThat(buffer1.isClosed()).isTrue();
 
@@ -237,7 +215,7 @@ public final class BitmapToHardwareBufferConverterTest {
   @Test
   @SdkSuppress(minSdkVersion = 31)
   public void convert_differentHardwareBitmap_api31OrAbove_doesNotCloseOldBuffer()
-      throws IOException, ExecutionException, InterruptedException, TimeoutException {
+      throws IOException {
     Bitmap bitmap1 = readBitmap(BitmapType.HARDWARE);
     Bitmap bitmap2 = readBitmap(BitmapType.HARDWARE);
 
@@ -254,8 +232,6 @@ public final class BitmapToHardwareBufferConverterTest {
     assertThat(buffer1.isClosed()).isFalse();
 
     releaseIfNeeded(outputFrame1, /* releaseFence= */ null);
-    // Ensure there are no pending tasks left on the executor.
-    executorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     // The HardwareBuffer is owned by bitmap1, so releasing outputFrame1 does not close it.
     assertThat(buffer1.isClosed()).isFalse();
@@ -292,29 +268,14 @@ public final class BitmapToHardwareBufferConverterTest {
     HardwareBufferFrame outputFrame2 = convert(inputBitmap);
 
     releaseIfNeeded(outputFrame1, /* releaseFence= */ null);
-    // Ensure there are no pending tasks left on the executor.
-    executorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     assertThat(outputFrame1.getHardwareBuffer().isClosed()).isFalse();
     assertThat(outputFrame2.getHardwareBuffer().isClosed()).isFalse();
 
     releaseIfNeeded(outputFrame2, /* releaseFence= */ null);
-    // Ensure there are no pending tasks left on the executor.
-    executorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     assertThat(outputFrame1.getHardwareBuffer().isClosed()).isFalse();
     assertThat(outputFrame2.getHardwareBuffer().isClosed()).isFalse();
-  }
-
-  @Test
-  public void close_withoutErrors_shutsDownInternalExecutor() {
-    Bitmap bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
-    HardwareBufferFrame outputFrame = convert(bitmap);
-    releaseIfNeeded(outputFrame, /* releaseFence= */ null);
-
-    converter.close();
-
-    assertThat(executorService.isShutdown()).isTrue();
   }
 
   @Test
@@ -329,7 +290,7 @@ public final class BitmapToHardwareBufferConverterTest {
 
     releaseIfNeeded(outputFrame, /* releaseFence= */ null);
 
-    // This will run synchronously because the internal executor is shutdown.
+    // Releasing the final frame closes the HardwareBuffer synchronously when releaseFence is null.
     assertThat(outputFrame.getHardwareBuffer().isClosed()).isTrue();
   }
 

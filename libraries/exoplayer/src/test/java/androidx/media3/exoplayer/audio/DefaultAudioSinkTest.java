@@ -128,7 +128,7 @@ public final class DefaultAudioSinkTest {
     arrayAudioBufferSink = new ArrayAudioBufferSink();
     TeeAudioProcessor teeAudioProcessor = new TeeAudioProcessor(arrayAudioBufferSink);
     defaultAudioSink =
-        new DefaultAudioSink.Builder()
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
             .setAudioProcessorChain(new DefaultAudioProcessorChain(teeAudioProcessor))
             .build();
   }
@@ -142,7 +142,9 @@ public final class DefaultAudioSinkTest {
   @Test
   public void handlesSpecializedAudioProcessorArray() {
     defaultAudioSink =
-        new DefaultAudioSink.Builder().setAudioProcessors(new TeeAudioProcessor[0]).build();
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioProcessors(new TeeAudioProcessor[0])
+            .build();
   }
 
   @Test
@@ -172,7 +174,7 @@ public final class DefaultAudioSinkTest {
   @Test
   public void handlesBuffer_updatesPositionUsingAudioProcessorChain() throws Exception {
     defaultAudioSink =
-        new DefaultAudioSink.Builder()
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
             .setAudioProcessorChain(
                 new AudioProcessorChain() {
                   private final AudioProcessor[] audioProcessors =
@@ -823,7 +825,8 @@ public final class DefaultAudioSinkTest {
             .setEncoderDelay(312)
             .setEncoderPadding(0)
             .build();
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     // Call setOffloadDelayPadding before handleBuffer initializes the AudioOutput.
@@ -890,7 +893,8 @@ public final class DefaultAudioSinkTest {
             .setEncoderPadding(0)
             .build();
     Format format2 = format1.buildUpon().setEncoderDelay(312).build();
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format1).build());
     defaultAudioSink.setOffloadDelayPadding(/* delayInFrames= */ 100, /* paddingInFrames= */ 132);
     assertThat(
@@ -2200,6 +2204,7 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Testing deprecated builder methods.
   public void audioSinkWithAacAudioCapabilitiesWithoutOffload_doesNotSupportAac() {
     DefaultAudioSink defaultAudioSink =
         new DefaultAudioSink.Builder()
@@ -2458,8 +2463,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(expectedFormat)).isFalse();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void setPreferredDevice_audioCapabilitiesUpdated() {
@@ -2492,8 +2498,9 @@ public final class DefaultAudioSinkTest {
     assertThat(audioSink.supportsFormat(surroundFormat)).isTrue();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   @Test
   @Config(maxSdk = 32)
   public void onRoutingChanged_onActiveAudioTrack_audioCapabilitiesUpdated() throws Exception {
@@ -2904,7 +2911,8 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     assertThrows(
@@ -2978,7 +2986,8 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     assertThrows(
@@ -3163,7 +3172,9 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
-  public void handleBuffer_recoverableWriteError_throwsWriteException() throws Exception {
+  public void
+      handleBuffer_audioOutputWriteFailsWithRecoverableErrorForNonOffload_throwsWriteExceptionWithoutIsOffload()
+          throws Exception {
     Context context = ApplicationProvider.getApplicationContext();
     AtomicBoolean writeShouldFail = new AtomicBoolean();
     AudioOutputProvider audioOutputProvider =
@@ -3205,7 +3216,169 @@ public final class DefaultAudioSinkTest {
                     create1Sec44100HzSilenceBuffer(),
                     /* presentationTimeUs= */ 1_000_000,
                     /* encodedAccessUnitCount= */ 1));
+
     assertThat(e.isRecoverable).isTrue();
+    assertThat(e.isOffload).isFalse();
+  }
+
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  @Test
+  public void handleBuffer_audioOutputWriteFailsForOffload_throwsWriteExceptionWithIsOffload()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(context).build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            return new ForwardingAudioOutput(super.getAudioOutput(config)) {
+              @Override
+              public boolean write(
+                  ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs)
+                  throws WriteException {
+                throw new WriteException(/* errorCode= */ 1234, /* isRecoverable= */ true);
+              }
+            };
+          }
+        };
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+    setAacOffloadSupported();
+    configureDefaultAudioSinkWithOffload();
+    ByteBuffer buffer = ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder());
+
+    AudioSink.WriteException e =
+        assertThrows(
+            AudioSink.WriteException.class,
+            () ->
+                defaultAudioSink.handleBuffer(
+                    buffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1));
+
+    assertThat(e.isRecoverable).isTrue();
+    assertThat(e.isOffload).isTrue();
+  }
+
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  @Test
+  public void handleBuffer_audioOutputInitFailsForOffload_throwsExceptionWithIsOffload()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(context).build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            throw new InitializationException();
+          }
+        };
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+    setAacOffloadSupported();
+    configureDefaultAudioSinkWithOffload();
+    ByteBuffer buffer = ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder());
+
+    AudioSink.InitializationException e =
+        assertThrows(
+            AudioSink.InitializationException.class,
+            () ->
+                defaultAudioSink.handleBuffer(
+                    buffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1));
+
+    assertThat(e.isRecoverable).isTrue();
+    assertThat(e.isOffload).isTrue();
+  }
+
+  @Test
+  public void handleBuffer_audioOutputInitFailsForNonOffload_throwsExceptionWithoutIsOffload()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(context).build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            throw new InitializationException();
+          }
+        };
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+    configureDefaultAudioSink(CHANNEL_COUNT_STEREO);
+    // Initialization failures without offload are not recoverable, so the sink retries for 200 ms
+    // before throwing.
+    assertThat(
+            defaultAudioSink.handleBuffer(
+                create1Sec44100HzSilenceBuffer(),
+                /* presentationTimeUs= */ 0,
+                /* encodedAccessUnitCount= */ 1))
+        .isFalse();
+    ShadowSystemClock.advanceBy(Duration.ofMillis(200));
+
+    AudioSink.InitializationException e =
+        assertThrows(
+            AudioSink.InitializationException.class,
+            () ->
+                defaultAudioSink.handleBuffer(
+                    create1Sec44100HzSilenceBuffer(),
+                    /* presentationTimeUs= */ 0,
+                    /* encodedAccessUnitCount= */ 1));
+
+    assertThat(e.isRecoverable).isFalse();
+    assertThat(e.isOffload).isFalse();
+  }
+
+  @Config(minSdk = 29) // AudioSink.setOffloadMode requires API 29+.
+  @Test
+  public void
+      handleBuffer_audioOutputInitFailsForPassthroughWithOffloadUnsupported_throwsWithoutIsOffload()
+          throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    AudioCapabilities passthroughCapabilities =
+        new AudioCapabilities(
+            new int[] {C.ENCODING_AC3},
+            /* maxChannelCount= */ 2,
+            ImmutableList.of(AudioFormat.CHANNEL_OUT_STEREO),
+            /* spatializerChannelMasks= */ ImmutableList.of());
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(/* context= */ null)
+                .setAudioCapabilities(passthroughCapabilities)
+                .build()) {
+          @Override
+          public AudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
+            assertThat(config.isOffload).isFalse();
+            throw new InitializationException();
+          }
+        };
+    defaultAudioSink =
+        new DefaultAudioSink.Builder(context).setAudioOutputProvider(audioOutputProvider).build();
+    Format ac3Format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AC3)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .build();
+    // Offload is enabled, but unsupported for AC-3 while passthrough is supported.
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(ac3Format).build());
+    ByteBuffer buffer = ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder());
+    // Passthrough initialization failures are not recoverable, so the sink retries for 200 ms
+    // before throwing.
+    assertThat(
+            defaultAudioSink.handleBuffer(
+                buffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1))
+        .isFalse();
+    ShadowSystemClock.advanceBy(Duration.ofMillis(200));
+
+    AudioSink.InitializationException e =
+        assertThrows(
+            AudioSink.InitializationException.class,
+            () ->
+                defaultAudioSink.handleBuffer(
+                    buffer, /* presentationTimeUs= */ 0, /* encodedAccessUnitCount= */ 1));
+
+    assertThat(e.isRecoverable).isFalse();
+    assertThat(e.isOffload).isFalse();
   }
 
   @Test
@@ -4133,12 +4306,45 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  /** Makes the platform report offload support for the format configured for offload. */
+  @RequiresApi(29)
+  private static void setAacOffloadSupported() {
+    AudioFormat audioFormat =
+        new AudioFormat.Builder()
+            .setSampleRate(SAMPLE_RATE_44_1)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .setEncoding(AudioFormat.ENCODING_AAC_LC)
+            .build();
+    AudioAttributes audioAttributes =
+        new AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_UNKNOWN)
+            .setUsage(C.USAGE_MEDIA)
+            .setAllowedCapturePolicy(C.ALLOW_CAPTURE_BY_ALL)
+            .build();
+    if (SDK_INT >= 33) {
+      ShadowAudioSystem.setDirectPlaybackSupport(
+          audioFormat,
+          audioAttributes.getPlatformAudioAttributes(),
+          AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED);
+    } else if (SDK_INT >= 31) {
+      ShadowAudioSystem.setOffloadPlaybackSupport(
+          audioFormat,
+          audioAttributes.getPlatformAudioAttributes(),
+          AudioManager.PLAYBACK_OFFLOAD_SUPPORTED);
+    } else {
+      ShadowAudioSystem.setOffloadSupported(
+          audioFormat, audioAttributes.getPlatformAudioAttributes(), /* supported= */ true);
+    }
+  }
+
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void addHdmiDevice() {
     ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_DTS_HD);
     ShadowAudioTrack.addDirectPlaybackSupport(
@@ -4189,8 +4395,9 @@ public final class DefaultAudioSinkTest {
     shadowOf(Looper.getMainLooper()).idle();
   }
 
-  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint.
-  @SuppressWarnings({"StickyBroadcast", "MissingPermission"})
+  // Adding the permission to the test AndroidManifest.xml doesn't work to appease lint. The
+  // deprecated sendStickyBroadcast is needed to simulate the sticky HDMI audio plug broadcast.
+  @SuppressWarnings({"deprecation", "StickyBroadcast", "MissingPermission"})
   private void removeHdmiDevice() {
     if (hdmiDevice != null) {
       ShadowAudioTrack.clearAllowedNonPcmEncodings();

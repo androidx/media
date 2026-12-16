@@ -16,7 +16,6 @@
 package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
-import static androidx.media3.transformer.CompositionFrameMetadata.asFrameMetadata;
 import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -42,7 +41,6 @@ import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.TimestampIterator;
-import androidx.media3.common.util.Util;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
@@ -122,6 +120,7 @@ import org.jspecify.annotations.Nullable;
   @GuardedBy("this")
   private final Queue<FrameInfo> pendingFrameInfo;
 
+  @GuardedBy("this")
   private final List<RendererWakeupListener> rendererWakeupListenerList;
 
   /** All {@linkplain InputSurface input surfaces}. */
@@ -138,6 +137,9 @@ import org.jspecify.annotations.Nullable;
   /** The number of frames that are currently in use by the downstream consumer. */
   @GuardedBy("this")
   private int framesInUse;
+
+  @GuardedBy("this")
+  private boolean isReleased;
 
   private SequenceFrameReader(Builder builder) {
     checkState(builder.sequenceIndex >= 0);
@@ -174,6 +176,7 @@ import org.jspecify.annotations.Nullable;
    */
   InputSurface createInputSurface() {
     synchronized (this) {
+      checkState(!isReleased);
       InputSurface inputSurface = new InputSurface();
       inputSurfaces.add(inputSurface);
       return inputSurface;
@@ -196,22 +199,25 @@ import org.jspecify.annotations.Nullable;
   // into account.
   void outputBitmap(
       Bitmap bitmap, TimestampIterator timestampIterator, long sequenceOffsetUs, int indexOfItem) {
-    Format format =
-        frameReaderImpl.decorateBitmapFrameFormat(
-            bitmap,
-            new Format.Builder()
-                .setSampleMimeType(MimeTypes.IMAGE_RAW)
-                .setWidth(bitmap.getWidth())
-                .setHeight(bitmap.getHeight())
-                .setColorInfo(resolveColorInfoFromBitmap(bitmap))
-                .setFrameRate(/* frameRate= */ DEFAULT_FRAME_RATE)
-                .build());
     synchronized (this) {
+      if (isReleased) {
+        return;
+      }
+      Format format =
+          frameReaderImpl.decorateBitmapFrameFormat(
+              bitmap,
+              new Format.Builder()
+                  .setSampleMimeType(MimeTypes.IMAGE_RAW)
+                  .setWidth(bitmap.getWidth())
+                  .setHeight(bitmap.getHeight())
+                  .setColorInfo(resolveColorInfoFromBitmap(bitmap))
+                  .setFrameRate(/* frameRate= */ DEFAULT_FRAME_RATE)
+                  .build());
       pendingFrameInfo.add(
           FrameInfo.createForBitmap(
               bitmap, timestampIterator, sequenceOffsetUs, indexOfItem, format));
+      maybeOutputPendingBitmaps();
     }
-    maybeOutputPendingBitmaps();
   }
 
   /**
@@ -220,7 +226,7 @@ import org.jspecify.annotations.Nullable;
    */
   void pollImage() {
     synchronized (this) {
-      if (framesInUse >= CAPACITY) {
+      if (isReleased || framesInUse >= CAPACITY) {
         return;
       }
       @Nullable InputSurface imageInputSurface = null;
@@ -292,6 +298,9 @@ import org.jspecify.annotations.Nullable;
    */
   void queueEndOfStream() {
     synchronized (this) {
+      if (isReleased) {
+        return;
+      }
       pendingFrameInfo.add(FrameInfo.END_OF_STREAM);
       maybeOutputPendingBitmaps();
     }
@@ -303,7 +312,12 @@ import org.jspecify.annotations.Nullable;
    * @param rendererWakeupListener The listener to register.
    */
   void addRendererWakeupListener(RendererWakeupListener rendererWakeupListener) {
-    rendererWakeupListenerList.add(rendererWakeupListener);
+    synchronized (this) {
+      if (isReleased) {
+        return;
+      }
+      rendererWakeupListenerList.add(rendererWakeupListener);
+    }
   }
 
   /**
@@ -314,7 +328,9 @@ import org.jspecify.annotations.Nullable;
    * @param rendererWakeupListener The listener to unregister.
    */
   void removeRendererWakeupListener(RendererWakeupListener rendererWakeupListener) {
-    rendererWakeupListenerList.remove(rendererWakeupListener);
+    synchronized (this) {
+      rendererWakeupListenerList.remove(rendererWakeupListener);
+    }
   }
 
   /** Clears all pending frames. */
@@ -332,6 +348,9 @@ import org.jspecify.annotations.Nullable;
     ImmutableList<InputSurface> inputSurfacesToRelease;
     @Nullable BitmapToFrameConverter<?> converterToClose;
     synchronized (this) {
+      isReleased = true;
+      pendingFrameInfo.clear();
+      rendererWakeupListenerList.clear();
       inputSurfacesToRelease = ImmutableList.copyOf(inputSurfaces);
       inputSurfaces.clear();
       converterToClose = bitmapToFrameConverter;
@@ -369,7 +388,10 @@ import org.jspecify.annotations.Nullable;
   private void maybeOutputPendingBitmaps() {
     synchronized (this) {
       @Nullable FrameInfo frameInfo = pendingFrameInfo.peek();
-      while (framesInUse < CAPACITY && frameInfo != null && frameInfo.timestampIterator != null) {
+      while (!isReleased
+          && framesInUse < CAPACITY
+          && frameInfo != null
+          && frameInfo.timestampIterator != null) {
         if (!frameInfo.timestampIterator.hasNext()) {
           pendingFrameInfo.remove();
           frameInfo = pendingFrameInfo.peek();
@@ -387,17 +409,18 @@ import org.jspecify.annotations.Nullable;
                 frameInfo.format);
         framesInUse++;
         frameConsumer.accept(asyncFrame);
+        frameInfo = pendingFrameInfo.peek();
       }
+      maybeOutputEndOfStream();
     }
-    maybeOutputEndOfStream();
   }
 
   private void maybeOutputEndOfStream() {
     synchronized (this) {
       @Nullable FrameInfo frameInfo = pendingFrameInfo.peek();
-      while (frameInfo == FrameInfo.END_OF_STREAM) {
-        frameConsumer.accept(END_OF_STREAM_ASYNC_FRAME);
+      while (!isReleased && frameInfo == FrameInfo.END_OF_STREAM) {
         pendingFrameInfo.remove();
+        frameConsumer.accept(END_OF_STREAM_ASYNC_FRAME);
         frameInfo = pendingFrameInfo.peek();
       }
     }
@@ -449,7 +472,7 @@ import org.jspecify.annotations.Nullable;
     return ImmutableMap.<String, Object>builder()
         .put(Frame.KEY_PRESENTATION_TIME_US, presentationTimeUs)
         .put(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA, compositionFrameMetadata)
-        .putAll(asFrameMetadata(compositionFrameMetadata))
+        .putAll(CompositionFrameMetadata.asFrameMetadata(compositionFrameMetadata))
         .putAll(additionalMetadata)
         .buildOrThrow();
   }
@@ -512,8 +535,13 @@ import org.jspecify.annotations.Nullable;
   }
 
   private void maybeWakeupVideoRenderer() {
-    for (int i = 0; i < rendererWakeupListenerList.size(); i++) {
-      rendererWakeupListenerList.get(i).onWakeup();
+    synchronized (this) {
+      if (isReleased) {
+        return;
+      }
+      for (int i = 0; i < rendererWakeupListenerList.size(); i++) {
+        rendererWakeupListenerList.get(i).onWakeup();
+      }
     }
   }
 
@@ -677,7 +705,7 @@ import org.jspecify.annotations.Nullable;
       // Even after API 29, some devices still drop frames on the Surface. See
       // https://github.com/androidx/media/blob/7cc1056f840ce226598d3b990d4a6f7cd17e2831/libraries/common/src/main/java/androidx/media3/common/util/Util.java#L3651
       synchronized (SequenceFrameReader.this) {
-        if (!pendingFrameInfo.isEmpty()) {
+        if (SequenceFrameReader.this.isReleased || isReleased || !pendingFrameInfo.isEmpty()) {
           return false;
         }
         return framesInUse < CAPACITY;
@@ -708,6 +736,9 @@ import org.jspecify.annotations.Nullable;
         Format format,
         ImmutableMap<String, Object> additionalMetadata) {
       synchronized (SequenceFrameReader.this) {
+        if (SequenceFrameReader.this.isReleased || isReleased) {
+          return;
+        }
         pendingFrameInfo.add(
             FrameInfo.createForSurface(
                 presentationTimeUs,
@@ -852,12 +883,7 @@ import org.jspecify.annotations.Nullable;
 
     @Override
     public BitmapToFrameConverter<?> createBitmapToFrameConverter() {
-      return new BitmapToHardwareBufferConverter(
-          hardwareBufferJniWrapper,
-          /* internalExecutor= */ Util.newSingleThreadExecutor(
-              "BitmapToHardwareBufferConverter::Thread"),
-          /* errorExecutor= */ playbackExecutor,
-          /* errorCallback= */ listener::onError);
+      return new BitmapToHardwareBufferConverter(hardwareBufferJniWrapper);
     }
   }
 

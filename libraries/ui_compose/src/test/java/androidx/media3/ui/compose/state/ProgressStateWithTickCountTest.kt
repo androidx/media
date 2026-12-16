@@ -17,6 +17,8 @@
 package androidx.media3.ui.compose.state
 
 import android.os.SystemClock
+import androidx.collection.emptyLongList
+import androidx.collection.longListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
@@ -26,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -36,7 +39,9 @@ import androidx.media3.common.Player.STATE_READY
 import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.testutils.advancePrecisely
+import androidx.media3.ui.compose.testutils.createMediaItemDataWithAds
 import androidx.media3.ui.compose.testutils.createReadyPlayerPlayingAd
+import androidx.media3.ui.compose.testutils.createReadyPlayerWithAds
 import androidx.media3.ui.compose.testutils.createReadyPlayerWithClippedItem
 import androidx.media3.ui.compose.testutils.createReadyPlayerWithMultiPeriodItem
 import androidx.media3.ui.compose.testutils.createReadyPlayerWithSingleItem
@@ -131,6 +136,365 @@ class ProgressStateWithTickCountTest {
 
     assertThat(state.durationMs).isEqualTo(1_000L)
     assertThat(state.originalDurationMs).isEqualTo(1_000L)
+  }
+
+  @Test
+  fun adGroupPositions_noAds_isEmpty() = runComposeUiTest {
+    val player = createReadyPlayerWithSingleItem()
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_prerollMidrollAndPostroll_returnsPositionsOfAdGroups() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(
+          /* adsId= */ "ads",
+          /* adGroupTimesUs...= */ 0L,
+          4_000_000L,
+          C.TIME_END_OF_SOURCE,
+        )
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(0L, 4_000L, 10_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_playedAdGroup_isInPlayedPositions() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0L, 5_000_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(5_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(longListOf(0L))
+  }
+
+  @Test
+  fun adGroupPositions_skippedFailedAndPlayedAdGroups_areInPlayedPositions() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(
+            /* adsId= */ "ads",
+            /* adGroupTimesUs...= */ 0L,
+            2_000_000L,
+            4_000_000L,
+            // Resolves to the 10s default media item duration of createReadyPlayerWithAds.
+            C.TIME_END_OF_SOURCE,
+          )
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+          .withAdCount(/* adGroupIndex= */ 2, /* adCount= */ 1)
+          .withAdLoadError(/* adGroupIndex= */ 2, /* adIndexInAdGroup= */ 0)
+          .withAdCount(/* adGroupIndex= */ 3, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 3, /* adIndexInAdGroup= */ 0)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(2_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(longListOf(0L, 4_000L, 10_000L))
+  }
+
+  @Test
+  fun adGroupPositions_partiallyPlayedAdGroup_isInUnplayedPositions() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0L, 5_000_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+          .withAdCount(/* adGroupIndex= */ 1, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(0L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(longListOf(5_000L))
+  }
+
+  @Test
+  fun adGroupPositions_allAdGroupsPlayed_unplayedIsEmpty() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0L, 5_000_000L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+          .withAdCount(/* adGroupIndex= */ 1, /* adCount= */ 1)
+          .withPlayedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(longListOf(0L, 5_000L))
+  }
+
+  @Test
+  fun adGroupPositions_removedAdGroup_excludesRemovedAdGroup() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0L, 5_000_000L)
+          .withRemovedAdGroupCount(/* removedAdGroupCount= */ 1)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(5_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_postrollInPeriodWithUnknownDuration_excludesPostroll() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(
+          /* adsId= */ "ads",
+          /* adGroupTimesUs...= */ 5_000_000L,
+          C.TIME_END_OF_SOURCE,
+        ),
+        periodDurationUs = C.TIME_UNSET,
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(5_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_livePostrollPlaceholder_excludesPlaceholder() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 5_000_000L)
+          .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ false)
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(5_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_adGroupAfterEndOfMediaItem_clampsPositionToDuration() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 11_000_000L),
+        durationUs = 10_000_000L,
+        periodDurationUs = 12_000_000L,
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(10_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_clippedItem_excludesPreClipAdsAndShiftsRemaining() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithClippedItem(
+        originalDurationUs = 10_000_000L,
+        clipStartUs = 2_000_000L,
+        clipEndUs = 7_000_000L,
+        adPlaybackState =
+          AdPlaybackState(
+            /* adsId= */ "ads", /* adGroupTimesUs...= */
+            1_000_000L,
+            2_000_000L,
+            4_000_000L,
+          ),
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(0L, 2_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_unknownWindowDuration_isEmpty() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 5_000_000L),
+        durationUs = C.TIME_UNSET,
+        periodDurationUs = 10_000_000L,
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_multiPeriodItem_offsetsPositionsByPeriodPositionInWindow() =
+    runComposeUiTest {
+      val player =
+        createReadyPlayerWithMultiPeriodItem(
+          period0AdPlaybackState =
+            AdPlaybackState(/* adsId= */ "ads0", /* adGroupTimesUs...= */ 10_000_000L),
+          period1AdPlaybackState =
+            AdPlaybackState(/* adsId= */ "ads1", /* adGroupTimesUs...= */ 20_000_000L),
+        )
+      lateinit var state: ProgressStateWithTickCount
+
+      setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+      assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(10_000L, 50_000L))
+      assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    }
+
+  @Test
+  fun adGroupPositions_multiPeriodItemWithPlayedAdGroup_offsetsPlayedPosition() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithMultiPeriodItem(
+        period0AdPlaybackState =
+          AdPlaybackState(/* adsId= */ "ads0", /* adGroupTimesUs...= */ 10_000_000L)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+            .withPlayedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0),
+        period1AdPlaybackState =
+          AdPlaybackState(/* adsId= */ "ads1", /* adGroupTimesUs...= */ 20_000_000L),
+      )
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(50_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(longListOf(10_000L))
+  }
+
+  @Test
+  fun adGroupPositions_playingAd_isEmptyUntilContentResumes() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0L)
+          .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+          .withAdDurationsUs(/* adGroupIndex= */ 0, 1_000_000L)
+      )
+    player.setCurrentAd(adGroupIndex = 0, adIndexInAdGroup = 0)
+    lateinit var state: ProgressStateWithTickCount
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+
+    player.setCurrentAd(adGroupIndex = C.INDEX_UNSET, adIndexInAdGroup = C.INDEX_UNSET)
+    waitForIdle()
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(0L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_liveStream_isEmpty() = runComposeUiTest {
+    val liveItem =
+      createMediaItemDataWithAds(
+          uid = "LiveItem",
+          adPlaybackState = AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 5_000_000L),
+        )
+        .buildUpon()
+        .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().build())
+        .build()
+    val player =
+      FakePlayer(playbackState = STATE_READY, playWhenReady = true, playlist = listOf(liveItem))
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_timelineCommandUnavailable_isEmpty() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 5_000_000L)
+      )
+    player.removeCommands(Player.COMMAND_GET_TIMELINE)
+    lateinit var state: ProgressStateWithTickCount
+
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(emptyLongList())
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_durationChanged_updatesPostrollPosition() = runComposeUiTest {
+    val player =
+      createReadyPlayerWithAds(
+        AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ C.TIME_END_OF_SOURCE)
+      )
+    lateinit var state: ProgressStateWithTickCount
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(10_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+
+    player.setDuration(uid = "SingleItem", durationMs = 20_000L)
+    waitForIdle()
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(20_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+  }
+
+  @Test
+  fun adGroupPositions_mediaItemTransition_returnsPositionsOfNewMediaItem() = runComposeUiTest {
+    val player =
+      FakePlayer(
+        playbackState = STATE_READY,
+        bufferingDelayMs = 0,
+        playlist =
+          listOf(
+            createMediaItemDataWithAds(
+              uid = "First",
+              adPlaybackState =
+                AdPlaybackState(/* adsId= */ "ads0", /* adGroupTimesUs...= */ 2_000_000L),
+            ),
+            createMediaItemDataWithAds(
+              uid = "Second",
+              adPlaybackState =
+                AdPlaybackState(/* adsId= */ "ads1", /* adGroupTimesUs...= */ 4_000_000L),
+            ),
+          ),
+      )
+    lateinit var state: ProgressStateWithTickCount
+    setContent { state = rememberProgressStateWithTickCount(player, totalTickCount = 10) }
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(2_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
+
+    player.seekToNextMediaItem()
+    waitForIdle()
+
+    assertThat(state.unplayedAdGroupPositionsMs).isEqualTo(longListOf(4_000L))
+    assertThat(state.playedAdGroupPositionsMs).isEqualTo(emptyLongList())
   }
 
   @Test

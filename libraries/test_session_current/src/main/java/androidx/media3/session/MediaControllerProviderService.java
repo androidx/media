@@ -774,6 +774,7 @@ public class MediaControllerProviderService extends Service {
       });
     }
 
+    @SuppressWarnings("deprecation") // Forwarding deprecated method call
     @Override
     public void executeCustomLayoutAction(String controllerId, int buttonIndex)
         throws RemoteException {
@@ -859,6 +860,7 @@ public class MediaControllerProviderService extends Service {
       return result.toBundle(MediaLibraryInfo.INTERFACE_VERSION);
     }
 
+    @SuppressWarnings("deprecation") // Forwarding deprecated method call
     @Override
     public Bundle getCustomLayout(String controllerId) throws RemoteException {
       MediaController controller = mediaControllerMap.get(controllerId);

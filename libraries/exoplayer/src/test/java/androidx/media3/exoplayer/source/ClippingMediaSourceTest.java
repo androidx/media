@@ -571,7 +571,10 @@ public final class ClippingMediaSourceTest {
   public void returnsExpectedTimeline_multiWindowAndPeriod_setsCorrectIndices() throws IOException {
     Timeline timeline =
         new FakeTimeline(
-            new TimelineWindowDefinition(1, 111, true, false, TEST_PERIOD_DURATION_US));
+            new TimelineWindowDefinition.Builder()
+                .setUid(111)
+                .setDurationUs(TEST_PERIOD_DURATION_US)
+                .build());
     Timeline clippedTimeline =
         getClippedTimeline(
             timeline, TEST_CLIP_AMOUNT_US, TEST_PERIOD_DURATION_US - TEST_CLIP_AMOUNT_US);

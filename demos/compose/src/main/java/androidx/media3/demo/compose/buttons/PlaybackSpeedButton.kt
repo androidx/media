@@ -199,6 +199,7 @@ fun PlaybackSpeedBottomSheet(
   ) {
     Column(
       modifier = contentModifier.fillMaxWidth().padding(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       state.header()
@@ -250,7 +251,12 @@ private fun PlaybackSpeedSliderWithAdjusters(
       speedRange,
       enabled = state.isEnabled && state.playbackSpeed > speedRange.start,
     )
-    PlaybackSpeedSlider(state, speedRange, speedStep, Modifier.weight(1f))
+    PlaybackSpeedSlider(
+      state,
+      speedRange,
+      speedStep,
+      Modifier.weight(1f).padding(horizontal = 8.dp),
+    )
     PlaybackSpeedAdjusterButton(
       state,
       painterResource(R.drawable.media3_icon_plus),
@@ -295,18 +301,27 @@ private fun PlaybackSpeedSlider(
       SliderState(value = state.playbackSpeed, steps = steps, trackRange = speedRange)
     }
   sliderState.value = state.playbackSpeed
+  val colors =
+    SliderDefaults.colors(
+      activeTickColor = Color.Transparent,
+      inactiveTickColor = Color.Transparent,
+    )
   Slider(
     state = sliderState,
     onValueChange = { newSpeed ->
       state.updatePlaybackSpeed(newSpeed)
       sliderState.value = newSpeed
     },
-    colors =
-      SliderDefaults.colors(
-        activeTickColor = Color.Transparent,
-        inactiveTickColor = Color.Transparent,
-      ),
     modifier = modifier,
+    colors = colors,
+    track = {
+      SliderDefaults.Track(
+        sliderState = it,
+        colors = colors,
+        thumbTrackGapSize = 0.dp,
+        trackInsideCornerSize = 0.dp,
+      )
+    },
   )
 }
 

@@ -294,6 +294,7 @@ public class EndToEndOffloadFailureRecoveryTest {
             /* bufferSize= */ C.LENGTH_UNSET,
             inputFormat,
             /* isRecoverable= */ true,
+            /* isOffload= */ true,
             /* audioTrackException= */ null);
       }
       capturedSamples.writeBytes(peekBytes(buffer, 0, buffer.limit() - buffer.position()));
@@ -351,7 +352,10 @@ public class EndToEndOffloadFailureRecoveryTest {
         hasThrownWriteException = true;
         assertThat(inputFormat).isNotNull();
         throw new WriteException(
-            AudioTrack.ERROR_DEAD_OBJECT, inputFormat, /* isRecoverable= */ true);
+            AudioTrack.ERROR_DEAD_OBJECT,
+            inputFormat,
+            /* isRecoverable= */ true,
+            /* isOffload= */ true);
       }
       return true;
     }

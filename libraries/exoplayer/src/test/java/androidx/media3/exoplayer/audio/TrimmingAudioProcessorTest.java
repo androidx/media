@@ -66,8 +66,8 @@ public final class TrimmingAudioProcessorTest {
     trimmingAudioProcessor.setTrimFrameCount(
         TRACK_ONE_TRIM_START_FRAME_COUNT, TRACK_ONE_TRIM_END_FRAME_COUNT);
     trimmingAudioProcessor.configure(STEREO_PCM16_FORMAT);
-    trimmingAudioProcessor.flush();
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     // Feed and drain the processor, simulating a gapless transition to another track.
     ByteBuffer inputBuffer = ByteBuffer.allocate(TRACK_ONE_BUFFER_SIZE_BYTES);
@@ -100,7 +100,7 @@ public final class TrimmingAudioProcessorTest {
     ByteBuffer resultBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
     trimmingAudioProcessor.setTrimFrameCount(1, 2);
     trimmingAudioProcessor.configure(STEREO_PCM8_FORMAT);
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     ByteBuffer inputBuffer = createByteBuffer(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     while (!trimmingAudioProcessor.isEnded()) {
@@ -124,7 +124,7 @@ public final class TrimmingAudioProcessorTest {
     ByteBuffer resultBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder());
     trimmingAudioProcessor.setTrimFrameCount(1, 2);
     trimmingAudioProcessor.configure(STEREO_PCM16_FORMAT);
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     ByteBuffer inputBuffer = createByteBuffer(new short[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     while (!trimmingAudioProcessor.isEnded()) {
@@ -148,7 +148,7 @@ public final class TrimmingAudioProcessorTest {
     ByteBuffer resultBuffer = ByteBuffer.allocateDirect(12).order(ByteOrder.nativeOrder());
     trimmingAudioProcessor.setTrimFrameCount(1, 2);
     trimmingAudioProcessor.configure(STEREO_PCM24_FORMAT);
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     ByteBuffer inputBuffer = createInt24ByteBuffer(new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     while (!trimmingAudioProcessor.isEnded()) {
@@ -172,7 +172,7 @@ public final class TrimmingAudioProcessorTest {
     ByteBuffer resultBuffer = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
     trimmingAudioProcessor.setTrimFrameCount(1, 2);
     trimmingAudioProcessor.configure(STEREO_PCM32_FORMAT);
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     ByteBuffer inputBuffer = createByteBuffer(new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
     while (!trimmingAudioProcessor.isEnded()) {
@@ -196,7 +196,7 @@ public final class TrimmingAudioProcessorTest {
     ByteBuffer resultBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder());
     trimmingAudioProcessor.setTrimFrameCount(2, 2);
     trimmingAudioProcessor.configure(STEREO_PCM_FLOAT_FORMAT);
-    trimmingAudioProcessor.flush();
+    trimmingAudioProcessor.flush(StreamMetadata.DEFAULT);
 
     ByteBuffer inputBuffer =
         createByteBuffer(new float[] {1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f});

@@ -156,6 +156,7 @@ public class TextRendererTest {
     assertThat(buffer.timeUs).isEqualTo(2_000_000);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated legacy subtitle decoding
   @Test
   public void renderLegacyText_doesNotReadAheadTooFar() throws Exception {
     byte[] webvttBytes = "WEBVTT\n\n00:00.000 --> 00:01.000\ntest\n".getBytes(UTF_8);
@@ -247,6 +248,7 @@ public class TextRendererTest {
     assertThat(buffer.isEndOfStream()).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated legacy subtitle decoding
   @Test
   public void renderLegacyText_doesNotReadEndOfStreamTooEarly() throws Exception {
     ImmutableList<Cue> cues = ImmutableList.of(new Cue.Builder().setText("test").build());
@@ -1209,6 +1211,7 @@ public class TextRendererTest {
     assertThat(durationToProgressUs).isEqualTo(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated legacy subtitle decoding
   @Test
   public void getDurationToProgressUs_withLegacySubtitleFormat_returnsDefaultDuration()
       throws Exception {

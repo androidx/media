@@ -66,8 +66,10 @@ private val INDICATOR_EMPTY_MARKER_BORDER_WIDTH = 1.5.dp
 
 /**
  * Displays a read-only visual indicator of a Motion Photo's playback range for the entered [config]
- * against [player]'s video duration and container photo frame metadata, including the full video
- * span, active range (or empty-range markers), photo frame marker, and millisecond summary text.
+ * against [player]'s video duration and photo frame timestamp
+ * ([MotionPhotoConfig.photoFrameTimestampMs] when set, or otherwise container
+ * [MotionPhotoMetadata]), including the full video span, active range (or empty-range markers),
+ * photo frame marker, and millisecond summary text.
  *
  * Loading, error, zero-duration, and resolved states share the same vertical layout so surrounding
  * controls stay put as video metadata arrives.
@@ -395,7 +397,7 @@ private fun readPlayerVideoInfo(player: Player?): PlayerVideoInfo {
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun findPhotoPresentationTimestampUs(player: Player): Long {
+internal fun findPhotoPresentationTimestampUs(player: Player): Long {
   for (group in player.currentTracks.groups) {
     for (i in 0 until group.length) {
       val metadata = group.getTrackFormat(i).metadata ?: continue
@@ -418,10 +420,16 @@ private fun resolvePlaybackRange(
   config: MotionPhotoConfig,
 ): PlaybackRange? {
   val videoDurationUs = videoInfo.videoDurationUs
-  if (videoDurationUs < 0L || !videoInfo.isPhotoFrameResolved) {
+  val hasCustomPhotoFrame = config.photoFrameTimestampMs != C.TIME_UNSET
+  if (videoDurationUs < 0L || (!videoInfo.isPhotoFrameResolved && !hasCustomPhotoFrame)) {
     return null
   }
-  val photoUs = videoInfo.photoPresentationTimestampUs
+  val photoUs =
+    if (hasCustomPhotoFrame) {
+      Util.msToUs(config.photoFrameTimestampMs)
+    } else {
+      videoInfo.photoPresentationTimestampUs
+    }
   fun resolveBoundary(boundary: MotionPhotoConfig.Boundary): MotionPhotoConfig.Boundary =
     if (boundary.origin == MotionPhotoConfig.Boundary.PHOTO_FRAME && photoUs == C.TIME_UNSET) {
       MotionPhotoConfig.Boundary.END_OF_VIDEO.plusMs(boundary.offsetMs)

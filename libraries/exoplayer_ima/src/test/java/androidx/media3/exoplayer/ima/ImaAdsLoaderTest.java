@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
@@ -32,12 +33,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.app.Activity;
+import android.app.UiModeManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import androidx.media3.common.AdOverlayInfo;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdViewProvider;
@@ -46,6 +51,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.SimpleBasePlayer.MediaItemData;
+import androidx.media3.common.SimpleBasePlayer.PeriodData;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Timeline.Period;
 import androidx.media3.common.util.Util;
@@ -57,6 +64,7 @@ import androidx.media3.exoplayer.source.ads.AdsLoader;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource.AdLoadException;
 import androidx.media3.test.utils.FakeMediaSource;
+import androidx.media3.test.utils.FakePlayer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -98,6 +106,8 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSystemClock;
 
@@ -136,7 +146,6 @@ public final class ImaAdsLoaderTest {
   @Mock private AdPodInfo mockAdPodInfo;
   @Mock private Ad mockPrerollSingleAd;
 
-  private TimelineWindowDefinition[] timelineWindowDefinitions;
   private AdsMediaSource adsMediaSource;
   private ViewGroup adViewGroup;
   private AdViewProvider adViewProvider;
@@ -145,13 +154,13 @@ public final class ImaAdsLoaderTest {
   private ContentProgressProvider contentProgressProvider;
   private VideoAdPlayer videoAdPlayer;
   private TestAdsLoaderListener adsLoaderListener;
-  private FakeExoPlayer fakePlayer;
+  private FakePlayer fakePlayer;
   private ImaAdsLoader imaAdsLoader;
+  private @Nullable ActivityController<Activity> focusTestActivityController;
 
   @Before
   public void setUp() {
     setupMocks();
-    fakePlayer = new FakeExoPlayer();
     adViewGroup = new FrameLayout(getApplicationContext());
     View adOverlayView = new View(getApplicationContext());
     adViewProvider =
@@ -164,7 +173,7 @@ public final class ImaAdsLoaderTest {
           @Override
           public ImmutableList<AdOverlayInfo> getAdOverlayInfos() {
             return ImmutableList.of(
-                new AdOverlayInfo(adOverlayView, AdOverlayInfo.PURPOSE_CLOSE_AD));
+                new AdOverlayInfo.Builder(adOverlayView, AdOverlayInfo.PURPOSE_CLOSE_AD).build());
           }
         };
     audioAdsAdViewProvider = () -> null;
@@ -173,6 +182,11 @@ public final class ImaAdsLoaderTest {
             .setImaFactory(mockImaFactory)
             .setImaSdkSettings(mockImaSdkSettings)
             .setVideoAdPlayerCallback(mockVideoAdPlayerCallback)
+            .build();
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(ImmutableList.of(getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID)))
             .build();
     imaAdsLoader.setPlayer(fakePlayer);
     adsMediaSource =
@@ -185,8 +199,6 @@ public final class ImaAdsLoaderTest {
             adViewProvider,
             /* useLazyContentSourcePreparation= */ true,
             /* useAdMediaSourceClipping= */ false);
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {getInitialTimelineWindowDefinition(TEST_ADS_ID)};
     adsLoaderListener = new TestAdsLoaderListener(/* periodIndex= */ 0);
     when(mockAdsManager.getAdCuePoints()).thenReturn(PREROLL_CUE_POINTS_SECONDS);
   }
@@ -194,6 +206,11 @@ public final class ImaAdsLoaderTest {
   @After
   public void teardown() {
     imaAdsLoader.release();
+    if (focusTestActivityController != null) {
+      focusTestActivityController.destroy();
+      focusTestActivityController = null;
+      shadowOf(Looper.getMainLooper()).idle();
+    }
   }
 
   @Test
@@ -228,15 +245,14 @@ public final class ImaAdsLoaderTest {
 
   @Test
   public void start_withPlaceholderContent_initializedAdsLoader() {
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {
-          new TimelineWindowDefinition.Builder()
-              .setPlaceholder(true)
-              .setDurationUs(CONTENT_DURATION_US)
-              .setAdPlaybackStates(
-                  ImmutableList.of(new AdPlaybackState(ImaAdsLoaderTest.TEST_ADS_ID)))
-              .build()
-        };
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID, /* isPlaceholder= */ true)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
 
     when(mockAdsManager.getAdCuePoints()).thenReturn(PREROLL_CUE_POINTS_SECONDS);
     imaAdsLoader.start(
@@ -271,8 +287,8 @@ public final class ImaAdsLoaderTest {
     imaAdsLoader.release();
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setPosition(/* positionMs= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
 
     // If callbacks are invoked there is no crash.
     // Note: we can't currently call getContentProgress/getAdProgress as a VerifyError is thrown
@@ -355,20 +371,15 @@ public final class ImaAdsLoaderTest {
 
     // Play the preroll ad.
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.FIRST_QUARTILE, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.MIDPOINT, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.THIRD_QUARTILE, mockPrerollSingleAd));
 
     // Play the content.
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
     videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
 
@@ -424,7 +435,7 @@ public final class ImaAdsLoaderTest {
         playerPositionUs + TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
     long periodDurationUs =
         CONTENT_TIMELINE.getPeriod(/* periodIndex= */ 0, new Period()).durationUs;
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, Util.usToMs(playerPositionUs));
+    fakePlayer.setPosition(Util.usToMs(playerPositionUs));
 
     // Verify the content progress is updated to reflect the new player position.
     assertThat(contentProgressProvider.getContentProgress())
@@ -468,9 +479,8 @@ public final class ImaAdsLoaderTest {
     // Advance playback to just before the midroll and simulate buffering.
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
     // Advance before the timeout and simulating polling content progress.
     ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
     contentProgressProvider.getContentProgress();
@@ -497,13 +507,8 @@ public final class ImaAdsLoaderTest {
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, mockEventListener);
     videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
 
     // Simulate an ad load error and request to resume content from the Ads SDK.
     adEventListener.onAdEvent(mockMidrollFetchErrorAdEvent);
@@ -528,9 +533,8 @@ public final class ImaAdsLoaderTest {
     // Advance playback to just before the midroll and simulate buffering.
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
     // Advance past the timeout and simulate polling content progress.
     ShadowSystemClock.advanceBy(Duration.ofSeconds(11));
     contentProgressProvider.getContentProgress();
@@ -575,9 +579,8 @@ public final class ImaAdsLoaderTest {
     // Advance playback to just before the midroll and simulate buffering.
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
 
     // Advance past the custom timeout.
     ShadowSystemClock.advanceBy(Duration.ofSeconds(4));
@@ -626,9 +629,8 @@ public final class ImaAdsLoaderTest {
     // Advance playback to just before the midroll and simulate buffering.
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
 
     // Advance past the original adPreloadTimeout (3s) but not the vastLoadTimeout (5s).
     ShadowSystemClock.advanceBy(Duration.ofSeconds(4));
@@ -663,9 +665,8 @@ public final class ImaAdsLoaderTest {
             + TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
     ImmutableList<Float> cuePoints = ImmutableList.of((float) adGroupTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
 
     // Start ad loading while still buffering and simulate the calls from the IMA SDK to resume then
     // immediately pause content playback.
@@ -692,9 +693,8 @@ public final class ImaAdsLoaderTest {
             + TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
     ImmutableList<Float> cuePoints = ImmutableList.of((float) adGroupTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(adGroupPositionInWindowUs));
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
+    fakePlayer.setPosition(Util.usToMs(adGroupPositionInWindowUs));
 
     // Start ad loading while still buffering and poll progress without the ad loading.
     imaAdsLoader.start(
@@ -723,22 +723,12 @@ public final class ImaAdsLoaderTest {
 
     // Play the preroll ad then simulate buffering.
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.FIRST_QUARTILE, mockPrerollSingleAd));
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 1_000,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setAdPosition(/* positionMs= */ 1_000);
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
 
     verify(mockVideoAdPlayerCallback).onBuffering(any());
   }
@@ -754,33 +744,17 @@ public final class ImaAdsLoaderTest {
 
     // Play the preroll ad.
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
 
     // Simulate buffering.
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 2_000,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_BUFFERING, /* playWhenReady= */ true);
+    fakePlayer.setAdPosition(/* positionMs= */ 2_000);
+    fakePlayer.setPlaybackState(Player.STATE_BUFFERING);
 
-    // Simulate resuming and force pending ad progress updates to happen immediately.
+    // Simulate resuming at the new position (triggers an immediate ad progress update).
     int newPlayerPositionMs = 3_000;
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        newPlayerPositionMs,
-        /* contentPositionMs= */ 0);
-    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    fakePlayer.setAdPosition(newPlayerPositionMs);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
 
     verify(mockVideoAdPlayerCallback, atLeastOnce())
         .onAdProgress(
@@ -797,8 +771,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs) - 1_000);
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs) - 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -818,7 +791,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs));
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs));
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -844,8 +817,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs) + 1_000);
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs) + 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -878,8 +850,7 @@ public final class ImaAdsLoaderTest {
             (float) secondMidrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(secondMidrollWindowTimeUs) - 1_000);
+    fakePlayer.setPosition(Util.usToMs(secondMidrollWindowTimeUs) - 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -906,8 +877,7 @@ public final class ImaAdsLoaderTest {
             (float) secondMidrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(secondMidrollWindowTimeUs));
+    fakePlayer.setPosition(Util.usToMs(secondMidrollWindowTimeUs));
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -950,8 +920,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs) - 1_000);
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs) - 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -994,7 +963,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs));
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs));
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -1037,8 +1006,7 @@ public final class ImaAdsLoaderTest {
         ImmutableList.of(0f, (float) midrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(midrollWindowTimeUs) + 1_000);
+    fakePlayer.setPosition(Util.usToMs(midrollWindowTimeUs) + 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -1085,8 +1053,7 @@ public final class ImaAdsLoaderTest {
             (float) secondMidrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(secondMidrollWindowTimeUs) - 1_000);
+    fakePlayer.setPosition(Util.usToMs(secondMidrollWindowTimeUs) - 1_000);
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -1136,8 +1103,7 @@ public final class ImaAdsLoaderTest {
             (float) secondMidrollPeriodTimeUs / C.MICROS_PER_SECOND);
     when(mockAdsManager.getAdCuePoints()).thenReturn(cuePoints);
 
-    fakePlayer.setPlayingContentPosition(
-        /* periodIndex= */ 0, Util.usToMs(secondMidrollWindowTimeUs));
+    fakePlayer.setPosition(Util.usToMs(secondMidrollWindowTimeUs));
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
 
@@ -1352,11 +1318,15 @@ public final class ImaAdsLoaderTest {
             adViewProvider,
             /* useLazyContentSourcePreparation= */ true,
             /* useAdMediaSourceClipping= */ false);
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {
-          getInitialTimelineWindowDefinition(TEST_ADS_ID),
-          getInitialTimelineWindowDefinition(secondAdsId)
-        };
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, secondAdsId)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
     TestAdsLoaderListener secondAdsLoaderListener = new TestAdsLoaderListener(/* periodIndex= */ 1);
 
     // Load and play the preroll ad then content.
@@ -1366,18 +1336,13 @@ public final class ImaAdsLoaderTest {
     videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.FIRST_QUARTILE, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.MIDPOINT, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.THIRD_QUARTILE, mockPrerollSingleAd));
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
     videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
 
@@ -1414,11 +1379,15 @@ public final class ImaAdsLoaderTest {
             adViewProvider,
             /* useLazyContentSourcePreparation= */ true,
             /* useAdMediaSourceClipping= */ false);
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {
-          getInitialTimelineWindowDefinition(TEST_ADS_ID),
-          getInitialTimelineWindowDefinition(secondAdsId)
-        };
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, secondAdsId)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
     TestAdsLoaderListener secondAdsLoaderListener = new TestAdsLoaderListener(/* periodIndex= */ 1);
 
     // Load and play the preroll ad then content.
@@ -1428,18 +1397,13 @@ public final class ImaAdsLoaderTest {
     videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.FIRST_QUARTILE, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.MIDPOINT, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.THIRD_QUARTILE, mockPrerollSingleAd));
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
     videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
 
@@ -1483,11 +1447,15 @@ public final class ImaAdsLoaderTest {
             adViewProvider,
             /* useLazyContentSourcePreparation= */ true,
             /* useAdMediaSourceClipping= */ false);
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {
-          getInitialTimelineWindowDefinition(TEST_ADS_ID),
-          getInitialTimelineWindowDefinition(TEST_ADS_ID)
-        };
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, TEST_ADS_ID)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
     TestAdsLoaderListener secondAdsLoaderListener = new TestAdsLoaderListener(/* periodIndex= */ 1);
 
     // Load and play the preroll ad then content.
@@ -1499,18 +1467,13 @@ public final class ImaAdsLoaderTest {
         secondAdsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, secondAdsLoaderListener);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.FIRST_QUARTILE, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.MIDPOINT, mockPrerollSingleAd));
     adEventListener.onAdEvent(getAdEvent(AdEventType.THIRD_QUARTILE, mockPrerollSingleAd));
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
     videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
 
@@ -1583,18 +1546,13 @@ public final class ImaAdsLoaderTest {
     videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
     adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
     videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
 
     // Simulate a content preparation error while the ad is playing.
     // The player is not playing an ad from its perspective, so isPlayingAd() is false.
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 0, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
     ExoPlaybackException error =
         ExoPlaybackException.createForSource(
             new IOException("Content preparation error"),
@@ -1679,9 +1637,7 @@ public final class ImaAdsLoaderTest {
   }
 
   private AdPlaybackState getAdPlaybackState(int periodIndex) {
-    int adPlaybackStateCount = timelineWindowDefinitions[periodIndex].adPlaybackStates.size();
-    return timelineWindowDefinitions[periodIndex].adPlaybackStates.get(
-        periodIndex % adPlaybackStateCount);
+    return fakePlayer.getCurrentTimeline().getPeriod(periodIndex, new Period()).adPlaybackState;
   }
 
   private static AdEvent getAdEvent(AdEventType adEventType, @Nullable Ad ad) {
@@ -1722,19 +1678,8 @@ public final class ImaAdsLoaderTest {
       }
       adPlaybackState = adPlaybackState.withAdDurationsUs(adDurationsUs);
 
-      TimelineWindowDefinition timelineWindowDefinition = timelineWindowDefinitions[periodIndex];
-      assertThat(adPlaybackState.adsId)
-          .isEqualTo(
-              timelineWindowDefinition.adPlaybackStates.get(
-                      periodIndex % timelineWindowDefinition.adPlaybackStates.size())
-                  .adsId);
-      timelineWindowDefinitions[periodIndex] =
-          timelineWindowDefinition
-              .buildUpon()
-              .setAdPlaybackStates(ImmutableList.of(adPlaybackState))
-              .build();
-      fakePlayer.updateTimeline(
-          new FakeTimeline(timelineWindowDefinitions), Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
+      assertThat(adPlaybackState.adsId).isEqualTo(getAdPlaybackState(periodIndex).adsId);
+      fakePlayer.setAdPlaybackState(/* uid= */ periodIndex, adPlaybackState);
     }
 
     @Override
@@ -1841,25 +1786,15 @@ public final class ImaAdsLoaderTest {
 
     // Play 1st ad.
     videoAdPlayer.playAd(adMediaInfo1);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
-    fakePlayer.setState(Player.STATE_READY, /* playWhenReady= */ true);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockAd1));
 
-    // Progress updates for 1st ad.
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 2_000,
-        /* contentPositionMs= */ 0);
+    // Progress updates for 1st ad (FakePlayer advances over the 200ms polling interval).
+    fakePlayer.setAdPosition(/* positionMs= */ 2_000);
     shadowOf(Looper.getMainLooper()).runToEndOfTasks();
     verify(mockVideoAdPlayerCallback, atLeastOnce())
-        .onAdProgress(adMediaInfo1, new VideoProgressUpdate(2_000, 5_000));
+        .onAdProgress(adMediaInfo1, new VideoProgressUpdate(2_200, 5_000));
 
     // 1st ad finishes. IMA calls stopAd.
     videoAdPlayer.stopAd(adMediaInfo1);
@@ -1872,12 +1807,7 @@ public final class ImaAdsLoaderTest {
     // IMA calls playAd(adMediaInfo2), which triggers updateAdProgress() immediately.
     // At this point, the player has NOT transitioned to the 2nd ad yet.
     // It still reports playing 1st ad (group 0, index 0) at its end position (5000ms).
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 5_000,
-        /* contentPositionMs= */ 0);
+    fakePlayer.setAdPosition(/* positionMs= */ 5_000);
 
     videoAdPlayer.playAd(adMediaInfo2);
 
@@ -1886,20 +1816,15 @@ public final class ImaAdsLoaderTest {
         .onAdProgress(adMediaInfo2, VideoProgressUpdate.VIDEO_TIME_NOT_READY);
 
     // Now simulate player transitioning to 2nd ad (group 0, index 1) at position 0.
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 1,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1);
     adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockAd2));
 
-    // Force progress update.
+    // Force progress update (FakePlayer advances over the 200ms polling interval).
     shadowOf(Looper.getMainLooper()).runToEndOfTasks();
 
     // Verify that it now reports correct progress for 2nd ad.
     verify(mockVideoAdPlayerCallback, atLeastOnce())
-        .onAdProgress(adMediaInfo2, new VideoProgressUpdate(0, 5_000));
+        .onAdProgress(adMediaInfo2, new VideoProgressUpdate(200, 5_000));
   }
 
   @Test
@@ -2055,11 +1980,15 @@ public final class ImaAdsLoaderTest {
 
   @Test
   public void onPositionDiscontinuity_switchingPeriodAfterAdVideoViewResized_resetsMargins() {
-    timelineWindowDefinitions =
-        new TimelineWindowDefinition[] {
-          getInitialTimelineWindowDefinition(TEST_ADS_ID),
-          new TimelineWindowDefinition.Builder().setDurationUs(CONTENT_DURATION_US).build()
-        };
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, /* adsId= */ null)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
     FrameLayout rootLayout = new FrameLayout(getApplicationContext());
     View videoView = new View(getApplicationContext());
     rootLayout.addView(videoView);
@@ -2077,17 +2006,13 @@ public final class ImaAdsLoaderTest {
         };
     imaAdsLoader.start(
         adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, resizableAdViewProvider, adsLoaderListener);
-    fakePlayer.setPlayingAdPosition(
-        /* periodIndex= */ 0,
-        /* adGroupIndex= */ 0,
-        /* adIndexInAdGroup= */ 0,
-        /* positionMs= */ 0,
-        /* contentPositionMs= */ 0);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
     ResizablePlayer resizablePlayer = (ResizablePlayer) videoAdPlayer;
     resizablePlayer.resize(
         /* leftMargin= */ 15, /* topMargin= */ 25, /* rightMargin= */ 35, /* bottomMargin= */ 45);
 
-    fakePlayer.setPlayingContentPosition(/* periodIndex= */ 1, /* positionMs= */ 0);
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    fakePlayer.seekToNext();
     shadowOf(Looper.getMainLooper()).runToEndOfTasks();
 
     ViewGroup.MarginLayoutParams marginLayoutParams =
@@ -2098,10 +2023,290 @@ public final class ImaAdsLoaderTest {
     assertThat(marginLayoutParams.bottomMargin).isEqualTo(0);
   }
 
-  private static TimelineWindowDefinition getInitialTimelineWindowDefinition(Object adsId) {
-    return new TimelineWindowDefinition.Builder()
+  @Test
+  public void onGlobalFocusChanged_reenteringAdViewGroupDuringActiveAd_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_reenteringAdViewGroupContainerDuringActiveAd_callsFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    adViewGroup.removeView(views.adUiView);
+    adViewGroup.setFocusable(true);
+    adViewGroup.setFocusableInTouchMode(true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    adViewGroup.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_enteringAdViewGroupFromNullFocus_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ false);
+    views.adUiView.setFocusable(false);
+    views.adUiView.setFocusableInTouchMode(false);
+    views.outsideView.setFocusable(false);
+    views.outsideView.setFocusableInTouchMode(false);
+    views.activity.setContentView(views.rootLayout);
+    startPrerollAd();
+    assertThat(views.activity.getCurrentFocus()).isNull();
+    views.adUiView.setFocusable(true);
+    views.adUiView.setFocusableInTouchMode(true);
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_onNonTvDevice_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    setUiModeType(Configuration.UI_MODE_TYPE_NORMAL);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_movingFocusWithinAdViewGroup_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    View secondAdChild = createFocusableView(views.activity);
+    adViewGroup.addView(secondAdChild);
+    startPrerollAd();
+    views.adUiView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    secondAdChild.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_withFocusSkipButtonDisabled_doesNotCallAdsManagerFocus() {
+    imaAdsLoader.release();
+    imaAdsLoader =
+        new ImaAdsLoader.Builder(getApplicationContext())
+            .setImaFactory(mockImaFactory)
+            .setImaSdkSettings(mockImaSdkSettings)
+            .setVideoAdPlayerCallback(mockVideoAdPlayerCallback)
+            .setFocusSkipButtonWhenAvailable(false)
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_duringContentPlayback_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterContentResumeWithoutStopAd_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterRelease_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    imaAdsLoader.release();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterDeactivatingPeriod_doesNotCallAdsManagerFocus() {
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, /* adsId= */ null)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    fakePlayer.seekToNext();
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterReactivatingPeriod_callsAdsManagerFocus() {
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, /* adsId= */ null)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    fakePlayer.seekToNext();
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    fakePlayer.seekToPrevious();
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_whenAttachedAndReattachedAfterStart_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ false);
+    // Start before attaching to a window.
+    startPrerollAd();
+
+    // Attach to window and verify focus re-entry triggers focus().
+    views.activity.setContentView(views.rootLayout);
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+    views.adUiView.requestFocus();
+    verify(mockAdsManager).focus();
+
+    // Detach and reattach adViewGroup, then verify focus re-entry still triggers focus().
+    views.rootLayout.removeView(adViewGroup);
+    views.rootLayout.addView(adViewGroup);
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+    views.adUiView.requestFocus();
+    verify(mockAdsManager).focus();
+  }
+
+  private FocusTestViews setUpFocusTestViews(boolean attachToWindow) {
+    setUiModeType(Configuration.UI_MODE_TYPE_TELEVISION);
+    focusTestActivityController = Robolectric.buildActivity(Activity.class).setup();
+    Activity activity = focusTestActivityController.get();
+    LinearLayout rootLayout = new LinearLayout(activity);
+    View adUiView = createFocusableView(activity);
+    View outsideView = createFocusableView(activity);
+    adViewGroup.addView(adUiView);
+    rootLayout.addView(adViewGroup);
+    rootLayout.addView(outsideView);
+    if (attachToWindow) {
+      activity.setContentView(rootLayout);
+    }
+    return new FocusTestViews(activity, rootLayout, adUiView, outsideView);
+  }
+
+  private void startPrerollAd() {
+    imaAdsLoader.start(
+        adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.LOADED, mockPrerollSingleAd));
+    videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
+    videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
+  }
+
+  private static void setUiModeType(int modeType) {
+    UiModeManager uiModeManager =
+        (UiModeManager) getApplicationContext().getSystemService(Context.UI_MODE_SERVICE);
+    shadowOf(uiModeManager).setCurrentModeType(modeType);
+  }
+
+  private static View createFocusableView(Context context) {
+    View view = new View(context);
+    view.setFocusable(true);
+    view.setFocusableInTouchMode(true);
+    return view;
+  }
+
+  private static MediaItemData getInitialMediaItemData(int uid, @Nullable Object adsId) {
+    return getInitialMediaItemData(uid, adsId, /* isPlaceholder= */ false);
+  }
+
+  private static MediaItemData getInitialMediaItemData(
+      int uid, @Nullable Object adsId, boolean isPlaceholder) {
+    AdPlaybackState adPlaybackState =
+        adsId != null ? new AdPlaybackState(adsId) : AdPlaybackState.NONE;
+    return new MediaItemData.Builder(uid)
         .setDurationUs(CONTENT_DURATION_US)
-        .setAdPlaybackStates(ImmutableList.of(new AdPlaybackState(adsId)))
+        .setPositionInFirstPeriodUs(
+            TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US)
+        .setIsPlaceholder(isPlaceholder)
+        .setPeriods(
+            ImmutableList.of(
+                new PeriodData.Builder(uid)
+                    .setDurationUs(CONTENT_PERIOD_DURATION_US)
+                    .setAdPlaybackState(adPlaybackState)
+                    .setIsPlaceholder(isPlaceholder)
+                    .build()))
         .build();
+  }
+
+  private static final class FocusTestViews {
+    private final Activity activity;
+    private final LinearLayout rootLayout;
+    private final View adUiView;
+    private final View outsideView;
+
+    private FocusTestViews(
+        Activity activity, LinearLayout rootLayout, View adUiView, View outsideView) {
+      this.activity = activity;
+      this.rootLayout = rootLayout;
+      this.adUiView = adUiView;
+      this.outsideView = outsideView;
+    }
   }
 }

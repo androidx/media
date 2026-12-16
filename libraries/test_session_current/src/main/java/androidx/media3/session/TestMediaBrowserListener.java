@@ -50,12 +50,14 @@ public final class TestMediaBrowserListener implements MediaBrowser.Listener {
     return delegate.onCustomCommand(controller, command, args);
   }
 
+  @SuppressWarnings("deprecation") // Forwarding deprecated callback for tests.
   @Override
   public ListenableFuture<SessionResult> onSetCustomLayout(
       MediaController controller, List<CommandButton> layout) {
     return delegate.onSetCustomLayout(controller, layout);
   }
 
+  @SuppressWarnings("deprecation") // Forwarding deprecated callback for tests.
   @Override
   public void onCustomLayoutChanged(MediaController controller, List<CommandButton> layout) {
     delegate.onCustomLayoutChanged(controller, layout);

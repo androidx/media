@@ -22,6 +22,7 @@ import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Metadata;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.source.ads.AdPlaybackTracker.SdkBridge;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Tracks the ad playback lifecycle of a single {@link AdsMediaSource} session on behalf of {@link
@@ -60,16 +62,22 @@ import java.util.function.Consumer;
     void notifyBridge(Consumer<SdkBridge> action);
   }
 
+  private static final long AD_KEY_UNSET = getAdKey(C.INDEX_UNSET, C.INDEX_UNSET);
+
   /** The session identifier. */
   public final Object adsId;
 
   private final AdsLoader.EventListener eventListener;
   private final Callback callback;
   private final Set<Long> endedAds;
+  // Non-empty only while no ad is active; pendingMetadataAdKey identifies a valid, unplayed ad
+  // that has not started.
+  private final List<Metadata> pendingAdMetadata;
 
   private AdPlaybackState adPlaybackState;
   private int activeAdGroupIndex;
   private int activeAdIndexInAdGroup;
+  private long pendingMetadataAdKey;
   private boolean isAdPaused;
   private boolean allAdsCompletedNotified;
   private boolean contentCompletedNotified;
@@ -104,8 +112,10 @@ import java.util.function.Consumer;
     this.adPlaybackState = initialAdPlaybackState.copy();
     this.callback = callback;
     this.endedAds = new HashSet<>();
+    this.pendingAdMetadata = new ArrayList<>();
     this.activeAdGroupIndex = C.INDEX_UNSET;
     this.activeAdIndexInAdGroup = C.INDEX_UNSET;
+    this.pendingMetadataAdKey = AD_KEY_UNSET;
     this.volume = initialVolume;
   }
 
@@ -220,9 +230,7 @@ import java.util.function.Consumer;
       AdPlaybackState updatedState = state;
       endedAds.removeIf(adKey ->
           isUnplayedAd(
-              updatedState,
-              /* adGroupIndex= */ (int) (adKey >>> 32),
-              /* adIndexInAdGroup= */ (int) adKey.longValue()));
+              updatedState, getAdGroupIndexFromKey(adKey), getAdIndexInAdGroupFromKey(adKey)));
     }
     contentCompletedNotified = false;
     if (!areAllAdsCompleted(state, /* isDynamic= */ false)) {
@@ -336,12 +344,18 @@ import java.util.function.Consumer;
     if (isPlayingAd(adGroupIndex, adIndexInAdGroup)) {
       return;
     }
+    long adKey = getAdKey(adGroupIndex, adIndexInAdGroup);
+    @Nullable List<Metadata> metadataToFlush = null;
+    if (!pendingAdMetadata.isEmpty() && pendingMetadataAdKey == adKey) {
+      metadataToFlush = new ArrayList<>(pendingAdMetadata);
+    }
+    clearPendingAdMetadata();
     int previousAdGroupIndex = activeAdGroupIndex;
     boolean adGroupChanged = previousAdGroupIndex != adGroupIndex;
     activeAdGroupIndex = adGroupIndex;
     activeAdIndexInAdGroup = adIndexInAdGroup;
     isAdPaused = !playWhenReady;
-    endedAds.remove(getAdKey(adGroupIndex, adIndexInAdGroup));
+    endedAds.remove(adKey);
     if (adGroupChanged) {
       if (previousAdGroupIndex != C.INDEX_UNSET) {
         callback.notifyBridge(bridge -> bridge.onAdGroupEnded(adsId, previousAdGroupIndex));
@@ -349,6 +363,16 @@ import java.util.function.Consumer;
       callback.notifyBridge(bridge -> bridge.onAdGroupStarted(adsId, adGroupIndex));
     }
     callback.notifyBridge(bridge -> bridge.onAdStarted(adsId, adGroupIndex, adIndexInAdGroup));
+    if (metadataToFlush != null) {
+      for (int i = 0; i < metadataToFlush.size(); i++) {
+        if (isStopped || !isPlayingAd(adGroupIndex, adIndexInAdGroup)) {
+          break;
+        }
+        Metadata metadata = metadataToFlush.get(i);
+        callback.notifyBridge(
+            bridge -> bridge.onAdMetadata(adsId, adGroupIndex, adIndexInAdGroup, metadata));
+      }
+    }
   }
 
   /**
@@ -357,9 +381,10 @@ import java.util.function.Consumer;
    * <p>For {@link Player#DISCONTINUITY_REASON_AUTO_TRANSITION} the ad is reported as completed (and
    * marked {@link AdPlaybackState#AD_STATE_PLAYED} if it was available), or as skipped if it was
    * marked skipped before it started. For {@link Player#DISCONTINUITY_REASON_SKIP} the ad is marked
-   * and reported as skipped unless it was already played or errored. Other reasons are ignored.
-   * Each ad is reported at most once per playthrough; if the ad was never started it is started
-   * first so that start and end events are always paired.
+   * and reported as skipped unless it was already played or errored. Other reasons discard any
+   * buffered metadata for the ad and are otherwise ignored. Each ad is reported at most once per
+   * playthrough; if the ad was never started it is started first so that start and end events are
+   * always paired.
    *
    * @param adGroupIndex The ad group index of the ad that was left.
    * @param adIndexInAdGroup The ad index in the ad group of the ad that was left.
@@ -371,12 +396,15 @@ import java.util.function.Consumer;
       int adIndexInAdGroup,
       @Player.DiscontinuityReason int reason,
       boolean playWhenReady) {
+    if (isStopped) {
+      return;
+    }
     long adKey = getAdKey(adGroupIndex, adIndexInAdGroup);
-    if (isStopped
-        || (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+    if ((reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION
             && reason != Player.DISCONTINUITY_REASON_SKIP)
         || !isValidAdIndex(adPlaybackState, adGroupIndex, adIndexInAdGroup)
         || endedAds.contains(adKey)) {
+      clearPendingAdMetadata(adGroupIndex, adIndexInAdGroup);
       return;
     }
     @AdPlaybackState.AdState
@@ -399,6 +427,8 @@ import java.util.function.Consumer;
       }
     } else if (adState != AdPlaybackState.AD_STATE_ERROR
         && adState != AdPlaybackState.AD_STATE_PLAYED) {
+      // Discard buffered metadata so startAd does not flush it for a skipped ad.
+      clearPendingAdMetadata(adGroupIndex, adIndexInAdGroup);
       startAd(adGroupIndex, adIndexInAdGroup, playWhenReady);
       if (adState != AdPlaybackState.AD_STATE_SKIPPED) {
         // The ad was not skipped through the tracker, so the state is not updated yet.
@@ -415,10 +445,37 @@ import java.util.function.Consumer;
   }
 
   /**
+   * Handles playback leaving the specified ad because an earlier ad in the same ad group preempted
+   * it, clearing active-ad state if it was playing and discarding any buffered metadata waiting for
+   * the preempted ad to start.
+   */
+  public void handleAdPreempted(int adGroupIndex, int adIndexInAdGroup) {
+    clearPendingAdMetadata(adGroupIndex, adIndexInAdGroup);
+    if (isPlayingAd(adGroupIndex, adIndexInAdGroup)) {
+      // Keep activeAdGroupIndex set until endAdGroup() ends the ad group.
+      activeAdIndexInAdGroup = C.INDEX_UNSET;
+      isAdPaused = false;
+    }
+  }
+
+  /**
+   * Handles the {@link Player} being detached or replaced: ends any active ad group and discards
+   * any buffered metadata waiting for an ad to start.
+   */
+  public void handlePlayerDetached() {
+    if (isInAdGroup()) {
+      endAdGroup();
+    } else {
+      clearPendingAdMetadata();
+    }
+  }
+
+  /**
    * Ends the active ad group, if any, notifying {@link SdkBridge#onAdGroupEnded}, and checks
    * whether all ads have completed.
    */
   public void endAdGroup() {
+    clearPendingAdMetadata();
     if (activeAdGroupIndex != C.INDEX_UNSET) {
       int endedAdGroupIndex = activeAdGroupIndex;
       resetActiveAd();
@@ -508,6 +565,40 @@ import java.util.function.Consumer;
     }
   }
 
+  /**
+   * Notifies {@link SdkBridge#onAdMetadata} if the specified ad is currently playing, or buffers
+   * the metadata until {@link #startAd} is called for the same ad when no ad is currently active
+   * and the specified ad is unplayed.
+   *
+   * <p>The metadata is ignored if the session is stopped, if a different ad is currently active, or
+   * if no ad is active and the specified ad index is invalid, not unplayed, or has already ended.
+   */
+  public void notifyAdMetadata(int adGroupIndex, int adIndexInAdGroup, Metadata metadata) {
+    if (isStopped) {
+      return;
+    }
+    if (isPlayingAd()) {
+      if (isPlayingAd(adGroupIndex, adIndexInAdGroup)) {
+        callback.notifyBridge(
+            bridge -> bridge.onAdMetadata(adsId, adGroupIndex, adIndexInAdGroup, metadata));
+      }
+      return;
+    }
+    // No ad is active yet (e.g. an incoming ad emitted metadata while buffering before startAd());
+    // cache it for the unplayed ad to flush once it starts.
+    long adKey = getAdKey(adGroupIndex, adIndexInAdGroup);
+    if (!isValidAdIndex(adPlaybackState, adGroupIndex, adIndexInAdGroup)
+        || !isUnplayedAd(adGroupIndex, adIndexInAdGroup)
+        || endedAds.contains(adKey)) {
+      return;
+    }
+    if (pendingMetadataAdKey != adKey) {
+      pendingMetadataAdKey = adKey;
+      pendingAdMetadata.clear();
+    }
+    pendingAdMetadata.add(metadata);
+  }
+
   /** Notifies {@link SdkBridge#onContentCompleted} once per session. */
   public void notifyContentCompleted() {
     if (contentCompletedNotified || isStopped) {
@@ -572,6 +663,7 @@ import java.util.function.Consumer;
     }
     isStopped = true;
     resetActiveAd();
+    clearPendingAdMetadata();
     if (isStarted) {
       AdPlaybackState finalAdPlaybackState = adPlaybackState.copy();
       callback.notifyBridge(bridge -> bridge.onSessionStopped(adsId, finalAdPlaybackState));
@@ -672,6 +764,14 @@ import java.util.function.Consumer;
     return (((long) adGroupIndex) << 32) | (adIndexInAdGroup & 0xFFFFFFFFL);
   }
 
+  private static int getAdGroupIndexFromKey(long adKey) {
+    return (int) (adKey >>> 32);
+  }
+
+  private static int getAdIndexInAdGroupFromKey(long adKey) {
+    return (int) adKey;
+  }
+
   @CanIgnoreReturnValue
   private boolean setAdPlaybackStateInternal(AdPlaybackState adPlaybackState) {
     if (adPlaybackState.equals(this.adPlaybackState)) {
@@ -684,8 +784,29 @@ import java.util.function.Consumer;
 
   private void publish(AdPlaybackState adPlaybackState) {
     this.adPlaybackState = adPlaybackState.copy();
+    // Discard buffered metadata if the pending ad is no longer valid and unplayed, before
+    // notifying listeners so re-entrant callbacks cannot flush stale metadata.
+    if (!pendingAdMetadata.isEmpty()) {
+      int pendingAdGroupIndex = getAdGroupIndexFromKey(pendingMetadataAdKey);
+      int pendingAdIndexInAdGroup = getAdIndexInAdGroupFromKey(pendingMetadataAdKey);
+      if (!isValidAdIndex(this.adPlaybackState, pendingAdGroupIndex, pendingAdIndexInAdGroup)
+          || !isUnplayedAd(this.adPlaybackState, pendingAdGroupIndex, pendingAdIndexInAdGroup)) {
+        clearPendingAdMetadata();
+      }
+    }
     eventListener.onAdPlaybackState(adPlaybackState);
     callback.onAdPlaybackStateChanged(this, adPlaybackState);
+  }
+
+  private void clearPendingAdMetadata() {
+    pendingMetadataAdKey = AD_KEY_UNSET;
+    pendingAdMetadata.clear();
+  }
+
+  private void clearPendingAdMetadata(int adGroupIndex, int adIndexInAdGroup) {
+    if (pendingMetadataAdKey == getAdKey(adGroupIndex, adIndexInAdGroup)) {
+      clearPendingAdMetadata();
+    }
   }
 
   private List<Long> syncStateWithUpdatedAdPlaybackState(
@@ -739,8 +860,8 @@ import java.util.function.Consumer;
   private void notifyNewlyErroredAds(List<Long> newlyErroredAds) {
     for (int i = 0; i < newlyErroredAds.size(); i++) {
       long adKey = newlyErroredAds.get(i);
-      int adGroupIndex = (int) (adKey >>> 32);
-      int adIndexInAdGroup = (int) adKey;
+      int adGroupIndex = getAdGroupIndexFromKey(adKey);
+      int adIndexInAdGroup = getAdIndexInAdGroupFromKey(adKey);
       IOException error = new IOException("Ad marked as error in AdPlaybackState");
       callback.notifyBridge(
           bridge -> bridge.onAdError(adsId, adGroupIndex, adIndexInAdGroup, error));

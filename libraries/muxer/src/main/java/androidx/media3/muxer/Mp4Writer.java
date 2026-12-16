@@ -23,6 +23,7 @@ import static androidx.media3.muxer.Boxes.LARGE_SIZE_BOX_HEADER_SIZE;
 import static androidx.media3.muxer.Boxes.getAxteBoxHeader;
 import static androidx.media3.muxer.MuxerUtil.getAuxiliaryTracksLengthMetadata;
 import static androidx.media3.muxer.MuxerUtil.getAuxiliaryTracksOffsetMetadata;
+import static androidx.media3.muxer.MuxerUtil.isEmptySample;
 import static androidx.media3.muxer.MuxerUtil.populateAuxiliaryTracksMetadata;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -165,6 +166,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
   public void writeSampleData(Track track, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws IOException {
     checkState(!isClosed, "Mp4Writer is closed.");
+    if (isEmptySample(byteBuffer, bufferInfo)) {
+      // Empty samples are not written. If the sample has C.BUFFER_FLAG_END_OF_STREAM set, the track
+      // records its timestamp as the end of stream timestamp.
+      track.writeSampleData(byteBuffer, bufferInfo);
+      return;
+    }
     if (track.format.initializationData.isEmpty() && track.parsedCsd == null) {
       if (Objects.equals(track.format.sampleMimeType, MimeTypes.VIDEO_AV1)) {
         track.parsedCsd = createAv1CodecConfigurationRecord(byteBuffer.duplicate());
@@ -212,6 +219,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
       return;
     }
 
+    Boxes.checkTrackDurations(tracks, lastSampleDurationBehavior);
+    Boxes.checkTrackDurations(auxiliaryTracks, lastSampleDurationBehavior);
     finalizeMoovBox();
 
     if (!auxiliaryTracks.isEmpty()) {

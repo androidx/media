@@ -434,6 +434,7 @@ public class CompositionPlayerTest {
     firstFrameRenderedFuture.get();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void videoPreview_withSpeedUp_playerEnds() throws Exception {
     SettableFuture<Void> endedFuture = SettableFuture.create();
@@ -464,6 +465,7 @@ public class CompositionPlayerTest {
     endedFuture.get();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void videoPreview_withSlowDown_playerEnds() throws Exception {
     SettableFuture<Void> endedFuture = SettableFuture.create();

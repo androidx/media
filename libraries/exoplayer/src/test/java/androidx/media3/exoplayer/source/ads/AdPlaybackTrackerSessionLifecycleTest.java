@@ -307,6 +307,41 @@ public final class AdPlaybackTrackerSessionLifecycleTest {
   }
 
   @Test
+  public void setPlayer_withoutTimelineCommand_throwsAndKeepsPreviousPlayer() throws Exception {
+    startPlayingFirstAd();
+    FakePlayer playerWithoutTimelineCommand = new FakePlayer();
+    playerWithoutTimelineCommand.removeCommands(Player.COMMAND_GET_TIMELINE);
+
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> adPlaybackTracker.setPlayer(playerWithoutTimelineCommand));
+
+    assertThat(exception).hasMessageThat().contains("COMMAND_GET_TIMELINE");
+    assertThat(adPlaybackTracker.getPlayer()).isSameInstanceAs(player);
+    verify(mockSdkBridge, never()).onAdGroupEnded(eq(ADS_ID), anyInt());
+    verify(mockSdkBridge, never()).onPlayerChanged(playerWithoutTimelineCommand);
+  }
+
+  @Test
+  public void setPlayer_withoutCurrentMediaItemCommand_throwsAndKeepsPreviousPlayer()
+      throws Exception {
+    startPlayingFirstAd();
+    FakePlayer playerWithoutCurrentMediaItemCommand = new FakePlayer();
+    playerWithoutCurrentMediaItemCommand.removeCommands(Player.COMMAND_GET_CURRENT_MEDIA_ITEM);
+
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> adPlaybackTracker.setPlayer(playerWithoutCurrentMediaItemCommand));
+
+    assertThat(exception).hasMessageThat().contains("COMMAND_GET_CURRENT_MEDIA_ITEM");
+    assertThat(adPlaybackTracker.getPlayer()).isSameInstanceAs(player);
+    verify(mockSdkBridge, never()).onAdGroupEnded(eq(ADS_ID), anyInt());
+    verify(mockSdkBridge, never()).onPlayerChanged(playerWithoutCurrentMediaItemCommand);
+  }
+
+  @Test
   public void addListener_andRemoveListener_notifiesListenerAfterEventListenerOnStateChanges() {
     AdsLoader.EventListener mockEventListener = mock(AdsLoader.EventListener.class);
     AdPlaybackTracker.AdPlaybackStateListener mockStateListener =
@@ -1569,6 +1604,28 @@ public final class AdPlaybackTrackerSessionLifecycleTest {
     } finally {
       trackerThread.quit();
     }
+  }
+
+  private void startPlayingFirstAd() throws Exception {
+    Timeline contentTimeline = createVodContentTimeline();
+    AdPlaybackState initialState =
+        new AdPlaybackState(ADS_ID, /* adGroupTimesUs...= */ 0L)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, AD_MEDIA_ITEM_0);
+    fakeAdsLoader.setInitialAdPlaybackState(ADS_ID, initialState);
+    AdsMediaSource adsMediaSource =
+        createAdsMediaSource(
+            contentTimeline,
+            createDefaultAdMediaSourceFactory(),
+            fakeAdsLoader,
+            adViewProvider,
+            ADS_ID);
+    player.setMediaSource(adsMediaSource);
+    player.prepare();
+    player.play();
+    advance(player).untilPlayingAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    advance(player).untilState(Player.STATE_READY);
   }
 
   private static Tracks createTracksWithAudioSelected(boolean audioSelected) {

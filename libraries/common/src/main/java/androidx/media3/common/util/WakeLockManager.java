@@ -106,11 +106,13 @@ public final class WakeLockManager {
       // When we are about to release a wakelock, add emergency safeguard on main thread in case
       // the wakelock handler thread is unresponsive.
       AtomicBoolean emergencyReleaseNeeded = new AtomicBoolean(true);
+      Runnable emergencyReleaseRunnable =
+          () -> wakeLockManagerInternal.forceReleaseWakeLock(emergencyReleaseNeeded);
       mainHandler.postDelayed(
-          () -> wakeLockManagerInternal.forceReleaseWakeLock(emergencyReleaseNeeded),
-          UNREACTIVE_WAKELOCK_HANDLER_RELEASE_DELAY_MS);
+          emergencyReleaseRunnable, UNREACTIVE_WAKELOCK_HANDLER_RELEASE_DELAY_MS);
       wakeLockHandler.post(() -> {
         emergencyReleaseNeeded.set(false);
+        mainHandler.removeCallbacks(emergencyReleaseRunnable);
         wakeLockManagerInternal.updateWakeLock(enabled, stayAwake);
       });
     }
@@ -120,7 +122,10 @@ public final class WakeLockManager {
     return enabled && stayAwake;
   }
 
-  /** Internal methods called on the wifi lock Looper. */
+  /**
+   * Internal wake lock state, accessed from the wake lock Looper, main Looper, and emergency
+   * release thread.
+   */
   private static final class WakeLockManagerInternal {
 
     private final Context applicationContext;

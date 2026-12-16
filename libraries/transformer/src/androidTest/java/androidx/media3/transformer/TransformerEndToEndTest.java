@@ -1690,6 +1690,7 @@ public class TransformerEndToEndTest {
     assertThat(audioTrackOutput).isNotNull();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void speedAdjustedMedia_completesWithCorrectDuration() throws Exception {
     Transformer transformer = new Transformer.Builder(context).build();
@@ -1764,6 +1765,7 @@ public class TransformerEndToEndTest {
     assertThat(bytes.get() / 4).isWithin(5).of(105_600);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void
       speedAdjustedMedia_removingAudioAndWithGeneratedAudioTrack_completesWithCorrectDuration()
@@ -1874,6 +1876,7 @@ public class TransformerEndToEndTest {
     assertThat(exception.codecInfo.isVideo).isTrue();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void durationAdjustedSequence_inVideoOnlySequence_completesWithCorrectDuration()
       throws Exception {
@@ -1907,6 +1910,7 @@ public class TransformerEndToEndTest {
     assertThat(new File(result.filePath).length()).isGreaterThan(0);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated SpeedChangeEffect
   @Test
   public void durationAdjustedSequence_withGeneratedAudioTrack_completesWithCorrectDuration()
       throws Exception {
@@ -3004,6 +3008,7 @@ public class TransformerEndToEndTest {
     assertThat(readBytes.get() / 2).isEqualTo(17640);
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated createExperimentalSpeedChangingEffect
   @Test
   public void speedAdjustedMedia_shorterAudioTrack_completesWithCorrectDuration() throws Exception {
     assumeFormatsSupported(

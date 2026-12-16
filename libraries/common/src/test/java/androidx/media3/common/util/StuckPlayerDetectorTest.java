@@ -16,11 +16,13 @@
 package androidx.media3.common.util;
 
 import static androidx.media3.common.SimpleBasePlayer.PositionSupplier.getConstant;
+import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.shadows.ShadowLooper.idleMainLooper;
 
 import android.os.Looper;
@@ -30,6 +32,7 @@ import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.test.utils.FakeClock;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.time.Duration;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -1092,11 +1095,61 @@ public final class StuckPlayerDetectorTest {
             new StuckPlayerException(StuckPlayerException.STUCK_SUPPRESSED, customTimeoutMs));
   }
 
+  @Test
+  public void release_withPendingPlayerEvents_doesNotReenqueueTimeoutMessage() {
+    TestPlayer localPlayer = new TestPlayer(Clock.DEFAULT);
+    StuckPlayerDetector.Callback localCallback = mock(StuckPlayerDetector.Callback.class);
+    StuckPlayerDetector localDetector =
+        new StuckPlayerDetector(
+            localPlayer,
+            localCallback,
+            Clock.DEFAULT,
+            TEST_STUCK_BUFFERING_TIMEOUT_MS,
+            TEST_STUCK_PLAYING_TIMEOUT_MS,
+            TEST_STUCK_PLAYING_NOT_ENDING_TIMEOUT_MS,
+            TEST_STUCK_SUPPRESSED_TIMEOUT_MS);
+    // Trigger an un-idled transition into STATE_BUFFERING so needsIterationFinishedEvent is true
+    // and StuckBufferingDetector.update() would enqueue a delayed timeout on removeListener().
+    localPlayer.setStateWithoutIdling(
+        localPlayer
+            .buildUponState()
+            .setPlaybackState(Player.STATE_BUFFERING)
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .build());
+
+    localDetector.release();
+    idleMainLooper();
+
+    assertThat(shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime())
+        .isEqualTo(Duration.ZERO);
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TEST_STUCK_BUFFERING_TIMEOUT_MS));
+    verify(localCallback, never()).onStuckPlayerDetected(any());
+  }
+
+  @Test
+  public void release_afterTimeoutElapsedWithPendingEvents_doesNotInvokeCallback() {
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackState(Player.STATE_BUFFERING)
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .build());
+    // Advance FakeClock past the buffering timeout without running pending Looper messages,
+    // then trigger an un-idled state update so needsIterationFinishedEvent is true at release().
+    clock.advanceTime(TEST_STUCK_BUFFERING_TIMEOUT_MS);
+    player.setStateWithoutIdling(player.buildUponState().setVolume(0.5f).build());
+
+    detector.release();
+    idleMainLooper();
+
+    verify(callback, never()).onStuckPlayerDetected(any());
+  }
+
   private static final class TestPlayer extends SimpleBasePlayer {
 
     private State state;
 
-    public TestPlayer(Clock clock) {
+    private TestPlayer(Clock clock) {
       super(Looper.getMainLooper(), clock);
       state =
           new State.Builder()
@@ -1105,15 +1158,20 @@ public final class StuckPlayerDetectorTest {
                   ImmutableList.of(new SimpleBasePlayer.MediaItemData.Builder("uid").build()))
               .build();
       invalidateState();
-    }
-
-    public void setState(State state) {
-      this.state = state;
-      invalidateState();
       idleMainLooper();
     }
 
-    public State.Builder buildUponState() {
+    private void setState(State state) {
+      setStateWithoutIdling(state);
+      idleMainLooper();
+    }
+
+    private void setStateWithoutIdling(State state) {
+      this.state = state;
+      invalidateState();
+    }
+
+    private State.Builder buildUponState() {
       return state.buildUpon();
     }
 

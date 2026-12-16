@@ -191,6 +191,154 @@ public class DefaultDashChunkSourceTest {
   }
 
   @Test
+  public void getNextChunk_lowLatencyTimelineCompleted_omitsNotFullSpeedFlag() throws Exception {
+    DashManifest manifest =
+        createTimelineManifest(
+            /* dynamic= */ true,
+            /* availabilityTimeOffset= */ "2",
+            /* segmentDurationUs= */ 2_000_000,
+            /* segmentCount= */ 3);
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 4_000);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(2_000_000).build(),
+        /* loadPositionUs= */ 2_000_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isFalse();
+  }
+
+  @Test
+  public void getNextChunk_lowLatencyTimelineIncomplete_setsNotFullSpeedFlag() throws Exception {
+    DashManifest manifest =
+        createTimelineManifest(
+            /* dynamic= */ true,
+            /* availabilityTimeOffset= */ "2",
+            /* segmentDurationUs= */ 2_000_000,
+            /* segmentCount= */ 3);
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 3_999);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(2_000_000).build(),
+        /* loadPositionUs= */ 2_000_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isTrue();
+  }
+
+  @Test
+  public void getNextChunk_timelineWithoutOffset_omitsNotFullSpeedFlag() throws Exception {
+    DashManifest manifest =
+        createTimelineManifest(
+            /* dynamic= */ true,
+            /* availabilityTimeOffset= */ null,
+            /* segmentDurationUs= */ 2_000_000,
+            /* segmentCount= */ 3);
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 5_000);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_500_000).build(),
+        /* loadPositionUs= */ 4_500_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isFalse();
+  }
+
+  @Test
+  public void getNextChunk_timelineWithInfOffset_omitsNotFullSpeedFlag() throws Exception {
+    DashManifest manifest =
+        createTimelineManifest(
+            /* dynamic= */ true,
+            /* availabilityTimeOffset= */ "INF",
+            /* segmentDurationUs= */ 2_000_000,
+            /* segmentCount= */ 3);
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 5_000);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_500_000).build(),
+        /* loadPositionUs= */ 4_500_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isFalse();
+  }
+
+  @Test
+  public void getNextChunk_staticTimelineWithOffset_omitsNotFullSpeedFlag() throws Exception {
+    DashManifest manifest =
+        createTimelineManifest(
+            /* dynamic= */ false,
+            /* availabilityTimeOffset= */ "2",
+            /* segmentDurationUs= */ 2_000_000,
+            /* segmentCount= */ 3);
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 1_000);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_500_000).build(),
+        /* loadPositionUs= */ 4_500_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isFalse();
+  }
+
+  @Test
+  public void getNextChunk_lowLatencySegmentList_setsNotFullSpeedFlag() throws Exception {
+    String mpdXml =
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"dynamic\""
+            + " availabilityStartTime=\"2020-01-01T00:00:00Z\" minimumUpdatePeriod=\"PT4M\""
+            + " timeShiftBufferDepth=\"PT6S\">\n"
+            + "  <Period start=\"PT0S\">\n"
+            + "    <AdaptationSet contentType=\"video\">\n"
+            + "      <Representation id=\"0\" mimeType=\"video/mp4\">\n"
+            + "        <SegmentList timescale=\"1000000\" duration=\"2000000\""
+            + " availabilityTimeOffset=\"2\">\n"
+            + "          <SegmentURL media=\"seg-1.mp4\"/>\n"
+            + "          <SegmentURL media=\"seg-2.mp4\"/>\n"
+            + "          <SegmentURL media=\"seg-3.mp4\"/>\n"
+            + "        </SegmentList>\n"
+            + "      </Representation>\n"
+            + "    </AdaptationSet>\n"
+            + "  </Period>\n"
+            + "</MPD>";
+    DashManifest manifest =
+        new DashManifestParser()
+            .parse(
+                Uri.parse("https://example.com/test.mpd"),
+                new ByteArrayInputStream(mpdXml.getBytes(UTF_8)));
+    SystemClock.setCurrentTimeMillis(manifest.availabilityStartTimeMs + 5_000);
+    DefaultDashChunkSource chunkSource = createSingleTrackChunkSource(manifest);
+    ChunkHolder output = new ChunkHolder();
+
+    chunkSource.getNextChunk(
+        new LoadingInfo.Builder().setPlaybackPositionUs(4_500_000).build(),
+        /* loadPositionUs= */ 4_500_000,
+        /* queue= */ ImmutableList.of(),
+        output);
+
+    assertThat(output.chunk.dataSpec.isFlagSet(DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED))
+        .isTrue();
+  }
+
+  @Test
   public void getNextChunk_onChunkLoadErrorLocationExclusionEnabled_correctFallbackBehavior()
       throws Exception {
     DefaultLoadErrorHandlingPolicy loadErrorHandlingPolicy =
@@ -1720,5 +1868,74 @@ public class DefaultDashChunkSourceTest {
         callback,
         /* mediaTransferListener= */ null,
         manifest);
+  }
+
+  private static DashManifest createTimelineManifest(
+      boolean dynamic,
+      @Nullable String availabilityTimeOffset,
+      long segmentDurationUs,
+      int segmentCount)
+      throws IOException {
+    checkArgument(segmentCount > 0);
+    String totalDuration =
+        Duration.ofMillis(Util.usToMs(segmentDurationUs * segmentCount)).toString();
+    String mpdAttributes =
+        dynamic
+            ? "type=\"dynamic\" minimumUpdatePeriod=\"PT4M\" timeShiftBufferDepth=\""
+                + totalDuration
+                + "\""
+            : "type=\"static\" mediaPresentationDuration=\"" + totalDuration + "\"";
+    String offsetAttribute =
+        availabilityTimeOffset == null
+            ? ""
+            : " availabilityTimeOffset=\"" + availabilityTimeOffset + "\"";
+    String mpdXml =
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" "
+            + mpdAttributes
+            + " availabilityStartTime=\"2020-01-01T00:00:00Z\">\n"
+            + "  <Period start=\"PT0S\">\n"
+            + "    <AdaptationSet contentType=\"video\">\n"
+            + "      <Representation id=\"0\" mimeType=\"video/mp4\">\n"
+            + "        <SegmentTemplate timescale=\"1000000\""
+            + offsetAttribute
+            + " startNumber=\"1\" media=\"chunk-$Number%05d$.mp4\">\n"
+            + "          <SegmentTimeline>\n"
+            + "            <S t=\"0\" d=\""
+            + segmentDurationUs
+            + "\" r=\""
+            + (segmentCount - 1)
+            + "\"/>\n"
+            + "          </SegmentTimeline>\n"
+            + "        </SegmentTemplate>\n"
+            + "      </Representation>\n"
+            + "    </AdaptationSet>\n"
+            + "  </Period>\n"
+            + "</MPD>";
+    return new DashManifestParser()
+        .parse(
+            Uri.parse("https://example.com/test.mpd"),
+            new ByteArrayInputStream(mpdXml.getBytes(UTF_8)));
+  }
+
+  private static DefaultDashChunkSource createSingleTrackChunkSource(DashManifest manifest) {
+    Format format = manifest.getPeriod(0).adaptationSets.get(0).representations.get(0).format;
+    return new DefaultDashChunkSource(
+        new BundledChunkExtractor.Factory(),
+        new LoaderErrorThrower.Placeholder(),
+        manifest,
+        new BaseUrlExclusionList(),
+        /* periodIndex= */ 0,
+        /* adaptationSetIndices= */ new int[] {0},
+        new FixedTrackSelection(new TrackGroup(format), /* track= */ 0),
+        C.TRACK_TYPE_VIDEO,
+        new FakeDataSource(),
+        /* elapsedRealtimeOffsetMs= */ 0,
+        /* maxSegmentsPerLoad= */ 1,
+        /* enableEventMessageTrack= */ false,
+        /* closedCaptionFormats= */ ImmutableList.of(),
+        /* playerTrackEmsgHandler= */ null,
+        PlayerId.UNSET,
+        /* cmcdConfiguration= */ null,
+        /* contentSteeringTracker= */ null);
   }
 }

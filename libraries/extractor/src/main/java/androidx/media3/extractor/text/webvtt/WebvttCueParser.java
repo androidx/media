@@ -222,6 +222,43 @@ public final class WebvttCueParser {
   }
 
   /**
+   * Parses the settings and text payload of a WebVTT cue whose timing header has already been
+   * parsed.
+   *
+   * @param id Optional cue identifier, or {@code null} if absent.
+   * @param startTimeUs The cue start time, in microseconds.
+   * @param endTimeUs The cue end time, in microseconds.
+   * @param cueSettingsList String containing the settings for the cue.
+   * @param webvttData Parsable WebVTT data positioned at the start of the cue payload text.
+   * @param styles List of styles defined by the CSS style blocks preceding the cues.
+   * @return The parsed {@link WebvttCueInfo}.
+   */
+  /* package */ static WebvttCueInfo parseCueBody(
+      @Nullable String id,
+      long startTimeUs,
+      long endTimeUs,
+      String cueSettingsList,
+      ParsableByteArray webvttData,
+      List<WebvttCssStyle> styles) {
+    WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
+    builder.startTimeUs = startTimeUs;
+    builder.endTimeUs = endTimeUs;
+    parseCueSettingsList(cueSettingsList, builder);
+
+    // Parse the cue text.
+    StringBuilder textBuilder = new StringBuilder();
+    for (String line = webvttData.readLine();
+        !TextUtils.isEmpty(line);
+        line = webvttData.readLine()) {
+      if (textBuilder.length() > 0) {
+        textBuilder.append("\n");
+      }
+      textBuilder.append(line.trim());
+    }
+    return builder.build(parseCueText(id, textBuilder.toString(), styles));
+  }
+
+  /**
    * Parses a {@link Cue} from a cue settings list string and already-parsed cue text.
    *
    * @param cueSettingsList String containing the settings for a given cue.
@@ -339,31 +376,18 @@ public final class WebvttCueParser {
       Matcher cueHeaderMatcher,
       ParsableByteArray webvttData,
       List<WebvttCssStyle> styles) {
-    WebvttCueInfoBuilder builder = new WebvttCueInfoBuilder();
+    long startTimeUs;
+    long endTimeUs;
     try {
       // Parse the cue start and end times.
-      builder.startTimeUs =
-          WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(1)));
-      builder.endTimeUs =
-          WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(2)));
+      startTimeUs = WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(1)));
+      endTimeUs = WebvttParserUtil.parseTimestampUs(checkNotNull(cueHeaderMatcher.group(2)));
     } catch (IllegalArgumentException e) {
       Log.w(TAG, "Skipping cue with bad header: " + cueHeaderMatcher.group());
       return null;
     }
-
-    parseCueSettingsList(checkNotNull(cueHeaderMatcher.group(3)), builder);
-
-    // Parse the cue text.
-    StringBuilder textBuilder = new StringBuilder();
-    for (String line = webvttData.readLine();
-        !TextUtils.isEmpty(line);
-        line = webvttData.readLine()) {
-      if (textBuilder.length() > 0) {
-        textBuilder.append("\n");
-      }
-      textBuilder.append(line.trim());
-    }
-    return builder.build(parseCueText(id, textBuilder.toString(), styles));
+    return parseCueBody(
+        id, startTimeUs, endTimeUs, checkNotNull(cueHeaderMatcher.group(3)), webvttData, styles);
   }
 
   private static void parseCueSettingsList(String cueSettingsList, WebvttCueInfoBuilder builder) {

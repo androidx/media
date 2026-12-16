@@ -21,6 +21,19 @@ import androidx.media3.common.util.UnstableApi;
 @UnstableApi
 public interface TargetPreloadStatusControl<T, PreloadStatusT> {
 
-  /** Returns the target preload status for a source with the given {@code rankingData}. */
+  /**
+   * Returns the target preload status for a source with the given {@code rankingData}.
+   *
+   * <p>Implementations must not call methods on the {@link BasePreloadManager} or its subclasses
+   * that modify its state (for example, {@link BasePreloadManager#invalidate()}, {@link
+   * BasePreloadManager#reset()}, {@link BasePreloadManager#release()}, {@link
+   * DefaultPreloadManager#setCurrentPlayingIndex(int)}, {@link
+   * DefaultPreloadManager.SimpleRankingDataComparator#setCurrentPlayingIndex(int)}, or
+   * adding/removing sources or listeners) from this method. Doing so throws an {@link
+   * IllegalStateException}.
+   *
+   * @param rankingData The ranking data associated with the source.
+   * @return The target preload status for the source.
+   */
   PreloadStatusT getTargetPreloadStatus(T rankingData);
 }

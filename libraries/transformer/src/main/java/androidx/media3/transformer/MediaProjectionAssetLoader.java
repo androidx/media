@@ -29,6 +29,7 @@ import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import com.google.common.collect.ImmutableMap;
 import org.jspecify.annotations.Nullable;
 
@@ -138,7 +139,7 @@ public final class MediaProjectionAssetLoader implements AssetLoader {
             surfaceAssetLoader.signalEndOfInput();
           }
         },
-        new Handler());
+        Util.createHandlerForCurrentLooper());
 
     virtualDisplay =
         checkNotNull(mediaProjection)

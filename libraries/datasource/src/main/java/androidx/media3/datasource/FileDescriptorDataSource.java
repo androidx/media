@@ -59,7 +59,7 @@ public class FileDescriptorDataSource extends BaseDataSource {
    *
    * @param fileDescriptor The file descriptor from which to read.
    * @param offset The start offset of data to read.
-   * @param length The length of data to read, or {@link C#LENGTH_UNSET} if not known.
+   * @param length The maximum length of data to read, or {@link C#LENGTH_UNSET} if not known.
    */
   public FileDescriptorDataSource(FileDescriptor fileDescriptor, long offset, long length) {
     super(/* isNetwork= */ false);
@@ -88,21 +88,15 @@ public class FileDescriptorDataSource extends BaseDataSource {
       Os.lseek(fileDescriptor, /* offset= */ 0, OsConstants.SEEK_CUR);
 
       long position = offset + dataSpec.position;
-      long remaining;
-      if (length == C.LENGTH_UNSET) {
-        // The asset must extend to the end of the file. Resolve the length with Os.fstat().
-        long fileSize = Os.fstat(fileDescriptor).st_size;
-        if (fileSize == 0) {
-          remaining = C.LENGTH_UNSET;
-        } else {
-          remaining = fileSize - position;
-          if (remaining < 0) {
-            throw new DataSourceException(
-                PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE);
-          }
+      long fileSize = Os.fstat(fileDescriptor).st_size;
+      long remaining = length == C.LENGTH_UNSET ? C.LENGTH_UNSET : length - dataSpec.position;
+      // Treat st_size == 0 as unknown size (consistent with special/virtual files).
+      if (fileSize > 0) {
+        long fileRemaining = fileSize - position;
+        if (fileRemaining < 0) {
+          throw new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE);
         }
-      } else {
-        remaining = length - dataSpec.position;
+        remaining = remaining == C.LENGTH_UNSET ? fileRemaining : min(remaining, fileRemaining);
       }
 
       currentPosition = position;

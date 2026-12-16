@@ -27,6 +27,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
+import android.os.Parcelable;
 import android.view.KeyEvent;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
@@ -184,7 +185,7 @@ public class MediaButtonReceiver extends BroadcastReceiver {
     public void onConnected() {
       MediaControllerCompat mediaController =
           new MediaControllerCompat(context, checkNotNull(mediaBrowser).getSessionToken());
-      KeyEvent ke = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+      @Nullable KeyEvent ke = getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent.class);
       mediaController.dispatchMediaButtonEvent(ke);
       finish();
     }
@@ -240,6 +241,15 @@ public class MediaButtonReceiver extends BroadcastReceiver {
       throw new IllegalStateException(
           "Expected 1 service that handles " + action + ", found " + resolveInfos.size());
     }
+  }
+
+  private static <T> @Nullable T getParcelableExtra(Intent intent, String name, Class<T> clazz) {
+    if (Build.VERSION.SDK_INT >= 34) {
+      return intent.getParcelableExtra(name, clazz);
+    }
+    @SuppressWarnings("deprecation") // Type-safe method only reliable from API 34.
+    @Nullable Parcelable extra = intent.getParcelableExtra(name);
+    return clazz.isInstance(extra) ? clazz.cast(extra) : null;
   }
 
   @RequiresApi(31)

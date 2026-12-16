@@ -202,6 +202,7 @@ public final class Requirements implements Parcelable {
     return powerManager.isDeviceIdleMode();
   }
 
+  @SuppressWarnings("deprecation") // No replacement for detecting low storage.
   private boolean isStorageNotLow(Context context) {
     return context.registerReceiver(
             /* receiver= */ null, new IntentFilter(Intent.ACTION_DEVICE_STORAGE_LOW))

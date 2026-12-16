@@ -254,7 +254,8 @@ public class TrackSelectionParameters {
           bundle.getBoolean(
               FIELD_FORCE_HIGHEST_SUPPORTED_BITRATE, DEFAULT.forceHighestSupportedBitrate);
       @Nullable List<Bundle> overrideBundleList =
-          bundle.getParcelableArrayList(FIELD_SELECTION_OVERRIDES);
+          BundleCollectionUtil.getParcelableArrayList(
+              bundle, FIELD_SELECTION_OVERRIDES, Bundle.class);
       List<TrackSelectionOverride> overrideList =
           overrideBundleList == null
               ? ImmutableList.of()
@@ -1007,6 +1008,41 @@ public class TrackSelectionParameters {
     public static final int AUDIO_OFFLOAD_MODE_DISABLED = 0;
 
     /**
+     * The preference between the encoded audio offload path and the PCM audio offload path. One of
+     * {@link #OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY}, {@link
+     * #OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED}, {@link #OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED},
+     * or {@link #OFFLOAD_PATH_PREFERENCE_PCM_ONLY}.
+     */
+    @Documented
+    @Retention(SOURCE)
+    @Target(TYPE_USE)
+    @IntDef({
+      OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY,
+      OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED,
+      OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED,
+      OFFLOAD_PATH_PREFERENCE_PCM_ONLY,
+    })
+    public @interface OffloadPathPreference {}
+
+    /** Only encoded audio offload is allowed; PCM audio offload is disabled. */
+    public static final int OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY = 0;
+
+    /**
+     * Both encoded and PCM audio offload are allowed, with encoded audio offload preferred when
+     * both are supported.
+     */
+    public static final int OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED = 1;
+
+    /**
+     * Both encoded and PCM audio offload are allowed, with PCM audio offload preferred when both
+     * are supported.
+     */
+    public static final int OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED = 2;
+
+    /** Only PCM audio offload is allowed; encoded audio offload is disabled. */
+    public static final int OFFLOAD_PATH_PREFERENCE_PCM_ONLY = 3;
+
+    /**
      * A builder for {@link AudioOffloadPreferences}. See the {@link AudioOffloadPreferences}
      * documentation for explanations of the parameters that can be configured using this builder.
      */
@@ -1014,11 +1050,13 @@ public class TrackSelectionParameters {
       private @AudioOffloadMode int audioOffloadMode;
       private boolean isGaplessSupportRequired;
       private boolean isSpeedChangeSupportRequired;
+      private @OffloadPathPreference int offloadPathPreference;
 
       public Builder() {
         this.audioOffloadMode = AUDIO_OFFLOAD_MODE_DISABLED;
         this.isGaplessSupportRequired = false;
         this.isSpeedChangeSupportRequired = false;
+        this.offloadPathPreference = OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY;
       }
 
       /**
@@ -1038,11 +1076,15 @@ public class TrackSelectionParameters {
       }
 
       /**
-       * Sets a constraint on audio offload enablement. If {@code true} then audio offload will be
-       * enabled only if the device supports gapless transitions during offload or the selected
-       * audio is not gapless. Default value is {@code false}.
+       * Sets a constraint on encoded audio offload enablement. If {@code true}, then encoded audio
+       * offload will be enabled only if the device supports gapless transitions during encoded
+       * offload or the selected audio is not gapless. Default value is {@code false}.
        *
-       * @param isGaplessSupportRequired for playing gapless audio offloaded.
+       * <p>This constraint only applies to encoded audio offload. With PCM audio offload, the
+       * player handles gapless transitions itself, so no device support is required.
+       *
+       * @param isGaplessSupportRequired Whether gapless support is required for encoded audio
+       *     offload.
        * @return This builder.
        */
       @CanIgnoreReturnValue
@@ -1051,17 +1093,43 @@ public class TrackSelectionParameters {
         return this;
       }
 
+      // TODO(b/595635370): Update this caveat once PCM offload partial buffer flushing is
+      // implemented to reduce parameter-change latency.
       /**
-       * Sets a constraint on audio offload enablement. If {@code true}, then audio offload will be
-       * enabled only if the device supports changing playback speed during offload. Default value
-       * is {@code false}.
+       * Sets a constraint on encoded audio offload enablement. If {@code true}, then encoded audio
+       * offload will be enabled only if the device supports changing playback speed during encoded
+       * offload. Default value is {@code false}.
        *
-       * @param isSpeedChangeSupportRequired for playing audio offloaded.
+       * <p>This constraint only applies to encoded audio offload. With PCM audio offload, the
+       * player applies playback speed changes in software, so speed changes may take effect with
+       * noticeable delay until audio already written to the offload buffer has been played out.
+       *
+       * @param isSpeedChangeSupportRequired Whether speed change support is required for encoded
+       *     audio offload.
        * @return This builder.
        */
       @CanIgnoreReturnValue
       public Builder setIsSpeedChangeSupportRequired(boolean isSpeedChangeSupportRequired) {
         this.isSpeedChangeSupportRequired = isSpeedChangeSupportRequired;
+        return this;
+      }
+
+      /**
+       * Sets the preference between the encoded audio offload path and the PCM audio offload path.
+       * Default value is {@link #OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY}.
+       *
+       * <p>This preference only takes effect if audio offload is not disabled by {@link
+       * #setAudioOffloadMode}.
+       *
+       * @param offloadPathPreference The offload path preference. One of {@link
+       *     #OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY}, {@link
+       *     #OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED}, {@link
+       *     #OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED}, or {@link #OFFLOAD_PATH_PREFERENCE_PCM_ONLY}.
+       * @return This builder.
+       */
+      @CanIgnoreReturnValue
+      public Builder setOffloadPathPreference(@OffloadPathPreference int offloadPathPreference) {
+        this.offloadPathPreference = offloadPathPreference;
         return this;
       }
 
@@ -1079,21 +1147,43 @@ public class TrackSelectionParameters {
     public final @AudioOffloadMode int audioOffloadMode;
 
     /**
-     * A constraint on enabling offload. If {@code true}, then audio offload will be enabled only if
-     * the device supports gapless transitions during offload or the selected audio is not gapless.
+     * A constraint on enabling encoded audio offload. If {@code true}, then encoded audio offload
+     * will be enabled only if the device supports gapless transitions during encoded offload or the
+     * selected audio is not gapless.
+     *
+     * <p>This constraint only applies to encoded audio offload. With PCM audio offload, the player
+     * handles gapless transitions itself, so no device support is required.
      */
     public final boolean isGaplessSupportRequired;
 
+    // TODO(b/595635370): Update this caveat once PCM offload partial buffer flushing is
+    // implemented to reduce parameter-change latency.
     /**
-     * A constraint on enabling offload. If {@code true}, then audio offload will be enabled only if
-     * the device supports changing playback speed during offload.
+     * A constraint on enabling encoded audio offload. If {@code true}, then encoded audio offload
+     * will be enabled only if the device supports changing playback speed during encoded offload.
+     *
+     * <p>This constraint only applies to encoded audio offload. With PCM audio offload, the player
+     * applies playback speed changes in software, so speed changes may take effect with noticeable
+     * delay until audio already written to the offload buffer has been played out.
      */
     public final boolean isSpeedChangeSupportRequired;
+
+    /**
+     * The preference between the encoded audio offload path and the PCM audio offload path.
+     *
+     * <p>This only takes effect when {@link #audioOffloadMode} is not {@link
+     * #AUDIO_OFFLOAD_MODE_DISABLED}. If the preferred path is unavailable and this preference does
+     * not permit the other path, audio offload is not used. If {@link #audioOffloadMode} is {@link
+     * #AUDIO_OFFLOAD_MODE_REQUIRED}, a track for which no permitted path is available is not
+     * selected.
+     */
+    public final @OffloadPathPreference int offloadPathPreference;
 
     private AudioOffloadPreferences(Builder builder) {
       this.audioOffloadMode = builder.audioOffloadMode;
       this.isGaplessSupportRequired = builder.isGaplessSupportRequired;
       this.isSpeedChangeSupportRequired = builder.isSpeedChangeSupportRequired;
+      this.offloadPathPreference = builder.offloadPathPreference;
     }
 
     /**
@@ -1104,7 +1194,8 @@ public class TrackSelectionParameters {
       return new AudioOffloadPreferences.Builder()
           .setAudioOffloadMode(audioOffloadMode)
           .setIsGaplessSupportRequired(isGaplessSupportRequired)
-          .setIsSpeedChangeSupportRequired(isSpeedChangeSupportRequired);
+          .setIsSpeedChangeSupportRequired(isSpeedChangeSupportRequired)
+          .setOffloadPathPreference(offloadPathPreference);
     }
 
     @Override
@@ -1118,7 +1209,8 @@ public class TrackSelectionParameters {
       AudioOffloadPreferences other = (AudioOffloadPreferences) obj;
       return audioOffloadMode == other.audioOffloadMode
           && isGaplessSupportRequired == other.isGaplessSupportRequired
-          && isSpeedChangeSupportRequired == other.isSpeedChangeSupportRequired;
+          && isSpeedChangeSupportRequired == other.isSpeedChangeSupportRequired
+          && offloadPathPreference == other.offloadPathPreference;
     }
 
     @Override
@@ -1127,6 +1219,7 @@ public class TrackSelectionParameters {
       result = 31 * result + audioOffloadMode;
       result = 31 * result + (isGaplessSupportRequired ? 1 : 0);
       result = 31 * result + (isSpeedChangeSupportRequired ? 1 : 0);
+      result = 31 * result + offloadPathPreference;
       return result;
     }
 
@@ -1134,12 +1227,14 @@ public class TrackSelectionParameters {
     private static final String FIELD_IS_GAPLESS_SUPPORT_REQUIRED = Util.intToStringMaxRadix(2);
     private static final String FIELD_IS_SPEED_CHANGE_SUPPORT_REQUIRED =
         Util.intToStringMaxRadix(3);
+    private static final String FIELD_OFFLOAD_PATH_PREFERENCE = Util.intToStringMaxRadix(4);
 
     public Bundle toBundle() {
       Bundle bundle = new Bundle();
       bundle.putInt(FIELD_AUDIO_OFFLOAD_MODE_PREFERENCE, audioOffloadMode);
       bundle.putBoolean(FIELD_IS_GAPLESS_SUPPORT_REQUIRED, isGaplessSupportRequired);
       bundle.putBoolean(FIELD_IS_SPEED_CHANGE_SUPPORT_REQUIRED, isSpeedChangeSupportRequired);
+      bundle.putInt(FIELD_OFFLOAD_PATH_PREFERENCE, offloadPathPreference);
       return bundle;
     }
 
@@ -1154,6 +1249,8 @@ public class TrackSelectionParameters {
           .setIsSpeedChangeSupportRequired(
               bundle.getBoolean(
                   FIELD_IS_SPEED_CHANGE_SUPPORT_REQUIRED, DEFAULT.isSpeedChangeSupportRequired))
+          .setOffloadPathPreference(
+              bundle.getInt(FIELD_OFFLOAD_PATH_PREFERENCE, DEFAULT.offloadPathPreference))
           .build();
     }
   }

@@ -3573,6 +3573,7 @@ public class MediaControllerListenerTest {
     List<Integer> receivedCommandCodes = new ArrayList<>();
     MediaController.Listener listener =
         new MediaController.Listener() {
+          @SuppressWarnings("deprecation") // Testing deprecated customLayout
           @Override
           public ListenableFuture<SessionResult> onSetCustomLayout(
               MediaController controller, List<CommandButton> layout) {

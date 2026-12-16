@@ -485,6 +485,7 @@ public class FragmentedMp4Extractor implements Extractor {
       TrackBundle bundle =
           new TrackBundle(
               extractorOutput.track(0, sideloadedTrack.type),
+              /* extractorTrackId= */ 0,
               new TrackSampleTable(
                   sideloadedTrack,
                   /* offsets= */ new long[0],
@@ -851,6 +852,7 @@ public class FragmentedMp4Extractor implements Extractor {
         TrackBundle trackBundle =
             new TrackBundle(
                 output,
+                /* extractorTrackId= */ i,
                 sampleTable,
                 getDefaultSampleValues(defaultSampleValuesArray, track.id),
                 formatBuilder.build());
@@ -1103,6 +1105,12 @@ public class FragmentedMp4Extractor implements Extractor {
       @Flags int flags,
       byte[] extendedTypeScratch)
       throws ParserException {
+    // Mark all tracks as in-fragment so tracks absent from this moof do not replay initial moov
+    // samples after a seek.
+    int trackBundlesSize = trackBundles.size();
+    for (int i = 0; i < trackBundlesSize; i++) {
+      trackBundles.valueAt(i).currentlyInFragment = true;
+    }
     int moofContainerChildrenSize = moof.containerChildren.size();
     for (int i = 0; i < moofContainerChildrenSize; i++) {
       ContainerBox child = moof.containerChildren.get(i);
@@ -2154,6 +2162,8 @@ public class FragmentedMp4Extractor implements Extractor {
 
     SparseArray<long[]> trackTimesUs = new SparseArray<>();
     SparseArray<long[]> trackOffsets = new SparseArray<>();
+    int firstVideoTrackId = C.INDEX_UNSET;
+    int firstAudioTrackId = C.INDEX_UNSET;
 
     while (mfra.bytesLeft() >= Mp4Box.HEADER_SIZE) {
       int boxStartPosition = mfra.getPosition();
@@ -2187,7 +2197,8 @@ public class FragmentedMp4Extractor implements Extractor {
         int version = BoxParser.parseFullBoxVersion(versionAndFlags);
         int trackId = mfra.readInt();
 
-        TrackBundle trackBundle = trackBundles.get(trackId);
+        @Nullable TrackBundle trackBundle =
+            sideloadedTrack != null ? trackBundles.valueAt(0) : trackBundles.get(trackId);
         if (trackBundle == null) {
           mfra.setPosition((int) (boxStartPosition + actualBoxSize));
           continue;
@@ -2229,8 +2240,17 @@ public class FragmentedMp4Extractor implements Extractor {
                   : time;
           offsets[i] = moofOffset;
         }
-        trackTimesUs.put(trackId, timesUs);
-        trackOffsets.put(trackId, offsets);
+        int extractorTrackId = trackBundle.extractorTrackId;
+        trackTimesUs.put(extractorTrackId, timesUs);
+        trackOffsets.put(extractorTrackId, offsets);
+        @C.TrackType int trackType = trackBundle.moovSampleTable.track.type;
+        if (trackType == C.TRACK_TYPE_VIDEO
+            && (firstVideoTrackId == C.INDEX_UNSET || extractorTrackId < firstVideoTrackId)) {
+          firstVideoTrackId = extractorTrackId;
+        } else if (trackType == C.TRACK_TYPE_AUDIO
+            && (firstAudioTrackId == C.INDEX_UNSET || extractorTrackId < firstAudioTrackId)) {
+          firstAudioTrackId = extractorTrackId;
+        }
       }
       mfra.setPosition((int) (boxStartPosition + actualBoxSize));
     }
@@ -2241,21 +2261,6 @@ public class FragmentedMp4Extractor implements Extractor {
       return;
     }
 
-    int firstVideoTrackId = C.INDEX_UNSET;
-    int firstAudioTrackId = C.INDEX_UNSET;
-    for (int i = 0; i < trackTimesUs.size(); i++) {
-      int trackId = trackTimesUs.keyAt(i);
-      TrackBundle trackBundle = trackBundles.get(trackId);
-      if (trackBundle == null) {
-        continue;
-      }
-      int trackType = trackBundle.moovSampleTable.track.type;
-      if (firstVideoTrackId == C.INDEX_UNSET && trackType == C.TRACK_TYPE_VIDEO) {
-        firstVideoTrackId = trackId;
-      } else if (firstAudioTrackId == C.INDEX_UNSET && trackType == C.TRACK_TYPE_AUDIO) {
-        firstAudioTrackId = trackId;
-      }
-    }
     int primaryTrackId =
         firstVideoTrackId != C.INDEX_UNSET
             ? firstVideoTrackId
@@ -2361,6 +2366,7 @@ public class FragmentedMp4Extractor implements Extractor {
     public int currentTrackRunIndex;
     public int firstSampleToOutputIndex;
 
+    private final int extractorTrackId;
     private final ParsableByteArray encryptionSignalByte;
     private final ParsableByteArray defaultInitializationVector;
 
@@ -2376,10 +2382,12 @@ public class FragmentedMp4Extractor implements Extractor {
 
     public TrackBundle(
         TrackOutput output,
+        int extractorTrackId,
         TrackSampleTable moovSampleTable,
         DefaultSampleValues defaultSampleValues,
         Format baseFormat) {
       this.output = output;
+      this.extractorTrackId = extractorTrackId;
       this.moovSampleTable = moovSampleTable;
       this.defaultSampleValues = defaultSampleValues;
       this.baseFormat = baseFormat;

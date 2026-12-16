@@ -211,6 +211,11 @@ import org.jspecify.annotations.Nullable;
       }
       listenerExecutor.execute(() ->
           listener.onError(new VideoFrameProcessingException("Failed to queue input image", e)));
+    } finally {
+      if (writeCompleteFence != null) {
+        // The image holds its own duplicate of the fence file descriptor.
+        writeCompleteFence.close();
+      }
     }
   }
 

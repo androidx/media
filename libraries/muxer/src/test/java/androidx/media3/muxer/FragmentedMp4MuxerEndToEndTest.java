@@ -18,6 +18,7 @@ package androidx.media3.muxer;
 import static androidx.media3.common.util.Util.getPcmFormat;
 import static androidx.media3.common.util.Util.getPcmFrameSize;
 import static androidx.media3.common.util.Util.isPcmEncodingBigEndian;
+import static androidx.media3.muxer.MuxerTestUtil.FAKE_AUDIO_FORMAT;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_CSD_1;
 import static androidx.media3.muxer.MuxerTestUtil.FAKE_VIDEO_FORMAT;
 import static androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput.CLOSE_FAILURE_MESSAGE;
@@ -590,6 +591,48 @@ public class FragmentedMp4MuxerEndToEndTest {
 
     byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
     assertThat(outputFileBytes).isEmpty();
+  }
+
+  // Audio-only EOS arriving past the fragment duration must not cut a fragment before setting the
+  // last sample's duration.
+  @Test
+  public void writeFragmentedMp4File_audioEosAfterFragment_usesEosDuration() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ false);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 1_000_000L, /* isVideo= */ false);
+    Pair<ByteBuffer, BufferInfo> sample2 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 2_500_000L, /* isVideo= */ false);
+    // Without a video track, fragments are cut on duration only. The track already spans more than
+    // the default 2 s fragment duration when the end of stream buffer arrives, so the end of stream
+    // buffer must not cut a fragment before its timestamp is recorded. Otherwise, the last sample
+    // duration duplicates the previous one (1.5 s) instead of ending at 3 s (0.5 s).
+    BufferInfo endOfStreamBufferInfo =
+        new BufferInfo(
+            /* presentationTimeUs= */ 3_000_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+
+    try (FragmentedMp4Muxer muxer =
+        new FragmentedMp4Muxer.Builder(new FileOutputStream(outputFilePath).getChannel()).build()) {
+      muxer.addMetadataEntry(
+          new Mp4TimestampData(
+              /* creationTimestampSeconds= */ 100_000_000L,
+              /* modificationTimestampSeconds= */ 500_000_000L));
+      int trackId = muxer.addTrack(FAKE_AUDIO_FORMAT);
+      muxer.writeSampleData(trackId, sample0.first, sample0.second);
+      muxer.writeSampleData(trackId, sample1.first, sample1.second);
+      muxer.writeSampleData(trackId, sample2.first, sample2.second);
+      muxer.writeSampleData(trackId, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new FragmentedMp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(extractorOutput.trackOutputs.get(0).getSampleCount()).isEqualTo(3);
+    // The extractor output doesn't expose sample durations, so check the box structure (the last
+    // sample duration is in the trun box).
+    assertOutputMatchesDumpFile(
+        outputFilePath, "fragmented_mp4_audio_with_end_of_stream_after_fragment_duration");
   }
 
   @Test

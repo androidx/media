@@ -63,6 +63,7 @@ import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.text.vobsub.VobsubParser;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
+import com.google.common.math.LongMath;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
 import java.math.RoundingMode;
@@ -130,11 +131,11 @@ public final class BoxParser {
   private static final int MAX_GAPLESS_TRIM_SIZE_SAMPLES = 4;
 
   /**
-   * A small tolerance for comparing track durations, in timescale units. This is to account for
-   * small rounding errors that can be introduced when scaling edit list durations from the movie
-   * timescale to the track timescale.
+   * The minimum tolerance for comparing track durations, in track timescale units, to account for
+   * small rounding errors when scaling edit list durations from the movie timescale to the track
+   * timescale.
    */
-  private static final int EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
+  private static final int MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
 
   /** The magic signature for an Opus Identification header, as defined in RFC-7845. */
   private static final byte[] opusMagic = Util.getUtf8Bytes("OpusHead");
@@ -511,17 +512,7 @@ public final class BoxParser {
 
     int sampleCount = sampleSizeBox.getSampleCount();
     if (sampleCount == 0) {
-      return new TrackSampleTable(
-          track,
-          /* offsets= */ new long[0],
-          /* sizes= */ new int[0],
-          /* maximumSize= */ 0,
-          /* timestampsUs= */ new long[0],
-          /* flags= */ new int[0],
-          /* syncSampleIndices= */ new int[0],
-          /* hasOnlySyncSamples= */ false,
-          /* durationUs= */ 0,
-          /* sampleCount= */ 0);
+      return createEmptyTrackSampleTable(track);
     }
 
     if (track.type == C.TRACK_TYPE_VIDEO && track.mediaDurationUs > 0) {
@@ -621,7 +612,18 @@ public final class BoxParser {
       duration = rechunkedResults.duration;
       totalSize = rechunkedResults.totalSize;
       sampleCount = rechunkedResults.offsets.length;
+      if (sampleCount == 0) {
+        return createEmptyTrackSampleTable(track);
+      }
     } else {
+      long chunkTableSampleCount = chunkIterator.getSampleCount();
+      if (chunkTableSampleCount < sampleCount) {
+        Log.w(TAG, "Unexpected end of chunk data");
+        sampleCount = (int) chunkTableSampleCount;
+      }
+      if (sampleCount == 0) {
+        return createEmptyTrackSampleTable(track);
+      }
       offsets = omitTrackSampleTable ? new long[0] : new long[sampleCount];
       sizes = omitTrackSampleTable ? new int[0] : new int[sampleCount];
       timestamps = omitTrackSampleTable ? new long[0] : new long[sampleCount];
@@ -631,21 +633,10 @@ public final class BoxParser {
 
       for (int i = 0; i < sampleCount; i++) {
         // Advance to the next chunk if necessary.
-        boolean chunkDataComplete = true;
-        while (remainingSamplesInChunk == 0 && (chunkDataComplete = chunkIterator.moveNext())) {
+        while (remainingSamplesInChunk == 0) {
+          checkState(chunkIterator.moveNext());
           offset = chunkIterator.offset;
           remainingSamplesInChunk = chunkIterator.numSamples;
-        }
-        if (!chunkDataComplete) {
-          Log.w(TAG, "Unexpected end of chunk data");
-          sampleCount = i;
-          if (!omitTrackSampleTable) {
-            offsets = Arrays.copyOf(offsets, sampleCount);
-            sizes = Arrays.copyOf(sizes, sampleCount);
-            timestamps = Arrays.copyOf(timestamps, sampleCount);
-            flags = Arrays.copyOf(flags, sampleCount);
-          }
-          break;
         }
 
         // Add on the timestamp offset if ctts is present.
@@ -814,6 +805,8 @@ public final class BoxParser {
 
     if (track.editListDurations.length() == 1
         && track.type == C.TRACK_TYPE_AUDIO
+        && track.format.sampleRate > 0
+        && track.movieTimescale > 0
         && timestamps.length >= 2) {
       long editStartTime = checkNotNull(track.editListMediaTimes).get(0);
       long editEndTime =
@@ -838,10 +831,12 @@ public final class BoxParser {
           isLastAacSampleShortened
               ? timestamps[timestamps.length - 1] + previousSampleDuration
               : duration;
-      if (canApplyEditWithGaplessInfo(timestamps, decodedDuration, editStartTime, editEndTime)) {
+      long movieTimescaleUnit = Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
+      long editEndTolerance =
+          max(MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS, movieTimescaleUnit);
+      if (canApplyEditWithGaplessInfo(
+          timestamps, decodedDuration, editStartTime, editEndTime, editEndTolerance)) {
         long paddingTimeUnits;
-        long movieTimescaleUnit =
-            Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
         if (isLastAacSampleShortened && abs(editEndTime - duration) <= max(1, movieTimescaleUnit)) {
           // The edit ends at the shortened stts duration to within the precision of the movie
           // timescale, so the shortened stts entry gives the padding exactly.
@@ -1040,6 +1035,20 @@ public final class BoxParser {
         hasOnlySyncSamples,
         editedDurationUs,
         editedOffsets.length);
+  }
+
+  private static TrackSampleTable createEmptyTrackSampleTable(Track track) {
+    return new TrackSampleTable(
+        track,
+        /* offsets= */ new long[0],
+        /* sizes= */ new int[0],
+        /* maximumSize= */ 0,
+        /* timestampsUs= */ new long[0],
+        /* flags= */ new int[0],
+        /* syncSampleIndices= */ new int[0],
+        /* hasOnlySyncSamples= */ false,
+        /* durationUs= */ 0,
+        /* sampleCount= */ 0);
   }
 
   private static @Nullable Metadata parseUdtaMeta(
@@ -2891,7 +2900,11 @@ public final class BoxParser {
 
   /** Returns whether it's possible to apply the specified edit using gapless playback info. */
   private static boolean canApplyEditWithGaplessInfo(
-      long[] timestamps, long duration, long editStartTime, long editEndTime) {
+      long[] timestamps,
+      long duration,
+      long editStartTime,
+      long editEndTime,
+      long durationTolerance) {
     int lastIndex = timestamps.length - 1;
     int latestDelayIndex = Util.constrainValue(MAX_GAPLESS_TRIM_SIZE_SAMPLES, 0, lastIndex);
     int earliestPaddingIndex =
@@ -2899,7 +2912,7 @@ public final class BoxParser {
     return timestamps[0] <= editStartTime
         && editStartTime < timestamps[latestDelayIndex]
         && timestamps[earliestPaddingIndex] < editEndTime
-        && editEndTime <= duration + EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS;
+        && editEndTime <= LongMath.saturatedAdd(duration, durationTolerance);
   }
 
   private BoxParser() {
@@ -2929,10 +2942,64 @@ public final class BoxParser {
       this.chunkOffsetsAreLongs = chunkOffsetsAreLongs;
       chunkOffsets.setPosition(Mp4Box.FULL_HEADER_SIZE);
       length = chunkOffsets.readUnsignedIntToInt();
+      int chunkOffsetEntrySize = chunkOffsetsAreLongs ? Long.BYTES : Integer.BYTES;
+      if (length > chunkOffsets.bytesLeft() / chunkOffsetEntrySize) {
+        throw ParserException.createForMalformedContainer(
+            "Chunk offset entry_count ("
+                + length
+                + ") exceeds remaining box size ("
+                + chunkOffsets.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
       stsc.setPosition(Mp4Box.FULL_HEADER_SIZE);
       remainingSamplesPerChunkChanges = stsc.readUnsignedIntToInt();
-      ExtractorUtil.checkContainerInput(stsc.readInt() == 1, "first_chunk must be 1");
+      if (remainingSamplesPerChunkChanges > stsc.bytesLeft() / 12) {
+        throw ParserException.createForMalformedContainer(
+            "stsc entry_count ("
+                + remainingSamplesPerChunkChanges
+                + ") exceeds remaining box size ("
+                + stsc.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
+      if (length > 0) {
+        ExtractorUtil.checkContainerInput(
+            remainingSamplesPerChunkChanges > 0, "stsc box has no entries");
+        ExtractorUtil.checkContainerInput(stsc.readInt() == 1, "first_chunk must be 1");
+      }
       index = -1;
+    }
+
+    /** Returns the total number of samples described by the chunk table. */
+    private long getSampleCount() {
+      if (length == 0) {
+        return 0;
+      }
+      int savedPosition = stsc.getPosition();
+      try {
+        long totalSamples = 0;
+        int chunkIndex = 0;
+        int remainingChanges = remainingSamplesPerChunkChanges;
+        while (chunkIndex < length) {
+          int samplesPerChunk = stsc.readUnsignedIntToInt();
+          stsc.skipBytes(4); // Skip sample_description_index
+          remainingChanges--;
+          int nextChangeChunkIndex = length;
+          if (remainingChanges > 0) {
+            int nextIndex = stsc.readUnsignedIntToInt() - 1;
+            if (nextIndex > chunkIndex && nextIndex < length) {
+              nextChangeChunkIndex = nextIndex;
+            }
+          }
+          long runSamples = (long) (nextChangeChunkIndex - chunkIndex) * samplesPerChunk;
+          totalSamples = LongMath.saturatedAdd(totalSamples, runSamples);
+          chunkIndex = nextChangeChunkIndex;
+        }
+        return totalSamples;
+      } finally {
+        stsc.setPosition(savedPosition);
+      }
     }
 
     public boolean moveNext() {
@@ -3101,7 +3168,7 @@ public final class BoxParser {
     private final int sampleCount;
     private final ParsableByteArray data;
 
-    public StszSampleSizeBox(LeafBox stszAtom, Format trackFormat) {
+    public StszSampleSizeBox(LeafBox stszAtom, Format trackFormat) throws ParserException {
       data = stszAtom.data;
       data.setPosition(Mp4Box.FULL_HEADER_SIZE);
       int fixedSampleSize = data.readUnsignedIntToInt();
@@ -3122,6 +3189,16 @@ public final class BoxParser {
       }
       this.fixedSampleSize = fixedSampleSize == 0 ? C.LENGTH_UNSET : fixedSampleSize;
       sampleCount = data.readUnsignedIntToInt();
+      if (this.fixedSampleSize == C.LENGTH_UNSET
+          && sampleCount > data.bytesLeft() / Integer.BYTES) {
+        throw ParserException.createForMalformedContainer(
+            "stsz sample_count ("
+                + sampleCount
+                + ") exceeds remaining box size ("
+                + data.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
     }
 
     @Override
@@ -3151,11 +3228,28 @@ public final class BoxParser {
     private int sampleIndex;
     private int currentByte;
 
-    public Stz2SampleSizeBox(LeafBox stz2Atom) {
+    public Stz2SampleSizeBox(LeafBox stz2Atom) throws ParserException {
       data = stz2Atom.data;
       data.setPosition(Mp4Box.FULL_HEADER_SIZE);
       fieldSize = data.readUnsignedIntToInt() & 0x000000FF;
+      if (fieldSize != 4 && fieldSize != 8 && fieldSize != 16) {
+        throw ParserException.createForMalformedContainer(
+            "Invalid stz2 field_size: " + fieldSize, /* cause= */ null);
+      }
       sampleCount = data.readUnsignedIntToInt();
+      long maxSampleCount =
+          Util.scaleLargeValue(data.bytesLeft(), C.BITS_PER_BYTE, fieldSize, RoundingMode.FLOOR);
+      if (sampleCount > maxSampleCount) {
+        throw ParserException.createForMalformedContainer(
+            "stz2 sample_count ("
+                + sampleCount
+                + ") with field_size "
+                + fieldSize
+                + " exceeds remaining box size ("
+                + data.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
     }
 
     @Override

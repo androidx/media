@@ -148,6 +148,7 @@ import org.jspecify.annotations.Nullable;
   private final AdDisplayContainer adDisplayContainer;
   private final AdsLoader adsLoader;
   private final Runnable adLoadTimeoutRunnable;
+  private final @Nullable AdViewFocusListener adViewFocusListener;
 
   private @Nullable Object pendingAdRequestContext;
   private @Nullable Player player;
@@ -257,6 +258,10 @@ import org.jspecify.annotations.Nullable;
     this.adTagDataSpec = adTagDataSpec;
     this.adsId = adsId;
     this.adVideoView = adVideoView;
+    adViewFocusListener =
+        adViewGroup != null && configuration.focusSkipButtonWhenAvailable && Util.isTv(context)
+            ? new AdViewFocusListener(adViewGroup, this::onAdViewFocusEntered)
+            : null;
     period = new Timeline.Period();
     handler = Util.createHandler(getImaLooper(), /* callback= */ null);
     componentListener = new ComponentListener();
@@ -375,6 +380,9 @@ import org.jspecify.annotations.Nullable;
   public void activate(Player player) {
     this.player = player;
     player.addListener(this);
+    if (adViewFocusListener != null) {
+      adViewFocusListener.register();
+    }
 
     boolean playWhenReady = player.getPlayWhenReady();
     onTimelineChanged(player.getCurrentTimeline(), Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
@@ -402,6 +410,9 @@ import org.jspecify.annotations.Nullable;
 
   /** Deactivates playback. */
   public void deactivate() {
+    if (adViewFocusListener != null) {
+      adViewFocusListener.unregister();
+    }
     Player player = checkNotNull(this.player);
     // Post deactivation behind any already queued Player.Listener events to ensure that
     // any pending events are processed before the listener is removed and the ads manager paused.
@@ -449,6 +460,9 @@ import org.jspecify.annotations.Nullable;
     }
     released = true;
     pendingAdRequestContext = null;
+    if (adViewFocusListener != null) {
+      adViewFocusListener.release();
+    }
     resetAdVideoViewMargins();
     adVideoView = null;
     destroyAdsManager();
@@ -1432,6 +1446,12 @@ import org.jspecify.annotations.Nullable;
     } else {
       // There's at least one midroll ad group, as adPlaybackState is never empty.
       return true;
+    }
+  }
+
+  private void onAdViewFocusEntered() {
+    if (imaPausedContent && imaAdState != IMA_AD_STATE_NONE) {
+      focusSkipButton();
     }
   }
 

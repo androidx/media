@@ -80,7 +80,8 @@ public final class CueGroup {
   /** Restores a {@code final CueGroup} from a {@link Bundle}. */
   @UnstableApi
   public static CueGroup fromBundle(Bundle bundle) {
-    @Nullable ArrayList<Bundle> cueBundles = bundle.getParcelableArrayList(FIELD_CUES);
+    @Nullable ArrayList<Bundle> cueBundles =
+        BundleCollectionUtil.getParcelableArrayList(bundle, FIELD_CUES, Bundle.class);
     List<Cue> cues =
         cueBundles == null
             ? ImmutableList.of()

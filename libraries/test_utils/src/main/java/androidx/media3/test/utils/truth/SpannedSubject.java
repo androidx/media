@@ -46,6 +46,7 @@ import androidx.media3.common.util.UnstableApi;
 import com.google.common.truth.Fact;
 import com.google.common.truth.FailureMetadata;
 import com.google.common.truth.Subject;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1015,14 +1016,52 @@ public final class SpannedSubject extends Subject {
     /**
      * Checks that at least one of the matched spans has the expected {@code size}.
      *
+     * <p>This doesn't check whether the size is in pixels or dp.
+     *
      * @param size The expected size.
      * @return A {@link WithSpanFlags} object for optional additional assertions on the flags.
+     * @deprecated Use {@link #withSizePx(int)} or {@link #withSizeDp(int)} instead, which also
+     *     check whether the size is in pixels or dp.
      */
+    @Deprecated
     AndSpanFlags withAbsoluteSize(int size);
+
+    /**
+     * Checks that at least one of the matched spans has the expected {@code size} in pixels.
+     *
+     * @param size The expected size, in pixels.
+     * @return An {@link AndSpanFlags} object for optional additional assertions on the flags.
+     */
+    @CanIgnoreReturnValue
+    AndSpanFlags withSizePx(int size);
+
+    /**
+     * Checks that at least one of the matched spans has the expected {@code size} in dp.
+     *
+     * @param size The expected size, in dp.
+     * @return An {@link AndSpanFlags} object for optional additional assertions on the flags.
+     */
+    @CanIgnoreReturnValue
+    AndSpanFlags withSizeDp(int size);
   }
 
   private static final AbsoluteSized ALREADY_FAILED_ABSOLUTE_SIZED =
-      size -> ALREADY_FAILED_AND_FLAGS;
+      new AbsoluteSized() {
+        @Override
+        public AndSpanFlags withAbsoluteSize(int size) {
+          return ALREADY_FAILED_AND_FLAGS;
+        }
+
+        @Override
+        public AndSpanFlags withSizePx(int size) {
+          return ALREADY_FAILED_AND_FLAGS;
+        }
+
+        @Override
+        public AndSpanFlags withSizeDp(int size) {
+          return ALREADY_FAILED_AND_FLAGS;
+        }
+      };
 
   private static Factory<AbsoluteSizeSpansSubject, List<AbsoluteSizeSpan>> absoluteSizeSpans(
       Spanned actualSpanned) {
@@ -1058,6 +1097,35 @@ public final class SpannedSubject extends Subject {
 
       check("absoluteSize").that(spanSizes).containsExactly(size);
       return check("flags").about(spanFlags()).that(matchingSpanFlags);
+    }
+
+    @Override
+    public AndSpanFlags withSizePx(int size) {
+      return withSize(size, /* dip= */ false);
+    }
+
+    @Override
+    public AndSpanFlags withSizeDp(int size) {
+      return withSize(size, /* dip= */ true);
+    }
+
+    private AndSpanFlags withSize(int size, boolean dip) {
+      List<Integer> matchingSpanFlags = new ArrayList<>();
+      List<String> spanSizes = new ArrayList<>();
+
+      for (AbsoluteSizeSpan span : checkNotNull(actualSpans)) {
+        spanSizes.add(formatSize(span.getSize(), span.getDip()));
+        if (span.getSize() == size && span.getDip() == dip) {
+          matchingSpanFlags.add(actualSpanned.getSpanFlags(span));
+        }
+      }
+
+      check("absoluteSize").that(spanSizes).containsExactly(formatSize(size, dip));
+      return check("flags").about(spanFlags()).that(matchingSpanFlags);
+    }
+
+    private static String formatSize(int size, boolean dip) {
+      return size + (dip ? "dp" : "px");
     }
   }
 

@@ -48,11 +48,12 @@ public final class SteeringManifestParserTest {
         TestUtil.getByteArray(
             ApplicationProvider.getApplicationContext(), STEERING_MANIFEST_MIXED_ELEMENTS);
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
     PathwayClone expectedPathwayClone1 =
         new PathwayClone(
             /* baseId= */ "CDN-A",
@@ -105,11 +106,12 @@ public final class SteeringManifestParserTest {
         "{\"VERSION\": 1, \"TTL\": 300, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-B\"]}"
             .getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -129,11 +131,12 @@ public final class SteeringManifestParserTest {
         "{\"TTL\": 300, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-B\"]}"
             .getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -153,11 +156,12 @@ public final class SteeringManifestParserTest {
         "{\"VERSION\": 1, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-B\"]}"
             .getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     parsingLoadable.load();
 
@@ -176,11 +180,12 @@ public final class SteeringManifestParserTest {
     byte[] steeringManifestBytes =
         "{\"VERSION\": 1, \"TTL\": 300}".getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -193,11 +198,12 @@ public final class SteeringManifestParserTest {
         "{\"VERSION\": 1, \"TTL\": 300, \"PATHWAY-PRIORITY\": []}"
             .getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -212,11 +218,12 @@ public final class SteeringManifestParserTest {
         "{\"VERSION\": 1, \"TTL\": 300, \"PATHWAY-PRIORITY\": [\"CDN-A\", \"CDN-A\"]}"
             .getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -239,11 +246,12 @@ public final class SteeringManifestParserTest {
             .getBytes(Charset.defaultCharset());
 
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -273,11 +281,12 @@ public final class SteeringManifestParserTest {
             .getBytes(Charset.defaultCharset());
 
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -306,11 +315,12 @@ public final class SteeringManifestParserTest {
             .getBytes(Charset.defaultCharset());
 
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -335,11 +345,12 @@ public final class SteeringManifestParserTest {
             .getBytes(Charset.defaultCharset());
 
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(steeringManifestBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(steeringManifestBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -352,11 +363,12 @@ public final class SteeringManifestParserTest {
   public void load_withJsonArrayAsRoot_throwsParserException() {
     byte[] assetListBytes = "[]".getBytes(Charset.defaultCharset());
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(assetListBytes),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(assetListBytes),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     ParserException exception = assertThrows(ParserException.class, parsingLoadable::load);
     assertThat(exception.dataType).isEqualTo(C.DATA_TYPE_STEERING_MANIFEST);
@@ -368,11 +380,12 @@ public final class SteeringManifestParserTest {
   @Test
   public void load_emptyInputStream_throwsEOFException() {
     ParsingLoadable<SteeringManifest> parsingLoadable =
-        new ParsingLoadable<>(
-            new ByteArrayDataSource(" ".getBytes(Charset.defaultCharset())),
-            Uri.EMPTY,
-            C.DATA_TYPE_STEERING_MANIFEST,
-            new SteeringManifestParser());
+        new ParsingLoadable.Builder<>(
+                new ByteArrayDataSource(" ".getBytes(Charset.defaultCharset())),
+                Uri.EMPTY,
+                C.DATA_TYPE_STEERING_MANIFEST,
+                new SteeringManifestParser())
+            .build();
 
     assertThrows(EOFException.class, parsingLoadable::load);
   }

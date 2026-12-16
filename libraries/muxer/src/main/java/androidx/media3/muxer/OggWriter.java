@@ -15,6 +15,7 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.muxer.MuxerUtil.isEmptySample;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -153,6 +154,9 @@ import org.jspecify.annotations.Nullable;
   void writeSampleData(ByteBuffer sampleByteBuffer, BufferInfo sampleBufferInfo)
       throws IOException {
     checkState(wroteIdentificationAndCommentHeader);
+    if (isEmptySample(sampleByteBuffer, sampleBufferInfo)) {
+      return;
+    }
     switch (checkNotNull(sampleMimeType)) {
       case MimeTypes.AUDIO_OPUS:
         // Calculate granule position based on presentation time.

@@ -57,11 +57,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.checkerframework.checker.nullness.qual.PolyNull;
 import org.jspecify.annotations.Nullable;
 
 /** Writes out various types of boxes as per MP4 (ISO/IEC 14496-12) standards. */
@@ -162,16 +160,18 @@ import org.jspecify.annotations.Nullable;
                 .setInitializationData(ImmutableList.of(checkNotNull(track.parsedCsd)))
                 .build();
       }
-      String languageCode = bcp47LanguageTagToIso3(format.language);
+      String languageCode = Util.bcp47LanguageTagToIso3(format.language);
 
       // Generate the sample durations to calculate the total duration for tkhd, elst and mvhd
       // boxes.
+      long endOfStreamTimestampUs =
+          getEndOfStreamTimestampUs(track, tracks, lastSampleDurationBehavior);
       List<Integer> sampleDurationsVu =
           convertPresentationTimestampsToDurationsVu(
               track.writtenSamples,
               track.videoUnitTimebase(),
               lastSampleDurationBehavior,
-              getEndOfStreamTimestampUs(track, tracks, lastSampleDurationBehavior));
+              endOfStreamTimestampUs);
 
       long trackDurationInTrackUnitsVu = 0;
       for (int j = 0; j < sampleDurationsVu.size(); j++) {
@@ -181,8 +181,16 @@ import org.jspecify.annotations.Nullable;
       long firstInputPtsUs =
           track.writtenSamples.isEmpty() ? 0 : track.writtenSamples.get(0).presentationTimeUs;
       long trackDurationUs = usFromVu(trackDurationInTrackUnitsVu, track.videoUnitTimebase());
+      // Samples with negative timestamps are valid: the edit list skips them, so the presentation
+      // starts at 0. The presentation duration can still be negative or 0 here because the moov box
+      // is also written periodically while samples are still being written (before the end of
+      // stream buffer is received), so clamp it and validate it only once all samples are written
+      // (see checkTrackDurations).
       long presentationTrackDurationUs =
-          firstInputPtsUs < 0 ? trackDurationUs - abs(firstInputPtsUs) : trackDurationUs;
+          max(
+              0L,
+              getPresentationTrackDurationUs(
+                  track, trackDurationUs, lastSampleDurationBehavior, endOfStreamTimestampUs));
 
       @C.TrackType int trackType = MimeTypes.getTrackType(format.sampleMimeType);
       ByteBuffer stts = stts(sampleDurationsVu);
@@ -263,6 +271,7 @@ import org.jspecify.annotations.Nullable;
                   firstInputPtsUs,
                   minInputPtsUs,
                   presentationTrackDurationUs,
+                  trackDurationUs,
                   MVHD_TIMEBASE,
                   track.videoUnitTimebase()),
               mdia(
@@ -923,10 +932,97 @@ import org.jspecify.annotations.Nullable;
     return BoxUtils.wrapIntoBox(fourcc, contents);
   }
 
+  /**
+   * Checks that every track has a valid presentation duration once all of its samples (and its end
+   * of stream buffer, if any) have been written.
+   *
+   * <p>The presentation duration is written as the edit list {@code segment_duration}, which is
+   * unsigned (ISO/IEC 14496-12, section 8.6.6), so it cannot be negative. A duration of 0 is also
+   * rejected for tracks starting before 0, because none of the track would be presented.
+   *
+   * @throws IllegalStateException If a track starting before 0 does not extend past 0, or if the
+   *     end of stream timestamp of a track is not after the start of its presentation.
+   */
+  /* package */ static void checkTrackDurations(
+      List<Track> tracks, @Mp4Muxer.LastSampleDurationBehavior int lastSampleDurationBehavior) {
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.get(i);
+      if (track.writtenSamples.isEmpty()) {
+        continue;
+      }
+      long endOfStreamTimestampUs =
+          getEndOfStreamTimestampUs(track, tracks, lastSampleDurationBehavior);
+      List<Integer> sampleDurationsVu =
+          convertPresentationTimestampsToDurationsVu(
+              track.writtenSamples,
+              track.videoUnitTimebase(),
+              lastSampleDurationBehavior,
+              endOfStreamTimestampUs);
+      long trackDurationInTrackUnitsVu = 0;
+      for (int j = 0; j < sampleDurationsVu.size(); j++) {
+        trackDurationInTrackUnitsVu += sampleDurationsVu.get(j);
+      }
+      long presentationTrackDurationUs =
+          getPresentationTrackDurationUs(
+              track,
+              usFromVu(trackDurationInTrackUnitsVu, track.videoUnitTimebase()),
+              lastSampleDurationBehavior,
+              endOfStreamTimestampUs);
+      if (usesEndOfStreamTimestamp(endOfStreamTimestampUs, lastSampleDurationBehavior)) {
+        checkState(
+            presentationTrackDurationUs > 0,
+            "The end of stream timestamp must be after the start of the presentation.");
+      } else {
+        // A zero duration is valid for tracks starting at or after 0 (for example, a single sample
+        // whose duration is set to 0), but a track starting before 0 must extend past 0 to have a
+        // presentable duration.
+        long firstInputPtsUs = track.writtenSamples.get(0).presentationTimeUs;
+        checkState(
+            firstInputPtsUs < 0
+                ? presentationTrackDurationUs > 0
+                : presentationTrackDurationUs >= 0,
+            "Track duration must be positive. Pass an end of stream buffer to set the track"
+                + " duration.");
+      }
+    }
+  }
+
+  /**
+   * Returns the presentation duration of the track (the duration presented after applying the edit
+   * list), which may be negative or zero for invalid inputs.
+   */
+  private static long getPresentationTrackDurationUs(
+      Track track,
+      long trackDurationUs,
+      @Mp4Muxer.LastSampleDurationBehavior int lastSampleDurationBehavior,
+      long endOfStreamTimestampUs) {
+    long firstInputPtsUs =
+        track.writtenSamples.isEmpty() ? 0 : track.writtenSamples.get(0).presentationTimeUs;
+    if (usesEndOfStreamTimestamp(endOfStreamTimestampUs, lastSampleDurationBehavior)
+        && !track.writtenSamples.isEmpty()) {
+      long maxSamplePtsUs = getLastPresentationTimestampUs(track);
+      if (endOfStreamTimestampUs <= maxSamplePtsUs) {
+        // The end of the track is trimmed by the edit list.
+        return endOfStreamTimestampUs - max(0L, firstInputPtsUs);
+      }
+    }
+    return firstInputPtsUs < 0 ? trackDurationUs - abs(firstInputPtsUs) : trackDurationUs;
+  }
+
+  private static boolean usesEndOfStreamTimestamp(
+      long endOfStreamTimestampUs,
+      @Mp4Muxer.LastSampleDurationBehavior int lastSampleDurationBehavior) {
+    return lastSampleDurationBehavior
+            == Mp4Muxer
+                .LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS
+        && endOfStreamTimestampUs != C.TIME_UNSET;
+  }
+
   /** Returns the edts (edit) box. */
-  public static ByteBuffer edts(
+  /* package */ static ByteBuffer edts(
       long firstInputPtsUs,
       long minInputPtsUs,
+      long presentationTrackDurationUs,
       long trackDurationUs,
       long mvhdTimescale,
       long trackTimescale) {
@@ -935,10 +1031,11 @@ import org.jspecify.annotations.Nullable;
     if (minInputPtsUs > 0) {
       firstInputPtsUs -= minInputPtsUs;
     }
-    // Return an empty box if the first presentation timestamp is 0.
-    return firstInputPtsUs != 0
+    // Return an empty box if the first presentation timestamp is 0 and the track is not trimmed.
+    return firstInputPtsUs != 0 || presentationTrackDurationUs < trackDurationUs
         ? BoxUtils.wrapIntoBox(
-            "edts", elst(firstInputPtsUs, trackDurationUs, mvhdTimescale, trackTimescale))
+            "edts",
+            elst(firstInputPtsUs, presentationTrackDurationUs, mvhdTimescale, trackTimescale))
         : ByteBuffer.allocate(0);
   }
 
@@ -1040,7 +1137,7 @@ import org.jspecify.annotations.Nullable;
     }
 
     long lastSampleDurationVuFromEndOfStream = C.LENGTH_UNSET;
-    if (endOfStreamTimestampUs != C.TIME_UNSET) {
+    if (endOfStreamTimestampUs != C.TIME_UNSET && endOfStreamTimestampUs > currentSampleTimeUs) {
       lastSampleDurationVuFromEndOfStream =
           vuFromUs(endOfStreamTimestampUs, videoUnitTimescale)
               - vuFromUs(currentSampleTimeUs, videoUnitTimescale);
@@ -1500,17 +1597,6 @@ import org.jspecify.annotations.Nullable;
     contents.flip();
     byte[] typeBytes = Ints.toByteArray(referenceType);
     return BoxUtils.wrapIntoBox(typeBytes, contents);
-  }
-
-  /** Returns an ISO 639-2/T (ISO3) language code for the IETF BCP 47 language tag. */
-  private static @PolyNull String bcp47LanguageTagToIso3(@PolyNull String languageTag) {
-    if (languageTag == null) {
-      return null;
-    }
-
-    Locale locale = Locale.forLanguageTag(languageTag);
-
-    return locale.getISO3Language().isEmpty() ? languageTag : locale.getISO3Language();
   }
 
   /** Converts video units to microseconds, using the provided timebase. */
@@ -2290,18 +2376,24 @@ import org.jspecify.annotations.Nullable;
           || referencedTrack.writtenSamples.isEmpty()) {
         continue;
       }
-      int videoUnitTimebase = referencedTrack.videoUnitTimebase();
-      List<Integer> sampleDurationsVu =
-          convertPresentationTimestampsToDurationsVu(
-              referencedTrack.writtenSamples,
-              videoUnitTimebase,
-              lastSampleDurationBehavior,
-              referencedTrack.endOfStreamTimestampUs);
-      long endTimestampVu =
-          vuFromUs(getLastPresentationTimestampUs(referencedTrack), videoUnitTimebase)
-              + Iterables.getLast(sampleDurationsVu);
+      long referencedTrackEndTimestampUs;
+      if (referencedTrack.endOfStreamTimestampUs != C.TIME_UNSET) {
+        referencedTrackEndTimestampUs = referencedTrack.endOfStreamTimestampUs;
+      } else {
+        int videoUnitTimebase = referencedTrack.videoUnitTimebase();
+        List<Integer> sampleDurationsVu =
+            convertPresentationTimestampsToDurationsVu(
+                referencedTrack.writtenSamples,
+                videoUnitTimebase,
+                lastSampleDurationBehavior,
+                referencedTrack.endOfStreamTimestampUs);
+        long endTimestampVu =
+            vuFromUs(getLastPresentationTimestampUs(referencedTrack), videoUnitTimebase)
+                + Iterables.getLast(sampleDurationsVu);
+        referencedTrackEndTimestampUs = usFromVu(endTimestampVu, videoUnitTimebase);
+      }
       referencedTracksEndTimestampUs =
-          max(referencedTracksEndTimestampUs, usFromVu(endTimestampVu, videoUnitTimebase));
+          max(referencedTracksEndTimestampUs, referencedTrackEndTimestampUs);
     }
     long lastPresentationTimestampUs = getLastPresentationTimestampUs(track);
     if (referencedTracksEndTimestampUs <= lastPresentationTimestampUs) {

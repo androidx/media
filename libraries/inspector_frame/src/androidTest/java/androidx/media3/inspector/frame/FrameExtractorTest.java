@@ -51,8 +51,10 @@ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.ClippingMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MergingMediaSource;
+import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.inspector.frame.FrameExtractor.Frame;
@@ -1117,6 +1119,151 @@ public class FrameExtractorTest {
           .hasMessageThat()
           .isEqualTo("Reached end of stream without extracting a frame.");
     }
+  }
+
+  @Test
+  public void extractFrame_cancelInFlightDuringPrepare_unblocksNext() throws Exception {
+    ConditionVariable periodCreated = new ConditionVariable();
+    ConditionVariable sourceReleased = new ConditionVariable();
+    MediaItem hangingMediaItem = MediaItem.fromUri(FILE_PATH);
+    MediaSource.Factory hangingMediaSourceFactory =
+        createMediaSourceFactoryWithOverride(
+            hangingMediaItem,
+            () -> {
+              FakeMediaSource source =
+                  new FakeMediaSource() {
+                    @Override
+                    public MediaPeriod createPeriod(
+                        MediaPeriodId id, Allocator allocator, long startPositionUs) {
+                      periodCreated.open();
+                      return super.createPeriod(id, allocator, startPositionUs);
+                    }
+
+                    @Override
+                    protected void releaseSourceInternal() {
+                      super.releaseSourceInternal();
+                      sourceReleased.open();
+                    }
+                  };
+              source.setPeriodDefersOnPreparedCallback(true);
+              return source;
+            });
+
+    Frame nextFrame;
+    try (FrameExtractor hangingExtractor =
+            new FrameExtractor.Builder(context, hangingMediaItem)
+                .setMediaSourceFactory(hangingMediaSourceFactory)
+                .build();
+        FrameExtractor normalExtractor =
+            new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
+      ListenableFuture<Frame> hangingFuture = hangingExtractor.getFrame(/* positionMs= */ 0);
+      assertThat(periodCreated.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      // Cancelling a queued request must not abort or release the in-flight request.
+      ListenableFuture<Frame> queuedFuture = normalExtractor.getFrame(/* positionMs= */ 5_000);
+      queuedFuture.cancel(/* mayInterruptIfRunning= */ false);
+      assertThrows(CancellationException.class, () -> queuedFuture.get(TIMEOUT_SECONDS, SECONDS));
+      InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {});
+      assertThat(sourceReleased.isOpen()).isFalse();
+      assertThat(hangingFuture.isDone()).isFalse();
+
+      InstrumentationRegistry.getInstrumentation()
+          .runOnMainSync(() -> hangingFuture.cancel(/* mayInterruptIfRunning= */ false));
+
+      assertThrows(CancellationException.class, () -> hangingFuture.get(TIMEOUT_SECONDS, SECONDS));
+      assertThat(sourceReleased.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      nextFrame = normalExtractor.getFrame(/* positionMs= */ 8_500).get(TIMEOUT_SECONDS, SECONDS);
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(8_531);
+  }
+
+  @Test
+  public void extractFrame_cancelInFlightDuringEffects_unblocksNext() throws Exception {
+    ConditionVariable frameDropped = new ConditionVariable();
+    ConditionVariable effectReleased = new ConditionVariable();
+    GlEffect droppingEffect =
+        (context, useHdr) ->
+            new PassthroughShaderProgram() {
+              @Override
+              public void queueInputFrame(
+                  GlObjectsProvider glObjectsProvider,
+                  GlTextureInfo inputTexture,
+                  long presentationTimeUs) {
+                frameDropped.open();
+                getInputListener().onInputFrameProcessed(inputTexture);
+              }
+
+              @Override
+              public void release() throws VideoFrameProcessingException {
+                super.release();
+                effectReleased.open();
+              }
+            };
+
+    Frame nextFrame;
+    try (FrameExtractor hangingExtractor =
+            new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+                .setEffects(ImmutableList.of(droppingEffect))
+                .build();
+        FrameExtractor normalExtractor =
+            new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
+      ListenableFuture<Frame> hangingFuture = hangingExtractor.getFrame(/* positionMs= */ 0);
+      assertThat(frameDropped.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      hangingFuture.cancel(/* mayInterruptIfRunning= */ false);
+
+      assertThrows(CancellationException.class, () -> hangingFuture.get(TIMEOUT_SECONDS, SECONDS));
+      assertThat(effectReleased.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      nextFrame = normalExtractor.getFrame(/* positionMs= */ 8_500).get(TIMEOUT_SECONDS, SECONDS);
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(8_531);
+  }
+
+  @Test
+  public void extractThumbnail_cancelInFlightDuringSeek_unblocksNext() throws Exception {
+    AtomicBoolean forwardedFirstFrame = new AtomicBoolean(false);
+    ConditionVariable seekFrameDropped = new ConditionVariable();
+    ConditionVariable effectReleased = new ConditionVariable();
+    GlEffect dropSecondFrameEffect =
+        (context, useHdr) ->
+            new PassthroughShaderProgram() {
+              @Override
+              public void queueInputFrame(
+                  GlObjectsProvider glObjectsProvider,
+                  GlTextureInfo inputTexture,
+                  long presentationTimeUs) {
+                if (forwardedFirstFrame.compareAndSet(false, true)) {
+                  super.queueInputFrame(glObjectsProvider, inputTexture, presentationTimeUs);
+                } else {
+                  seekFrameDropped.open();
+                  getInputListener().onInputFrameProcessed(inputTexture);
+                }
+              }
+
+              @Override
+              public void release() throws VideoFrameProcessingException {
+                super.release();
+                effectReleased.open();
+              }
+            };
+
+    Frame nextFrame;
+    try (FrameExtractor hangingExtractor =
+            new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH))
+                .setEffects(ImmutableList.of(dropSecondFrameEffect))
+                .build();
+        FrameExtractor normalExtractor =
+            new FrameExtractor.Builder(context, MediaItem.fromUri(FILE_PATH)).build()) {
+      ListenableFuture<Frame> hangingFuture = hangingExtractor.getThumbnail();
+      assertThat(seekFrameDropped.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      hangingFuture.cancel(/* mayInterruptIfRunning= */ false);
+
+      assertThrows(CancellationException.class, () -> hangingFuture.get(TIMEOUT_SECONDS, SECONDS));
+      assertThat(effectReleased.block(TIMEOUT_SECONDS * 1000)).isTrue();
+      nextFrame = normalExtractor.getFrame(/* positionMs= */ 8_500).get(TIMEOUT_SECONDS, SECONDS);
+    }
+
+    assertThat(nextFrame.presentationTimeMs).isEqualTo(8_531);
   }
 
   private MediaSource.Factory createMediaSourceFactoryWithOverride(

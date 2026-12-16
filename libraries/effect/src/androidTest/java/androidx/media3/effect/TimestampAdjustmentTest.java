@@ -54,6 +54,7 @@ public class TimestampAdjustmentTest {
     testId = testName.getMethodName();
   }
 
+  @SuppressWarnings("deprecation") // Testing deprecated TimestampAdjustment
   @Test
   public void timestampAdjustmentTest_outputsFramesAtTheCorrectPresentationTimesUs()
       throws Exception {

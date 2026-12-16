@@ -15,19 +15,26 @@
  */
 package androidx.media3.extractor.mp4;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.TimestampAdjuster;
 import androidx.media3.container.BoxUtils;
 import androidx.media3.container.Mp4Box;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.PositionHolder;
+import androidx.media3.extractor.SeekMap;
+import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.SniffFailure;
+import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.ForwardingSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
@@ -38,12 +45,12 @@ import androidx.media3.test.utils.FakeTrackOutput;
 import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -52,10 +59,11 @@ import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
-/** Non-parameterized tests for {@link FragmentedMp4Extractor}. */
-@RunWith(AndroidJUnit4.class)
-public final class FragmentedMp4ExtractorNonParameterizedTest {
+/** Unit tests for {@link FragmentedMp4Extractor}. */
+@RunWith(RobolectricTestParameterInjector.class)
+public final class FragmentedMp4ExtractorTest {
 
   @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
@@ -272,44 +280,29 @@ public final class FragmentedMp4ExtractorNonParameterizedTest {
   }
 
   @Test
-  public void
-      extract_withoutMehdOrEditListAndMdhdShorterThanTkhdByMoreThanOneMovieTimescaleTick_fallsBackToTkhdTrackDuration()
-          throws Exception {
+  public void extract_mdhdShorterThanTkhd_fallsBackToTkhdOnlyWhenFlagEnabled(
+      @TestParameter boolean ignoreShortMdhdDuration) throws Exception {
+    if (ignoreShortMdhdDuration) {
+      Flags.enableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
+    } else {
+      Flags.disableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
+    }
     byte[] data =
         TestUtil.getByteArray(
             ApplicationProvider.getApplicationContext(),
             "media/mp4/sample_partially_fragmented.mp4");
     int mdhdTypeIndex = Bytes.indexOf(data, "mdhd".getBytes(US_ASCII));
-    // Overwrite the first (video) track's version 0 mdhd duration with 3_000 (100_000 us at
-    // 30_000 Hz), which is shorter than tkhd (134_000 us) by more than 1 movieTimescale tick
-    // (1_000 us).
+    // Overwrite the first (video) track's version 0 mdhd duration (no mehd or edit list) with
+    // 3_000 (100_000 us at 30_000 Hz), which is shorter than tkhd (134_000 us) by more than 1
+    // movieTimescale tick (1_000 us).
     System.arraycopy(Ints.toByteArray(3_000), 0, data, mdhdTypeIndex + 20, 4);
     FragmentedMp4Extractor extractor =
         new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
 
     FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
 
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(134_000L);
-    assertThat(output.trackOutputs.get(1).getDurationUs()).isEqualTo(133_945L);
-  }
-
-  @Test
-  public void
-      extract_withoutMehdOrEditListAndMdhdShorterThanTkhdWithIgnoreShortMdhdFlagDisabled_prefersMdhdTrackDuration()
-          throws Exception {
-    Flags.disableFlag(Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION);
-    byte[] data =
-        TestUtil.getByteArray(
-            ApplicationProvider.getApplicationContext(),
-            "media/mp4/sample_partially_fragmented.mp4");
-    int mdhdTypeIndex = Bytes.indexOf(data, "mdhd".getBytes(US_ASCII));
-    System.arraycopy(Ints.toByteArray(3_000), 0, data, mdhdTypeIndex + 20, 4);
-    FragmentedMp4Extractor extractor =
-        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
-
-    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
-
-    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(100_000L);
+    assertThat(output.trackOutputs.get(0).getDurationUs())
+        .isEqualTo(ignoreShortMdhdDuration ? 134_000L : 100_000L);
     assertThat(output.trackOutputs.get(1).getDurationUs()).isEqualTo(133_945L);
   }
 
@@ -374,6 +367,215 @@ public final class FragmentedMp4ExtractorNonParameterizedTest {
     extractor.seek(/* position= */ 0, /* timeUs= */ 0);
 
     verify(subtitleParser).reset();
+  }
+
+  @Test
+  public void read_withMfraMultiTrack_keysTrackAwareSeekMapByExtractorTrackId() throws Exception {
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED,
+            FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP
+                | FragmentedMp4Extractor.FLAG_ENABLE_EMSG_TRACK);
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromFile(
+            extractor,
+            ApplicationProvider.getApplicationContext(),
+            "media/mp4/sample_with_increasing_timestamps_320w_240h_fragmented.mp4");
+
+    TrackAwareSeekMap seekMap = (TrackAwareSeekMap) output.seekMap;
+    int videoTrackId = output.trackOutputs.keyAt(0);
+    int audioTrackId = output.trackOutputs.keyAt(1);
+    int emsgTrackId = output.trackOutputs.keyAt(2);
+    assertThat(seekMap.isSeekable(videoTrackId)).isTrue();
+    assertThat(seekMap.isSeekable(audioTrackId)).isTrue();
+    assertThat(seekMap.isSeekable(emsgTrackId)).isFalse();
+    SeekMap.SeekPoints videoSeekPoints = new SeekMap.SeekPoints(new SeekPoint(33_333, 1284));
+    SeekMap.SeekPoints audioSeekPoints = new SeekMap.SeekPoints(new SeekPoint(870_729, 58_338));
+    assertThat(seekMap.getSeekPoints(880_000, videoTrackId)).isEqualTo(videoSeekPoints);
+    assertThat(seekMap.getSeekPoints(880_000, audioTrackId)).isEqualTo(audioSeekPoints);
+    assertThat(seekMap.getSeekPoints(880_000)).isEqualTo(videoSeekPoints);
+    assertThat(seekMap.getSeekPoints(880_000, emsgTrackId)).isEqualTo(videoSeekPoints);
+  }
+
+  @Test
+  public void read_withSideloadedTrackAndMfra_keysSeekMapByExtractorTrackId() throws Exception {
+    Track sideloadedTrack =
+        new Track.Builder()
+            .setId(1)
+            .setType(C.TRACK_TYPE_VIDEO)
+            .setTimescale(1_000)
+            .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build())
+            .build();
+    byte[] tfra =
+        BoxUtils.wrapIntoBox(
+            "tfra",
+            Ints.toByteArray(0), // version and flags
+            Ints.toByteArray(1), // track_ID
+            Ints.toByteArray(0), // length_size_of_traf/trun/sample_num = 0 (1 byte each)
+            Ints.toByteArray(1), // number_of_entry
+            Ints.toByteArray(1_000), // time = 1_000_000 us at timescale 1_000
+            Ints.toByteArray(0), // moof_offset
+            new byte[] {1, 1, 1}); // traf_number, trun_number, sample_number
+    int mfraSize = Mp4Box.HEADER_SIZE + tfra.length + 16;
+    byte[] mfra =
+        BoxUtils.wrapIntoBox(
+            "mfra",
+            tfra,
+            BoxUtils.wrapIntoBox("mfro", Ints.toByteArray(0), Ints.toByteArray(mfraSize)));
+    byte[] input =
+        Bytes.concat(
+            BoxUtils.wrapIntoBox(
+                "moof",
+                BoxUtils.wrapIntoBox("mfhd", Ints.toByteArray(0), Ints.toByteArray(1)),
+                BoxUtils.wrapIntoBox(
+                    "traf",
+                    BoxUtils.wrapIntoBox("tfhd", Ints.toByteArray(0x020000), Ints.toByteArray(1)),
+                    BoxUtils.wrapIntoBox("trun", Ints.toByteArray(0), Ints.toByteArray(0)))),
+            BoxUtils.wrapIntoBox("mdat"),
+            mfra);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED,
+            FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP,
+            /* timestampAdjuster= */ null,
+            sideloadedTrack,
+            /* closedCaptionFormats= */ ImmutableList.of(),
+            /* additionalEmsgTrackOutput= */ null);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, input);
+
+    TrackAwareSeekMap seekMap = (TrackAwareSeekMap) output.seekMap;
+    int trackId = output.trackOutputs.keyAt(0);
+    assertThat(seekMap.isSeekable(trackId)).isTrue();
+    assertThat(seekMap.isSeekable(sideloadedTrack.id)).isFalse();
+    SeekMap.SeekPoints expectedSeekPoints = new SeekMap.SeekPoints(new SeekPoint(1_000_000, 0));
+    assertThat(seekMap.getSeekPoints(/* timeUs= */ 1_000_000, trackId))
+        .isEqualTo(expectedSeekPoints);
+    assertThat(seekMap.getSeekPoints(/* timeUs= */ 1_000_000)).isEqualTo(expectedSeekPoints);
+  }
+
+  @Test
+  public void read_withMfraAudioBeforeVideo_usesVideoAsPrimaryTrack() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp4/sample_with_increasing_timestamps_320w_240h_fragmented.mp4");
+    int firstTrakStart = Bytes.indexOf(data, "trak".getBytes(US_ASCII)) - 4;
+    int firstTrakEnd =
+        firstTrakStart
+            + Ints.fromByteArray(Arrays.copyOfRange(data, firstTrakStart, firstTrakStart + 4));
+    int secondTrakEnd =
+        firstTrakEnd + Ints.fromByteArray(Arrays.copyOfRange(data, firstTrakEnd, firstTrakEnd + 4));
+    byte[] swappedData =
+        Bytes.concat(
+            Arrays.copyOf(data, firstTrakStart),
+            Arrays.copyOfRange(data, firstTrakEnd, secondTrakEnd),
+            Arrays.copyOfRange(data, firstTrakStart, firstTrakEnd),
+            Arrays.copyOfRange(data, secondTrakEnd, data.length));
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, swappedData);
+
+    TrackAwareSeekMap seekMap = (TrackAwareSeekMap) output.seekMap;
+    int audioTrackId = output.trackOutputs.keyAt(0);
+    int videoTrackId = output.trackOutputs.keyAt(1);
+    SeekMap.SeekPoints videoSeekPoints = new SeekMap.SeekPoints(new SeekPoint(33_333, 1284));
+    SeekMap.SeekPoints audioSeekPoints = new SeekMap.SeekPoints(new SeekPoint(870_729, 58_338));
+    assertThat(seekMap.getSeekPoints(880_000, audioTrackId)).isEqualTo(audioSeekPoints);
+    assertThat(seekMap.getSeekPoints(880_000, videoTrackId)).isEqualTo(videoSeekPoints);
+    assertThat(seekMap.getSeekPoints(880_000)).isEqualTo(videoSeekPoints);
+  }
+
+  // https://github.com/androidx/media/issues/3548
+  @Test
+  public void seek_toSingleTrackMoof_skipsInitialMoovSamples() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp4/sample_partially_fragmented.mp4");
+    FakeExtractorOutput referenceOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED), data);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP);
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+    TrackAwareSeekMap seekMap = (TrackAwareSeekMap) checkNotNull(output.seekMap);
+    // 877_000 us lands on an audio-only moof followed by 3 dual-track moofs and 8 audio-only moofs.
+    SeekPoint seekPoint =
+        seekMap.getSeekPoints(/* timeUs= */ 877_000, output.trackOutputs.keyAt(1)).first;
+    output.clearTrackOutputs();
+
+    extractor.seek(seekPoint.position, seekPoint.timeUs);
+    readUntilEnd(extractor, data, seekPoint.position);
+
+    assertTrackSamplesMatchSuffix(
+        output.trackOutputs.valueAt(0),
+        referenceOutput.trackOutputs.valueAt(0),
+        /* expectedCount= */ 3);
+    assertTrackSamplesMatchSuffix(
+        output.trackOutputs.valueAt(1),
+        referenceOutput.trackOutputs.valueAt(1),
+        /* expectedCount= */ 12);
+  }
+
+  @Test
+  public void seek_toInitialMdatAfterMoofSeek_outputsInitialMoovSamples() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp4/sample_partially_fragmented.mp4");
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP);
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, data);
+    String expectedDump = new Dumper().add(output).toString();
+    TrackAwareSeekMap seekMap = (TrackAwareSeekMap) checkNotNull(output.seekMap);
+    SeekPoint audioMoofPoint =
+        seekMap.getSeekPoints(/* timeUs= */ 877_000, output.trackOutputs.keyAt(1)).first;
+    extractor.seek(audioMoofPoint.position, audioMoofPoint.timeUs);
+    readUntilEnd(extractor, data, audioMoofPoint.position);
+    SeekPoint initialMdatPoint = seekMap.getSeekPoints(/* timeUs= */ 0).first;
+    output.clearTrackOutputs();
+
+    extractor.seek(initialMdatPoint.position, initialMdatPoint.timeUs);
+    readUntilEnd(extractor, data, initialMdatPoint.position);
+
+    assertThat(initialMdatPoint.position).isGreaterThan(0);
+    assertThat(new Dumper().add(output).toString()).isEqualTo(expectedDump);
+  }
+
+  private static void assertTrackSamplesMatchSuffix(
+      FakeTrackOutput actual, FakeTrackOutput expected, int expectedCount) {
+    assertThat(actual.getSampleCount()).isEqualTo(expectedCount);
+    int startIndex = expected.getSampleCount() - expectedCount;
+    for (int i = 0; i < expectedCount; i++) {
+      actual.assertSample(
+          i,
+          expected.getSampleData(startIndex + i),
+          expected.getSampleTimeUs(startIndex + i),
+          expected.getSampleFlags(startIndex + i),
+          expected.getSampleCryptoData(startIndex + i));
+    }
+  }
+
+  private static void readUntilEnd(Extractor extractor, byte[] data, long startPosition)
+      throws IOException {
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(data).build();
+    input.setPosition((int) startPosition);
+    PositionHolder positionHolder = new PositionHolder();
+    while (true) {
+      int result = extractor.read(input, positionHolder);
+      if (result == Extractor.RESULT_END_OF_INPUT) {
+        return;
+      }
+      if (result == Extractor.RESULT_SEEK) {
+        input.setPosition((int) positionHolder.position);
+      }
+    }
   }
 
   private static FakeExtractorInput createInputForSample(String sample) throws IOException {

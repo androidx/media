@@ -2932,6 +2932,7 @@ public class MediaSession {
       bitmapLoader = new CacheBitmapLoader(bitmapLoader);
     }
 
+    @SuppressWarnings("deprecation") // Only called on API 29, before the replacements were added.
     private static ImmutableIntArray getBitmapSizesToAvoidApi29(Context context) {
       // Workaround bug on API 29 where Bitmap size of exactly display size / 6 causes crashes.
       // See https://github.com/androidx/media/issues/3118.

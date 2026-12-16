@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -178,7 +179,8 @@ public class MediaCodecAudioRendererTest {
   private static final RendererConfiguration
       RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED =
           new RendererConfiguration(
-              AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED, /* tunneling= */ false);
+              AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED,
+              /* tunneling= */ false);
 
   private final AtomicReference<AudioSink.Listener> audioSinkListener = new AtomicReference<>();
   private final List<MediaCodecAudioRenderer> renderersToRelease = new ArrayList<>();
@@ -557,6 +559,241 @@ public class MediaCodecAudioRendererTest {
   }
 
   @Test
+  public void render_passthroughAndEndOfStreamWriteFails_throwsWriteError() throws Exception {
+    // The sink supports the encoded format directly, so it is passed through without offload.
+    when(audioSink.supportsFormat(AUDIO_AAC)).thenReturn(true);
+    enableRendererWithSingleSampleStream(RendererConfiguration.DEFAULT, AUDIO_AAC);
+    while (!mediaCodecAudioRenderer.isEnded()) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    }
+    // Once the stream has ended, each render plays the sink to the end of the stream again.
+    doThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ false))
+        .when(audioSink)
+        .playToEndOfStream();
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_offloadAndEndOfStreamWriteFails_throwsOffloadWriteError() throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+    while (!mediaCodecAudioRenderer.isEnded()) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    }
+    // Once the stream has ended, each render plays the sink to the end of the stream again.
+    doThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ true))
+        .when(audioSink)
+        .playToEndOfStream();
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_offloadPreferredAndNonOffloadEndOfStreamWriteFails_throwsWriteError()
+      throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    // The renderer is configured to prefer offload, but the non-offload error code is expected
+    // because the error code only depends on the WriteException from the sink.
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+    while (!mediaCodecAudioRenderer.isEnded()) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    }
+    // Once the stream has ended, each render plays the sink to the end of the stream again.
+    doThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ false))
+        .when(audioSink)
+        .playToEndOfStream();
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_nonBypassAndOffloadEndOfStreamWriteFails_throwsOffloadWriteError()
+      throws Exception {
+    // Bypass is disabled, but the offload error code is expected because the error code only
+    // depends on the WriteException from the sink.
+    enableRendererWithSingleSampleStream(RendererConfiguration.DEFAULT, AUDIO_AAC);
+    while (!mediaCodecAudioRenderer.isEnded()) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+      maybeIdleAsynchronousMediaCodecAdapterThreads();
+    }
+    // Once the stream has ended, each render plays the sink to the end of the stream again.
+    doThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ true))
+        .when(audioSink)
+        .playToEndOfStream();
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_audioSinkInitFailsForOffload_throwsOffloadInitError() throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.InitializationException(
+                "Test",
+                /* audioTrackState= */ 0,
+                AUDIO_AAC,
+                /* isRecoverable= */ true,
+                /* isOffload= */ true,
+                /* cause= */ null));
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED);
+  }
+
+  @Test
+  public void render_offloadPreferredAndNonOffloadInitFails_throwsInitError() throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.InitializationException(
+                "Test",
+                /* audioTrackState= */ 0,
+                AUDIO_AAC,
+                /* isRecoverable= */ true,
+                /* isOffload= */ false,
+                /* cause= */ null));
+    // The renderer is configured to prefer offload, but the non-offload error code is expected
+    // because the error code only depends on the InitializationException from the sink.
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode).isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED);
+  }
+
+  @Test
+  public void render_nonBypassAndOffloadInitFails_throwsOffloadInitError() throws Exception {
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.InitializationException(
+                "Test",
+                /* audioTrackState= */ 0,
+                AUDIO_AAC,
+                /* isRecoverable= */ true,
+                /* isOffload= */ true,
+                /* cause= */ null));
+    // Bypass is disabled, but the offload error code is expected because the error code only
+    // depends on the InitializationException from the sink.
+    enableRendererWithSingleSampleStream(RendererConfiguration.DEFAULT, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(ExoPlaybackException.class, this::renderUntilEnded);
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED);
+  }
+
+  @Test
+  public void render_audioSinkWriteFailsForOffload_throwsOffloadWriteError() throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ true));
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_offloadPreferredAndNonOffloadWriteFails_throwsWriteError() throws Exception {
+    when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ false));
+    // The renderer is configured to prefer offload, but the non-offload error code is expected
+    // because the error code only depends on the WriteException from the sink.
+    enableRendererWithSingleSampleStream(
+        RENDERER_CONFIGURATION_OFFLOAD_ENABLED_GAPLESS_REQUIRED, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(
+            ExoPlaybackException.class,
+            () -> mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0));
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED);
+  }
+
+  @Test
+  public void render_nonBypassAndOffloadWriteFails_throwsOffloadWriteError() throws Exception {
+    when(audioSink.handleBuffer(any(), anyLong(), anyInt()))
+        .thenThrow(
+            new AudioSink.WriteException(
+                /* errorCode= */ 1, AUDIO_AAC, /* isRecoverable= */ true, /* isOffload= */ true));
+    // Bypass is disabled, but the offload error code is expected because the error code only
+    // depends on the WriteException from the sink.
+    enableRendererWithSingleSampleStream(RendererConfiguration.DEFAULT, AUDIO_AAC);
+
+    ExoPlaybackException exception =
+        assertThrows(ExoPlaybackException.class, this::renderUntilEnded);
+
+    assertThat(exception.errorCode)
+        .isEqualTo(PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED);
+  }
+
+  @Test
   public void render_callsAudioRendererEventListener_whenAudioSinkListenerOnAudioSinkErrorIsCalled()
       throws Exception {
     Format format = AUDIO_AAC;
@@ -586,7 +823,10 @@ public class MediaCodecAudioRendererTest {
 
     Exception error =
         new AudioSink.WriteException(
-            /* errorCode= */ 1, new Format.Builder().build(), /* isRecoverable= */ true);
+            /* errorCode= */ 1,
+            new Format.Builder().build(),
+            /* isRecoverable= */ true,
+            /* isOffload= */ false);
     audioSinkListener.onAudioSinkError(error);
 
     shadowOf(Looper.getMainLooper()).idle();
@@ -763,6 +1003,48 @@ public class MediaCodecAudioRendererTest {
 
   @Test
   @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_withPcmOffloadConfigured_doesNotUseEncodedBypass() throws Exception {
+    Format format = AUDIO_AAC.buildUpon().setEncoderDelay(0).setEncoderPadding(0).build();
+    when(audioSink.getFormatOffloadSupport(format))
+        .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
+    enableRendererWithSingleSampleStream(
+        new RendererConfiguration(
+            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
+        format);
+    mediaCodecAudioRenderer.start();
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    verify(audioSink).configure(configCaptor.capture());
+    assertThat(configCaptor.getValue().format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_rawPcmWithPcmOffloadConfigured_setsOffloadModeDisabled() throws Exception {
+    Format rawPcmFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .setChannelCount(2)
+            .setSampleRate(44100)
+            .build();
+    enableRendererWithSingleSampleStream(
+        new RendererConfiguration(
+            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
+        rawPcmFormat);
+    mediaCodecAudioRenderer.start();
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
   public void render_withOffloadConfiguredWithoutGaplessOffloadSupport_setsOffloadModeDisabled()
       throws Exception {
     when(audioSink.getFormatOffloadSupport(AUDIO_AAC))
@@ -860,7 +1142,9 @@ public class MediaCodecAudioRendererTest {
 
     InOrder inOrder = inOrder(audioSink);
     inOrder.verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
-    inOrder.verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+    inOrder
+        .verify(audioSink)
+        .setOffloadMode(AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
   }
 
   @Test
@@ -911,7 +1195,8 @@ public class MediaCodecAudioRendererTest {
     while (!mediaCodecAudioRenderer.hasReadStreamToEnd()) {
       mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
     }
-    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED);
+    verify(audioSink)
+        .setOffloadMode(AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED);
 
     mediaCodecAudioRenderer.replaceStream(
         new Format[] {format2},
@@ -4847,6 +5132,33 @@ public class MediaCodecAudioRendererTest {
       firstError.addSuppressed(newError);
     }
     return firstError;
+  }
+
+  private void enableRendererWithSingleSampleStream(
+      RendererConfiguration configuration, Format format) throws Exception {
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(
+            format,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    mediaCodecAudioRenderer.enable(
+        configuration,
+        new Format[] {format},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
+    mediaCodecAudioRenderer.setCurrentStreamFinal();
+  }
+
+  private void renderUntilEnded() throws ExoPlaybackException {
+    while (!mediaCodecAudioRenderer.isEnded()) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+      maybeIdleAsynchronousMediaCodecAdapterThreads();
+    }
   }
 
   private static FakeSampleStream createFakeSampleStream(

@@ -60,16 +60,25 @@ public class MergingMediaSourceTest {
   public void prepare_withoutDurationClipping_usesTimelineOfFirstSource() throws IOException {
     FakeTimeline timeline1 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 30));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(30)
+                .build());
     FakeTimeline timeline2 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ C.TIME_UNSET));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(C.TIME_UNSET)
+                .build());
     FakeTimeline timeline3 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 10));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(10)
+                .build());
 
     Timeline mergedTimeline =
         prepareMergingMediaSource(/* clipDurations= */ false, timeline1, timeline2, timeline3);
@@ -81,16 +90,25 @@ public class MergingMediaSourceTest {
   public void prepare_withDurationClipping_usesDurationOfShortestSource() throws IOException {
     FakeTimeline timeline1 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 30));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(30)
+                .build());
     FakeTimeline timeline2 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ C.TIME_UNSET));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(C.TIME_UNSET)
+                .build());
     FakeTimeline timeline3 =
         new FakeTimeline(
-            new TimelineWindowDefinition(
-                /* isSeekable= */ true, /* isDynamic= */ true, /* durationUs= */ 10));
+            new TimelineWindowDefinition.Builder()
+                .setDynamic(true)
+                .setLive(true)
+                .setDurationUs(10)
+                .build());
 
     Timeline mergedTimeline =
         prepareMergingMediaSource(/* clipDurations= */ true, timeline1, timeline2, timeline3);
@@ -107,9 +125,10 @@ public class MergingMediaSourceTest {
   @Test
   public void prepare_differentPeriodCounts_fails() throws IOException {
     FakeTimeline firstTimeline =
-        new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 1, /* id= */ 1));
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setUid(1).build());
     FakeTimeline secondTimeline =
-        new FakeTimeline(new TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ 2));
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder().setPeriodCount(2).setUid(2).build());
 
     IllegalMergeException exception =
         assertThrows(
@@ -180,7 +199,10 @@ public class MergingMediaSourceTest {
       childMediaSources[i] =
           new FakeMediaSource(
               new FakeTimeline(
-                  new FakeTimeline.TimelineWindowDefinition(/* periodCount= */ 2, /* id= */ i)));
+                  new FakeTimeline.TimelineWindowDefinition.Builder()
+                      .setPeriodCount(2)
+                      .setUid(i)
+                      .build()));
     }
     // Delay child1's period preparation, so we can delay child1period0 preparation completion until
     // after period1 has been created and prepared.

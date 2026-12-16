@@ -17,12 +17,15 @@ package androidx.media3.ui;
 
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.AD_PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.PERIOD_DURATION_MS;
+import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static com.google.common.truth.Truth.assertThat;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Context;
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -31,16 +34,41 @@ import androidx.media3.common.Player;
 import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Tracks;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeMultiPeriodLiveTimeline;
+import androidx.media3.test.utils.FakeTimeline;
+import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
+import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 
 /** Tests for {@link PlayerControlView}. */
 @RunWith(AndroidJUnit4.class)
 public final class PlayerControlViewTest {
+
+  private final List<ActivityController<Activity>> activityControllers = new ArrayList<>();
+
+  @After
+  public void tearDown() {
+    PopupWindow popupWindow =
+        shadowOf((Application) ApplicationProvider.getApplicationContext()).getLatestPopupWindow();
+    if (popupWindow != null && popupWindow.isShowing()) {
+      popupWindow.dismiss();
+    }
+    for (ActivityController<Activity> activityController : activityControllers) {
+      activityController.destroy();
+    }
+    activityControllers.clear();
+    shadowOf(Looper.getMainLooper()).idle();
+  }
 
   @Test
   public void
@@ -113,7 +141,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void settingsButtonClick_withPadding_positionsSettingsWindowRelativeToAnchor() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -140,7 +168,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withUpdatedPadding_updatesSettingsWindowPosition() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -171,7 +199,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withUpdatedSize_updatesSettingsWindowPosition() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 300, /* height= */ 300);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -201,7 +229,7 @@ public final class PlayerControlViewTest {
 
   @Test
   public void onLayoutChange_withPaddingExceedingDimensions_clampsSettingsWindowSizeToZero() {
-    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    Activity activity = createActivity();
     PlayerControlView playerControlView =
         createPlayerControlViewInActivity(activity, /* width= */ 250, /* height= */ 250);
     View settingsButton = playerControlView.findViewById(R.id.exo_settings);
@@ -220,6 +248,145 @@ public final class PlayerControlViewTest {
         shadowOf((Application) ApplicationProvider.getApplicationContext()).getLatestPopupWindow();
     assertThat(settingsWindow.getWidth()).isEqualTo(0);
     assertThat(settingsWindow.getHeight()).isEqualTo(0);
+  }
+
+  @Test
+  public void timeBarScrubbing_withExoPlayer_togglesScrubbingModeAndSeeks() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    try {
+      preparePlayer(player, /* durationUs= */ 10_000_000L);
+      PlayerControlView playerControlView = new PlayerControlView(context);
+      playerControlView.setTimeBarScrubbingEnabled(true);
+      playerControlView.setPlayer(player);
+      DefaultTimeBar timeBar = layoutTimeBar(playerControlView, /* width= */ 1000);
+      float y = timeBar.getHeight() / 2f;
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_DOWN, /* x= */ 250f, y)).isTrue();
+      long startPositionMs = player.getCurrentPosition();
+
+      assertThat(player.isScrubbingModeEnabled()).isTrue();
+      assertThat(startPositionMs).isGreaterThan(0L);
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_MOVE, /* x= */ 500f, y)).isTrue();
+      long movedPositionMs = player.getCurrentPosition();
+
+      assertThat(player.isScrubbingModeEnabled()).isTrue();
+      assertThat(movedPositionMs).isEqualTo(5_000L);
+      assertThat(movedPositionMs).isGreaterThan(startPositionMs);
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_UP, /* x= */ 500f, y)).isTrue();
+
+      assertThat(player.isScrubbingModeEnabled()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(movedPositionMs);
+    } finally {
+      player.release();
+    }
+  }
+
+  @Test
+  public void timeBarScrubbing_withScrubbingDisabled_seeksOnlyOnRelease() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    try {
+      preparePlayer(player, /* durationUs= */ 10_000_000L);
+      PlayerControlView playerControlView = new PlayerControlView(context);
+      playerControlView.setPlayer(player);
+      DefaultTimeBar timeBar = layoutTimeBar(playerControlView, /* width= */ 1000);
+      float y = timeBar.getHeight() / 2f;
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_DOWN, /* x= */ 250f, y)).isTrue();
+
+      assertThat(player.isScrubbingModeEnabled()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(0L);
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_MOVE, /* x= */ 500f, y)).isTrue();
+
+      assertThat(player.isScrubbingModeEnabled()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(0L);
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_UP, /* x= */ 500f, y)).isTrue();
+
+      assertThat(player.isScrubbingModeEnabled()).isFalse();
+      assertThat(player.getCurrentPosition()).isEqualTo(5_000L);
+    } finally {
+      player.release();
+    }
+  }
+
+  @Test
+  public void timeBarScrubbing_whenCanceled_disablesScrubbingModeWithoutAdditionalSeek()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    try {
+      preparePlayer(player, /* durationUs= */ 10_000_000L);
+      List<Long> seekPositionsMs = new ArrayList<>();
+      player.addListener(
+          new Player.Listener() {
+            @Override
+            public void onPositionDiscontinuity(
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                @Player.DiscontinuityReason int reason) {
+              if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                seekPositionsMs.add(newPosition.positionMs);
+              }
+            }
+          });
+      PlayerControlView playerControlView = new PlayerControlView(context);
+      playerControlView.setTimeBarScrubbingEnabled(true);
+      playerControlView.setPlayer(player);
+      DefaultTimeBar timeBar = layoutTimeBar(playerControlView, /* width= */ 1000);
+      float y = timeBar.getHeight() / 2f;
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_DOWN, /* x= */ 250f, y)).isTrue();
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_MOVE, /* x= */ 500f, y)).isTrue();
+      assertThat(player.isScrubbingModeEnabled()).isTrue();
+      assertThat(seekPositionsMs).hasSize(2);
+      assertThat(player.getCurrentPosition()).isEqualTo(5_000L);
+
+      assertThat(dispatchTouchEvent(timeBar, MotionEvent.ACTION_CANCEL, /* x= */ 500f, y)).isTrue();
+
+      assertThat(player.isScrubbingModeEnabled()).isFalse();
+      assertThat(seekPositionsMs).hasSize(2);
+    } finally {
+      player.release();
+    }
+  }
+
+  private static void preparePlayer(ExoPlayer player, long durationUs) throws Exception {
+    FakeTimeline timeline =
+        new FakeTimeline(new TimelineWindowDefinition.Builder().setDurationUs(durationUs).build());
+    player.setMediaSource(new FakeMediaSource(timeline));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+  }
+
+  private static DefaultTimeBar layoutTimeBar(PlayerControlView playerControlView, int width) {
+    DefaultTimeBar timeBar = playerControlView.findViewById(R.id.exo_progress);
+    timeBar.measure(
+        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+    timeBar.layout(/* l= */ 0, /* t= */ 0, timeBar.getMeasuredWidth(), timeBar.getMeasuredHeight());
+    return timeBar;
+  }
+
+  private static boolean dispatchTouchEvent(View view, int action, float x, float y) {
+    MotionEvent event =
+        MotionEvent.obtain(/* downTime= */ 0, /* eventTime= */ 0, action, x, y, /* metaState= */ 0);
+    try {
+      return view.onTouchEvent(event);
+    } finally {
+      event.recycle();
+    }
+  }
+
+  private Activity createActivity() {
+    ActivityController<Activity> activityController =
+        Robolectric.buildActivity(Activity.class).setup();
+    activityControllers.add(activityController);
+    return activityController.get();
   }
 
   private static PlayerControlView createPlayerControlViewInActivity(

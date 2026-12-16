@@ -442,7 +442,7 @@ import org.jspecify.annotations.Nullable;
       });
       audioBecomingNoisyManager =
           new AudioBecomingNoisyManager(
-              builder.context, playbackLooper, builder.looper, componentListener, clock);
+              builder.context, /* player= */ this, playbackLooper, componentListener, clock);
       audioBecomingNoisyManager.setEnabled(builder.handleAudioBecomingNoisy);
 
       if (builder.suppressPlaybackOnUnsuitableOutput) {
@@ -1134,7 +1134,7 @@ import org.jspecify.annotations.Nullable;
             + MediaLibraryInfo.registeredModules()
             + "]");
     verifyApplicationThread();
-    audioBecomingNoisyManager.setEnabled(false);
+    audioBecomingNoisyManager.release();
     if (streamVolumeManager != null) {
       streamVolumeManager.release();
     }
@@ -1334,12 +1334,14 @@ import org.jspecify.annotations.Nullable;
   }
 
   @Override
+  @Deprecated
   public TrackGroupArray getCurrentTrackGroups() {
     verifyApplicationThread();
     return playbackInfo.trackGroups;
   }
 
   @Override
+  @Deprecated
   public TrackSelectionArray getCurrentTrackSelections() {
     verifyApplicationThread();
     return new TrackSelectionArray(playbackInfo.trackSelectorResult.selections);

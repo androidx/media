@@ -140,6 +140,13 @@ public final class Flags {
    *   <li>{@link #FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES}
    *   <li>{@link #FLAG_DETECT_HEADERLESS_VBR_MP3}
    *   <li>{@link #FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER}
+   *   <li>{@link #FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE}
+   *   <li>{@link #FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET}
+   *   <li>{@link #FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES}
+   *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
+   *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
+   *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
+   *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
    * </ul>
    */
   @Documented
@@ -173,6 +180,13 @@ public final class Flags {
         FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES,
         FLAG_DETECT_HEADERLESS_VBR_MP3,
         FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER,
+        FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE,
+        FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET,
+        FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES,
+        FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
+        FLAG_MATCH_DASH_PERIODS_BY_ID,
+        FLAG_STOP_PREEMPTED_PRELOADING,
+        FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
       })
   public @interface Flag {}
 
@@ -409,7 +423,7 @@ public final class Flags {
    *
    * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
    */
-  @ExperimentalApi // TODO(b/562381449): Remove this flag.
+  @ExperimentalApi // TODO(b/594633404): Remove this flag.
   public static final int FLAG_UNIFIED_DECODER_RENDERER = 21;
 
   /**
@@ -419,8 +433,8 @@ public final class Flags {
    * <p>When enabled, {@code Mp3Extractor} parses {@code TLEN}/{@code TLE} frames even when {@code
    * FLAG_DISABLE_ID3_METADATA} is set, and uses valid positive values as the initial duration when
    * constant-bitrate assumptions are not used (including when falling back to index seeking or
-   * constant-bitrate seeking) or when falling back to index seeking for unknown-length streams.
-   * When disabled, {@code TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
+   * constant-bitrate seeking) or when the stream length is unknown. When disabled, {@code
+   * TLEN}/{@code TLE} is only used for {@code MLLT} seek metadata.
    */
   @ExperimentalApi // TODO(b/590116371): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_USE_MP3_ID3_TLEN_DURATION = 22;
@@ -460,7 +474,90 @@ public final class Flags {
   @ExperimentalApi // TODO(b/592165693): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_PREFER_DOLBY_VISION_BASE_LAYER_DECODER_IN_TRANSFORMER = 25;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 26;
+  /**
+   * Flag to keep video joining catch-up active in {@code VideoFrameReleaseControl} after {@code
+   * allowedJoiningTimeMs} expires.
+   *
+   * <p>When enabled, if no caught-up video frame is released before the joining deadline elapses,
+   * {@code VideoFrameReleaseControl} stays in buffering and discards late frames until an on-time
+   * frame arrives instead of immediately force-releasing a stale first frame.
+   */
+  @ExperimentalApi // TODO(b/588395813): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_VIDEO_JOINING_CATCH_UP_AFTER_DEADLINE = 26;
+
+  /**
+   * Flag to update the initial first-period offset in {@code ConcatenatingMediaSource2} when an
+   * unprepared non-first child source delivers its first timeline.
+   *
+   * <p>When enabled, {@code ConcatenatingMediaSource2} synchronously updates the recorded offset
+   * and any active deferred {@code TimeOffsetMediaPeriod} instances on the first child timeline
+   * refresh, avoiding an {@link IllegalArgumentException} when a delayed non-first source has a
+   * non-zero first-period offset (for example, a clipped {@code MediaSource}).
+   */
+  @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
+  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
+  public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
+
+  /**
+   * Flag to release {@code DefaultAnalyticsCollector} event times once all listeners have been
+   * notified with {@code AnalyticsListener#onEvents}.
+   *
+   * <p>When enabled, {@code DefaultAnalyticsCollector} clears retained {@code EventTime} entries
+   * when no listener events are pending (and on release) and skips storing flagless events.
+   */
+  @ExperimentalApi // TODO(b/594693717): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_RELEASE_ANALYTICS_COLLECTOR_EVENT_TIMES = 28;
+
+  /**
+   * Flag to skip zlib decompression in {@code PgsParser} and {@code VobsubParser}.
+   *
+   * <p>When enabled, {@code PgsParser} and {@code VobsubParser} expect uncompressed elementary
+   * subtitle payloads (as emitted by {@code MatroskaExtractor}, {@code Mp4Extractor}, and {@code
+   * FragmentedMp4Extractor}) and do not attempt zlib inflation via {@link Util#maybeInflate}. When
+   * disabled, zlib-compressed inputs are still inflated before parsing.
+   */
+  @ExperimentalApi // TODO(b/595571484): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION = 29;
+
+  /**
+   * Flag to match periods across DASH manifest updates by unique period ID in {@code
+   * DashMediaSource}.
+   *
+   * <p>When enabled, {@code DashMediaSource} matches periods across manifest refreshes using unique
+   * non-empty period IDs (falling back to period start times when IDs are absent, duplicated, or
+   * inconsistent across overlapping periods) and treats dynamic manifests that prepend previously
+   * evicted periods as stale. When disabled, periods are matched strictly by period start time.
+   */
+  @ExperimentalApi // TODO(b/592638435): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_MATCH_DASH_PERIODS_BY_ID = 30;
+
+  /**
+   * Flag to stop active preloading or pre-caching on a preempted media source during {@code
+   * BasePreloadManager.invalidate()}.
+   *
+   * <p>When enabled, {@code DefaultPreloadManager} stops the previously active {@code
+   * PreloadMediaSource} and {@code PreCacheHelper} when {@code invalidate()} preempts it with a
+   * higher-priority item, while preserving any already-preloaded data. When disabled, preempted
+   * sources are not explicitly stopped during {@code invalidate()}.
+   */
+  @ExperimentalApi // TODO(b/582297652): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_STOP_PREEMPTED_PRELOADING = 31;
+
+  /**
+   * Flag to limit audio becoming noisy handling in {@link
+   * androidx.media3.common.audio.AudioBecomingNoisyManager} to active playback.
+   *
+   * <p>When enabled, {@link androidx.media3.common.audio.AudioBecomingNoisyManager} (when
+   * constructed with a {@link Player}) only registers for and handles {@link
+   * android.media.AudioManager#ACTION_AUDIO_BECOMING_NOISY} while {@code playWhenReady} is {@code
+   * true} and the playback state is {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING}.
+   * When disabled, handling stays active whenever enabled via {@link
+   * androidx.media3.common.audio.AudioBecomingNoisyManager#setEnabled(boolean)}.
+   */
+  @ExperimentalApi // TODO(b/449706805): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING = 32;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 33;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -17,7 +17,6 @@ package androidx.media3.extractor.text.webvtt;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import android.text.TextUtils;
 import androidx.media3.common.text.TextAnnotation;
 import androidx.media3.common.util.ColorParser;
 import androidx.media3.common.util.Log;
@@ -71,10 +70,10 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
-   * Takes a CSS style block and consumes up to the first empty line. Attempts to parse the contents
-   * of the style block and returns a list of {@link WebvttCssStyle} instances if successful. If
-   * parsing fails, it returns a list including only the styles which have been successfully parsed
-   * up to the style rule which was malformed.
+   * Takes a CSS style block and consumes up to the first empty line or a line containing {@code
+   * "-->"}. Attempts to parse the contents of the style block and returns a list of {@link
+   * WebvttCssStyle} instances if successful. If parsing fails, it returns a list including only the
+   * styles which have been successfully parsed up to the style rule which was malformed.
    *
    * @param input The input from which the style block should be read.
    * @return A list of {@link WebvttCssStyle}s that represents the parsed block, or a list
@@ -249,27 +248,16 @@ import org.jspecify.annotations.Nullable;
   }
 
   private static boolean maybeSkipWhitespace(ParsableByteArray input) {
-    switch (peekCharAtPosition(input, input.getPosition())) {
-      case '\t':
-      case '\r':
-      case '\n':
-      case '\f':
-      case ' ':
-        input.skipBytes(1);
-        return true;
-      default:
-        return false;
+    if (WebvttParserUtil.isWhitespace(peekCharAtPosition(input, input.getPosition()))) {
+      input.skipBytes(1);
+      return true;
     }
+    return false;
   }
 
   // Visible for testing.
   /* package */ static void skipStyleBlock(ParsableByteArray input) {
-    // The style block cannot contain empty lines, so we assume the input ends when a empty line
-    // is found.
-    String line;
-    do {
-      line = input.readLine();
-    } while (!TextUtils.isEmpty(line));
+    WebvttParserUtil.skipToEndOfBlock(input);
   }
 
   private static char peekCharAtPosition(ParsableByteArray input, int position) {
