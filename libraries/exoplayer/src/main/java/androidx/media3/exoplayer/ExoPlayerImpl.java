@@ -2361,7 +2361,9 @@ import org.jspecify.annotations.Nullable;
     }
     MediaMetadata newMediaMetadata = buildUpdatedMediaMetadata();
     boolean metadataChanged = !newMediaMetadata.equals(mediaMetadata);
-    mediaMetadata = newMediaMetadata;
+    if (metadataChanged || newMediaMetadata.extras != mediaMetadata.extras) {
+      mediaMetadata = newMediaMetadata;
+    }
     boolean playWhenReadyChanged =
         previousPlaybackInfo.playWhenReady != newPlaybackInfo.playWhenReady;
     boolean playbackStateChanged =

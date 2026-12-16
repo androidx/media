@@ -13811,6 +13811,34 @@ public final class ExoPlayerTest {
   }
 
   @Test
+  public void replaceMediaItem_updatedMediaMetadataExtras_updatesMediaMetadata() {
+    Bundle initialExtras = new Bundle();
+    initialExtras.putString("key", "initial");
+    Bundle updatedExtras = new Bundle();
+    updatedExtras.putString("key", "updated");
+    ExoPlayer player = parameterizeTestExoPlayerBuilder(new TestExoPlayerBuilder(context)).build();
+    MediaItem initialMediaItem =
+        new MediaItem.Builder()
+            .setMediaId("id")
+            .setUri(Uri.EMPTY)
+            .setMediaMetadata(
+                new MediaMetadata.Builder().setTitle("the title").setExtras(initialExtras).build())
+            .build();
+    MediaItem updatedMediaItem =
+        initialMediaItem
+            .buildUpon()
+            .setMediaMetadata(
+                new MediaMetadata.Builder().setTitle("the title").setExtras(updatedExtras).build())
+            .build();
+    player.setMediaItem(initialMediaItem);
+
+    player.replaceMediaItem(/* index= */ 0, updatedMediaItem);
+
+    assertThat(player.getMediaMetadata().extras).isSameInstanceAs(updatedExtras);
+    player.release();
+  }
+
+  @Test
   public void playingMedia_withNoMetadata_doesNotUpdateMediaMetadata() throws Exception {
     MediaMetadata mediaMetadata = new MediaMetadata.Builder().setTitle("the title").build();
 
@@ -13823,7 +13851,8 @@ public final class ExoPlayerTest {
             .build();
     player.setMediaItem(mediaItem);
 
-    assertThat(player.getMediaMetadata()).isEqualTo(mediaMetadata);
+    MediaMetadata initialMediaMetadata = player.getMediaMetadata();
+    assertThat(initialMediaMetadata).isEqualTo(mediaMetadata);
 
     player.prepare();
     play(player).untilPositionAtLeast(/* mediaItemIndex= */ 0, /* positionMs= */ 500);
@@ -13831,7 +13860,7 @@ public final class ExoPlayerTest {
 
     shadowOf(Looper.getMainLooper()).idle();
 
-    assertThat(player.getMediaMetadata()).isEqualTo(mediaMetadata);
+    assertThat(player.getMediaMetadata()).isSameInstanceAs(initialMediaMetadata);
 
     player.release();
   }
