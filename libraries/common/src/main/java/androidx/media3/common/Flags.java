@@ -499,7 +499,6 @@ public final class Flags {
    * non-zero first-period offset (for example, a clipped {@code MediaSource}).
    */
   @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
-  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
   public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
 
   /**

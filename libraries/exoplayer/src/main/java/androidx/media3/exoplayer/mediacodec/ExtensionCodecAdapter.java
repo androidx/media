@@ -588,7 +588,6 @@ public abstract class ExtensionCodecAdapter implements MediaCodecAdapter {
    * @param renderTimeStampNs The wallclock time at which the buffer should be rendered, in
    *     nanoseconds, or {@link C#TIME_UNSET} if unset.
    */
-  @SuppressWarnings("ApiWithNumericTimeUnit")
   /* package */ void renderOutputBuffer(DecoderOutputBuffer outputBuffer, long renderTimeStampNs) {
     renderOutputBuffer(outputBuffer);
   }
