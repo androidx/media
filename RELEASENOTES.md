@@ -483,6 +483,8 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `LoadControl.onStopped()`. Use `LoadControl.onStopped(PlayerId)`
+        instead.
     *   Remove `MediaItem.Builder.setDrmForceDefaultLicenseUri(boolean)`. Use
         `MediaItem.Builder.setDrmConfiguration(DrmConfiguration)` and
         `MediaItem.DrmConfiguration.Builder.setForceDefaultLicenseUri(boolean)`
