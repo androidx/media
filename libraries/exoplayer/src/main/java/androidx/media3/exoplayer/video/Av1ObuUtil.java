@@ -15,11 +15,11 @@
  */
 package androidx.media3.exoplayer.video;
 
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.container.ObuParser;
-import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,16 +48,24 @@ public final class Av1ObuUtil {
    *     found.
    */
   public static byte @Nullable [] extractHagcMetadataAndStripAllT35Metadata(ByteBuffer buffer) {
+    List<ObuParser.Obu> obus;
+    try {
+      obus = ObuParser.split(buffer);
+    } catch (ParserException e) {
+      // Malformed AV1 sample, do not attempt to process it and let the underlying decoder deal
+      // with any potential errors.
+      return null;
+    }
     byte @Nullable [] hagcData = null;
     List<Integer> t35MetadataTypeIndices = new ArrayList<>();
-    for (ObuParser.Obu obu : ObuParser.split(buffer)) {
+    for (ObuParser.Obu obu : obus) {
       if (obu.type != ObuParser.OBU_METADATA) {
         continue;
       }
       ObuParser.Metadata metadata;
       try {
         metadata = ObuParser.Metadata.parse(obu);
-      } catch (BufferUnderflowException e) {
+      } catch (ParserException e) {
         // Malformed metadata OBU, do not attempt to process it and let the underlying decoder deal
         // with any potential errors.
         continue;
@@ -131,7 +139,14 @@ public final class Av1ObuUtil {
   }
 
   private static void stripT35Metadata(ByteBuffer buffer, boolean keepHdr10Plus) {
-    List<ObuParser.Obu> obus = ObuParser.split(buffer.asReadOnlyBuffer());
+    List<ObuParser.Obu> obus;
+    try {
+      obus = ObuParser.split(buffer.asReadOnlyBuffer());
+    } catch (ParserException e) {
+      // Malformed AV1 sample, do not attempt to rewrite it and let the underlying decoder deal
+      // with any potential errors.
+      return;
+    }
     for (ObuParser.Obu obu : obus) {
       if (obu.type != ObuParser.OBU_METADATA) {
         continue;
@@ -139,7 +154,7 @@ public final class Av1ObuUtil {
       ObuParser.Metadata metadata;
       try {
         metadata = ObuParser.Metadata.parse(obu);
-      } catch (BufferUnderflowException e) {
+      } catch (ParserException e) {
         // Malformed metadata OBU, do not attempt to rewrite it and let the underlying decoder deal
         // with any potential errors.
         continue;

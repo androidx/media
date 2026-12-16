@@ -253,6 +253,10 @@
     *   Fix video joining timeout handling to stay in buffering until playback
         catches up instead of rendering a stale first frame when the joining
         deadline expires.
+    *   Fix an infinite loop and crash in `ObuParser` when parsing AV1 samples
+        with malformed LEB128 OBU sizes or metadata types, throwing
+        `ParserException` from `ObuParser.split()` and
+        `ObuParser.Metadata.parse()` on invalid encodings.
 *   Text:
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,
