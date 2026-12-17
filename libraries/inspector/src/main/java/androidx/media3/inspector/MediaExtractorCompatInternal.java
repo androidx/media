@@ -276,6 +276,8 @@ import org.jspecify.annotations.Nullable;
    */
   /* package */ void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
+    // Use checkArgument to throw IllegalArgumentException, matching platform MediaExtractor.
+    checkArgument(fileDescriptor != null);
     checkDataSourceNotSet();
     try {
       duplicatedFileDescriptor = Os.dup(fileDescriptor);
@@ -369,6 +371,8 @@ import org.jspecify.annotations.Nullable;
    *     sniffs the input.
    */
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
+    // Use checkArgument to throw IllegalArgumentException, matching platform MediaExtractor.
+    checkArgument(mediaDataSource != null);
     try {
       checkDataSourceNotSet();
     } catch (IOException e) {
@@ -376,7 +380,6 @@ import org.jspecify.annotations.Nullable;
       Util.closeQuietly(mediaDataSource);
       throw e;
     }
-    checkNotNull(mediaDataSource);
     currentMediaDataSource = mediaDataSource;
     // Platform MediaExtractor treats MediaDataSource as uncached (getCachedDuration returns -1),
     // so mark the adapter as non-network.

@@ -407,13 +407,6 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
-  public void setDataSource_nullMediaDataSource_throwsNullPointerException() {
-    assertThrows(
-        NullPointerException.class,
-        () -> mediaExtractorCompat.setDataSource((MediaDataSource) null));
-  }
-
-  @Test
   public void advance_seekReopenThrowsOutOfMemoryError_staysAtEnd() throws Exception {
     AtomicInteger closeCount = new AtomicInteger();
     FakeDataSource dataSource =

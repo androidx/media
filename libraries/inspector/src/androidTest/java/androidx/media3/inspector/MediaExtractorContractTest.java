@@ -1067,6 +1067,61 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_nullFileDescriptor_throwsIllegalArgumentException() throws Exception {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((FileDescriptor) null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.setDataSource(
+                (FileDescriptor) null, /* offset= */ 0, /* length= */ 0));
+
+    // Verify the rejected null call left the extractor unprepared and reusable.
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_nullMediaDataSource_throwsIllegalArgumentException() throws Exception {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((MediaDataSource) null));
+
+    // Verify the rejected null call left the extractor unprepared and reusable.
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_nullAfterSet_throwsIllegalArgumentException() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((FileDescriptor) null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.setDataSource(
+                (FileDescriptor) null, /* offset= */ 0, /* length= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((MediaDataSource) null));
+
+    // Verify the rejected null calls left the prepared extractor intact.
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
   public void seekTo_withNoTrackSelected_isNoOp() throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_ac3.mp4")) {
       mediaExtractorProxy.setDataSource(afd);
