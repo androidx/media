@@ -54,7 +54,6 @@ dependencies {
   implementation(project(":lib-decoder-av1"))
   implementation(project(":lib-decoder-iamf"))
   implementation(libs.androidx.appcompat)
-  implementation(libs.guava)
   androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)

@@ -23,7 +23,6 @@ android {
 dependencies {
   implementation(libs.androidx.annotation)
   implementation(libs.androidx.concurrent.futures)
-  implementation(libs.guava)
   api(project(":lib-common"))
   implementation(project(":lib-effect"))
   implementation(libs.play.services.media.effect.enhancement)
