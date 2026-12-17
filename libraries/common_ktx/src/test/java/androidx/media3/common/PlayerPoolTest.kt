@@ -18,13 +18,13 @@ package androidx.media3.common
 import androidx.media3.test.utils.StubExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -58,13 +58,9 @@ class PlayerPoolTest {
 
   @Test
   fun constructor_withNonPositiveCapacity_throwsException() {
-    assertThrows(IllegalArgumentException::class.java) {
-      PlayerPool(poolCapacity = 0) { TrackingPlayer() }
-    }
+    assertFailsWith<IllegalArgumentException> { PlayerPool(poolCapacity = 0) { TrackingPlayer() } }
 
-    assertThrows(IllegalArgumentException::class.java) {
-      PlayerPool(poolCapacity = -1) { TrackingPlayer() }
-    }
+    assertFailsWith<IllegalArgumentException> { PlayerPool(poolCapacity = -1) { TrackingPlayer() } }
   }
 
   @Test
@@ -176,14 +172,7 @@ class PlayerPoolTest {
   fun acquire_releasedAfterYieldBeforeResume_throwsIllegalStateException() = runTest {
     val pool = PlayerPool(poolCapacity = 1) { TrackingPlayer() }
     val player = pool.acquire()
-    val acquireException = async {
-      try {
-        val unused = pool.acquire()
-        null
-      } catch (e: IllegalStateException) {
-        e
-      }
-    }
+    val acquireException = async { assertFailsWith<IllegalStateException> { pool.acquire() } }
     runCurrent()
 
     pool.yield(player)
@@ -232,10 +221,8 @@ class PlayerPoolTest {
 
     assertThat(player1.releaseCount).isEqualTo(1)
     assertThat(player2.releaseCount).isEqualTo(1)
-
-    val result = runCatching { pool.acquire() }
-    assertThat(result.exceptionOrNull()).isInstanceOf(IllegalStateException::class.java)
-    assertThat(result.exceptionOrNull()).hasMessageThat().contains("PlayerPool is already released")
+    val exception = assertFailsWith<IllegalStateException> { pool.acquire() }
+    assertThat(exception).hasMessageThat().contains("PlayerPool is already released")
   }
 
   @Test
