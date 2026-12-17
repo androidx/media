@@ -220,6 +220,10 @@
     *   Fix `MediaExtractorCompat.getTrackFormat()` to report the codecs string,
         profile and level of the base layer for the backward-compatible track of
         Dolby Vision and MV-HEVC streams.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to report
+        `AVCProfileConstrainedBaseline` and `AVCProfileConstrainedHigh` for AVC
+        streams that signal these profiles, matching the platform
+        `MediaExtractor` on API 27 and above.
     *   Fix `MediaExtractorCompat.setDataSource()` to wrap unchecked exceptions
         and `OutOfMemoryError` from opening or initializing the input as an
         `IOException`, matching the platform `MediaExtractor`.

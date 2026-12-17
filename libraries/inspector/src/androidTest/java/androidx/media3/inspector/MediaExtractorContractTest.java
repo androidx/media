@@ -48,6 +48,7 @@ import androidx.test.filters.SdkSuppress;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.io.Files;
+import com.google.common.primitives.Bytes;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -733,6 +734,54 @@ public class MediaExtractorContractTest {
     assertThat(audioFormat.getInteger(MediaFormat.KEY_AAC_PROFILE))
         .isEqualTo(MediaCodecInfo.CodecProfileLevel.AACObjectLC);
     assertThat(audioFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  // Platform MediaExtractor reports the constrained AVC profiles from API 27.
+  @Test
+  @SdkSuppress(minSdkVersion = 27)
+  public void getTrackFormat_constrainedBaselineAvc_returnsConstrainedProfile() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/checkerboard_854x356_avc_baseline.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline);
+  }
+
+  @Test
+  @SdkSuppress(maxSdkVersion = 26)
+  public void getTrackFormat_constrainedBaselineAvcBelowApi27_returnsBaseline() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/checkerboard_854x356_avc_baseline.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 27)
+  public void getTrackFormat_constrainedHighAvc_returnsConstrainedProfile() throws Exception {
+    byte[] data = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+    // Set constraint_set4_flag and constraint_set5_flag in avcC and its SPS.
+    int avcCOffset = Bytes.indexOf(data, new byte[] {'a', 'v', 'c', 'C'});
+    data[avcCOffset + 6] |= 0x0C;
+    data[avcCOffset + 14] |= 0x0C;
+    mediaExtractorProxy.setDataSource(new ByteArrayMediaDataSource(data));
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedHigh);
   }
 
   // Before API 30, platform MediaExtractor exposes a single track for a Dolby Vision stream.

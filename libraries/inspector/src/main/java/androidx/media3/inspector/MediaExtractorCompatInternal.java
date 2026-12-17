@@ -15,6 +15,7 @@
  */
 package androidx.media3.inspector;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_OMIT_SAMPLE_DATA;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_PEEK;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_REQUIRE_FORMAT;
@@ -98,6 +99,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.jspecify.annotations.Nullable;
 
@@ -113,6 +116,10 @@ import org.jspecify.annotations.Nullable;
   private static final long DEFAULT_LAST_SAMPLE_DURATION_US = 10_000;
 
   private static final String TAG = "MediaExtractorCompatInt";
+
+  /** Matches the {@code avc1.PPCCLL} form of an AVC codecs string, capturing {@code CC}. */
+  private static final Pattern AVC_CODECS_PATTERN =
+      Pattern.compile("^avc[12]\\.[0-9a-fA-F]{2}([0-9a-fA-F]{2})[0-9a-fA-F]{2}$");
 
   private final ProgressiveMediaExtractor progressiveMediaExtractor;
   private final DataSource.Factory dataSourceFactory;
@@ -1150,7 +1157,14 @@ import org.jspecify.annotations.Nullable;
         profileAndLevel = getMpeg4VideoProfileAndLevel(format);
       }
       if (profileAndLevel != null) {
-        mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profileAndLevel.first);
+        int profile = profileAndLevel.first;
+        // Platform MediaExtractor reports the constrained AVC profiles from API 27.
+        if (SDK_INT >= 27
+            && Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)
+            && format.codecs != null) {
+          profile = getConstrainedAvcProfile(format.codecs, profile);
+        }
+        mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profile);
         if (profileAndLevel.second > 0) {
           mediaFormatResult.setInteger(MediaFormat.KEY_LEVEL, profileAndLevel.second);
         }
@@ -1440,6 +1454,28 @@ import org.jspecify.annotations.Nullable;
         return Format.NO_VALUE;
       }
       return (highNibble << 4) | lowNibble;
+    }
+
+    /**
+     * Returns the constrained AVC profile if signaled by the constraint flags in {@code codecs}, or
+     * {@code profile} otherwise.
+     */
+    @RequiresApi(27)
+    private static int getConstrainedAvcProfile(String codecs, int profile) {
+      Matcher matcher = AVC_CODECS_PATTERN.matcher(codecs);
+      if (!matcher.matches()) {
+        return profile;
+      }
+      int constraintFlags = Integer.parseInt(checkNotNull(matcher.group(1)), 16);
+      // Constrained Baseline sets constraint_set1_flag, and Constrained High sets
+      // constraint_set4_flag and constraint_set5_flag.
+      if (profile == CodecProfileLevel.AVCProfileBaseline && (constraintFlags & 0x40) != 0) {
+        return CodecProfileLevel.AVCProfileConstrainedBaseline;
+      }
+      if (profile == CodecProfileLevel.AVCProfileHigh && (constraintFlags & 0x0C) == 0x0C) {
+        return CodecProfileLevel.AVCProfileConstrainedHigh;
+      }
+      return profile;
     }
 
     private Format getFormat(
