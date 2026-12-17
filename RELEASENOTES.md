@@ -21,6 +21,10 @@
         `SimpleBasePlayer` even when the new period has equal non-empty
         `Tracks`, matching `ExoPlayer` and the documented `Player.Listener`
         contract.
+    *   Fix an issue in `PlayerPool` where a yielded player could be dropped
+        from the pool if a suspended `acquire()` is cancelled before resuming.
+        Also prevent `acquire()` from returning an already-released player if
+        `release()` is called before it resumes.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
