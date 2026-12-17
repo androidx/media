@@ -593,6 +593,63 @@ public final class SurfaceHolderFrameWriterAndroidTest {
     HardwareBuffer restoredFrameHardwareBuffer = nativeHelpers.lastCopyDestination;
     assertThat(restoredFrameHardwareBuffer).isNotNull();
     assertThat(restoredFrameHardwareBuffer.isClosed()).isTrue();
+    try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
+      assertThat(image).isNull();
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_nonRgbaFormatAfterSurfaceDestroyed_doesNotRestoreBackupFrame()
+      throws Exception {
+    queueFrameAndDestroySurface(HardwareBuffer.RGB_565);
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGB_565, WIDTH, HEIGHT);
+
+    assertThat(nativeHelpers.lastCopyDestination).isNull();
+    try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
+      assertThat(image).isNull();
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 34)
+  public void surfaceChanged_rgbaFp16WithoutNativeHelpersOnApi34_doesNotRestoreBackupFrame()
+      throws Exception {
+    frameWriter.close();
+    frameWriter =
+        SurfaceHolderFrameWriter.create(
+            surfaceHolder, surfaceHolderExecutor, listener, directExecutor());
+    queueFrameAndDestroySurface(HardwareBuffer.RGBA_FP16);
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_F16, WIDTH, HEIGHT);
+
+    assertThat(listener.lastException).isNull();
+    try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
+      assertThat(image).isNull();
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void surfaceChanged_rgba8888WithoutNativeHelpersOnApi33_restoresBackupFrame()
+      throws Exception {
+    frameWriter.close();
+    frameWriter =
+        SurfaceHolderFrameWriter.create(
+            surfaceHolder, surfaceHolderExecutor, listener, directExecutor());
+    queueFrameAndDestroySurface(HardwareBuffer.RGBA_8888);
+    CountDownLatch imageLatch = new CountDownLatch(1);
+    surfaceHolder.imageReader.setOnImageAvailableListener(
+        reader -> imageLatch.countDown(), callbackHandler);
+
+    frameWriter.surfaceChanged(surfaceHolder, PixelFormat.RGBA_8888, WIDTH, HEIGHT);
+
+    assertThat(listener.lastException).isNull();
+    assertThat(imageLatch.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    try (Image image = surfaceHolder.imageReader.acquireNextImage()) {
+      assertThat(image).isNotNull();
+    }
   }
 
   @Test
@@ -838,6 +895,10 @@ public final class SurfaceHolderFrameWriterAndroidTest {
    * next surface change restores the last queued frame.
    */
   private void queueFrameAndDestroySurface() throws Exception {
+    queueFrameAndDestroySurface(Format.NO_VALUE);
+  }
+
+  private void queueFrameAndDestroySurface(int pixelFormat) throws Exception {
     AtomicReference<AsyncFrame> asyncFrameRef = new AtomicReference<>();
     CountDownLatch wakeupLatch = new CountDownLatch(1);
     ConditionVariable allowSurfaceHolderExecution = new ConditionVariable();
@@ -845,6 +906,7 @@ public final class SurfaceHolderFrameWriterAndroidTest {
         new Format.Builder()
             .setWidth(WIDTH)
             .setHeight(HEIGHT)
+            .setPixelFormat(pixelFormat)
             .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
             .build();
     Future<?> unused =

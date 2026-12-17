@@ -156,7 +156,8 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    *
    * <p>On API 33 and above, {@link #dequeueInputFrame} returns a {@link HardwareBufferFrame}
    * directly dequeued from the {@link ImageWriter} without intermediate copying, and {@code
-   * hardwareBufferNativeHelpers} is ignored.
+   * hardwareBufferNativeHelpers} is only used to restore the last queued RGBA frame when the
+   * surface is recreated.
    *
    * @param surfaceHolder The {@link SurfaceHolder} to which frames will be written, or {@code null}
    *     if not yet available.
@@ -164,9 +165,10 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    *     called.
    * @param listener The {@link Listener}.
    * @param listenerExecutor The {@link Executor} on which the listener methods will be called.
-   * @param hardwareBufferNativeHelpers The {@link HardwareBufferNativeHelpers} used to copy
-   *     intermediate {@link HardwareBuffer}s to {@link HardwareBuffer}s dequeued from {@link
-   *     ImageWriter} on API 28 to 32; ignored on other API levels.
+   * @param hardwareBufferNativeHelpers The {@link HardwareBufferNativeHelpers} used on API 28 to 32
+   *     to copy intermediate {@link HardwareBuffer} instances to {@link HardwareBuffer} instances
+   *     dequeued from {@link ImageWriter}, and on API 28+ to restore the last queued RGBA frame
+   *     when the surface is recreated.
    */
   public static SurfaceHolderFrameWriter create(
       @Nullable SurfaceHolder surfaceHolder,
@@ -482,7 +484,8 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    *
    * <p>If an intermediate pooled buffer was used, copies its content via JNI into the {@link
    * ImageWriter}'s buffer and recycles the pooled buffer. If drawn directly, closes the input
-   * frame's hardware buffer. In both cases, caches the image's hardware buffer as the backup frame.
+   * frame's hardware buffer. In both cases, caches the image's hardware buffer as the backup frame
+   * if backup frame restoration is supported for its format.
    *
    * @return Whether the hardware buffer was prepared successfully. If {@code false}, error
    *     reporting and resource cleanup have already been performed.
@@ -521,7 +524,9 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       lastQueuedHardwareBuffer.close();
       lastQueuedHardwareBuffer = null;
     }
-    lastQueuedHardwareBuffer = checkNotNull(image.getHardwareBuffer());
+    if (isBackupFrameRestorationSupported(image.getFormat())) {
+      lastQueuedHardwareBuffer = checkNotNull(image.getHardwareBuffer());
+    }
     return true;
   }
 
@@ -600,11 +605,16 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       }
 
       if (SDK_INT >= 33) {
-        // Set CPU READ and WRITE flags for lastQueuedHardwareBuffer content restoration.
-        long usage =
-            currentUsageFlags
-                | HardwareBuffer.USAGE_CPU_READ_OFTEN
-                | HardwareBuffer.USAGE_CPU_WRITE_OFTEN;
+        long usage = currentUsageFlags;
+        if (isBackupFrameRestorationSupported(expectedPixelFormat)) {
+          // Set CPU WRITE for lastQueuedHardwareBuffer content restoration, plus CPU READ for JNI
+          // copy or GPU SAMPLED for Bitmap.wrapHardwareBuffer().
+          usage |= HardwareBuffer.USAGE_CPU_WRITE_OFTEN;
+          usage |=
+              hardwareBufferNativeHelpers != null
+                  ? HardwareBuffer.USAGE_CPU_READ_OFTEN
+                  : HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE;
+        }
         imageWriter =
             new ImageWriter.Builder(holder.getSurface())
                 .setMaxImages(CAPACITY)
@@ -655,35 +665,83 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     if (lastQueuedHardwareBuffer == null || lastQueuedHardwareBuffer.isClosed()) {
       return;
     }
-    Image image = imageWriter.dequeueInputImage();
-    if (image.getWidth() != lastQueuedHardwareBuffer.getWidth()
-        || image.getHeight() != lastQueuedHardwareBuffer.getHeight()
-        || image.getFormat() != lastQueuedHardwareBuffer.getFormat()) {
-      image.close();
+    int format = lastQueuedHardwareBuffer.getFormat();
+    Image image;
+    try {
+      image = imageWriter.dequeueInputImage();
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to dequeue image for backup frame restoration", e);
       return;
     }
+    boolean imageQueued = false;
     try {
+      if (image.getWidth() != lastQueuedHardwareBuffer.getWidth()
+          || image.getHeight() != lastQueuedHardwareBuffer.getHeight()
+          || image.getFormat() != format) {
+        return;
+      }
+      boolean restored = false;
       if (hardwareBufferNativeHelpers != null) {
-        try (HardwareBuffer destinationHardwareBuffer = checkNotNull(image.getHardwareBuffer())) {
-          checkState(
+        try (HardwareBuffer dstBuffer = checkNotNull(image.getHardwareBuffer())) {
+          restored =
               hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
-                  lastQueuedHardwareBuffer, destinationHardwareBuffer));
+                  lastQueuedHardwareBuffer, dstBuffer);
         }
       } else if (SDK_INT >= 29) {
-        Bitmap bitmap =
-            checkNotNull(
-                    Bitmap.wrapHardwareBuffer(lastQueuedHardwareBuffer, /* colorSpace= */ null))
-                .copy(
-                    getBitmapConfig(lastQueuedHardwareBuffer.getFormat()), /* isMutable= */ false);
-        ByteBuffer planeBuffer = image.getPlanes()[0].getBuffer();
-        planeBuffer.rewind();
-        checkNotNull(bitmap).copyPixelsToBuffer(planeBuffer);
+        restored = restoreBackupFrameViaBitmap(lastQueuedHardwareBuffer, image, format);
+      }
+      if (restored) {
+        imageWriter.queueInputImage(image);
+        imageQueued = true;
       }
     } catch (RuntimeException e) {
       Log.w(TAG, "Failed to restore backup frame", e);
     } finally {
-      imageWriter.queueInputImage(image);
+      if (!imageQueued) {
+        image.close();
+      }
     }
+  }
+
+  @RequiresApi(29)
+  private static boolean restoreBackupFrameViaBitmap(
+      HardwareBuffer srcBuffer, Image dstImage, int format) {
+    Bitmap wrappedBitmap = Bitmap.wrapHardwareBuffer(srcBuffer, /* colorSpace= */ null);
+    if (wrappedBitmap == null) {
+      return false;
+    }
+    try {
+      Bitmap bitmap = wrappedBitmap.copy(getBitmapConfig(format), /* isMutable= */ false);
+      if (bitmap == null) {
+        return false;
+      }
+      try {
+        ByteBuffer planeBuffer = dstImage.getPlanes()[0].getBuffer();
+        planeBuffer.rewind();
+        bitmap.copyPixelsToBuffer(planeBuffer);
+        return true;
+      } finally {
+        bitmap.recycle();
+      }
+    } finally {
+      wrappedBitmap.recycle();
+    }
+  }
+
+  /**
+   * Returns whether backup frame restoration across surface recreation is supported for the given
+   * {@code pixelFormat}.
+   *
+   * <p>Only RGBA formats ({@link HardwareBuffer#RGBA_8888}, {@link HardwareBuffer#RGBA_1010102},
+   * and {@link HardwareBuffer#RGBA_FP16} when {@link #hardwareBufferNativeHelpers} is available)
+   * are supported; YUV formats such as {@link ImageFormat#YV12} and {@link
+   * HardwareBuffer#YCBCR_P010} are not supported.
+   */
+  @RequiresApi(28)
+  private boolean isBackupFrameRestorationSupported(int pixelFormat) {
+    return pixelFormat == HardwareBuffer.RGBA_8888
+        || pixelFormat == HardwareBuffer.RGBA_1010102
+        || (hardwareBufferNativeHelpers != null && pixelFormat == HardwareBuffer.RGBA_FP16);
   }
 
   @GuardedBy("lock")
@@ -726,12 +784,13 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    * <p>PQ {@code SurfaceView} output is supported from API 33, and HLG output is supported from API
    * 34.
    *
-   * <p>On API 28 to 33 (inclusive), {@link ImageWriter} does not support {@link
-   * HardwareBuffer#RGBA_1010102}.
+   * <p>{@link HardwareBuffer#YCBCR_P010} is supported from API 33, and {@link
+   * HardwareBuffer#RGBA_1010102} and {@link HardwareBuffer#RGBA_FP16} are supported from API 34.
    *
-   * <p>From API 34, the pixel format is forwarded to the {@link SurfaceHolder} and the dequeued
-   * {@link HardwareBuffer}, so it is not constrained here.
+   * <p>Otherwise from API 28, the pixel format is forwarded to the {@link SurfaceHolder} and the
+   * dequeued {@link HardwareBuffer}, so it is not constrained here.
    */
+  @SuppressWarnings("InlinedApi")
   private static boolean isFormatSupported(Format format) {
     if (format.colorInfo == null || format.width <= 0 || format.height <= 0) {
       return false;
@@ -745,9 +804,14 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     if (SDK_INT < 28) {
       return pixelFormat == ImageFormat.YV12;
     }
-    return SDK_INT >= 34 || pixelFormat != HardwareBuffer.RGBA_1010102;
+    if (pixelFormat == HardwareBuffer.YCBCR_P010) {
+      return SDK_INT >= 33;
+    }
+    return SDK_INT >= 34
+        || (pixelFormat != HardwareBuffer.RGBA_1010102 && pixelFormat != HardwareBuffer.RGBA_FP16);
   }
 
+  @SuppressWarnings("InlinedApi")
   private static int getPixelFormat(Format format) {
     if (format.pixelFormat != Format.NO_VALUE) {
       return format.pixelFormat;
