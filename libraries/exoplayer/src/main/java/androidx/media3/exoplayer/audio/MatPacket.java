@@ -18,7 +18,6 @@ package androidx.media3.exoplayer.audio;
 import androidx.media3.common.C;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.InvalidMarkException;
 import java.nio.ShortBuffer;
 
 /**
@@ -63,9 +62,13 @@ public class MatPacket {
             0x00, 0x00, 0x00, (byte)0x97, 0x11};
 
     private static final int PAYLOAD_LEN = 30688;
+    // Used by pad().  Since pad() is called in a loop, the size is arbitrary.
+    // The stream usually runs at 192kHz and a THD packet is 1/1200 of a second.
+    // So calculate reasonable buffer size (avg access unit bytes x 4)
+    private static final int ZERO_BUFFER_SHORTS = 192_000 * 8 * 2 / 1200 / Short.BYTES * 4;
     private static final int PAYLOAD_SHORTS = PAYLOAD_LEN / Short.BYTES;
 
-    private static final ShortBuffer ZERO_BUFFER = ByteBuffer.allocateDirect(PAYLOAD_LEN).
+    private final ShortBuffer zeroBuffer = ByteBuffer.allocateDirect(ZERO_BUFFER_SHORTS * 2).
             order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
 
     private long ptsUs = C.TIME_UNSET;
@@ -165,28 +168,6 @@ public class MatPacket {
     }
 
     /**
-     * Marks the current write positions of both payload sections so subsequent writes can be rolled
-     * back with {@link #reset()}.
-     */
-    public void mark() {
-        firstPayload.mark();
-        secondPayload.mark();
-    }
-
-    /**
-     * Resets both payload sections to their previously marked positions, or does nothing if {@link
-     * #mark()} has not been called since creation or the last {@link #clear()}.
-     */
-    public void reset() {
-        try {
-            firstPayload.reset();
-            secondPayload.reset();
-        } catch (InvalidMarkException e) {
-            // Intentionally blank
-        }
-    }
-
-    /**
      * Returns the presentation timestamp associated with this MAT packet, in microseconds, or
      * {@link C#TIME_UNSET} if unset.
      */
@@ -211,18 +192,13 @@ public class MatPacket {
      * position is preserved across calls until {@link #clear()} is invoked.
      *
      * @return A read-only {@link ByteBuffer} containing the assembled MAT packet bytes.
+     * @throws IllegalStateException when {@link #hasRemaining()} as this buffer is incomplete
      */
     public ByteBuffer getByteBuffer() {
         if (hasRemaining()) {
-            // Annoying code, but this should really never be called.
-            int limit = roPacket.capacity() - MAT_END_CODE.length - secondPayload.remaining() * 2;
-            if (firstPayload.hasRemaining()) {
-                limit -= MAT_MIDDLE_CODE.length + firstPayload.remaining() * 2;
-            }
-            roPacket.limit(limit);
-        } else {
-            roPacket.limit(roPacket.capacity());
+            throw new IllegalStateException("MATPacket must be full!");
         }
+        roPacket.limit(roPacket.capacity());
         return roPacket;
     }
 
@@ -297,11 +273,13 @@ public class MatPacket {
      * @see #append(ShortBuffer)
      */
     public int pad(int padding) {
-        if (padding > PAYLOAD_LEN) {
-            padding = PAYLOAD_LEN;
+        // Convert to shorts
+        padding /= Short.BYTES;
+        if (padding > ZERO_BUFFER_SHORTS) {
+            padding = ZERO_BUFFER_SHORTS;
         }
-        ZERO_BUFFER.position(PAYLOAD_SHORTS - (padding/2));
-        return append(ZERO_BUFFER);
+        zeroBuffer.position(ZERO_BUFFER_SHORTS - padding);
+        return append(zeroBuffer);
     }
 
     /**

@@ -77,6 +77,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   // This is overridden with the correct value in TrueHdMatAudioOutput
   public static final int CHANNEL_MASK_IEC61937 = -1;
 
+  private static final String TAG = "TrueHdMatAudioOutput";
+
   // Per the Android spec this has to be CHANNEL_OUT_STEREO, but the IEC61937 spec says
   // it has to be CHANNEL_OUT_7POINT1_SURROUND and the decoder hangs if it isn't.
   // https://developer.android.com/reference/android/media/AudioFormat#ENCODING_IEC61937
@@ -90,7 +92,8 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   /** IEC 61937 data type for Dolby TrueHD (MAT). */
   public static final short TYPE_TRUEHD = 0x16;
-  private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
+  private static final byte[] IEC_61937_HEADER = PassthroughAudioOutputProvider.getIec61937Header(
+      TYPE_TRUEHD, (short)MatPacket.MAT_PACKET_SIZE);
   private static final byte[] IEC_61937_FOOTER = new byte[8];
 
   public static final int IEC_61937_MAT_SIZE = IEC_61937_HEADER.length + MatPacket.MAT_PACKET_SIZE +
@@ -98,8 +101,12 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
 
   // Default IEC 61937 track buffer size, 12 MAT frames (240 ms for 48 kHz based streams).
   private static final int DEFAULT_BUFFER_SIZE = 12 * IEC_61937_MAT_SIZE;
+  private static final int MIN_ACCESS_UNIT_SIZE = 8;
 
-  private static final String TAG = "TrueHdMatAudioOutput";
+  private static final int MAJOR_SYNC = 0xF8726FBA;
+  private static final int RESTART_SYNC_WORD_0 = 0x31EA;
+  private static final boolean IS_NATIVE_ORDER_LITTLE_ENDIAN =
+      ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private static android.media.AudioAttributes getTunnelingAudioAttributes() {
     return new android.media.AudioAttributes.Builder()
@@ -202,10 +209,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
         .setUsePlaybackParameters(false)
         .build();
   }
-
-  private static final int MAJOR_SYNC = 0xF8726FBA;
-  private static final int RESTART_SYNC_WORD_0 = 0x31EA;
-  private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
   private final AudioOutput passthroughOutput;
   // padding bytes per clock tick
@@ -352,14 +355,18 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     ByteBuffer accessUnit;
     final int limit = buffer.limit();
     do {
-      if (buffer.remaining() < 8) {
-        badAccessUnit(buffer, "Short Access Unit");
+      if (buffer.remaining() < MIN_ACCESS_UNIT_SIZE) {
+        badAccessUnit(buffer, "Buffer Too Short");
         return true;
       }
       int pos = buffer.position();
-      int len = ((LITTLE_ENDIAN ? Short.reverseBytes(buffer.getShort(pos)) :
+      int len = ((IS_NATIVE_ORDER_LITTLE_ENDIAN ? Short.reverseBytes(buffer.getShort(pos)) :
           buffer.getShort(pos)) & 0xfff) * 2;
 
+      if (len < MIN_ACCESS_UNIT_SIZE) {
+        badAccessUnit(buffer, "Access Unit Too Short");
+        return true;
+      }
       if (len > buffer.remaining()) {
         badAccessUnit(buffer, "Access Unit Overrun.");
         return true;
@@ -377,8 +384,6 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
       if (writePadding() && writeAccessUnit(accessUnit)) {
         // Access unit written to MatPacket.
-        // mark() the position in case we need to flush() it later.
-        matPacket.mark();
         buffer.position(buffer.position() + accessUnit.limit());
         accessUnitWritten = ACCESS_UNIT_NEW;
       } else {
@@ -403,7 +408,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     int syncInfo = accessUnit.getInt(4);
     if (syncInfo == MAJOR_SYNC) {
       int syncClockInt = parseMajorSync(accessUnit);
-      if (syncClockInt > 0) {
+      if (syncClockInt >=  0) {
         short syncClock = (short)syncClockInt;
         if (clockValid) {
           short jump = (short)(syncClock - clock);
@@ -445,15 +450,42 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     lastDts = timingInfo;
   }
 
+  /**
+   * Reset the state information to its initial value.
+   */
+  private void resetState() {
+    matPacket.clear();
+    clockValid = false;
+    lastDts = clock = 0; // Not necessary, but added for completeness.
+    accessUnitWritten = ACCESS_UNIT_NEW;
+    accessUnitBytes = padding = 0;
+  }
+
   @Override
   public void flush() {
-    flushMatPacket();
+    resetState();
     super.flush();
   }
 
   @Override
   public void stop() {
-    flushMatPacket();
+    try {
+      if (!matPacket.isEmpty()) {
+        // AI found a bug here.  You can't just set padding=remaining() and call writePadding()
+        // writePadding() uses packet bytes which is != payload bytes.
+        // Also, need to pad() in a loop because it doesn't guarantee it will write all the bytes
+        for (int remaining = matPacket.remaining(); remaining > 0;
+            remaining = matPacket.remaining()) {
+          matPacket.pad(remaining);
+        }
+        // this will write the packet because the MapPacket will be full.
+        ensureMatCapacity();
+      }
+    } catch (WriteException e) {
+      Log.w(TAG, "Failed to write MatPacket", e);
+    } finally {
+      resetState();
+    }
     super.stop();
   }
 
@@ -541,32 +573,5 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       }
     }
     return -1;
-  }
-
-  /**
-   * Flushes any partially filled {@link #matPacket} to {@link #passthroughOutput}.
-   *
-   * <p>Resets {@link #matPacket} to the last marked complete access unit boundary (discarding any
-   * partially written access unit). If the packet is non-empty, pads the remaining capacity with
-   * zeros and writes the completed packet. Any {@link WriteException} is logged and ignored.
-   */
-  private void flushMatPacket() {
-    try {
-      // Reset to end of last audio packet
-      matPacket.reset();
-      if (matPacket.isEmpty()) {
-        return;
-      }
-      // AI found a bug here.  You can't just set padding=remaining() and call writePadding()
-      // writePadding() uses packet bytes which is != payload bytes.
-      // Also, need to pad() in a loop because it doesn't guarantee it will write all the bytes
-      for (int remaining = matPacket.remaining(); remaining > 0; remaining=matPacket.remaining()) {
-        matPacket.pad(remaining);
-      }
-      // this will write the packet because the MapPacket will be full.
-      ensureMatCapacity();
-    } catch (WriteException e) {
-      Log.w(TAG, "Failed to flush MatPacket", e);
-    }
   }
 }

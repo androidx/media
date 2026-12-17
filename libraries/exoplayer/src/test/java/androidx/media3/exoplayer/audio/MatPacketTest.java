@@ -26,6 +26,7 @@ import static androidx.media3.exoplayer.audio.TrueHdTestUtil.MAT_START_CODE_OFFS
 import static androidx.media3.exoplayer.audio.TrueHdTestUtil.slice;
 import static androidx.media3.exoplayer.audio.TrueHdTestUtil.toBigEndianBytes;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import androidx.media3.common.C;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -42,6 +43,7 @@ public final class MatPacketTest {
 
   private static final int PAYLOAD_SECTION_BYTES = 30_688;
   private static final int TOTAL_PAYLOAD_BYTES = 2 * PAYLOAD_SECTION_BYTES;
+  private static final int ZERO_BUFFER_BYTES = 192_000 * 8 * 2 / 1200 * 4;
   private static final int IEC61937_MAT_FRAME_SIZE = 61_440;
   private static final byte[] IEC61937_HEADER =
       PassthroughAudioOutputProvider.getIec61937Header(
@@ -68,8 +70,7 @@ public final class MatPacketTest {
     assertThat(packet.size()).isEqualTo(header.length + MatPacket.MAT_PACKET_SIZE + footer.length);
 
     // Fill packet completely with zeros so getByteBuffer() returns the full packet.
-    packet.pad(PAYLOAD_SECTION_BYTES);
-    packet.pad(PAYLOAD_SECTION_BYTES);
+    fillWithZeroPadding(packet);
     byte[] bigEndian = toBigEndianBytes(packet.getByteBuffer());
 
     assertThat(slice(bigEndian, 0, header.length)).isEqualTo(header);
@@ -123,7 +124,7 @@ public final class MatPacketTest {
   @Test
   public void appendByteBuffer_crossingMiddleCodeBoundary_countsMiddleCodeAndPreservesData() {
     MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
-    packet.pad(PAYLOAD_SECTION_BYTES - 4);
+    padExact(packet, PAYLOAD_SECTION_BYTES - 4);
     byte[] straddling = new byte[] {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A};
 
     int bytesUsed = packet.append(ByteBuffer.wrap(straddling));
@@ -188,20 +189,28 @@ public final class MatPacketTest {
   }
 
   @Test
-  public void pad_capsAtOnePayloadSectionAndWritesZerosWithIntactStructure() {
+  public void pad_capsAtZeroBufferSizePerCallAndWritesZerosWithIntactStructure() {
     MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
 
     int firstPad = packet.pad(40_000);
     assertThat(firstPad)
-        .isEqualTo(
-            IEC61937_HEADER.length
-                + MAT_START_CODE.length
-                + PAYLOAD_SECTION_BYTES
-                + MAT_MIDDLE_CODE.length);
-    assertThat(packet.remaining()).isEqualTo(PAYLOAD_SECTION_BYTES);
+        .isEqualTo(IEC61937_HEADER.length + MAT_START_CODE.length + ZERO_BUFFER_BYTES);
+    assertThat(packet.remaining()).isEqualTo(TOTAL_PAYLOAD_BYTES - ZERO_BUFFER_BYTES);
 
     int secondPad = packet.pad(40_000);
-    assertThat(secondPad).isEqualTo(PAYLOAD_SECTION_BYTES + MAT_END_CODE.length);
+    assertThat(secondPad).isEqualTo(ZERO_BUFFER_BYTES);
+    assertThat(packet.remaining()).isEqualTo(TOTAL_PAYLOAD_BYTES - 2 * ZERO_BUFFER_BYTES);
+
+    // Third call finishes the first payload section, crosses the middle code, and enters the second.
+    int thirdPad = packet.pad(40_000);
+    assertThat(thirdPad).isEqualTo(ZERO_BUFFER_BYTES + MAT_MIDDLE_CODE.length);
+    assertThat(packet.remaining()).isEqualTo(TOTAL_PAYLOAD_BYTES - 3 * ZERO_BUFFER_BYTES);
+
+    int totalBytes = firstPad + secondPad + thirdPad;
+    while (packet.hasRemaining()) {
+      totalBytes += packet.pad(packet.remaining());
+    }
+    assertThat(totalBytes).isEqualTo(IEC61937_MAT_FRAME_SIZE);
     assertThat(packet.hasRemaining()).isFalse();
 
     byte[] full = toBigEndianBytes(packet.getByteBuffer());
@@ -221,6 +230,10 @@ public final class MatPacketTest {
   public void pad_oddByteCount_roundsDownToEvenNumberOfBytes() {
     MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
 
+    assertThat(packet.pad(0)).isEqualTo(0);
+    assertThat(packet.pad(1)).isEqualTo(0);
+    assertThat(packet.isEmpty()).isTrue();
+
     int bytesUsed = packet.pad(11);
 
     assertThat(bytesUsed).isEqualTo(IEC61937_HEADER.length + MAT_START_CODE.length + 10);
@@ -228,61 +241,28 @@ public final class MatPacketTest {
   }
 
   @Test
-  public void markAndReset_rollsBackWritesAcrossMiddleCodeBoundary() {
+  public void getByteBuffer_whenIncomplete_throwsIllegalStateException() {
     MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
-    packet.pad(PAYLOAD_SECTION_BYTES - 8);
-    packet.mark();
-    int markedRemaining = packet.remaining();
+    assertThrows(IllegalStateException.class, packet::getByteBuffer);
 
-    // Write across the middle code into the second payload section.
-    packet.append(createPatternBuffer(24, (byte) 0x77));
-    assertThat(packet.remaining()).isEqualTo(markedRemaining - 24);
+    packet.pad(100);
+    assertThrows(IllegalStateException.class, packet::getByteBuffer);
 
-    packet.reset();
-    assertThat(packet.remaining()).isEqualTo(markedRemaining);
-
-    // Subsequent write overwrites the rolled-back region cleanly.
-    byte[] replacement = new byte[16];
-    Arrays.fill(replacement, (byte) 0x33);
-    packet.append(ByteBuffer.wrap(replacement));
-    fillWithZeroPadding(packet);
-
-    byte[] full = toBigEndianBytes(packet.getByteBuffer());
-    assertThat(slice(full, MAT_MIDDLE_CODE_OFFSET - 8, 8)).isEqualTo(slice(replacement, 0, 8));
-    assertThat(slice(full, MAT_MIDDLE_CODE_OFFSET + MAT_MIDDLE_CODE.length, 8))
-        .isEqualTo(slice(replacement, 8, 8));
-    assertThat(slice(full, MAT_MIDDLE_CODE_OFFSET + MAT_MIDDLE_CODE.length + 8, 8))
-        .isEqualTo(new byte[8]);
+    // Fill past the middle code into the second payload, leaving 2 bytes remaining.
+    padExact(packet, TOTAL_PAYLOAD_BYTES - 102);
+    assertThat(packet.remaining()).isEqualTo(2);
+    assertThrows(IllegalStateException.class, packet::getByteBuffer);
   }
 
   @Test
-  public void reset_withoutPriorMark_isNoOp() {
+  public void getByteBuffer_whenFull_returnsReadOnlyDirectNativeOrderBufferAndPreservesPosition() {
     MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
-    packet.reset();
-    assertThat(packet.isEmpty()).isTrue();
-
-    packet.pad(100);
-    packet.reset();
-    assertThat(packet.remaining()).isEqualTo(TOTAL_PAYLOAD_BYTES - 100);
-
-    packet.clear();
-    packet.reset();
-    assertThat(packet.isEmpty()).isTrue();
-  }
-
-  @Test
-  public void getByteBuffer_returnsReadOnlyDirectNativeOrderBufferWithExpectedLimits() {
-    MatPacket packet = new MatPacket(IEC61937_HEADER, IEC61937_FOOTER);
-    packet.pad(100);
-
-    ByteBuffer partial = packet.getByteBuffer();
-    assertThat(partial.isReadOnly()).isTrue();
-    assertThat(partial.isDirect()).isTrue();
-    assertThat(partial.order()).isEqualTo(ByteOrder.nativeOrder());
-    assertThat(partial.limit()).isLessThan(packet.size());
-
     fillWithZeroPadding(packet);
+
     ByteBuffer full = packet.getByteBuffer();
+    assertThat(full.isReadOnly()).isTrue();
+    assertThat(full.isDirect()).isTrue();
+    assertThat(full.order()).isEqualTo(ByteOrder.nativeOrder());
     assertThat(full.limit()).isEqualTo(IEC61937_MAT_FRAME_SIZE);
     assertThat(full.position()).isEqualTo(0);
 
@@ -306,15 +286,17 @@ public final class MatPacketTest {
     assertThat(packet.hasRemaining()).isTrue();
     assertThat(packet.remaining()).isEqualTo(TOTAL_PAYLOAD_BYTES);
     assertThat(packet.getPtsUs()).isEqualTo(C.TIME_UNSET);
-    assertThat(packet.getByteBuffer().position()).isEqualTo(0);
+    assertThrows(IllegalStateException.class, packet::getByteBuffer);
 
-    // Reuse with new payload and verify structural codes remain intact.
+    // Reuse with new payload and verify position reset and structural codes remain intact.
     byte[] secondPayload = new byte[64];
     Arrays.fill(secondPayload, (byte) 0x66);
     packet.append(ByteBuffer.wrap(secondPayload));
     fillWithZeroPadding(packet);
 
-    byte[] reused = toBigEndianBytes(packet.getByteBuffer());
+    ByteBuffer reusedBuffer = packet.getByteBuffer();
+    assertThat(reusedBuffer.position()).isEqualTo(0);
+    byte[] reused = toBigEndianBytes(reusedBuffer);
     assertThat(slice(reused, 0, IEC61937_TRUEHD_PREAMBLE.length))
         .isEqualTo(IEC61937_TRUEHD_PREAMBLE);
     assertThat(slice(reused, MAT_FIRST_DATA_OFFSET, secondPayload.length)).isEqualTo(secondPayload);
@@ -345,6 +327,13 @@ public final class MatPacketTest {
     byte[] bytes = new byte[length];
     Arrays.fill(bytes, value);
     return ByteBuffer.wrap(bytes);
+  }
+
+  private static void padExact(MatPacket packet, int payloadBytes) {
+    int targetRemaining = packet.remaining() - payloadBytes;
+    while (packet.remaining() > targetRemaining) {
+      packet.pad(packet.remaining() - targetRemaining);
+    }
   }
 
   private static void fillWithZeroPadding(MatPacket packet) {

@@ -38,7 +38,10 @@ import android.media.AudioFormat;
 import androidx.annotation.NonNull;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackParameters;
+import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.test.utils.FakeClock;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -114,6 +117,45 @@ public final class TrueHdMatAudioOutputTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 32_000));
+  }
+
+  @Test
+  public void getOutputConfig_returnsExpectedDefaultAndCustomConfigs() {
+    Format trueHdFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_TRUEHD)
+            .setChannelCount(8)
+            .setSampleRate(48_000)
+            .build();
+
+    OutputConfig defaultConfig =
+        TrueHdMatAudioOutput.getOutputConfig(
+            new FormatConfig.Builder(trueHdFormat)
+                .setAudioSessionId(42)
+                .setEnableOffload(true)
+                .setEnablePlaybackParameters(true)
+                .build());
+
+    assertThat(defaultConfig.encoding).isEqualTo(C.ENCODING_DOLBY_TRUEHD);
+    assertThat(defaultConfig.sampleRate).isEqualTo(48_000);
+    assertThat(defaultConfig.channelMask).isEqualTo(TrueHdMatAudioOutput.CHANNEL_MASK_IEC61937);
+    assertThat(defaultConfig.bufferSize).isEqualTo(12 * TrueHdMatAudioOutput.IEC_61937_MAT_SIZE);
+    assertThat(defaultConfig.audioSessionId).isEqualTo(42);
+    assertThat(defaultConfig.isTunneling).isFalse();
+    assertThat(defaultConfig.isOffload).isFalse();
+    assertThat(defaultConfig.usePlaybackParameters).isFalse();
+
+    OutputConfig customConfig =
+        TrueHdMatAudioOutput.getOutputConfig(
+            new FormatConfig.Builder(trueHdFormat)
+                .setPreferredBufferSize(500_000)
+                .setEnableTunneling(true)
+                .setAudioSessionId(99)
+                .build());
+
+    assertThat(customConfig.bufferSize).isEqualTo(500_000);
+    assertThat(customConfig.isTunneling).isTrue();
+    assertThat(customConfig.audioSessionId).isEqualTo(99);
   }
 
   @Test
@@ -251,7 +293,7 @@ public final class TrueHdMatAudioOutputTest {
   }
 
   @Test
-  public void write_majorSyncWithZeroOutputTiming_doesNotInitializeClock() throws Exception {
+  public void write_majorSyncWithZeroOutputTiming_initializesClock() throws Exception {
     RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
     TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
 
@@ -263,10 +305,13 @@ public final class TrueHdMatAudioOutputTest {
             RATEBITS_48_KHZ,
             /* outputTiming= */ 0);
 
-    assertThat(output.write(toInputBuffer(zeroTimingMajorSync), 1, 0)).isTrue();
+    assertThat(output.write(toInputBuffer(zeroTimingMajorSync), 1, 100_000L)).isTrue();
     output.stop();
 
-    assertThat(recordingOutput.packets).isEmpty();
+    assertThat(recordingOutput.packets).hasSize(1);
+    byte[] packet = toBigEndianBytes(recordingOutput.packets.get(0));
+    assertThat(slice(packet, MAT_FIRST_DATA_OFFSET, ACCESS_UNIT_SIZE))
+        .isEqualTo(zeroTimingMajorSync);
   }
 
   @Test
@@ -579,9 +624,9 @@ public final class TrueHdMatAudioOutputTest {
   }
 
   @Test
-  public void flush_afterBackpressureMidAccessUnit_rollsBackIncompleteAccessUnit()
+  public void flush_afterBackpressureMidAccessUnit_clearsStateWithoutWritingAndDelegatesFlush()
       throws Exception {
-    // AU 23 (2600 bytes) starts at offset 58,880 and fills packet 0 mid-AU (before mark()).
+    // AU 23 (2600 bytes) starts at offset 58,880 and fills packet 0 mid-AU.
     byte[][] accessUnits = new byte[24][];
     for (int i = 0; i < accessUnits.length; i++) {
       boolean isMajorSync = i % 8 == 0;
@@ -603,23 +648,22 @@ public final class TrueHdMatAudioOutputTest {
     assertThat(output.write(input, accessUnits.length, 200_000L)).isFalse();
     assertThat(recordingOutput.packets).isEmpty();
 
-    // Unblock and flush: AU 23's partial bytes are rolled back to AU 22's mark and zero-padded.
+    // Unblock and flush: partial MAT packet and mid-AU state are discarded without writing.
     recordingOutput.acceptWrites = true;
     output.flush();
 
     assertThat(recordingOutput.flushCount).isEqualTo(1);
-    assertThat(recordingOutput.packets).hasSize(1);
-    byte[] packet = toBigEndianBytes(recordingOutput.packets.get(0));
-    int au22Offset = 22 * 2_560;
-    assertThat(slice(packet, au22Offset, ACCESS_UNIT_SIZE)).isEqualTo(accessUnits[22]);
-    // Everything from the end of AU 22 up to MAT_END_CODE_OFFSET is zero-padded.
-    int zeroStart = au22Offset + ACCESS_UNIT_SIZE;
-    assertThat(slice(packet, zeroStart, MAT_END_CODE_OFFSET - zeroStart))
-        .isEqualTo(new byte[MAT_END_CODE_OFFSET - zeroStart]);
+    assertThat(recordingOutput.packets).isEmpty();
+
+    // Non-major-sync AUs written after flush are discarded until a new major sync arrives.
+    byte[] nonMajorSync = createAccessUnit(ACCESS_UNIT_SIZE, /* frameTime= */ INITIAL_DTS + 1000);
+    assertThat(output.write(toInputBuffer(nonMajorSync), 1, 300_000L)).isTrue();
+    output.stop();
+    assertThat(recordingOutput.packets).isEmpty();
   }
 
   @Test
-  public void write_withShortAccessUnitLessThan8Bytes_discardsRemainderAndReturnsTrue()
+  public void write_withShortBufferLessThan8Bytes_discardsRemainderAndReturnsTrue()
       throws Exception {
     RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
     TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
@@ -629,6 +673,25 @@ public final class TrueHdMatAudioOutputTest {
 
     assertThat(fullyHandled).isTrue();
     assertThat(shortBuffer.hasRemaining()).isFalse();
+  }
+
+  @Test
+  public void write_withAccessUnitHeaderLengthLessThan8Bytes_discardsRemainderAndReturnsTrue()
+      throws Exception {
+    RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
+    TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
+    byte[] shortLengthHeader = new byte[16];
+    // 12-bit length = 2 words (4 bytes), below MIN_ACCESS_UNIT_SIZE (8).
+    shortLengthHeader[0] = (byte) 0xF0;
+    shortLengthHeader[1] = 0x02;
+    ByteBuffer buffer = toInputBuffer(shortLengthHeader);
+
+    boolean fullyHandled = output.write(buffer, /* encodedAccessUnitCount= */ 1, 0);
+
+    assertThat(fullyHandled).isTrue();
+    assertThat(buffer.hasRemaining()).isFalse();
+    output.stop();
+    assertThat(recordingOutput.packets).isEmpty();
   }
 
   @Test
@@ -682,7 +745,115 @@ public final class TrueHdMatAudioOutputTest {
   }
 
   @Test
-  public void flush_flushesPaddedPartialMatPacketAndDelegatesFlush() throws Exception {
+  public void stop_withSmallDataOnlyInFirstPayload_padsFullPacketAndDelegatesStop()
+      throws Exception {
+    RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
+    TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
+    byte[] majorSync =
+        createAccessUnit(
+            ACCESS_UNIT_SIZE,
+            /* frameTime= */ INITIAL_DTS,
+            /* isMajorSync= */ true,
+            RATEBITS_48_KHZ,
+            INITIAL_PTS);
+    assertThat(output.write(toInputBuffer(majorSync), 1, 222_000L)).isTrue();
+    assertThat(recordingOutput.packets).isEmpty();
+
+    output.stop();
+
+    assertThat(recordingOutput.stopCount).isEqualTo(1);
+    assertThat(recordingOutput.packets).hasSize(1);
+    assertThat(recordingOutput.ptsUsList).containsExactly(222_000L);
+    byte[] packet = toBigEndianBytes(recordingOutput.packets.get(0));
+    assertThat(packet).hasLength(MAT_FRAME_SIZE);
+    assertThat(slice(packet, 0, IEC61937_TRUEHD_PREAMBLE.length))
+        .isEqualTo(IEC61937_TRUEHD_PREAMBLE);
+    assertThat(slice(packet, MAT_START_CODE_OFFSET, MAT_START_CODE.length))
+        .isEqualTo(MAT_START_CODE);
+    assertThat(slice(packet, MAT_FIRST_DATA_OFFSET, ACCESS_UNIT_SIZE)).isEqualTo(majorSync);
+    assertThat(
+            slice(
+                packet,
+                MAT_FIRST_DATA_OFFSET + ACCESS_UNIT_SIZE,
+                MAT_MIDDLE_CODE_OFFSET - (MAT_FIRST_DATA_OFFSET + ACCESS_UNIT_SIZE)))
+        .isEqualTo(new byte[MAT_MIDDLE_CODE_OFFSET - (MAT_FIRST_DATA_OFFSET + ACCESS_UNIT_SIZE)]);
+    assertThat(slice(packet, MAT_MIDDLE_CODE_OFFSET, MAT_MIDDLE_CODE.length))
+        .isEqualTo(MAT_MIDDLE_CODE);
+    assertThat(
+            slice(
+                packet,
+                MAT_MIDDLE_CODE_OFFSET + MAT_MIDDLE_CODE.length,
+                MAT_END_CODE_OFFSET - (MAT_MIDDLE_CODE_OFFSET + MAT_MIDDLE_CODE.length)))
+        .isEqualTo(new byte[MAT_END_CODE_OFFSET - (MAT_MIDDLE_CODE_OFFSET + MAT_MIDDLE_CODE.length)]);
+    assertThat(slice(packet, MAT_END_CODE_OFFSET, MAT_END_CODE.length)).isEqualTo(MAT_END_CODE);
+  }
+
+  @Test
+  public void stop_whenMatPacketIsEmpty_delegatesStopWithoutWriting() {
+    RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
+    TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
+
+    output.stop();
+
+    assertThat(recordingOutput.stopCount).isEqualTo(1);
+    assertThat(recordingOutput.packets).isEmpty();
+  }
+
+  @Test
+  public void stop_whenUnderlyingWriteThrows_clearsStateAndStillDelegatesStop() throws Exception {
+    RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
+    TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
+    byte[] majorSync =
+        createAccessUnit(
+            ACCESS_UNIT_SIZE,
+            /* frameTime= */ INITIAL_DTS,
+            /* isMajorSync= */ true,
+            RATEBITS_48_KHZ,
+            INITIAL_PTS);
+    assertThat(output.write(toInputBuffer(majorSync), 1, 333_000L)).isTrue();
+    recordingOutput.throwOnWrite = true;
+
+    output.stop();
+
+    assertThat(recordingOutput.stopCount).isEqualTo(1);
+    assertThat(recordingOutput.packets).isEmpty();
+  }
+
+  @Test
+  public void stop_followedByNewStream_resetsTimingAndPaddingState() throws Exception {
+    RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
+    TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
+    byte[][] firstStream = createNextAccessUnits(/* sampleRate= */ 48_000);
+    assertThat(output.write(toInputBuffer(firstStream), ACCESS_UNITS_PER_BUFFER, 100_000L))
+        .isTrue();
+
+    output.stop();
+    assertThat(recordingOutput.packets).hasSize(1);
+
+    // Start a new stream after stop() and verify accessUnitBytes/padding were reset cleanly.
+    byte[] newMajorSync =
+        createAccessUnit(
+            ACCESS_UNIT_SIZE,
+            /* frameTime= */ INITIAL_DTS + 4_000,
+            /* isMajorSync= */ true,
+            RATEBITS_48_KHZ,
+            INITIAL_PTS + 4_000);
+    byte[] secondAu =
+        createAccessUnit(ACCESS_UNIT_SIZE, /* frameTime= */ INITIAL_DTS + 4_040);
+    assertThat(output.write(toInputBuffer(newMajorSync, secondAu), 2, 900_000L)).isTrue();
+    output.stop();
+
+    assertThat(recordingOutput.stopCount).isEqualTo(2);
+    assertThat(recordingOutput.packets).hasSize(2);
+    assertThat(recordingOutput.ptsUsList).containsExactly(100_000L, 900_000L).inOrder();
+    byte[] secondPacket = toBigEndianBytes(recordingOutput.packets.get(1));
+    assertThat(slice(secondPacket, MAT_FIRST_DATA_OFFSET, ACCESS_UNIT_SIZE))
+        .isEqualTo(newMajorSync);
+    assertThat(slice(secondPacket, 2_560, ACCESS_UNIT_SIZE)).isEqualTo(secondAu);
+  }
+
+  @Test
+  public void flush_discardsPartialMatPacketResetsStateAndDelegatesFlush() throws Exception {
     RecordingAudioOutput recordingOutput = new RecordingAudioOutput();
     TrueHdMatAudioOutput output = new TrueHdMatAudioOutput(recordingOutput, /* frequency= */ 48_000);
     byte[][] accessUnits = createNextAccessUnits(/* sampleRate= */ 48_000);
@@ -693,11 +864,27 @@ public final class TrueHdMatAudioOutputTest {
     output.flush();
 
     assertThat(recordingOutput.flushCount).isEqualTo(1);
+    assertThat(recordingOutput.packets).isEmpty();
+
+    // After flush, a new major sync re-initializes the clock with the new PTS and exact padding.
+    byte[] newMajorSync =
+        createAccessUnit(
+            ACCESS_UNIT_SIZE,
+            /* frameTime= */ INITIAL_DTS + 2_000,
+            /* isMajorSync= */ true,
+            RATEBITS_48_KHZ,
+            INITIAL_PTS + 2_000);
+    byte[] secondAu =
+        createAccessUnit(ACCESS_UNIT_SIZE, /* frameTime= */ INITIAL_DTS + 2_040);
+    assertThat(output.write(toInputBuffer(newMajorSync, secondAu), 2, 789_000L)).isTrue();
+    output.stop();
+
     assertThat(recordingOutput.packets).hasSize(1);
-    assertThat(recordingOutput.ptsUsList).containsExactly(456_000L);
+    assertThat(recordingOutput.ptsUsList).containsExactly(789_000L);
     byte[] packet = toBigEndianBytes(recordingOutput.packets.get(0));
-    assertThat(packet).hasLength(MAT_FRAME_SIZE);
-    assertThat(slice(packet, MAT_END_CODE_OFFSET, MAT_END_CODE.length)).isEqualTo(MAT_END_CODE);
+    assertThat(slice(packet, MAT_FIRST_DATA_OFFSET, ACCESS_UNIT_SIZE)).isEqualTo(newMajorSync);
+    // 40 ticks * 64 bytes/tick = 2560 bytes; verifies accessUnitBytes and padding were reset.
+    assertThat(slice(packet, 2_560, ACCESS_UNIT_SIZE)).isEqualTo(secondAu);
   }
 
   @Test
@@ -857,6 +1044,7 @@ public final class TrueHdMatAudioOutputTest {
     final List<Integer> encodedAccessUnitCounts = new ArrayList<>();
     private final long bufferSizeInFrames;
     boolean acceptWrites = true;
+    boolean throwOnWrite = false;
     int flushCount;
     int stopCount;
     int releaseCount;
@@ -876,7 +1064,12 @@ public final class TrueHdMatAudioOutputTest {
     public void pause() {}
 
     @Override
-    public boolean write(@NonNull ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs) {
+    public boolean write(
+        @NonNull ByteBuffer buffer, int encodedAccessUnitCount, long presentationTimeUs)
+        throws WriteException {
+      if (throwOnWrite) {
+        throw new WriteException(/* errorCode= */ -1, /* isRecoverable= */ false);
+      }
       if (!acceptWrites) {
         return false;
       }
