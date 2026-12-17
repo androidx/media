@@ -22,8 +22,7 @@ androidXLeanbackVersion = "1.0.0"
 androidxAnnotationExperimentalVersion = "1.3.1"
 androidxAnnotationVersion = "1.6.0"
 androidxAppCompatVersion = "1.7.0"
-androidxCollectionComposeVersion = "1.5.0"
-androidxCollectionVersion = "1.2.0"
+androidxCollectionVersion = "1.5.0"
 # See https://developer.android.com/develop/ui/compose/bom/bom-mapping
 androidxComposeBomVersion = "2026.11.01"
 androidxConcurrentFuturesVersion = "1.2.0"
@@ -79,10 +78,8 @@ okhttpVersion = "4.12.0"
 playServicesCronetVersion = "18.0.1"
 playServicesMediaEffectEnhancementVersion = "16.0.0-beta08"
 playServicesMediaEffectStudioSoundVersion = "16.0.0-beta02"
-playServicesTfliteVersion = "16.1.0"
 protobufVersion = "4.31.1"
 robolectricVersion = "4.18.1"
-runnerVersion = "1.7.0"
 testParameterInjectorVersion = "1.22"
 truthVersion = "1.4.0"
 workRuntimeVersion = "2.8.1"
@@ -97,7 +94,6 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 androidx-annotation-experimental = { group = "androidx.annotation", name = "annotation-experimental", version.ref = "androidxAnnotationExperimentalVersion" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppCompatVersion" }
 androidx-collection = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionVersion" }
-androidx-collection-compose = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionComposeVersion" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBomVersion" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation"}
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3"}
@@ -125,7 +121,6 @@ androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", v
 androidx-mediarouter-testing = { group = "androidx.mediarouter", name = "mediarouter-testing", version.ref = "androidxMediaRouterVersion" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "androidxNavigationVersion" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "androidxRecyclerViewVersion" }
-androidx-runner = { group = "androidx.test", name = "runner", version.ref = "runnerVersion" }
 androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCoreVersion" }
 androidx-test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "androidxTestEspressoVersion" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestJUnitVersion" }
@@ -175,12 +170,10 @@ okhttp-mockwebserver3 = { group = "com.squareup.okhttp3", name = "mockwebserver3
 play-services-cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "playServicesCronetVersion" }
 play-services-media-effect-enhancement = { group = "com.google.android.gms", name = "play-services-media-effect-enhancement", version.ref = "playServicesMediaEffectEnhancementVersion" }
 play-services-media-effect-studiosound = { group = "com.google.android.gms", name = "play-services-media-effect-studiosound", version.ref = "playServicesMediaEffectStudioSoundVersion" }
-play-services-tflite-java = { group = "com.google.android.gms", name = "play-services-tflite-java", version.ref = "playServicesTfliteVersion" }
-play-services-tflite-support = { group = "com.google.android.gms", name = "play-services-tflite-support", version.ref = "playServicesTfliteVersion" }
 protobuf-java = { group = "com.google.protobuf", name = "protobuf-java", version.ref = "protobufVersion" }
 protobuf-protoc = { group = "com.google.protobuf", name = "protoc", version.ref = "protobufVersion" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectricVersion" }
-strict-version-matcher-plugin = { module = "com.google.android.gms:strict-version-matcher-plugin", version.ref = "strictVersionMatcherPlugin" }  # module name contains a colon and cannot be in [plugins]
+strict-version-matcher-plugin = { module = "com.google.android.gms:strict-version-matcher-plugin", version.ref = "strictVersionMatcherPlugin" }  # 1.2.4 lacks a Gradle Plugin Portal plugin marker, so it cannot be declared in [plugins] without resolutionStrategy.
 test-parameter-injector = { group = "com.google.testparameterinjector", name = "test-parameter-injector", version.ref = "testParameterInjectorVersion" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truthVersion" }
 # go/keep-sorted end

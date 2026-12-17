@@ -32,7 +32,7 @@ dependencies {
   testImplementation(project(":lib-exoplayer-dash"))
   testImplementation(project(":test-utils-robolectric"))
   testImplementation(project(":test-utils"))
-  testImplementation(libs.androidx.runner)
+  testImplementation(libs.androidx.test.runner)
   testImplementation(libs.robolectric)
   testImplementation(project(":lib-inspector"))
   testImplementation(libs.test.parameter.injector)
