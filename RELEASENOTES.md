@@ -531,6 +531,11 @@
         `MediaItem.LiveConfiguration.Builder.setMinPlaybackSpeed(float)`
         instead.
     *   Remove
+        `MediaItem.DrmConfiguration.Builder.forceSessionsForAudioAndVideoTracks(boolean)`.
+        Use
+        `MediaItem.DrmConfiguration.Builder.setForceSessionsForAudioAndVideoTracks(boolean)`
+        instead.
+    *   Remove
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
         MediaLoadData)`. Use
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
