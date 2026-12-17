@@ -17,6 +17,7 @@ package androidx.media3.session;
 
 import static androidx.media3.datasource.BitmapUtil.makeShared;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import android.graphics.Bitmap;
@@ -84,8 +85,8 @@ public final class SizeLimitedBitmapLoader implements BitmapLoader {
       int width = bitmap.getWidth();
       int height = bitmap.getHeight();
       float scale = min((float) maxBitmapSize / width, (float) maxBitmapSize / height);
-      int scaledWidth = (int) (width * scale);
-      int scaledHeight = (int) (height * scale);
+      int scaledWidth = max(1, (int) (width * scale));
+      int scaledHeight = max(1, (int) (height * scale));
       bitmap = Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, /* filter= */ true);
     }
     if (makeShared) {

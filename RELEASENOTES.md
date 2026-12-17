@@ -371,6 +371,9 @@
     *   Trigger `Player.Listener.onTracksChanged` on period transitions in
         `MediaController` even when the new period has equal non-empty `Tracks`,
         matching `ExoPlayer` and the documented `Player.Listener` contract.
+    *   Fix an `IllegalArgumentException` in `SizeLimitedBitmapLoader` and
+        `BitmapProcessor` when downscaling bitmaps with extreme aspect ratios
+        whose shorter dimension would round down to 0 pixels.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.
