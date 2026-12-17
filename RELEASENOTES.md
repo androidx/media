@@ -465,6 +465,11 @@
         `onSessionResumeFailed()` was called for an active session, preventing
         `CastPlayer` from transferring playback back to the local player
         ([#3580](https://github.com/androidx/media/issues/3580)).
+    *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
+        a race condition when selecting a newly visible route via the system
+        output switcher, crashes when unparceling route descriptor bundles with
+        unknown `Parcelable` classes or unexpected types, and accessibility
+        click activation in `MediaRouteChooserDialog`.
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.
