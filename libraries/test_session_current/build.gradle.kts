@@ -32,6 +32,5 @@ dependencies {
   androidTestImplementation(libs.test.parameter.injector)
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.truth)
-  androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.runner)
 }

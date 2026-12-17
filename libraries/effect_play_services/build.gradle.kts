@@ -34,7 +34,6 @@ dependencies {
   testImplementation(libs.robolectric)
   testImplementation(libs.truth)
 
-  androidTestImplementation(project(":lib-effect"))
   androidTestImplementation(project(":lib-extractor"))
   androidTestImplementation(project(":lib-transformer"))
   androidTestImplementation(project(":test-utils"))
