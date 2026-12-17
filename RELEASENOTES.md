@@ -143,6 +143,9 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   MP4: Fix `IllegalArgumentException` and prevent reading past box
+        boundaries when parsing empty or truncated `chpl` chapter boxes
+        ([#3632](https://github.com/androidx/media/issues/3632)).
     *   MP4: Validate `stsz`, `stz2`, `stco`/`co64`, and `stsc` box lengths and
         sample counts before allocating sample tables, throwing a
         `ParserException` instead of `OutOfMemoryError` on malformed containers
