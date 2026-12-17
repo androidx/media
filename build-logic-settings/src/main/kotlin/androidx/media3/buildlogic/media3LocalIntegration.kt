@@ -22,7 +22,7 @@ import org.gradle.api.initialization.Settings
 
 val MAVEN_ID_TO_GRADLE_NAME =
   Media3Modules.EXTERNAL_MODULES.entries
-    .filter { it.value.artifactId != null }
+    .filter { it.value.artifactId != null && it.value.includeInCompositeBuild }
     .associate { it.value.artifactId to it.key }
 
 fun Settings.includeMedia3(media3Dir: File) {

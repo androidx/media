@@ -146,6 +146,10 @@ public final class Flags {
    *   <li>{@link #FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION}
    *   <li>{@link #FLAG_MATCH_DASH_PERIODS_BY_ID}
    *   <li>{@link #FLAG_STOP_PREEMPTED_PRELOADING}
+   *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
+   *   <li>{@link #FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE}
+   *   <li>{@link #FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING}
+   *   <li>{@link #FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES}
    * </ul>
    */
   @Documented
@@ -185,6 +189,10 @@ public final class Flags {
         FLAG_SKIP_PGS_AND_VOBSUB_ZLIB_DECOMPRESSION,
         FLAG_MATCH_DASH_PERIODS_BY_ID,
         FLAG_STOP_PREEMPTED_PRELOADING,
+        FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
+        FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE,
+        FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING,
+        FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES,
       })
   public @interface Flag {}
 
@@ -493,7 +501,6 @@ public final class Flags {
    * non-zero first-period offset (for example, a clipped {@code MediaSource}).
    */
   @ExperimentalApi // TODO(b/590911970): Remove this flag (earliest cleanup: 2027-04-07).
-  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a flag ID, not a time unit.
   public static final int FLAG_UPDATE_CONCATENATED_INITIAL_PERIOD_OFFSET = 27;
 
   /**
@@ -541,7 +548,63 @@ public final class Flags {
   @ExperimentalApi // TODO(b/582297652): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_STOP_PREEMPTED_PRELOADING = 31;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 32;
+  /**
+   * Flag to limit audio becoming noisy handling in {@link
+   * androidx.media3.common.audio.AudioBecomingNoisyManager} to active audible playback.
+   *
+   * <p>When enabled, {@link androidx.media3.common.audio.AudioBecomingNoisyManager} (when
+   * constructed with a {@link Player}) only registers for and handles {@link
+   * android.media.AudioManager#ACTION_AUDIO_BECOMING_NOISY} while {@code playWhenReady} is {@code
+   * true}, the playback state is {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING}, the
+   * player volume is greater than {@code 0}, audio is not disabled in {@link
+   * TrackSelectionParameters#disabledTrackTypes}, and an audio track is selected (assuming audio is
+   * present initially before tracks load, and carrying over the previous audio track state across
+   * {@link Tracks#EMPTY} transitions). When disabled, handling stays active whenever enabled via
+   * {@link androidx.media3.common.audio.AudioBecomingNoisyManager#setEnabled(boolean)}.
+   */
+  @ExperimentalApi // TODO(b/449706805): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING = 32;
+
+  /**
+   * Flag to clear a loaded {@code PreloadMediaPeriod} in {@code DefaultPreloadManager} when its
+   * target preload status downgrades to {@code PreloadStatus.STAGE_TRACKS_SELECTED}.
+   *
+   * <p>When enabled, {@code DefaultPreloadManager} clears the {@code PreloadMediaPeriod} before
+   * re-preloading to {@code STAGE_TRACKS_SELECTED} if it has already continued loading samples
+   * after track selection, releasing buffered sample allocations. When disabled, the existing
+   * {@code PreloadMediaPeriod} and its buffered samples are retained.
+   */
+  @ExperimentalApi // TODO(b/597699114): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE = 33;
+
+  /**
+   * Flag to keep tracks disabled by {@code ScrubbingModeParameters.disabledTrackTypes} logically
+   * selected in {@link Player#getCurrentTracks()} during scrubbing mode.
+   *
+   * <p>When enabled, scrubbing mode disables streams and renderers for {@code
+   * ScrubbingModeParameters.disabledTrackTypes} internally without modifying {@code TrackSelector}
+   * parameters, so {@link Player#getCurrentTracks()} continues to reflect the logical track
+   * selection and redundant {@link Player.Listener#onTracksChanged(Tracks)} callbacks are omitted
+   * when {@link Tracks} is unchanged within the same period (including on scrubbing mode
+   * transitions). When disabled, scrubbing mode modifies {@code TrackSelector} parameters directly
+   * and exposes the deselected tracks via {@link Player#getCurrentTracks()} and {@link
+   * Player.Listener#onTracksChanged(Tracks)}.
+   */
+  @ExperimentalApi // TODO(b/596948039): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING = 34;
+
+  /**
+   * Flag to lazily calculate {@code accumulatedSampleSizes} in {@code Mp4Extractor}.
+   *
+   * <p>When enabled, {@code Mp4Extractor} defers allocating {@code accumulatedSampleSizes} until a
+   * non-preferred track requires a reload and may lag behind the preferred track by at least the 10
+   * MB read-ahead limit. When disabled, {@code accumulatedSampleSizes} is calculated eagerly when
+   * parsing the {@code moov} box.
+   */
+  @ExperimentalApi // TODO(b/577056041): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES = 35;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 36;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

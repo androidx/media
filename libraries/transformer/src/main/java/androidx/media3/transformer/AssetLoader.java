@@ -144,12 +144,24 @@ public interface AssetLoader {
    * {@linkplain AssetLoader loading} each of the {@linkplain EditedMediaItem individual assets} in
    * the {@link Composition}.
    */
-  /* package */ class CompositionSettings {
+  class CompositionSettings {
+
+    /** The default {@link CompositionSettings}. */
+    public static final CompositionSettings DEFAULT =
+        new CompositionSettings(
+            Composition.HDR_MODE_KEEP_HDR,
+            /* retainHdrFromUltraHdrImage= */ false,
+            /* decodeVideoToYuv420= */ false);
 
     public final @HdrMode int hdrMode;
     public final boolean retainHdrFromUltraHdrImage;
     /* package */ final boolean decodeVideoToYuv420;
 
+    /**
+     * @deprecated {@link CompositionSettings} instances are created by {@link Transformer} and
+     *     passed to {@link AssetLoader.Factory}. For testing, use {@link #DEFAULT}.
+     */
+    @Deprecated
     public CompositionSettings(@HdrMode int hdrMode, boolean retainHdrFromUltraHdrImage) {
       this(hdrMode, retainHdrFromUltraHdrImage, /* decodeVideoToYuv420= */ false);
     }

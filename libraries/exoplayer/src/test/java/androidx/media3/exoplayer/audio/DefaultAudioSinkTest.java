@@ -825,7 +825,8 @@ public final class DefaultAudioSinkTest {
             .setEncoderDelay(312)
             .setEncoderPadding(0)
             .build();
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     // Call setOffloadDelayPadding before handleBuffer initializes the AudioOutput.
@@ -892,7 +893,8 @@ public final class DefaultAudioSinkTest {
             .setEncoderPadding(0)
             .build();
     Format format2 = format1.buildUpon().setEncoderDelay(312).build();
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format1).build());
     defaultAudioSink.setOffloadDelayPadding(/* delayInFrames= */ 100, /* paddingInFrames= */ 132);
     assertThat(
@@ -2909,7 +2911,8 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     assertThrows(
@@ -2983,7 +2986,8 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
 
     assertThrows(
@@ -3269,7 +3273,8 @@ public final class DefaultAudioSinkTest {
             .setSampleRate(48_000)
             .build();
     // Offload is enabled, but unsupported for AC-3 while passthrough is supported.
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(ac3Format).build());
     ByteBuffer buffer = ByteBuffer.allocateDirect(1024).order(ByteOrder.nativeOrder());
     // Passthrough initialization failures are not recoverable, so the sink retries for 200 ms
@@ -4216,7 +4221,8 @@ public final class DefaultAudioSinkTest {
             .setCodecs("mp4a.40.02")
             .build();
 
-    defaultAudioSink.setOffloadMode(AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED);
+    defaultAudioSink.setOffloadMode(
+        AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED);
     defaultAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(format).build());
   }
 

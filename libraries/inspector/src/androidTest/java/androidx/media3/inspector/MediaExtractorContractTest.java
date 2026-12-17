@@ -796,6 +796,22 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void getTrackFormat_mpeg4VideoTrack_returnsProfileAndLevel() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/bbb_176x144_192kbps_15fps_mpeg4.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4ProfileSimple);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4Level1);
+  }
+
+  @Test
   // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
   @SdkSuppress(minSdkVersion = 26)
   public void getTrackFormat_forMp4Tracks_returnsIso6392Language() throws IOException {
@@ -809,6 +825,47 @@ public class MediaExtractorContractTest {
 
     assertThat(videoFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("eng");
     assertThat(audioFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("und");
+  }
+
+  // Platform MediaExtractor added MPEG-H support and KEY_MPEGH_* keys in API 31.
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void getTrackFormat_forMpeghMha1Track_returnsMpeghKeys() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_mpegh_mha1.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(audioFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.AUDIO_MPEGH_MHA1);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT))
+        .isEqualTo(0x13);
+    assertThat(audioFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+    assertThat(audioFormat.containsKey("csd-0")).isTrue();
+    assertThat(audioFormat.containsKey("csd-1")).isFalse();
+  }
+
+  // Platform MediaExtractor added MPEG-H support and KEY_MPEGH_* keys in API 31.
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void getTrackFormat_forMpeghMhm1Track_returnsMpeghKeys() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_mpegh_mhm1.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(audioFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.AUDIO_MPEGH_MHM1);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT))
+        .isEqualTo(0x13);
+    assertThat(audioFormat.getByteBuffer(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS))
+        .isEqualTo(ByteBuffer.wrap(new byte[] {0x12}));
+    assertThat(audioFormat.containsKey("csd-0")).isTrue();
+    assertThat(audioFormat.containsKey("csd-1")).isFalse();
   }
 
   @Test

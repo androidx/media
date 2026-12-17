@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
@@ -32,12 +33,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.app.Activity;
+import android.app.UiModeManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import androidx.media3.common.AdOverlayInfo;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdViewProvider;
@@ -101,6 +106,8 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSystemClock;
 
@@ -149,6 +156,7 @@ public final class ImaAdsLoaderTest {
   private TestAdsLoaderListener adsLoaderListener;
   private FakePlayer fakePlayer;
   private ImaAdsLoader imaAdsLoader;
+  private @Nullable ActivityController<Activity> focusTestActivityController;
 
   @Before
   public void setUp() {
@@ -198,6 +206,11 @@ public final class ImaAdsLoaderTest {
   @After
   public void teardown() {
     imaAdsLoader.release();
+    if (focusTestActivityController != null) {
+      focusTestActivityController.destroy();
+      focusTestActivityController = null;
+      shadowOf(Looper.getMainLooper()).idle();
+    }
   }
 
   @Test
@@ -2010,6 +2023,255 @@ public final class ImaAdsLoaderTest {
     assertThat(marginLayoutParams.bottomMargin).isEqualTo(0);
   }
 
+  @Test
+  public void onGlobalFocusChanged_reenteringAdViewGroupDuringActiveAd_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_reenteringAdViewGroupContainerDuringActiveAd_callsFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    adViewGroup.removeView(views.adUiView);
+    adViewGroup.setFocusable(true);
+    adViewGroup.setFocusableInTouchMode(true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    adViewGroup.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_enteringAdViewGroupFromNullFocus_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ false);
+    views.adUiView.setFocusable(false);
+    views.adUiView.setFocusableInTouchMode(false);
+    views.outsideView.setFocusable(false);
+    views.outsideView.setFocusableInTouchMode(false);
+    views.activity.setContentView(views.rootLayout);
+    startPrerollAd();
+    assertThat(views.activity.getCurrentFocus()).isNull();
+    views.adUiView.setFocusable(true);
+    views.adUiView.setFocusableInTouchMode(true);
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_onNonTvDevice_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    setUiModeType(Configuration.UI_MODE_TYPE_NORMAL);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_movingFocusWithinAdViewGroup_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    View secondAdChild = createFocusableView(views.activity);
+    adViewGroup.addView(secondAdChild);
+    startPrerollAd();
+    views.adUiView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    secondAdChild.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_withFocusSkipButtonDisabled_doesNotCallAdsManagerFocus() {
+    imaAdsLoader.release();
+    imaAdsLoader =
+        new ImaAdsLoader.Builder(getApplicationContext())
+            .setImaFactory(mockImaFactory)
+            .setImaSdkSettings(mockImaSdkSettings)
+            .setVideoAdPlayerCallback(mockVideoAdPlayerCallback)
+            .setFocusSkipButtonWhenAvailable(false)
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_duringContentPlayback_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    videoAdPlayer.stopAd(TEST_AD_MEDIA_INFO);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterContentResumeWithoutStopAd_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_RESUME_REQUESTED, /* ad= */ null));
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterRelease_doesNotCallAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    imaAdsLoader.release();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterDeactivatingPeriod_doesNotCallAdsManagerFocus() {
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, /* adsId= */ null)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    views.outsideView.requestFocus();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    fakePlayer.seekToNext();
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager, never()).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_afterReactivatingPeriod_callsAdsManagerFocus() {
+    fakePlayer =
+        new FakePlayer.Builder()
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(
+                    getInitialMediaItemData(/* uid= */ 0, TEST_ADS_ID),
+                    getInitialMediaItemData(/* uid= */ 1, /* adsId= */ null)))
+            .build();
+    imaAdsLoader.setPlayer(fakePlayer);
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ true);
+    startPrerollAd();
+    fakePlayer.setCurrentAd(C.INDEX_UNSET, C.INDEX_UNSET);
+    fakePlayer.seekToNext();
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    fakePlayer.seekToPrevious();
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+
+    views.adUiView.requestFocus();
+
+    verify(mockAdsManager).focus();
+  }
+
+  @Test
+  public void onGlobalFocusChanged_whenAttachedAndReattachedAfterStart_callsAdsManagerFocus() {
+    FocusTestViews views = setUpFocusTestViews(/* attachToWindow= */ false);
+    // Start before attaching to a window.
+    startPrerollAd();
+
+    // Attach to window and verify focus re-entry triggers focus().
+    views.activity.setContentView(views.rootLayout);
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+    views.adUiView.requestFocus();
+    verify(mockAdsManager).focus();
+
+    // Detach and reattach adViewGroup, then verify focus re-entry still triggers focus().
+    views.rootLayout.removeView(adViewGroup);
+    views.rootLayout.addView(adViewGroup);
+    views.outsideView.requestFocus();
+    clearInvocations(mockAdsManager);
+    views.adUiView.requestFocus();
+    verify(mockAdsManager).focus();
+  }
+
+  private FocusTestViews setUpFocusTestViews(boolean attachToWindow) {
+    setUiModeType(Configuration.UI_MODE_TYPE_TELEVISION);
+    focusTestActivityController = Robolectric.buildActivity(Activity.class).setup();
+    Activity activity = focusTestActivityController.get();
+    LinearLayout rootLayout = new LinearLayout(activity);
+    View adUiView = createFocusableView(activity);
+    View outsideView = createFocusableView(activity);
+    adViewGroup.addView(adUiView);
+    rootLayout.addView(adViewGroup);
+    rootLayout.addView(outsideView);
+    if (attachToWindow) {
+      activity.setContentView(rootLayout);
+    }
+    return new FocusTestViews(activity, rootLayout, adUiView, outsideView);
+  }
+
+  private void startPrerollAd() {
+    imaAdsLoader.start(
+        adsMediaSource, TEST_DATA_SPEC, TEST_ADS_ID, adViewProvider, adsLoaderListener);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.LOADED, mockPrerollSingleAd));
+    videoAdPlayer.loadAd(TEST_AD_MEDIA_INFO, mockAdPodInfo);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.CONTENT_PAUSE_REQUESTED, mockPrerollSingleAd));
+    videoAdPlayer.playAd(TEST_AD_MEDIA_INFO);
+    fakePlayer.setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0);
+    fakePlayer.setPlaybackState(Player.STATE_READY);
+    adEventListener.onAdEvent(getAdEvent(AdEventType.STARTED, mockPrerollSingleAd));
+  }
+
+  private static void setUiModeType(int modeType) {
+    UiModeManager uiModeManager =
+        (UiModeManager) getApplicationContext().getSystemService(Context.UI_MODE_SERVICE);
+    shadowOf(uiModeManager).setCurrentModeType(modeType);
+  }
+
+  private static View createFocusableView(Context context) {
+    View view = new View(context);
+    view.setFocusable(true);
+    view.setFocusableInTouchMode(true);
+    return view;
+  }
+
   private static MediaItemData getInitialMediaItemData(int uid, @Nullable Object adsId) {
     return getInitialMediaItemData(uid, adsId, /* isPlaceholder= */ false);
   }
@@ -2031,5 +2293,20 @@ public final class ImaAdsLoaderTest {
                     .setIsPlaceholder(isPlaceholder)
                     .build()))
         .build();
+  }
+
+  private static final class FocusTestViews {
+    private final Activity activity;
+    private final LinearLayout rootLayout;
+    private final View adUiView;
+    private final View outsideView;
+
+    private FocusTestViews(
+        Activity activity, LinearLayout rootLayout, View adUiView, View outsideView) {
+      this.activity = activity;
+      this.rootLayout = rootLayout;
+      this.adUiView = adUiView;
+      this.outsideView = outsideView;
+    }
   }
 }

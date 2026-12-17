@@ -45,7 +45,17 @@ class PlayerPool<T : Player>(private val poolCapacity: Int, private val playerFa
   // - Native Cancellation Support: When a user is swiping quickly through a VerticalPager, they
   // might leave a page before the player even finishes loading. Because `Channel.receive()` is a
   // suspending function, it fully supports Coroutine cancellation.
-  private val availablePlayers = Channel<T>(Channel.UNLIMITED)
+  private val availablePlayers: Channel<T> =
+    Channel(
+      Channel.UNLIMITED,
+      onUndeliveredElement = { undeliveredPlayer ->
+        // Re-enqueue players whose receiving coroutine was cancelled before resuming so pool
+        // capacity never shrinks on concurrent yield + cancellation.
+        if (!isReleased) {
+          val unused = availablePlayers.trySend(undeliveredPlayer)
+        }
+      },
+    )
   private val allPlayers = mutableListOf<T>()
   private val activePlayers = mutableSetOf<T>()
   private var isReleased = false
@@ -74,6 +84,7 @@ class PlayerPool<T : Player>(private val poolCapacity: Int, private val playerFa
       return player
     }
     val player = availablePlayers.receive()
+    check(!isReleased) { "PlayerPool is already released" }
     activePlayers.add(player)
     return player
   }

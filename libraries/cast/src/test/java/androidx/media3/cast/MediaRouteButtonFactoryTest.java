@@ -44,7 +44,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -170,7 +169,6 @@ public final class MediaRouteButtonFactoryTest {
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
   }
 
-  @Ignore("Flaky: b/596707401")
   @Test
   public void setUpMediaRouteButton_withFailedInit_throwsExceptionWithListenableFuture() {
     cast.initialize(mockCastContextInitializer);
@@ -182,7 +180,7 @@ public final class MediaRouteButtonFactoryTest {
     listener.onComplete(mockCastContextTask);
     assertThat(cast.getCastContextLoadFailure()).isEqualTo(exception);
 
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     ListenableFuture<Void> future =
         MediaRouteButtonFactory.setUpMediaRouteButton(context, mediaRouteButton);
 
@@ -209,7 +207,7 @@ public final class MediaRouteButtonFactoryTest {
   public void setUpMediaRouteButton_withSuccessfulInit_setsSelector() throws Exception {
     cast = Cast.getSingletonInstance(mockCastContext);
 
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     ListenableFuture<Void> future =
         MediaRouteButtonFactory.setUpMediaRouteButton(context, mediaRouteButton);
 
@@ -217,11 +215,10 @@ public final class MediaRouteButtonFactoryTest {
     assertThat(mediaRouteButton.getRouteSelector()).isEqualTo(mediaRouteSelector);
   }
 
-  @Ignore("Flaky: b/596707401")
   @Test
   public void setUpMediaRouteButton_onBackgroundThread_throwsException() throws Exception {
     cast = Cast.getSingletonInstance(mockCastContext);
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     AtomicReference<Throwable> exceptionRef = new AtomicReference<>();
     CountDownLatch latch = new CountDownLatch(1);
 
@@ -239,5 +236,13 @@ public final class MediaRouteButtonFactoryTest {
 
     Throwable thrown = exceptionRef.get();
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
+  }
+
+  private MediaRouteButton createUnstyledMediaRouteButton() {
+    // Pass defStyleAttr = 0 to omit the default icon style so MediaRouteButton's constructor does
+    // not launch an unawaited AsyncTask that can outlive teardown.
+    // TODO: b/597041757 - Use new MediaRouteButton(context) once icon loading is deferred or
+    // controllable via an Executor.
+    return new MediaRouteButton(context, /* attrs= */ null, /* defStyleAttr= */ 0);
   }
 }

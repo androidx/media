@@ -705,15 +705,18 @@ public interface AudioSink {
 
   /**
    * Audio offload mode configuration. One of {@link #OFFLOAD_MODE_DISABLED}, {@link
-   * #OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED} or {@link #OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED}.
+   * #OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED}, {@link
+   * #OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED}, or {@link
+   * #OFFLOAD_MODE_PCM_OFFLOAD_ENABLED}.
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
   @IntDef({
     OFFLOAD_MODE_DISABLED,
-    OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED,
-    OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED
+    OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED,
+    OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED,
+    OFFLOAD_MODE_PCM_OFFLOAD_ENABLED
   })
   @interface OffloadMode {}
 
@@ -721,22 +724,38 @@ public interface AudioSink {
   int OFFLOAD_MODE_DISABLED = 0;
 
   /**
-   * The audio sink will prefer offload playback except in the case where both the track is gapless
-   * and the device does not support gapless offload playback.
+   * The audio sink will prefer encoded offload playback except in the case where both the track is
+   * gapless and the device does not support gapless offload playback.
    *
    * <p>Use this option to prioritize uninterrupted playback of consecutive audio tracks over power
    * savings.
    */
-  int OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED = 1;
+  int OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED = 1;
 
   /**
-   * The audio sink will prefer offload playback even if this might result in silence gaps between
-   * tracks.
+   * @deprecated Use {@link #OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED} instead.
+   */
+  @Deprecated
+  int OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED = OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED;
+
+  /**
+   * The audio sink will prefer encoded offload playback even if this might result in silence gaps
+   * between tracks.
    *
    * <p>Use this option to prioritize battery saving at the cost of a possible non seamless
    * transitions between tracks of the same album.
    */
-  int OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED = 2;
+  int OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED = 2;
+
+  /**
+   * @deprecated Use {@link #OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED} instead.
+   */
+  @Deprecated
+  int OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED =
+      OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED;
+
+  /** The audio sink will prefer PCM offload playback. */
+  int OFFLOAD_MODE_PCM_OFFLOAD_ENABLED = 3;
 
   /**
    * Sets the listener for sink events, which should be the audio renderer.

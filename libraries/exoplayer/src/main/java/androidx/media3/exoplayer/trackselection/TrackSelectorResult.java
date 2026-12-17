@@ -99,14 +99,18 @@ public final class TrackSelectorResult {
   }
 
   /**
-   * Returns whether this result is equivalent to {@code other} for all renderers.
+   * Returns whether this result is equivalent to {@code other} for all renderers and {@link
+   * #tracks}.
    *
    * @param other The other {@link TrackSelectorResult}. May be null, in which case {@code false}
    *     will be returned.
-   * @return Whether this result is equivalent to {@code other} for all renderers.
+   * @return Whether this result is equivalent to {@code other} for all renderers and {@link
+   *     #tracks}.
    */
   public boolean isEquivalent(@Nullable TrackSelectorResult other) {
-    if (other == null || other.selections.length != selections.length) {
+    if (other == null
+        || other.selections.length != selections.length
+        || !tracks.equals(other.tracks)) {
       return false;
     }
     for (int i = 0; i < selections.length; i++) {

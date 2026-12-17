@@ -312,11 +312,13 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
   private final @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
   private final RedirectedUriCache redirectedUriCache;
+  private final UnexpectedEndOfInputTracker unexpectedEndOfInputTracker;
 
   private @Nullable DataSpec dataSpec;
   private @Nullable HttpURLConnection connection;
   private @Nullable InputStream inputStream;
   private boolean transferStarted;
+
   private int responseCode;
   private long bytesToRead;
   private long bytesRead;
@@ -347,6 +349,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     this.requestProperties = new RequestProperties();
     this.keepPostFor302Redirects = keepPostFor302Redirects;
     this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
+    this.unexpectedEndOfInputTracker = new UnexpectedEndOfInputTracker(TAG);
   }
 
   @UnstableApi
@@ -421,6 +424,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     this.dataSpec = dataSpec;
     bytesRead = 0;
     bytesToRead = 0;
+    unexpectedEndOfInputTracker.reset();
     transferInitializing(dataSpec);
 
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
@@ -491,16 +495,23 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     // Determine the length of the data to be read, after skipping.
     boolean isCompressed = isCompressed(connection);
     if (!isCompressed) {
+      long contentLength =
+          HttpUtil.getContentLength(
+              connection.getHeaderField(HttpHeaders.CONTENT_LENGTH),
+              connection.getHeaderField(HttpHeaders.CONTENT_RANGE));
       if (dataSpec.length != C.LENGTH_UNSET) {
         bytesToRead = dataSpec.length;
       } else {
-        long contentLength =
-            HttpUtil.getContentLength(
-                connection.getHeaderField(HttpHeaders.CONTENT_LENGTH),
-                connection.getHeaderField(HttpHeaders.CONTENT_RANGE));
         bytesToRead =
             contentLength != C.LENGTH_UNSET ? (contentLength - bytesToSkip) : C.LENGTH_UNSET;
       }
+      unexpectedEndOfInputTracker.onOpen(
+          dataSpec,
+          responseCode,
+          contentLength,
+          bytesToSkip,
+          /* hasTransferEncoding= */ connection.getHeaderField(HttpHeaders.TRANSFER_ENCODING)
+              != null);
     } else {
       // Gzip is enabled. If the server opts to use gzip then the content length in the response
       // will be that of the compressed data, which isn't what we want. Always use the dataSpec
@@ -581,6 +592,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
         transferEnded();
       }
       redirectedUriCache.onClose();
+      unexpectedEndOfInputTracker.reset();
       connection = null;
       dataSpec = null;
       TrafficStats.clearThreadStatsTag();
@@ -862,6 +874,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
 
     int read = castNonNull(inputStream).read(buffer, offset, readLength);
     if (read == -1) {
+      unexpectedEndOfInputTracker.onEndOfInput(bytesRead);
       return C.RESULT_END_OF_INPUT;
     }
 

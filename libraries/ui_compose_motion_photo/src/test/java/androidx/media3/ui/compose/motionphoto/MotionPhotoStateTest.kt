@@ -325,29 +325,32 @@ class MotionPhotoStateTest {
   }
 
   @Test
-  fun showStillPhoto_duringPhotoCrossfadeAfterEnded_forcesPhotoWithoutRestartingRewind() =
-    runComposeUiTest {
-      val player = FakePlayer(bufferingDelayMs = 0)
-      val state = setContentWithPlayingMotionPhotoState(player)
-      mainClock.autoAdvance = false
-      player.setPosition(300L)
-      player.setPlaybackState(Player.STATE_ENDED)
-      runOnIdle { mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2) }
+  fun showStillPhoto_duringPhotoCrossfadeAfterEnded_forcesPhotoWithoutSeeking() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val state = setContentWithPlayingMotionPhotoState(player)
+    val overlay = state.registerNonOpaqueOverlay()
+    mainClock.autoAdvance = false
+    player.setPosition(300L)
+    player.setPlaybackState(Player.STATE_ENDED)
+    waitForIdle()
 
-      state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+    state.showStillPhoto()
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
-      assertThat(player.currentPosition).isEqualTo(0L)
+    assertThat(state.visualState.isPhotoVisible).isTrue()
+    assertThat(player.playWhenReady).isFalse()
+    assertThat(player.currentPosition).isEqualTo(300L)
 
-      // Switching to looping afterward keeps the still photo shown, confirming showStillPhoto()
-      // forced the still photo rather than leaving only the ended state.
-      state.config = MotionPhotoConfig.LOOP
+    completePhotoCrossfade(overlay)
 
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
-    }
+    assertThat(player.currentPosition).isEqualTo(0L)
+
+    // Switching to looping afterward keeps the still photo shown, confirming showStillPhoto()
+    // forced the still photo rather than leaving only the ended state.
+    state.config = MotionPhotoConfig.LOOP
+
+    assertThat(state.visualState.isPhotoVisible).isTrue()
+    assertThat(player.playWhenReady).isFalse()
+  }
 
   @Test
   fun config_whenLoopEnabledWhileStillPhotoRequested_keepsStillPhoto() = runComposeUiTest {
@@ -362,28 +365,27 @@ class MotionPhotoStateTest {
   }
 
   @Test
-  fun showStillPhoto_afterRenderingFirstFrame_pausesImmediatelyAndRewindsAfterTransitionDuration() =
-    runComposeUiTest {
-      val player = FakePlayer(bufferingDelayMs = 0)
-      val state = setContentWithPlayingMotionPhotoState(player)
-      mainClock.autoAdvance = false
-      player.setPosition(300L)
-      player.setPositionSupplierDrivenBy(mainClock.scheduler)
+  fun showStillPhoto_afterFirstFrame_pausesAndRewindsWhenOpaque() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val state = setContentWithPlayingMotionPhotoState(player)
+    val overlay = state.registerNonOpaqueOverlay()
+    mainClock.autoAdvance = false
+    player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
 
-      state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+    state.showStillPhoto()
 
-      // During the fade-in, the player is paused on its current frame without jumping to 0ms.
-      assertThat(state.visualState.isPhotoVisible).isTrue()
-      assertThat(player.playWhenReady).isFalse()
-      assertThat(player.currentPosition).isEqualTo(300L)
+    // During the fade-in, the player is paused on its current frame without jumping to 0ms.
+    assertThat(state.visualState.isPhotoVisible).isTrue()
+    assertThat(player.playWhenReady).isFalse()
+    assertThat(player.currentPosition).isEqualTo(300L)
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+    completePhotoCrossfade(overlay)
 
-      // Once transitionDurationMs elapses, the player rewinds underneath the opaque photo.
-      assertThat(player.currentPosition).isEqualTo(0L)
-      assertThat(player.playWhenReady).isFalse()
-    }
+    // Once the photo overlay reports full opacity, the player rewinds underneath it.
+    assertThat(player.currentPosition).isEqualTo(0L)
+    assertThat(player.playWhenReady).isFalse()
+  }
 
   @Test
   fun playMotion_afterPhotoCrossfadeCompletes_doesNotSeekAgainWhenResumingPlayback() =
@@ -400,9 +402,10 @@ class MotionPhotoStateTest {
             ),
         )
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+      completePhotoCrossfade(overlay)
       val listener = mock(Player.Listener::class.java)
       player.addListener(listener)
 

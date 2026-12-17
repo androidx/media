@@ -790,6 +790,13 @@ public interface ExoPlayer extends Player {
      * href="https://developer.android.com/media/platform/output#becoming-noisy">audio becoming
      * noisy</a> documentation for more information.
      *
+     * <p>When enabled, the player only handles audio becoming noisy events while it is in the
+     * {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING} states with {@code playWhenReady
+     * = true}, a non-zero {@link Player#getVolume() volume}, audio not disabled via {@link
+     * Player#setTrackSelectionParameters(TrackSelectionParameters)}, and a selected audio track
+     * (assuming audio is present initially before tracks load, and carrying over the previous audio
+     * track state across {@link Tracks#EMPTY} transitions).
+     *
      * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
      *     rerouted from a headset to device speakers.
      * @return This builder.
@@ -1973,6 +1980,13 @@ public interface ExoPlayer extends Player {
    * device speakers. See the <a
    * href="https://developer.android.com/guide/topics/media-apps/volume-and-earphones#becoming-noisy">audio
    * becoming noisy</a> documentation for more information.
+   *
+   * <p>When enabled, the player only handles audio becoming noisy events while it is in the {@link
+   * #STATE_READY} or {@link #STATE_BUFFERING} states with {@code playWhenReady = true}, a non-zero
+   * {@link #getVolume() volume}, audio not disabled via {@link
+   * #setTrackSelectionParameters(TrackSelectionParameters)}, and a selected audio track (assuming
+   * audio is present initially before tracks load, and carrying over the previous audio track state
+   * across {@link Tracks#EMPTY} transitions).
    *
    * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
    *     rerouted from a headset to device speakers.

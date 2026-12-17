@@ -15,6 +15,16 @@
         timeout messages queued on the application `Looper` when pending player
         events were flushed during listener removal, retaining
         `StuckPlayerDetector` and the `Player` until the timeout elapsed.
+    *   Add an `AudioBecomingNoisyManager` constructor taking a `Player` and a
+        `release()` method so it automatically observes player state.
+    *   Trigger `Player.Listener.onTracksChanged` on period transitions in
+        `SimpleBasePlayer` even when the new period has equal non-empty
+        `Tracks`, matching `ExoPlayer` and the documented `Player.Listener`
+        contract.
+    *   Fix an issue in `PlayerPool` where a yielded player could be dropped
+        from the pool if a suspended `acquire()` is cancelled before resuming.
+        Also prevent `acquire()` from returning an already-released player if
+        `release()` is called before it resumes.
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -92,6 +102,16 @@
     *   Work around a memory leak on Fire TV Stick 4K 2nd gen (`AFTKM`) when
         switching from a `PlaceholderSurface` to a video `Surface`
         ([#3634](https://github.com/androidx/media/issues/3634)).
+    *   Limit automatic audio becoming noisy handling to active, audible
+        playback. This is guarded by
+        `Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING`, which is
+        enabled in canary mode.
+    *   Keep tracks disabled by `ScrubbingModeParameters.disabledTrackTypes`
+        logically selected in `Player.getCurrentTracks()` and avoid
+        `Player.Listener.onTracksChanged` callbacks on scrubbing mode
+        transitions. This is guarded by
+        `Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING`, which is enabled in
+        canary mode.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
@@ -137,6 +157,10 @@
         `FragmentedMp4Extractor` when seeking to a `moof` that omits one or more
         tracks in a partially fragmented MP4
         ([#3548](https://github.com/androidx/media/issues/3548)).
+    *   MP4: Fix `SeekParameters.NEXT_SYNC` and `CLOSEST_SYNC` seeking in
+        `FragmentedMp4Extractor` when using `mfra` seek maps
+        (`FLAG_READ_MFRA_FOR_SEEK_MAP`), ignore empty or out-of-order `tfra`
+        entries, and extend short `moov` durations to cover indexed fragments.
     *   MP3: Add `Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION` to
         disable assuming a constant bitrate for streams without explicit seeking
         or bitrate metadata, allowing fallback to `FLAG_ENABLE_INDEX_SEEKING`
@@ -192,6 +216,14 @@
     *   Fix `MediaExtractorCompat.setDataSource()` to wrap unchecked exceptions
         and `OutOfMemoryError` from opening or initializing the input as an
         `IOException`, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to report
+        `MediaFormat.KEY_PROFILE` and `MediaFormat.KEY_LEVEL` for MPEG-4 video
+        tracks, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to populate
+        `MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION` and
+        `KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT` for MPEG-H audio tracks, and to
+        report compatible profile-level sets under `KEY_MPEGH_COMPATIBLE_SETS`
+        instead of the `csd-1` key, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
@@ -247,6 +279,10 @@
     *   Fix video joining timeout handling to stay in buffering until playback
         catches up instead of rendering a stale first frame when the joining
         deadline expires.
+    *   Fix an infinite loop and crash in `ObuParser` when parsing AV1 samples
+        with malformed LEB128 OBU sizes or metadata types, throwing
+        `ParserException` from `ObuParser.split()` and
+        `ObuParser.Metadata.parse()` on invalid encodings.
 *   Text:
     *   WebVTT: Adjust explicit negative `line` numbers for cues with explicit
         line breaks so the first line aligns with the specified viewport line,
@@ -282,6 +318,9 @@
     *   Limit the error response body read into
         `HttpDataSource.InvalidResponseCodeException.responseBody` in
         `HttpDataSource` implementations to 64 KiB.
+    *   Fix `RawResourceDataSource` to accept negative integer resource IDs in
+        `android.resource://` URIs, such as resources in dynamic feature modules
+        ([#3628](https://github.com/androidx/media/issues/3628)).
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -308,6 +347,10 @@
         control whether fragments must start at video key frames
         ([#3450](https://github.com/androidx/media/pull/3450)).
 *   IMA extension:
+    *   Fix an issue in `ImaAdsLoader` on Android TV where moving D-pad focus
+        back into the ad view group from outside during an active ad focused the
+        outer ad `WebView` instead of the skip button when
+        `setFocusSkipButtonWhenAvailable(true)` is enabled.
     *   Fix an issue in `ImaServerSideAdInsertionMediaSource` where calling
         `Player.replaceMediaItem` (or `replaceMediaItems`) could fail to
         preserve `Timeline.Window.tag` on timeline refreshes or prevent content
@@ -322,6 +365,12 @@
         legacy services only check for the presence of these keys. Similarly,
         remove these keys from `LibraryParams.extras` if they are `false` when a
         legacy `MediaBrowserCompat` connects to a `MediaLibraryService`.
+    *   Clean up the legacy browser service when a `MediaSession` is released. A
+        released session no longer sends updates to connected legacy
+        `MediaBrowserCompat` clients.
+    *   Trigger `Player.Listener.onTracksChanged` on period transitions in
+        `MediaController` even when the new period has equal non-empty `Tracks`,
+        matching `ExoPlayer` and the documented `Player.Listener` contract.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.
@@ -365,6 +414,10 @@
         default.
     *   Fix an issue in `media3-ui-compose-material3` where moving D-pad focus
         horizontally onto `ProgressSlider` triggered an unintended seek.
+    *   Fix an issue in
+        `WearUnsuitableOutputPlaybackSuppressionResolverListener` where playback
+        paused by audio becoming noisy right before audio output became
+        unsuitable would not auto-resume when a suitable output reconnected.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
@@ -424,6 +477,11 @@
         `onSessionResumeFailed()` was called for an active session, preventing
         `CastPlayer` from transferring playback back to the local player
         ([#3580](https://github.com/androidx/media/issues/3580)).
+    *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
+        a race condition when selecting a newly visible route via the system
+        output switcher, crashes when unparceling route descriptor bundles with
+        unknown `Parcelable` classes or unexpected types, and accessibility
+        click activation in `MediaRouteChooserDialog`.
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.
@@ -453,6 +511,8 @@
     *   Remove `DefaultDrmSessionManagerProvider.setDrmUserAgent(String)`. Pass
         a custom `DataSource.Factory` to
         `setDrmHttpDataSourceFactory(DataSource.Factory)` instead.
+    *   Remove `DefaultMediaSourceFactory.AdsLoaderProvider`. Use
+        `AdsLoader.Provider` instead.
     *   Remove `DefaultMuxer.Factory(long)`. Use
         `DefaultMuxer.Factory.setVideoDurationUs(long)` instead.
     *   Remove
@@ -473,6 +533,8 @@
         `LoadControl.getBackBufferDurationUs(PlayerId)` instead.
     *   Remove `LoadControl.onPrepared()`. Use
         `LoadControl.onPrepared(PlayerId)` instead.
+    *   Remove `LoadControl.onStopped()`. Use `LoadControl.onStopped(PlayerId)`
+        instead.
     *   Remove `MediaItem.Builder.setDrmForceDefaultLicenseUri(boolean)`. Use
         `MediaItem.Builder.setDrmConfiguration(DrmConfiguration)` and
         `MediaItem.DrmConfiguration.Builder.setForceDefaultLicenseUri(boolean)`
@@ -484,6 +546,11 @@
     *   Remove `MediaItem.Builder.setLiveMinPlaybackSpeed(float)`. Use
         `MediaItem.Builder.setLiveConfiguration(LiveConfiguration)` and
         `MediaItem.LiveConfiguration.Builder.setMinPlaybackSpeed(float)`
+        instead.
+    *   Remove
+        `MediaItem.DrmConfiguration.Builder.forceSessionsForAudioAndVideoTracks(boolean)`.
+        Use
+        `MediaItem.DrmConfiguration.Builder.setForceSessionsForAudioAndVideoTracks(boolean)`
         instead.
     *   Remove
         `MediaSourceEventListener.EventDispatcher.loadStarted(LoadEventInfo,
@@ -524,9 +591,21 @@
         `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
     *   Remove `Tracks.isTypeSupportedOrEmpty(int)`. Use
         `Tracks.containsType(int)` and `Tracks.isTypeSupported(int)` instead.
+    *   Remove `TsExtractor()`. Use `TsExtractor(SubtitleParser.Factory)`
+        instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,
         SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
         int)` instead.
+    *   Remove `TsExtractor(int, int, int)`. Use `TsExtractor(int, int,
+        SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
+        int)` instead.
+    *   Remove `TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory)`.
+        Use `TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+        TsPayloadReader.Factory, int)` instead.
+    *   Remove
+        `TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory, int)`. Use
+        `TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+        TsPayloadReader.Factory, int)` instead.
     *   Remove `UnrecognizedInputFormatException(String, Uri)`. Use
         `UnrecognizedInputFormatException(String, Uri, List)` instead.
 *   Build:

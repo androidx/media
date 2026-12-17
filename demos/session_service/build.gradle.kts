@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import org.gradle.kotlin.dsl.implementation
-
 plugins {
   id("media3.android-library")
   alias(libs.plugins.protobuf)
@@ -21,8 +19,6 @@ plugins {
 
 android {
   namespace = "androidx.media3.demo.session.service"
-
-  buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug") } }
 
   // The demo service module isn't indexed, and doesn't have translations.
   lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")

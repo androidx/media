@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -55,6 +56,7 @@ import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import com.google.common.util.concurrent.SettableFuture
+import com.google.errorprone.annotations.CanIgnoreReturnValue
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import org.junit.Rule
@@ -604,6 +606,256 @@ class MotionPhotoTest {
     waitForIdle()
 
     assertThat(player.videoOutput).isInstanceOf(TextureView::class.java)
+  }
+
+  @Test
+  fun motionPhoto_whenShowStillPhotoCalled_rewindsAfterCrossfadeCompletes() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val state =
+      setContentWithPlayingMotionPhoto(
+        player,
+        transitionDurationMs = 400L,
+        initialPositionMs = 300L,
+      )
+
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(200L)
+    waitForIdle()
+
+    // Mid-crossfade, playback is paused on the last frame without seeking yet.
+    assertThat(player.playWhenReady).isFalse()
+    assertThat(player.currentPosition).isEqualTo(300L)
+
+    mainClock.advanceTimeBy(250L)
+    waitForIdle()
+
+    // Once the still-photo crossfade animation reaches full opacity, the player rewinds.
+    assertThat(player.currentPosition).isEqualTo(0L)
+  }
+
+  @Test
+  fun motionPhoto_whenDisposedMidCrossfade_rewindsImmediately() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    var showMotionPhoto by mutableStateOf(true)
+    lateinit var state: MotionPhotoState
+    setContent {
+      state =
+        rememberMotionPhotoState(
+          player = player,
+          mediaItem = unresolvableMediaItem,
+          initialShowMotion = true,
+          initialConfig = MotionPhotoConfig(transitionDurationMs = 400L),
+        )
+      if (showMotionPhoto) {
+        MotionPhoto(state = state, modifier = Modifier.size(100.dp), photo = {})
+      }
+    }
+    waitForIdle()
+    player.renderFirstFrame(true)
+    waitForIdle()
+    mainClock.autoAdvance = false
+    player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(100L)
+    waitForIdle()
+    check(player.currentPosition == 300L)
+
+    // Unmounting MotionPhoto mid-crossfade releases the hold immediately without waiting out the
+    // remaining 300ms animation duration.
+    showMotionPhoto = false
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+
+    assertThat(player.currentPosition).isEqualTo(0L)
+  }
+
+  @Test
+  fun motionPhoto_transitionDurationZeroedMidCrossfade_keepsOriginalDuration() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val state =
+      setContentWithPlayingMotionPhoto(
+        player,
+        transitionDurationMs = 400L,
+        initialPositionMs = 300L,
+      )
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(100L)
+    waitForIdle()
+
+    state.config = state.config.copy(transitionDurationMs = 0L)
+    mainClock.advanceTimeBy(150L)
+    waitForIdle()
+
+    // The already-running animation keeps its original duration, so the rewind stays deferred.
+    assertThat(player.currentPosition).isEqualTo(300L)
+
+    mainClock.advanceTimeBy(200L)
+    waitForIdle()
+
+    assertThat(player.currentPosition).isEqualTo(0L)
+  }
+
+  @Test
+  fun motionPhoto_mediaItemChangedMidCrossfade_doesNotSeekPlayer() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val secondMediaItem = MediaItem.fromUri("file:///second_motion_photo.jpg")
+    var currentItem by mutableStateOf(unresolvableMediaItem)
+    lateinit var state: MotionPhotoState
+    setContent {
+      state =
+        rememberMotionPhotoState(
+          player = player,
+          mediaItem = currentItem,
+          initialShowMotion = true,
+          initialConfig = MotionPhotoConfig(transitionDurationMs = 400L),
+        )
+      MotionPhoto(state = state, modifier = Modifier.size(100.dp), photo = {})
+    }
+    waitForIdle()
+    player.renderFirstFrame(true)
+    waitForIdle()
+    mainClock.autoAdvance = false
+    player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(100L)
+    waitForIdle()
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    // Swapping mediaItem disposes DisposableEffect(state) for the leaving state before
+    // rememberMotionPhotoState cancels observe(); the leaving state must not seek the player.
+    currentItem = secondMediaItem
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+
+    assertThat(player.currentMediaItem).isEqualTo(secondMediaItem)
+    assertThat(seekPositionsMs).isEmpty()
+  }
+
+  @Test
+  fun motionPhoto_disposedWithStateMidCrossfade_doesNotSeekPlayer() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    var showScreen by mutableStateOf(true)
+    lateinit var state: MotionPhotoState
+    setContent {
+      if (showScreen) {
+        state =
+          rememberMotionPhotoState(
+            player = player,
+            mediaItem = unresolvableMediaItem,
+            initialShowMotion = true,
+            initialConfig = MotionPhotoConfig(transitionDurationMs = 400L),
+          )
+        MotionPhoto(state = state, modifier = Modifier.size(100.dp), photo = {})
+      }
+    }
+    waitForIdle()
+    player.renderFirstFrame(true)
+    waitForIdle()
+    mainClock.autoAdvance = false
+    player.setPosition(300L)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(100L)
+    waitForIdle()
+    val seekPositionsMs = recordSeekPositionsMs(player)
+
+    // Disposing both state and MotionPhoto together must not mutate the shared player.
+    showScreen = false
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+
+    assertThat(seekPositionsMs).isEmpty()
+    assertThat(player.currentPosition).isEqualTo(300L)
+  }
+
+  @Test
+  fun motionPhoto_whenPlaybackEnds_rewindsAfterCrossfadeCompletes() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    setContentWithPlayingMotionPhoto(player, transitionDurationMs = 400L, initialPositionMs = 300L)
+
+    player.setPlaybackState(Player.STATE_ENDED)
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(200L)
+    waitForIdle()
+
+    assertThat(player.playWhenReady).isFalse()
+    assertThat(player.currentPosition).isEqualTo(300L)
+
+    mainClock.advanceTimeBy(250L)
+    waitForIdle()
+
+    assertThat(player.currentPosition).isEqualTo(0L)
+  }
+
+  @Test
+  fun motionPhoto_playMotionMidCrossfade_cancelsRewindAndResumesMotion() = runComposeUiTest {
+    val player = FakePlayer(bufferingDelayMs = 0)
+    val state =
+      setContentWithPlayingMotionPhoto(
+        player,
+        transitionDurationMs = 400L,
+        initialPositionMs = 300L,
+      )
+    state.showStillPhoto()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+    mainClock.advanceTimeBy(100L)
+    waitForIdle()
+    check(player.currentPosition == 300L)
+
+    state.playMotion()
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+
+    assertThat(player.currentPosition).isEqualTo(0L)
+    assertThat(player.playWhenReady).isFalse()
+    assertThat(state.visualState.isPhotoVisible).isFalse()
+
+    player.setPosition(120L)
+    mainClock.advanceTimeBy(450L)
+    waitForIdle()
+
+    assertThat(player.playWhenReady).isTrue()
+    assertThat(player.currentPosition).isEqualTo(120L)
+  }
+
+  @CanIgnoreReturnValue
+  private fun ComposeUiTest.setContentWithPlayingMotionPhoto(
+    player: FakePlayer,
+    transitionDurationMs: Long,
+    initialPositionMs: Long,
+  ): MotionPhotoState {
+    lateinit var state: MotionPhotoState
+    setContent {
+      state =
+        rememberMotionPhotoState(
+          player = player,
+          mediaItem = unresolvableMediaItem,
+          initialShowMotion = true,
+          initialConfig = MotionPhotoConfig(transitionDurationMs = transitionDurationMs),
+        )
+      MotionPhoto(state = state, modifier = Modifier.size(100.dp), photo = {})
+    }
+    waitForIdle()
+    player.renderFirstFrame(true)
+    waitForIdle()
+    mainClock.autoAdvance = false
+    player.setPosition(initialPositionMs)
+    player.setPositionSupplierDrivenBy(mainClock.scheduler)
+    return state
   }
 
   private fun <T : View> findViewWithType(root: View, clazz: Class<T>): T? {

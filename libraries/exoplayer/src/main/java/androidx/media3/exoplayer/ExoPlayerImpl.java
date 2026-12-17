@@ -192,6 +192,7 @@ import org.jspecify.annotations.Nullable;
   private final @Nullable VirtualDeviceIdChangeListener virtualDeviceIdChangeListener;
   private final CodecParameterListenerManager audioListenerManager;
   private final CodecParameterListenerManager videoListenerManager;
+  private final boolean keepTracksSelectedDuringScrubbing;
 
   private @RepeatMode int repeatMode;
   private boolean shuffleModeEnabled;
@@ -313,6 +314,8 @@ import org.jspecify.annotations.Nullable;
       this.seekForwardIncrementMs = builder.seekForwardIncrementMs;
       this.maxSeekToPreviousPositionMs = builder.maxSeekToPreviousPositionMs;
       this.scrubbingModeParameters = builder.scrubbingModeParameters;
+      this.keepTracksSelectedDuringScrubbing =
+          Flags.isEnabled(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
       this.pauseAtEndOfMediaItems = builder.pauseAtEndOfMediaItems;
       this.enforceAdPlaybackOnTimelineRefresh = builder.enforceAdPlaybackOnTimelineRefresh;
       this.applicationLooper = builder.looper;
@@ -442,7 +445,7 @@ import org.jspecify.annotations.Nullable;
       });
       audioBecomingNoisyManager =
           new AudioBecomingNoisyManager(
-              builder.context, playbackLooper, builder.looper, componentListener, clock);
+              builder.context, /* player= */ this, playbackLooper, componentListener, clock);
       audioBecomingNoisyManager.setEnabled(builder.handleAudioBecomingNoisy);
 
       if (builder.suppressPlaybackOnUnsuitableOutput) {
@@ -1134,7 +1137,7 @@ import org.jspecify.annotations.Nullable;
             + MediaLibraryInfo.registeredModules()
             + "]");
     verifyApplicationThread();
-    audioBecomingNoisyManager.setEnabled(false);
+    audioBecomingNoisyManager.release();
     if (streamVolumeManager != null) {
       streamVolumeManager.release();
     }
@@ -1357,7 +1360,7 @@ import org.jspecify.annotations.Nullable;
   public TrackSelectionParameters getTrackSelectionParameters() {
     verifyApplicationThread();
     TrackSelectionParameters parameters = trackSelector.getParameters();
-    return scrubbingModeEnabled
+    return !keepTracksSelectedDuringScrubbing && scrubbingModeEnabled
         ? parameters
             .buildUpon()
             .setDisabledTrackTypes(disabledTrackTypesWithoutScrubbingMode)
@@ -1373,7 +1376,7 @@ import org.jspecify.annotations.Nullable;
     }
     TrackSelectionParameters publicParametersBeforeUpdate = getTrackSelectionParameters();
     TrackSelectionParameters internalParameters;
-    if (scrubbingModeEnabled) {
+    if (!keepTracksSelectedDuringScrubbing && scrubbingModeEnabled) {
       this.disabledTrackTypesWithoutScrubbingMode = parameters.disabledTrackTypes;
       internalParameters =
           addDisabledTrackTypes(parameters, scrubbingModeParameters.disabledTrackTypes);
@@ -1730,7 +1733,8 @@ import org.jspecify.annotations.Nullable;
       return;
     }
     this.scrubbingModeEnabled = scrubbingModeEnabled;
-    if (!scrubbingModeParameters.disabledTrackTypes.isEmpty()
+    if (!keepTracksSelectedDuringScrubbing
+        && !scrubbingModeParameters.disabledTrackTypes.isEmpty()
         && trackSelector.isSetParametersSupported()) {
       TrackSelectionParameters previousTrackSelectionParameters = trackSelector.getParameters();
       TrackSelectionParameters newTrackSelectionParameters;
@@ -1773,7 +1777,8 @@ import org.jspecify.annotations.Nullable;
     ScrubbingModeParameters previousParameters = this.scrubbingModeParameters;
     this.scrubbingModeParameters = scrubbingModeParameters;
     internalPlayer.setScrubbingModeParameters(scrubbingModeParameters);
-    if (scrubbingModeEnabled
+    if (!keepTracksSelectedDuringScrubbing
+        && scrubbingModeEnabled
         && trackSelector.isSetParametersSupported()
         && !previousParameters.disabledTrackTypes.equals(
             scrubbingModeParameters.disabledTrackTypes)) {
@@ -2361,7 +2366,9 @@ import org.jspecify.annotations.Nullable;
     }
     MediaMetadata newMediaMetadata = buildUpdatedMediaMetadata();
     boolean metadataChanged = !newMediaMetadata.equals(mediaMetadata);
-    mediaMetadata = newMediaMetadata;
+    if (metadataChanged || newMediaMetadata.extras != mediaMetadata.extras) {
+      mediaMetadata = newMediaMetadata;
+    }
     boolean playWhenReadyChanged =
         previousPlaybackInfo.playWhenReady != newPlaybackInfo.playWhenReady;
     boolean playbackStateChanged =
@@ -2410,9 +2417,15 @@ import org.jspecify.annotations.Nullable;
     }
     if (previousPlaybackInfo.trackSelectorResult != newPlaybackInfo.trackSelectorResult) {
       trackSelector.onSelectionActivated(newPlaybackInfo.trackSelectorResult.info);
-      listeners.queueEvent(
-          Player.EVENT_TRACKS_CHANGED,
-          listener -> listener.onTracksChanged(newPlaybackInfo.trackSelectorResult.tracks));
+      if (!keepTracksSelectedDuringScrubbing
+          || !previousPlaybackInfo.periodId.equals(newPlaybackInfo.periodId)
+          || previousPlaybackInfo.trackSelectorResult == emptyTrackSelectorResult
+          || !previousPlaybackInfo.trackSelectorResult.tracks.equals(
+              newPlaybackInfo.trackSelectorResult.tracks)) {
+        listeners.queueEvent(
+            Player.EVENT_TRACKS_CHANGED,
+            listener -> listener.onTracksChanged(newPlaybackInfo.trackSelectorResult.tracks));
+      }
     }
     if (metadataChanged) {
       final MediaMetadata finalMediaMetadata = mediaMetadata;

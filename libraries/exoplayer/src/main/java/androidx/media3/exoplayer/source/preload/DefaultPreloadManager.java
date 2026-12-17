@@ -28,6 +28,7 @@ import android.os.Process;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
@@ -784,6 +785,11 @@ public final class DefaultPreloadManager
       // removed from DefaultPreloadManager (unless setRemoveCachedContentOnSourceRelease(false)
       // is set).
       preloadMediaSource.clearAsync();
+    } else if (Flags.isEnabled(Flags.FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE)
+        && targetPreloadStatus.stage == PreloadStatus.STAGE_TRACKS_SELECTED) {
+      // Clear only if samples were already loaded after track selection, so sources already at
+      // STAGE_TRACKS_SELECTED keep their prepared MediaPeriod without re-preparing.
+      preloadMediaSource.clearIfLoadedAsync();
     }
   }
 

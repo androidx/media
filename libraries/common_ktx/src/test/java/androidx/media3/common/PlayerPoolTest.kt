@@ -18,11 +18,13 @@ package androidx.media3.common
 import androidx.media3.test.utils.StubExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -56,13 +58,9 @@ class PlayerPoolTest {
 
   @Test
   fun constructor_withNonPositiveCapacity_throwsException() {
-    assertThrows(IllegalArgumentException::class.java) {
-      PlayerPool(poolCapacity = 0) { TrackingPlayer() }
-    }
+    assertFailsWith<IllegalArgumentException> { PlayerPool(poolCapacity = 0) { TrackingPlayer() } }
 
-    assertThrows(IllegalArgumentException::class.java) {
-      PlayerPool(poolCapacity = -1) { TrackingPlayer() }
-    }
+    assertFailsWith<IllegalArgumentException> { PlayerPool(poolCapacity = -1) { TrackingPlayer() } }
   }
 
   @Test
@@ -125,6 +123,95 @@ class PlayerPoolTest {
   }
 
   @Test
+  fun acquire_cancelledAfterYieldBeforeResume_reusesPlayerForNextAcquire() = runTest {
+    var factoryCalls = 0
+    val pool =
+      PlayerPool(poolCapacity = 1) {
+        factoryCalls++
+        TrackingPlayer()
+      }
+    val player1 = pool.acquire()
+    val cancelledWaiter = async { pool.acquire() }
+    runCurrent()
+
+    pool.yield(player1)
+    cancelledWaiter.cancel()
+    val nextWaiter = async { pool.acquire() }
+    advanceUntilIdle()
+
+    assertThat(cancelledWaiter.isCancelled).isTrue()
+    assertThat(nextWaiter.isCompleted).isTrue()
+    assertThat(nextWaiter.await()).isSameInstanceAs(player1)
+    assertThat(factoryCalls).isEqualTo(1)
+  }
+
+  @Test
+  fun acquire_firstWaiterCancelledAfterYield_resumesSecondWaiter() = runTest {
+    var factoryCalls = 0
+    val pool =
+      PlayerPool(poolCapacity = 1) {
+        factoryCalls++
+        TrackingPlayer()
+      }
+    val player1 = pool.acquire()
+    val cancelledWaiter = async { pool.acquire() }
+    val secondWaiter = async { pool.acquire() }
+    runCurrent()
+
+    pool.yield(player1)
+    cancelledWaiter.cancel()
+    advanceUntilIdle()
+
+    assertThat(cancelledWaiter.isCancelled).isTrue()
+    assertThat(secondWaiter.isCompleted).isTrue()
+    assertThat(secondWaiter.await()).isSameInstanceAs(player1)
+    assertThat(factoryCalls).isEqualTo(1)
+  }
+
+  @Test
+  fun acquire_releasedAfterYieldBeforeResume_throwsIllegalStateException() = runTest {
+    val pool = PlayerPool(poolCapacity = 1) { TrackingPlayer() }
+    val player = pool.acquire()
+    val acquireException = async { assertFailsWith<IllegalStateException> { pool.acquire() } }
+    runCurrent()
+
+    pool.yield(player)
+    pool.release()
+    advanceUntilIdle()
+
+    assertThat(acquireException.isCompleted).isTrue()
+    assertThat(acquireException.await()).hasMessageThat().contains("PlayerPool is already released")
+    assertThat(player.releaseCount).isEqualTo(1)
+  }
+
+  @Test
+  fun release_afterCancelledAcquireBeforeResume_releasesPlayerOnce() = runTest {
+    val pool = PlayerPool(poolCapacity = 1) { TrackingPlayer() }
+    val player = pool.acquire()
+    val cancelledWaiter = async { pool.acquire() }
+    runCurrent()
+
+    pool.yield(player)
+    cancelledWaiter.cancel()
+    pool.release()
+    advanceUntilIdle()
+
+    assertThat(cancelledWaiter.isCancelled).isTrue()
+    assertThat(player.releaseCount).isEqualTo(1)
+  }
+
+  @Test
+  fun release_withIdlePlayer_releasesPlayerOnce() = runTest {
+    val pool = PlayerPool(poolCapacity = 1) { TrackingPlayer() }
+    val player = pool.acquire()
+    pool.yield(player)
+
+    pool.release()
+
+    assertThat(player.releaseCount).isEqualTo(1)
+  }
+
+  @Test
   fun release_releasesAllPlayersAndFailsSubsequentAcquisitions() = runTest {
     val pool = PlayerPool(poolCapacity = 2) { TrackingPlayer() }
     val player1 = pool.acquire()
@@ -134,10 +221,8 @@ class PlayerPoolTest {
 
     assertThat(player1.releaseCount).isEqualTo(1)
     assertThat(player2.releaseCount).isEqualTo(1)
-
-    val result = runCatching { pool.acquire() }
-    assertThat(result.exceptionOrNull()).isInstanceOf(IllegalStateException::class.java)
-    assertThat(result.exceptionOrNull()).hasMessageThat().contains("PlayerPool is already released")
+    val exception = assertFailsWith<IllegalStateException> { pool.acquire() }
+    assertThat(exception).hasMessageThat().contains("PlayerPool is already released")
   }
 
   @Test

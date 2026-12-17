@@ -341,8 +341,7 @@ import org.jspecify.annotations.Nullable;
             playerWrapper.removeListener(playerListener);
           }
           if (stubsReleased.compareAndSet(false, true)) {
-            sessionLegacyStub.release();
-            sessionStub.release();
+            releaseStubs();
           }
           latch.countDown();
         });
@@ -360,12 +359,20 @@ import org.jspecify.annotations.Nullable;
           // Regular release on the looper thread timed out. We attempt to release stub resources
           // on the main thread instead as an emergency path, ignoring any wrong-thread errors that
           // might throw in unlucky scenarios.
-          sessionLegacyStub.release();
-          sessionStub.release();
+          releaseStubs();
         } catch (RuntimeException e) {
           Log.w(TAG, "Exception thrown during emergency main thread release fallback", e);
         }
       }
+    }
+  }
+
+  private void releaseStubs() {
+    sessionLegacyStub.release();
+    sessionStub.release();
+    @Nullable MediaSessionServiceLegacyStub legacyBrowserService = getLegacyBrowserService();
+    if (legacyBrowserService != null) {
+      legacyBrowserService.release();
     }
   }
 
@@ -436,7 +443,7 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
-   * Returns whether the given {@link ControllerInfo} belongs to the the System UI controller.
+   * Returns whether the given {@link ControllerInfo} belongs to the System UI controller.
    *
    * @param controllerInfo The controller info.
    * @return Whether the controller info belongs to the System UI controller.
@@ -1212,6 +1219,9 @@ import org.jspecify.annotations.Nullable;
   protected @Nullable IBinder getLegacyBrowserServiceBinder() {
     MediaSessionServiceLegacyStub legacyStub;
     synchronized (lock) {
+      if (closed) {
+        return null;
+      }
       if (browserServiceLegacyStub == null) {
         browserServiceLegacyStub =
             createLegacyBrowserService(sessionLegacyStub.getSessionCompat().getSessionToken());

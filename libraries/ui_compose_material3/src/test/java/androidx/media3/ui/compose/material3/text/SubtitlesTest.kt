@@ -18,11 +18,17 @@ package androidx.media3.ui.compose.material3.text
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.text.SpannableString
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
 import android.view.accessibility.CaptioningManager
 import android.view.accessibility.CaptioningManager.CaptionStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -35,20 +41,24 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
+import androidx.core.text.set
 import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.text.CueUtil
+import androidx.media3.common.text.SubtitleStyle
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.material3.R
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -169,6 +179,91 @@ class SubtitlesTest {
       with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp() }
     assertThat(fontSize.value).isWithin(0.01f).of(expectedFontSize.value)
   }
+
+  @Test
+  fun subtitles_customStyle_overridesUserStyle() = runComposeUiTest {
+    setUserStyle(foregroundColor = Color.Yellow)
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+    val customStyle =
+      SubtitleStyle.Builder().setForegroundColor(android.graphics.Color.CYAN).build()
+
+    setContent { Subtitles(player = player, style = customStyle) }
+
+    val style = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style
+    assertThat(style.color).isEqualTo(Color.Cyan)
+  }
+
+  @Test
+  fun subtitles_embeddedStylingNone_ignoresEmbeddedSpansAndCueSize() = runComposeUiTest {
+    val text = SpannableString("Hello")
+    text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+    val cue = Cue.Builder().setText(text).setTextSize(0.2f, Cue.TEXT_SIZE_TYPE_FRACTIONAL).build()
+
+    setSubtitlesContent(
+      listOf(cue),
+      viewportSize = VIEWPORT,
+      embeddedStyling = EMBEDDED_STYLING_NONE,
+    )
+
+    val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+    assertThat(layoutInput.text.spanStyles).isEmpty()
+    assertThat(layoutInput.style.fontSize.value)
+      .isWithin(0.01f)
+      .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * VIEWPORT.height).toSp().value })
+  }
+
+  @Test
+  fun subtitles_embeddedStylingNoFontSizes_ignoresSizeSpansAndCueSizeKeepsColorSpan() =
+    runComposeUiTest {
+      val text = SpannableString("Hello")
+      text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+      text[0, 5] = AbsoluteSizeSpan(40)
+      val cue = Cue.Builder().setText(text).setTextSize(0.2f, Cue.TEXT_SIZE_TYPE_FRACTIONAL).build()
+
+      setSubtitlesContent(
+        listOf(cue),
+        viewportSize = VIEWPORT,
+        embeddedStyling = EMBEDDED_STYLING_NO_FONT_SIZES,
+      )
+
+      val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+      assertThat(layoutInput.text.spanStyles.map { it.item })
+        .containsExactly(SpanStyle(color = Color.Red))
+      assertThat(layoutInput.style.fontSize.value)
+        .isWithin(0.01f)
+        .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * VIEWPORT.height).toSp().value })
+    }
+
+  @Test
+  fun subtitles_withEmbeddedStylingChangedWhileCuesShown_restylesCues() = runComposeUiTest {
+    val text = SpannableString("Hello")
+    text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+    val player =
+      FakePlayer().apply {
+        setCurrentCues(CueGroup(listOf(Cue.Builder().setText(text).build()), 0))
+      }
+    var embeddedStyling: @EmbeddedStyling Int by mutableIntStateOf(EMBEDDED_STYLING_ALL)
+    setContent { Subtitles(player = player, embeddedStyling = embeddedStyling) }
+
+    embeddedStyling = EMBEDDED_STYLING_NONE
+    waitForIdle()
+
+    val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+    assertThat(layoutInput.text.spanStyles).isEmpty()
+  }
+
+  @Test
+  fun subtitles_withUnrecognizedEmbeddedStyling_throwsIllegalArgumentException() =
+    runComposeUiTest {
+      assertThrows(IllegalArgumentException::class.java) {
+        setSubtitlesContent(
+          listOf(Cue.Builder().setText("Hello").build()),
+          viewportSize = VIEWPORT,
+          embeddedStyling = 3,
+        )
+      }
+    }
 
   @Test
   fun subtitles_textCueWithoutPositionAndLine_fallsBackToDefaultPositions() = runComposeUiTest {
@@ -637,19 +732,37 @@ class SubtitlesTest {
     setSubtitlesContent(listOf(cue), viewportSize)
   }
 
-  private fun ComposeUiTest.setSubtitlesContent(cues: List<Cue>, viewportSize: IntSize) {
-    setSubtitlesContent(FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }, viewportSize)
+  private fun ComposeUiTest.setSubtitlesContent(
+    cues: List<Cue>,
+    viewportSize: IntSize,
+    embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
+  ) {
+    setSubtitlesContent(
+      FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) },
+      viewportSize,
+      embeddedStyling = embeddedStyling,
+    )
   }
 
   /**
    * Sets the content to [Subtitles] for [player] in a [Box] of [viewportSize] at the root's origin,
    * so positions are relative to the viewport.
    */
-  private fun ComposeUiTest.setSubtitlesContent(player: Player, viewportSize: IntSize) {
+  private fun ComposeUiTest.setSubtitlesContent(
+    player: Player,
+    viewportSize: IntSize,
+    embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
+  ) {
     setContent {
       val size =
         with(LocalDensity.current) { DpSize(viewportSize.width.toDp(), viewportSize.height.toDp()) }
-      Box(Modifier.size(size)) { Subtitles(player = player, modifier = Modifier.fillMaxSize()) }
+      Box(Modifier.size(size)) {
+        Subtitles(
+          player = player,
+          modifier = Modifier.fillMaxSize(),
+          embeddedStyling = embeddedStyling,
+        )
+      }
     }
   }
 
