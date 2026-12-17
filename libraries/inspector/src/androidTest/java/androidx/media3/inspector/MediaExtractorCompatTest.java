@@ -45,6 +45,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.common.util.Util;
 import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
@@ -2090,6 +2091,107 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mha1CodecsDiffersFromConfig_prefersCodecs() throws IOException {
+    // mpegh3daConfig: pli=0x10, sfi=3, coreSbr=1, speakerLayoutType=0, cicp=6.
+    byte[] mpeghConfig = TestUtil.createByteArray(0x10, 0x19, 0x01, 0x80);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setCodecs("mha1.0D")
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isEqualTo(6);
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghEmptyConfigWithCompatibleSets_omitsCsd() throws IOException {
+    byte[] compatibleSets = new byte[] {0x10};
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHM1)
+            .setCodecs("mhm1.0B")
+            .setInitializationData(ImmutableList.of(Util.EMPTY_BYTE_ARRAY, compatibleSets))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0B);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+    assertThat(mediaFormat.getByteBuffer(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS))
+        .isEqualTo(ByteBuffer.wrap(compatibleSets));
+    assertThat(mediaFormat.containsKey("csd-0")).isFalse();
+    assertThat(mediaFormat.containsKey("csd-1")).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghCustomSampleRate_returnsMpeghKeys() throws IOException {
+    // mpegh3daConfig: pli=0x10, sfi=0x1F (custom 48000 Hz), coreSbr=1, speakerLayoutType=0, cicp=6.
+    byte[] mpeghConfig = TestUtil.createByteArray(0x10, 0xF8, 0x05, 0xDC, 0x01, 0x01, 0x80);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x10);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isEqualTo(6);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghNonCicpLayout_omitsReferenceChannelLayout() throws IOException {
+    // mpegh3daConfig: pli=0x0D, sfi=3, coreSbr=1, speakerLayoutType=1 (non-CICP).
+    byte[] mpeghConfig = TestUtil.createByteArray(0x0D, 0x19, 0x10, 0x00);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghTruncatedConfig_omitsMpeghKeys() throws IOException {
+    // Truncated after 16 bits (needs at least 20 bits to reach speakerLayoutType).
+    byte[] truncatedMpeghConfig = TestUtil.createByteArray(0x0D, 0x19);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(truncatedMpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+  }
+
+  @Test
   public void setDataSource_withFileDescriptor_closesDuplicatedFileDescriptorOnRelease()
       throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
@@ -2268,9 +2370,17 @@ public class MediaExtractorCompatTest {
         sampleData);
   }
 
+  private void queueAudioTrack(Format format) {
+    queueTrack(C.TRACK_TYPE_AUDIO, format);
+  }
+
   private void queueVideoTrack(Format format) {
+    queueTrack(C.TRACK_TYPE_VIDEO, format);
+  }
+
+  private void queueTrack(@C.TrackType int trackType, Format format) {
     fakeExtractor.addReadAction((input, seekPosition) -> {
-      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+      TrackOutput output = extractorOutput.track(/* id= */ 0, trackType);
       extractorOutput.endTracks();
       output.format(format);
       return Extractor.RESULT_CONTINUE;

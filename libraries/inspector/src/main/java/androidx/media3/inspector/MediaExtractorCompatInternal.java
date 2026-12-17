@@ -50,6 +50,7 @@ import androidx.media3.common.ParserException;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
+import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.NalUnitUtil;
@@ -82,6 +83,7 @@ import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.TrackOutput;
 import androidx.media3.extractor.mp4.PsshAtomUtil;
+import com.google.common.collect.ImmutableList;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
@@ -1131,7 +1133,8 @@ import org.jspecify.annotations.Nullable;
         // MediaFormat.removeKey requires API 29, so prevent the key from being set instead.
         format = format.buildUpon().setFrameRate(Format.NO_VALUE).build();
       }
-      MediaFormat mediaFormatResult = MediaFormatUtil.createMediaFormatFromFormat(format);
+      MediaFormat mediaFormatResult =
+          MediaFormatUtil.createMediaFormatFromFormat(stripMpeghNonCsdInitializationData(format));
       if (frameRate > 0) {
         mediaFormatResult.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
       }
@@ -1155,6 +1158,7 @@ import org.jspecify.annotations.Nullable;
           mediaFormatResult.setInteger(MediaFormat.KEY_AAC_PROFILE, profileAndLevel.first);
         }
       }
+      maybePopulateMpeghKeys(format, mediaFormatResult);
       return mediaFormatResult;
     }
 
@@ -1349,6 +1353,93 @@ import org.jspecify.annotations.Nullable;
         default:
           return null;
       }
+    }
+
+    private static boolean isMpeghFormat(Format format) {
+      return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_MPEGH_MHA1)
+          || Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_MPEGH_MHM1);
+    }
+
+    private static Format stripMpeghNonCsdInitializationData(Format format) {
+      if (!isMpeghFormat(format) || format.initializationData.isEmpty()) {
+        return format;
+      }
+      // Keep non-empty mpegh3daConfig (index 0) as csd-0; compatible sets (index 1) aren't CSD.
+      byte[] mpeghConfig = format.initializationData.get(0);
+      if (format.initializationData.size() == 1 && mpeghConfig.length > 0) {
+        return format;
+      }
+      return format
+          .buildUpon()
+          .setInitializationData(
+              mpeghConfig.length > 0 ? ImmutableList.of(mpeghConfig) : ImmutableList.of())
+          .build();
+    }
+
+    @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+    private static void maybePopulateMpeghKeys(Format format, MediaFormat mediaFormatResult) {
+      if (!isMpeghFormat(format)) {
+        return;
+      }
+      int profileLevelIndication = parseMpeghProfileLevelFromCodecs(format.codecs);
+      MediaFormatUtil.maybeSetInteger(
+          mediaFormatResult,
+          MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION,
+          profileLevelIndication);
+      if (format.initializationData.size() > 1) {
+        byte[] compatibleSets = format.initializationData.get(1);
+        if (compatibleSets.length > 0) {
+          mediaFormatResult.setByteBuffer(
+              MediaFormat.KEY_MPEGH_COMPATIBLE_SETS, ByteBuffer.wrap(compatibleSets));
+        }
+      }
+      if (format.initializationData.isEmpty()) {
+        return;
+      }
+      ParsableBitArray bitArray = new ParsableBitArray(format.initializationData.get(0));
+      // See ISO/IEC 23008-3, Table 15 (mpegh3daConfig) and Table 18 (SpeakerConfig3d).
+      if (bitArray.bitsLeft() < 13) {
+        return;
+      }
+      int configProfileLevelIndication = bitArray.readBits(8);
+      int samplingFrequencyIndex = bitArray.readBits(5);
+      int remainingHeaderBits = (samplingFrequencyIndex == 0x1F ? 24 : 0) + 5;
+      if (bitArray.bitsLeft() < remainingHeaderBits + 2) {
+        return;
+      }
+      // Skip usacSamplingFrequency (if present), coreSbrFrameLengthIndex (3), cfg_reserved (1),
+      // and receiverDelayCompensation (1).
+      bitArray.skipBits(remainingHeaderBits);
+      int speakerLayoutType = bitArray.readBits(2);
+      // Ignore truncated configs rather than emitting partial keys.
+      if (speakerLayoutType == 0 && bitArray.bitsLeft() < 6) {
+        return;
+      }
+      if (profileLevelIndication == Format.NO_VALUE) {
+        mediaFormatResult.setInteger(
+            MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION, configProfileLevelIndication);
+      }
+      // Only CICP layouts (speakerLayoutType == 0) carry the layout index in mpegh3daConfig
+      // (unlike platform MediaExtractor, which reads mhaC's referenceChannelLayout byte directly).
+      if (speakerLayoutType == 0) {
+        mediaFormatResult.setInteger(
+            MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT, bitArray.readBits(6));
+      }
+    }
+
+    private static int parseMpeghProfileLevelFromCodecs(@Nullable String codecs) {
+      // Expected format: "mha1.XX" or "mhm1.XX" (two hex digits for profile-level indication).
+      if (codecs == null
+          || codecs.length() != 7
+          || (!codecs.startsWith("mha1.") && !codecs.startsWith("mhm1."))) {
+        return Format.NO_VALUE;
+      }
+      int highNibble = Character.digit(codecs.charAt(5), /* radix= */ 16);
+      int lowNibble = Character.digit(codecs.charAt(6), /* radix= */ 16);
+      if (highNibble < 0 || lowNibble < 0) {
+        return Format.NO_VALUE;
+      }
+      return (highNibble << 4) | lowNibble;
     }
 
     private Format getFormat(
