@@ -52,6 +52,11 @@ public final class AudioBecomingNoisyManager {
   private static final String THREAD_NAME = "ExoPlayer:AudioBecomingNoisyManager";
   private static final int UNREACTIVE_BACKGROUND_HANDLER_UNREGISTER_DELAY_MS = 1000;
 
+  // Delay before notifying the listener to avoid races with rapid player state transitions and
+  // give custom app handling a chance to run first. Safe against speaker bleed because Android
+  // delays rerouting audio to device speakers by a full second.
+  private static final int BECOMING_NOISY_DELAY_MS = 50;
+
   private final AudioBecomingNoisyManagerInternal managerInternal;
   private final HandlerWrapper backgroundHandler;
   private final HandlerWrapper mainHandler;
@@ -328,22 +333,27 @@ public final class AudioBecomingNoisyManager {
   }
 
   private final class AudioBecomingNoisyReceiver extends BroadcastReceiver {
-    private final Listener listener;
+    private final Runnable callListenerIfEnabledRunnable;
 
     private AudioBecomingNoisyReceiver(Listener listener) {
-      this.listener = listener;
+      this.callListenerIfEnabledRunnable =
+          () -> {
+            if (isReceiverEnabled) {
+              listener.onAudioBecomingNoisy();
+            }
+          };
     }
 
     @Override
     public void onReceive(Context context, Intent intent) {
       if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-        eventHandler.post(this::callListenerIfEnabled);
-      }
-    }
-
-    private void callListenerIfEnabled() {
-      if (isReceiverEnabled) {
-        listener.onAudioBecomingNoisy();
+        if (player != null
+            && Flags.isEnabled(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING)) {
+          eventHandler.removeCallbacks(callListenerIfEnabledRunnable);
+          eventHandler.postDelayed(callListenerIfEnabledRunnable, BECOMING_NOISY_DELAY_MS);
+        } else {
+          eventHandler.post(callListenerIfEnabledRunnable);
+        }
       }
     }
   }

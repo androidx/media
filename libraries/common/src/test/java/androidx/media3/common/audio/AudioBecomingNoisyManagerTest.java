@@ -399,7 +399,7 @@ public final class AudioBecomingNoisyManagerTest {
     ShadowLooper.idleMainLooper();
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhileIdle = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -416,7 +416,7 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhilePlaying = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -433,7 +433,7 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_BUFFERING);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhileBuffering = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -467,7 +467,7 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_IDLE);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhenIdle = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -490,11 +490,11 @@ public final class AudioBecomingNoisyManagerTest {
     ShadowLooper.idleMainLooper();
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterEnable = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.setEnabled(false);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterDisable = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -514,7 +514,7 @@ public final class AudioBecomingNoisyManagerTest {
     ShadowLooper.idleMainLooper();
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterSync = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -544,7 +544,7 @@ public final class AudioBecomingNoisyManagerTest {
     ShadowLooper.idleMainLooper();
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterSync = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     @Nullable AudioBecomingNoisyManager manager = managerRef.get();
     if (manager != null) {
       manager.release();
@@ -583,6 +583,7 @@ public final class AudioBecomingNoisyManagerTest {
                 .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                 .build()));
     ShadowLooper.idleMainLooper();
+    advanceMainLooperByMs(50);
     shadowOf(backgroundThread.getLooper()).idle();
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
@@ -624,7 +625,7 @@ public final class AudioBecomingNoisyManagerTest {
     setVolume(player, 1f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterRelease = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
 
     assertThat(listenerCountBeforeRelease).isEqualTo(1);
     assertThat(listenerCountAfterRelease).isEqualTo(0);
@@ -643,11 +644,11 @@ public final class AudioBecomingNoisyManagerTest {
     setVolume(player, 0f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhenMuted = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     setVolume(player, 0.5f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterUnmute = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -666,11 +667,11 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhileMuted = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     setVolume(player, 0.25f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterUnmute = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -695,7 +696,7 @@ public final class AudioBecomingNoisyManagerTest {
     ShadowLooper.idleMainLooper();
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWhileMuted = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -715,7 +716,7 @@ public final class AudioBecomingNoisyManagerTest {
     setVolume(player, 0.2f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterVolumeChange = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -749,7 +750,7 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithoutCommand = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     player.setState(
         player
             .buildUponState()
@@ -760,7 +761,7 @@ public final class AudioBecomingNoisyManagerTest {
             .build());
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithCommand = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     player.setState(
         player
             .buildUponState()
@@ -809,11 +810,11 @@ public final class AudioBecomingNoisyManagerTest {
     setTracks(player, createVideoOnlyTracks());
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithVideoOnly = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithAudio = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -1062,7 +1063,7 @@ public final class AudioBecomingNoisyManagerTest {
             .build());
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithUnsupportedAudio = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     manager.release();
     shadowOf(backgroundThread.getLooper()).idle();
 
@@ -1138,7 +1139,7 @@ public final class AudioBecomingNoisyManagerTest {
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithoutCommand = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     player.setState(
         player
             .buildUponState()
@@ -1152,7 +1153,7 @@ public final class AudioBecomingNoisyManagerTest {
             .build());
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredWithCommand = !context.activeReceivers.isEmpty();
-    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    deliverBroadcastAndAdvanceDelay(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
     player.setState(
         player
             .buildUponState()
@@ -1169,6 +1170,197 @@ public final class AudioBecomingNoisyManagerTest {
     assertThat(registeredWithoutCommand).isTrue();
     assertThat(registeredWithCommand).isFalse();
     assertThat(registeredAfterCommandRemoved).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_becomingNoisy_notifiesAfter50MsDelay() {
+    AtomicInteger notificationCount = new AtomicInteger();
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context,
+            player,
+            backgroundThread.getLooper(),
+            notificationCount::incrementAndGet,
+            Clock.DEFAULT);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    int countAt0Ms = notificationCount.get();
+    advanceMainLooperByMs(49);
+    int countAt49Ms = notificationCount.get();
+    advanceMainLooperByMs(1);
+    int countAt50Ms = notificationCount.get();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(countAt0Ms).isEqualTo(0);
+    assertThat(countAt49Ms).isEqualTo(0);
+    assertThat(countAt50Ms).isEqualTo(1);
+  }
+
+  @Test
+  public void playerConstructor_duplicateBroadcastsWithinDelay_resetsDelayAndNotifiesOnce() {
+    AtomicInteger notificationCount = new AtomicInteger();
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager =
+        new AudioBecomingNoisyManager(
+            context,
+            player,
+            backgroundThread.getLooper(),
+            notificationCount::incrementAndGet,
+            Clock.DEFAULT);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(30);
+    int countAt50Ms = notificationCount.get();
+    advanceMainLooperByMs(19);
+    int countAt69Ms = notificationCount.get();
+    advanceMainLooperByMs(1);
+    int countAt70Ms = notificationCount.get();
+    advanceMainLooperByMs(50);
+    int countAt120Ms = notificationCount.get();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(countAt50Ms).isEqualTo(0);
+    assertThat(countAt69Ms).isEqualTo(0);
+    assertThat(countAt70Ms).isEqualTo(1);
+    assertThat(countAt120Ms).isEqualTo(1);
+  }
+
+  @Test
+  public void playerConstructor_pausedAndResumedDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    setPlaybackState(player, /* playWhenReady= */ false, Player.STATE_READY);
+    advanceMainLooperByMs(10);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    advanceMainLooperByMs(50);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_mutedDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    setVolume(player, 0f);
+    advanceMainLooperByMs(50);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_stoppedDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_IDLE);
+    advanceMainLooperByMs(50);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_videoOnlyTracksDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    setTracks(player, createVideoOnlyTracks());
+    advanceMainLooperByMs(50);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_disabledDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    manager.setEnabled(false);
+    advanceMainLooperByMs(50);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_releasedDuringDelay_cancelsNotification() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    manager.release();
+    advanceMainLooperByMs(50);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_volumeChangeDuringDelay_stillNotifiesAt50Ms() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    advanceMainLooperByMs(20);
+    setVolume(player, 0.5f);
+    advanceMainLooperByMs(30);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
     verify(listener).onAudioBecomingNoisy();
   }
 
@@ -1328,6 +1520,16 @@ public final class AudioBecomingNoisyManagerTest {
 
   private void deliverBroadcast(String action) {
     context.sendBroadcast(new Intent(action));
+    ShadowLooper.idleMainLooper();
+  }
+
+  private void deliverBroadcastAndAdvanceDelay(String action) {
+    deliverBroadcast(action);
+    advanceMainLooperByMs(50);
+  }
+
+  private static void advanceMainLooperByMs(long delayMs) {
+    ShadowSystemClock.advanceBy(Duration.ofMillis(delayMs));
     ShadowLooper.idleMainLooper();
   }
 

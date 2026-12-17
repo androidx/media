@@ -25,8 +25,10 @@ import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioManager;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
@@ -873,12 +875,147 @@ public final class ExoPlayerAudioBecomingNoisyTest {
             /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
   }
 
+  @Test
+  public void becomingNoisy_graceDelay_pausesAfter50Ms() throws Exception {
+    FakeClock clock =
+        new FakeClock.Builder().setIsAutoAdvancing(true).setMaxAutoAdvancingTimeDiffMs(40).build();
+    ExoPlayer player = new TestExoPlayerBuilder(context).setClock(clock).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAt0Ms = player.getPlayWhenReady();
+    clock.advanceTime(/* timeDiffMs= */ 49);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAt49Ms = player.getPlayWhenReady();
+    clock.advanceTime(/* timeDiffMs= */ 1);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAt50Ms = player.getPlayWhenReady();
+    player.release();
+
+    assertThat(playWhenReadyAt0Ms).isTrue();
+    assertThat(playWhenReadyAt49Ms).isTrue();
+    assertThat(playWhenReadyAt50Ms).isFalse();
+    verify(listener)
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
+  }
+
+  @Test
+  public void becomingNoisy_customReceiverPauses_skipsBecomingNoisyReason() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    BroadcastReceiver customReceiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context context, Intent intent) {
+            player.pause();
+          }
+        };
+    context.registerReceiver(
+        customReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+
+    boolean playWhenReadyAfterBroadcast;
+    try {
+      deliverBecomingNoisyBroadcast(player);
+      playWhenReadyAfterBroadcast = player.getPlayWhenReady();
+    } finally {
+      context.unregisterReceiver(customReceiver);
+      player.release();
+    }
+
+    assertThat(playWhenReadyAfterBroadcast).isFalse();
+    verify(listener)
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST);
+    verify(listener, never())
+        .onPlayWhenReadyChanged(
+            anyBoolean(), eq(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY));
+  }
+
+  @Test
+  public void becomingNoisy_customReceiverDisablesHandling_doesNotPause() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    BroadcastReceiver customReceiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context context, Intent intent) {
+            player.setHandleAudioBecomingNoisy(false);
+          }
+        };
+    context.registerReceiver(
+        customReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+
+    boolean playWhenReadyAfterBroadcast;
+    try {
+      deliverBecomingNoisyBroadcast(player);
+      playWhenReadyAfterBroadcast = player.getPlayWhenReady();
+    } finally {
+      context.unregisterReceiver(customReceiver);
+      player.release();
+    }
+
+    assertThat(playWhenReadyAfterBroadcast).isTrue();
+  }
+
+  @Test
+  public void becomingNoisy_flagDisabled_pausesImmediatelyWithoutDelay() throws Exception {
+    Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    long timeBeforeBroadcastMs = player.getClock().elapsedRealtime();
+
+    context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAt0Ms = player.getPlayWhenReady();
+    long elapsedMs = player.getClock().elapsedRealtime() - timeBeforeBroadcastMs;
+    player.release();
+
+    assertThat(playWhenReadyAt0Ms).isFalse();
+    assertThat(elapsedMs).isEqualTo(0);
+    verify(listener)
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
+  }
+
   private void deliverBecomingNoisyBroadcast(ExoPlayer player) throws Exception {
     context.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
-    // Run the broadcast delivery (which posts AudioBecomingNoisyManager's callback at delay 0 on
-    // the player's Clock), then wait for that callback and any resulting player commands to finish
-    // without letting FakeClock auto-advance playback time.
+    // Run broadcast delivery on the main looper, then advance past the 50 ms grace delay and wait
+    // for any resulting player commands to finish.
     advance(player).untilPendingCommandsAreFullyHandled();
+    ((FakeClock) player.getClock()).advanceTime(/* timeDiffMs= */ 50);
     advance(player).untilPendingCommandsAreFullyHandled();
   }
 
