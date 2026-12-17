@@ -151,11 +151,11 @@ public interface AssetLoader {
         new CompositionSettings(
             Composition.HDR_MODE_KEEP_HDR,
             /* retainHdrFromUltraHdrImage= */ false,
-            /* decodeVideoToYuv420= */ false);
+            /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
 
     public final @HdrMode int hdrMode;
     public final boolean retainHdrFromUltraHdrImage;
-    /* package */ final boolean decodeVideoToYuv420;
+    /* package */ final int videoDecoderOutputPixelFormat;
 
     /**
      * @deprecated {@link CompositionSettings} instances are created by {@link Transformer} and
@@ -163,14 +163,19 @@ public interface AssetLoader {
      */
     @Deprecated
     public CompositionSettings(@HdrMode int hdrMode, boolean retainHdrFromUltraHdrImage) {
-      this(hdrMode, retainHdrFromUltraHdrImage, /* decodeVideoToYuv420= */ false);
+      this(
+          hdrMode,
+          retainHdrFromUltraHdrImage,
+          /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
     }
 
     /* package */ CompositionSettings(
-        @HdrMode int hdrMode, boolean retainHdrFromUltraHdrImage, boolean decodeVideoToYuv420) {
+        @HdrMode int hdrMode,
+        boolean retainHdrFromUltraHdrImage,
+        int videoDecoderOutputPixelFormat) {
       this.hdrMode = hdrMode;
       this.retainHdrFromUltraHdrImage = retainHdrFromUltraHdrImage;
-      this.decodeVideoToYuv420 = decodeVideoToYuv420;
+      this.videoDecoderOutputPixelFormat = videoDecoderOutputPixelFormat;
     }
   }
 

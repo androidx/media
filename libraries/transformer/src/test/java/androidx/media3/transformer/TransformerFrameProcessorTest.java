@@ -29,7 +29,9 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
+import android.graphics.ImageFormat;
 import android.os.Looper;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.extractor.mp4.Mp4Extractor;
@@ -43,11 +45,13 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.robolectric.annotation.Config;
 
 /** Unit tests for {@link Transformer} and {@link FrameProcessor} integration. */
 @RunWith(AndroidJUnit4.class)
@@ -167,5 +171,55 @@ public final class TransformerFrameProcessorTest {
           .that(videoTrackOutput.getSampleData(i))
           .isEqualTo(inputVideoTrackOutput.getSampleData(i));
     }
+  }
+
+  @Test
+  @Config(sdk = 28)
+  public void start_frameProcessorApi28Plus_setsPrivateDecoderPixelFormat() throws Exception {
+    int pixelFormat = captureVideoDecoderInputPixelFormat(/* useFrameProcessor= */ true);
+
+    assertThat(pixelFormat).isEqualTo(ImageFormat.PRIVATE);
+  }
+
+  @Test
+  @Config(sdk = 27)
+  public void start_frameProcessorBelowApi28_setsYuv420DecoderPixelFormat() throws Exception {
+    int pixelFormat = captureVideoDecoderInputPixelFormat(/* useFrameProcessor= */ true);
+
+    assertThat(pixelFormat).isEqualTo(ImageFormat.YUV_420_888);
+  }
+
+  @Test
+  @Config(sdk = 28)
+  public void start_withoutFrameProcessor_omitsDecoderPixelFormat() throws Exception {
+    int pixelFormat = captureVideoDecoderInputPixelFormat(/* useFrameProcessor= */ false);
+
+    assertThat(pixelFormat).isEqualTo(Format.NO_VALUE);
+  }
+
+  private int captureVideoDecoderInputPixelFormat(boolean useFrameProcessor) throws Exception {
+    AtomicInteger capturedPixelFormat = new AtomicInteger(Integer.MIN_VALUE);
+    AssetLoader.Factory capturingAssetLoaderFactory =
+        (editedMediaItem, looper, listener, compositionSettings) -> {
+          capturedPixelFormat.set(compositionSettings.videoDecoderOutputPixelFormat);
+          throw new IllegalStateException("stop");
+        };
+    Transformer.Builder transformerBuilder =
+        new TestTransformerBuilder(context)
+            .setAssetLoaderFactory(capturingAssetLoaderFactory)
+            .build()
+            .buildUpon();
+    if (useFrameProcessor) {
+      transformerBuilder
+          .setFrameProcessorFactory(
+              new FakeFrameProcessor.Factory(/* shouldCompleteIncomingFrames= */ true))
+          .setNativeHardwareBufferHelpers(new FakeHardwareBufferJniWrapper());
+    }
+    Transformer transformer = transformerBuilder.build();
+
+    transformer.start(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri), outputDir.newFile().getPath());
+    assertThrows(
+        ExportException.class, /* runnable= */ () -> TransformerTestRunner.runLooper(transformer));
+    return capturedPixelFormat.get();
   }
 }
