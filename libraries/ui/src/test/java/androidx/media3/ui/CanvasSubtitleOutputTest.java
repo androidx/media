@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.text.Layout.Alignment;
 import android.text.SpannableString;
@@ -27,6 +28,9 @@ import android.text.Spanned;
 import android.text.TextDirectionHeuristic;
 import android.text.TextDirectionHeuristics;
 import android.text.style.AbsoluteSizeSpan;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.ReplacementSpan;
 import android.text.style.UnderlineSpan;
 import android.view.View.MeasureSpec;
 import androidx.media3.common.Flags;
@@ -43,6 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.jspecify.annotations.Nullable;
 import org.robolectric.annotation.Config;
 
 /**
@@ -789,6 +794,616 @@ public final class CanvasSubtitleOutputTest {
   }
 
   @Test
+  public void dispatchDraw_translucentArabicText_doesNotDoubleBlendOverlappingJoins() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    int[] alphas = {51, 128, 179, 255};
+    for (int alpha : alphas) {
+      Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+      SubtitleStyle style =
+          new SubtitleStyle.Builder()
+              .setForegroundColor(Color.argb(alpha, 255, 255, 255))
+              .setBackgroundColor(Color.TRANSPARENT)
+              .setWindowColor(Color.TRANSPARENT)
+              .build();
+      Cue arabicCue =
+          new Cue.Builder()
+              .setText("ببب، في عيونك")
+              .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+              .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+              .build();
+      output.update(
+          ImmutableList.of(arabicCue),
+          style,
+          /* textSize= */ 48f,
+          Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+          SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+          TextDirectionHeuristics.FIRSTSTRONG_RTL);
+
+      output.dispatchDraw(new Canvas(target));
+
+      int maxChannel = 0;
+      for (int y = 0; y < target.getHeight(); y++) {
+        for (int x = 0; x < target.getWidth(); x++) {
+          maxChannel = Math.max(maxChannel, Color.red(target.getPixel(x, y)));
+        }
+      }
+      assertThat(maxChannel).isAtLeast(alpha - 4);
+      assertThat(maxChannel).isAtMost(alpha + 2);
+    }
+  }
+
+  @Test
+  public void dispatchDraw_translucentSpannedWrappedText_doesNotDoubleBlendAndPreservesBitmapCue() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    SubtitleStyle style =
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build();
+    SpannableString spannedText = new SpannableString("ببب، في عيونك — تبقى الكلمات متصلة حتى وهي خافتة");
+    spannedText.setSpan(
+        new ForegroundColorSpan(Color.argb(128, 0, 255, 0)),
+        0,
+        "ببب، في عيونك".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue textCue =
+        new Cue.Builder()
+            .setText(spannedText)
+            .setLine(0f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_START)
+            .setSize(0.8f)
+            .build();
+    Bitmap cueBitmap = createSolidBitmap(/* width= */ 20, /* height= */ 20, Color.WHITE);
+    Cue bitmapCue =
+        new Cue.Builder()
+            .setBitmap(cueBitmap)
+            .setPosition(0f)
+            .setPositionAnchor(Cue.ANCHOR_TYPE_START)
+            .setLine(0.75f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_START)
+            .setSize(0.25f)
+            .setBitmapHeight(0.2f)
+            .build();
+    output.update(
+        ImmutableList.of(textCue, bitmapCue),
+        style,
+        /* textSize= */ 36f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+
+    output.dispatchDraw(new Canvas(target));
+
+    int maxPureGreen = 0;
+    int maxGrayWhite = 0;
+    for (int y = 0; y < VIEW_HEIGHT / 2; y++) {
+      for (int x = 0; x < VIEW_WIDTH; x++) {
+        int pixel = target.getPixel(x, y);
+        int r = Color.red(pixel);
+        int g = Color.green(pixel);
+        int b = Color.blue(pixel);
+        if (r == 0 && b == 0) {
+          maxPureGreen = Math.max(maxPureGreen, g);
+        }
+        if (r == g && g == b) {
+          maxGrayWhite = Math.max(maxGrayWhite, r);
+        }
+      }
+    }
+    assertThat(maxPureGreen).isGreaterThan(100);
+    assertThat(maxPureGreen).isAtMost(130);
+    assertThat(maxGrayWhite).isGreaterThan(100);
+    assertThat(maxGrayWhite).isAtMost(130);
+    Rect bitmapBounds = findColorBounds(target, Color.WHITE);
+    assertThat(bitmapBounds.isEmpty()).isFalse();
+  }
+
+  @Test
+  public void dispatchDraw_mixedAlphaForegroundSpans_preservesOpaqueAndTranslucentBucketsIndependently() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+
+    // Case 1: translucent base (128 white) + opaque red span (255).
+    Bitmap target1 = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    SpannableString text1 = new SpannableString("ببب، في عيونك — تبقى");
+    text1.setSpan(
+        new ForegroundColorSpan(Color.RED),
+        "ببب، في عيونك — ".length(),
+        text1.length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue1 =
+        new Cue.Builder()
+            .setText(text1)
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(cue1),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 40f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(target1));
+
+    int maxWhiteGray = 0;
+    boolean hasOpaqueRed = false;
+    for (int y = 0; y < target1.getHeight(); y++) {
+      for (int x = 0; x < target1.getWidth(); x++) {
+        int pixel = target1.getPixel(x, y);
+        int r = Color.red(pixel);
+        int g = Color.green(pixel);
+        int b = Color.blue(pixel);
+        if (r == g && g == b) {
+          maxWhiteGray = Math.max(maxWhiteGray, r);
+        }
+        if (r == 255 && g == 0 && b == 0) {
+          hasOpaqueRed = true;
+        }
+      }
+    }
+    assertThat(maxWhiteGray).isGreaterThan(100);
+    assertThat(maxWhiteGray).isAtMost(130);
+    assertThat(hasOpaqueRed).isTrue();
+
+    // Case 2: opaque base (255 white) + translucent green span (128).
+    Bitmap target2 = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    SpannableString text2 = new SpannableString("Hello ببب، في عيونك");
+    text2.setSpan(
+        new ForegroundColorSpan(Color.argb(128, 0, 255, 0)),
+        "Hello ".length(),
+        text2.length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue2 =
+        new Cue.Builder()
+            .setText(text2)
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(cue2),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.WHITE)
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 40f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_LTR);
+    output.dispatchDraw(new Canvas(target2));
+
+    int maxPureGreen = 0;
+    boolean hasOpaqueWhite = false;
+    for (int y = 0; y < target2.getHeight(); y++) {
+      for (int x = 0; x < target2.getWidth(); x++) {
+        int pixel = target2.getPixel(x, y);
+        int r = Color.red(pixel);
+        int g = Color.green(pixel);
+        int b = Color.blue(pixel);
+        if (r == 0 && b == 0) {
+          maxPureGreen = Math.max(maxPureGreen, g);
+        }
+        if (pixel == Color.WHITE) {
+          hasOpaqueWhite = true;
+        }
+      }
+    }
+    assertThat(hasOpaqueWhite).isTrue();
+    assertThat(maxPureGreen).isGreaterThan(100);
+    assertThat(maxPureGreen).isAtMost(130);
+  }
+
+  @Test
+  public void dispatchDraw_translucentTextWithBackgroundWindowAndOutline_preservesIndependentAlphas() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    SubtitleStyle style =
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 0, 0, 0))
+            .setBackgroundColor(Color.argb(128, 0, 0, 255))
+            .setWindowColor(Color.argb(128, 255, 0, 0))
+            .setEdgeType(SubtitleStyle.EDGE_TYPE_OUTLINE)
+            .setEdgeColor(Color.argb(128, 0, 255, 0))
+            .build();
+    SpannableString spanned = new SpannableString("ببب، في عيونك");
+    spanned.setSpan(
+        new BackgroundColorSpan(Color.argb(128, 0, 0, 255)),
+        0,
+        spanned.length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue =
+        new Cue.Builder()
+            .setText(spanned)
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(cue),
+        style,
+        /* textSize= */ 36f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+
+    output.dispatchDraw(new Canvas(target));
+
+    // Window only (outside text background): 50% red over black = (128, 0, 0).
+    assertThat(findColorBounds(target, Color.rgb(128, 0, 0)).isEmpty()).isFalse();
+    // Text background (style + inline span, over window): blue ~128 without outline/text overlap.
+    int maxPureWindowRed = 0;
+    int maxBgBlue = 0;
+    int maxOutlineGreen = 0;
+    for (int y = 0; y < target.getHeight(); y++) {
+      for (int x = 0; x < target.getWidth(); x++) {
+        int pixel = target.getPixel(x, y);
+        int r = Color.red(pixel);
+        int g = Color.green(pixel);
+        int b = Color.blue(pixel);
+        if (g == 0 && b == 0) {
+          maxPureWindowRed = Math.max(maxPureWindowRed, r);
+        }
+        if (g == 0 && b > 100) {
+          maxBgBlue = Math.max(maxBgBlue, b);
+        }
+        if (g > 100 && r < 64 && b < 80) {
+          maxOutlineGreen = Math.max(maxOutlineGreen, g);
+        }
+      }
+    }
+    assertThat(maxPureWindowRed).isIn(com.google.common.collect.Range.closed(126, 130));
+    assertThat(maxBgBlue).isIn(com.google.common.collect.Range.closed(126, 134));
+    assertThat(maxOutlineGreen).isIn(com.google.common.collect.Range.closed(120, 134));
+
+    // Opaque black background still renders over blue target and keeps 50% white text <= 130.
+    Bitmap targetOpaqueBg = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLUE);
+    Cue plainCue =
+        new Cue.Builder()
+            .setText("ببب، في عيونك")
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(plainCue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.BLACK)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 36f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(targetOpaqueBg));
+    assertThat(findColorBounds(targetOpaqueBg, Color.BLACK).isEmpty()).isFalse();
+    int maxFgChannel = 0;
+    for (int y = 0; y < targetOpaqueBg.getHeight(); y++) {
+      for (int x = 0; x < targetOpaqueBg.getWidth(); x++) {
+        int pixel = targetOpaqueBg.getPixel(x, y);
+        if (Color.blue(pixel) == Color.red(pixel)) {
+          maxFgChannel = Math.max(maxFgChannel, Color.red(pixel));
+        }
+      }
+    }
+    assertThat(maxFgChannel).isGreaterThan(100);
+    assertThat(maxFgChannel).isAtMost(130);
+  }
+
+  @Test
+  public void dispatchDraw_translucentDropShadowAndBevelText_doesNotDoubleBlendOverlappingJoins() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    for (int edgeType :
+        new int[] {
+          SubtitleStyle.EDGE_TYPE_DROP_SHADOW,
+          SubtitleStyle.EDGE_TYPE_RAISED,
+          SubtitleStyle.EDGE_TYPE_DEPRESSED
+        }) {
+      Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+      SpannableString spanned = new SpannableString("Hello ببب، في عيونك");
+      spanned.setSpan(
+          new ForegroundColorSpan(Color.argb(128, 0, 255, 0)),
+          "Hello ".length(),
+          spanned.length(),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      Cue cue =
+          new Cue.Builder()
+              .setText(spanned)
+              .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+              .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+              .build();
+      output.update(
+          ImmutableList.of(cue),
+          new SubtitleStyle.Builder()
+              .setForegroundColor(Color.WHITE)
+              .setBackgroundColor(Color.TRANSPARENT)
+              .setWindowColor(Color.TRANSPARENT)
+              .setEdgeType(edgeType)
+              .setEdgeColor(Color.BLUE)
+              .build(),
+          /* textSize= */ 40f,
+          Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+          SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+          TextDirectionHeuristics.FIRSTSTRONG_LTR);
+
+      output.dispatchDraw(new Canvas(target));
+
+      int maxPureGreen = 0;
+      int maxShadowBlue = 0;
+      for (int y = 0; y < target.getHeight(); y++) {
+        for (int x = 0; x < target.getWidth(); x++) {
+          int pixel = target.getPixel(x, y);
+          int r = Color.red(pixel);
+          int g = Color.green(pixel);
+          int b = Color.blue(pixel);
+          if (r == 0 && b == 0) {
+            maxPureGreen = Math.max(maxPureGreen, g);
+          }
+          if (r == 0 && g < 16) {
+            maxShadowBlue = Math.max(maxShadowBlue, b);
+          }
+        }
+      }
+      assertThat(maxPureGreen).isGreaterThan(100);
+      assertThat(maxPureGreen).isAtMost(130);
+      assertThat(maxShadowBlue).isGreaterThan(20);
+    }
+  }
+
+  @Test
+  public void dispatchDraw_nestedForegroundSpansWithDropShadow_preservesShadowAndSingleAlpha() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    SpannableString spanned = new SpannableString("ببب في عيونك");
+    spanned.setSpan(
+        new ForegroundColorSpan(Color.WHITE), 0, spanned.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    spanned.setSpan(
+        new ForegroundColorSpan(Color.argb(128, 0, 255, 0)),
+        0,
+        "ببب في".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue =
+        new Cue.Builder()
+            .setText(spanned)
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(cue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.WHITE)
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .setEdgeType(SubtitleStyle.EDGE_TYPE_DROP_SHADOW)
+            .setEdgeColor(Color.BLUE)
+            .build(),
+        /* textSize= */ 40f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+
+    output.dispatchDraw(new Canvas(target));
+
+    int maxPureGreen = 0;
+    int maxShadowBlueInInnerRegion = 0;
+    for (int y = 0; y < target.getHeight(); y++) {
+      for (int x = 0; x < target.getWidth(); x++) {
+        int pixel = target.getPixel(x, y);
+        int r = Color.red(pixel);
+        int g = Color.green(pixel);
+        int b = Color.blue(pixel);
+        if (r == 0 && b == 0) {
+          maxPureGreen = Math.max(maxPureGreen, g);
+        }
+        if (r == 0 && g == 0) {
+          maxShadowBlueInInnerRegion = Math.max(maxShadowBlueInInnerRegion, b);
+        }
+      }
+    }
+    assertThat(maxPureGreen).isGreaterThan(100);
+    assertThat(maxPureGreen).isAtMost(130);
+    assertThat(maxShadowBlueInInnerRegion).isGreaterThan(50);
+  }
+
+  @Test
+  public void dispatchDraw_translucentMultiAlphaTextWithReplacementSpan_drawsReplacementOnce() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    AtomicInteger replacementDrawCount = new AtomicInteger();
+    SpannableString spanned = new SpannableString("\uFFFC ببب");
+    spanned.setSpan(
+        new ReplacementSpan() {
+          @Override
+          public int getSize(
+              Paint paint,
+              CharSequence text,
+              int start,
+              int end,
+              Paint.@Nullable FontMetricsInt fm) {
+            return 24;
+          }
+
+          @Override
+          public void draw(
+              Canvas canvas,
+              CharSequence text,
+              int start,
+              int end,
+              float x,
+              int top,
+              int y,
+              int bottom,
+              Paint paint) {
+            replacementDrawCount.incrementAndGet();
+          }
+        },
+        0,
+        1,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    spanned.setSpan(
+        new ForegroundColorSpan(Color.WHITE),
+        2,
+        spanned.length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue =
+        new Cue.Builder()
+            .setText(spanned)
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(cue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.argb(128, 0, 0, 255))
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 36f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+
+    output.dispatchDraw(new Canvas(target));
+
+    assertThat(replacementDrawCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void dispatchDraw_opaqueText_skipsSaveLayerAlpha() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Cue arabicCue =
+        new Cue.Builder()
+            .setText("ببب، في عيونك")
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .build();
+    output.update(
+        ImmutableList.of(arabicCue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.WHITE)
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 48f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    AtomicInteger saveLayerAlphaCount = new AtomicInteger();
+    Canvas countingCanvas =
+        new Canvas(createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK)) {
+          @Override
+          public int saveLayerAlpha(
+              float left, float top, float right, float bottom, int alpha) {
+            saveLayerAlphaCount.incrementAndGet();
+            return super.saveLayerAlpha(left, top, right, bottom, alpha);
+          }
+        };
+
+    output.dispatchDraw(countingCanvas);
+
+    assertThat(saveLayerAlphaCount.get()).isEqualTo(0);
+
+    output.update(
+        ImmutableList.of(arabicCue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 48f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    saveLayerAlphaCount.set(0);
+
+    output.dispatchDraw(countingCanvas);
+
+    assertThat(saveLayerAlphaCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void dispatchDraw_largeWrappedTranslucentArabicTextWithDiacritics_doesNotClip() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    Cue wrappedCue =
+        new Cue.Builder()
+            .setText("ببب، جَمَالُكَ بُّ ترجمة عربية طويلة بالحركات تلتف")
+            .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+            .setSize(0.9f)
+            .build();
+
+    Bitmap opaqueTarget = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    output.update(
+        ImmutableList.of(wrappedCue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.WHITE)
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 48f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(opaqueTarget));
+
+    Bitmap translucentTarget = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    output.update(
+        ImmutableList.of(wrappedCue),
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build(),
+        /* textSize= */ 48f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(translucentTarget));
+
+    Rect opaqueBounds = findNonBlackBounds(opaqueTarget);
+    Rect translucentBounds = findNonBlackBounds(translucentTarget);
+    assertThat(opaqueBounds.isEmpty()).isFalse();
+    assertThat(translucentBounds.left).isAtMost(opaqueBounds.left + 2);
+    assertThat(translucentBounds.top).isAtMost(opaqueBounds.top + 2);
+    assertThat(translucentBounds.right).isAtLeast(opaqueBounds.right - 2);
+    assertThat(translucentBounds.bottom).isAtLeast(opaqueBounds.bottom - 2);
+  }
+
+  private static Rect findNonBlackBounds(Bitmap bitmap) {
+    int left = Integer.MAX_VALUE;
+    int top = Integer.MAX_VALUE;
+    int right = Integer.MIN_VALUE;
+    int bottom = Integer.MIN_VALUE;
+    for (int y = 0; y < bitmap.getHeight(); y++) {
+      for (int x = 0; x < bitmap.getWidth(); x++) {
+        int pixel = bitmap.getPixel(x, y);
+        if (Color.red(pixel) > 4 || Color.green(pixel) > 4 || Color.blue(pixel) > 4) {
+          left = Math.min(left, x);
+          top = Math.min(top, y);
+          right = Math.max(right, x + 1);
+          bottom = Math.max(bottom, y + 1);
+        }
+      }
+    }
+    return left < right ? new Rect(left, top, right, bottom) : new Rect();
+  }
+
+  @Config(sdk = Config.NEWEST_SDK)
+  @Test
+  public void update_withEmptyCuesAfterTranslucentSpannedTextCue_releasesCachedLayouts() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    WeakReference<ForegroundColorSpan> spanRef = drawNewTranslucentSpannedTextCue(output);
+
+    updateCues(output, ImmutableList.of());
+
+    GcFinalization.awaitClear(spanRef);
+  }
+
+  @Test
   public void dispatchDraw_canaryModeDisabled_doesNotShiftOverlappingCues() {
     Flags.setCanaryModeEnabled(false);
     CanvasSubtitleOutput output = createLaidOutOutput();
@@ -877,6 +1492,25 @@ public final class CanvasSubtitleOutputTest {
         createSpannedTextCue(
             "Subtitle", span, /* lineFraction= */ 0f, /* windowColor= */ Color.BLUE);
     updateCues(output, ImmutableList.of(textCue));
+    output.dispatchDraw(new Canvas(createTargetBitmap()));
+    span = null;
+    return spanRef;
+  }
+
+  private static WeakReference<ForegroundColorSpan> drawNewTranslucentSpannedTextCue(
+      CanvasSubtitleOutput output) {
+    ForegroundColorSpan span = new ForegroundColorSpan(Color.argb(128, 255, 214, 0));
+    WeakReference<ForegroundColorSpan> spanRef = new WeakReference<>(span);
+    Cue cue =
+        createSpannedTextCue(
+            "ببب، في عيونك", span, /* lineFraction= */ 0f, /* windowColor= */ Color.BLUE);
+    output.update(
+        ImmutableList.of(cue),
+        new SubtitleStyle.Builder().setForegroundColor(Color.argb(128, 255, 255, 255)).build(),
+        SubtitleView.DEFAULT_TEXT_SIZE_FRACTION,
+        Cue.TEXT_SIZE_TYPE_FRACTIONAL,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
     output.dispatchDraw(new Canvas(createTargetBitmap()));
     span = null;
     return spanRef;
