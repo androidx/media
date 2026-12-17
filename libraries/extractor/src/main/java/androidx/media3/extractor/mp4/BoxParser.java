@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.abs;
 import static java.lang.Math.max;
+import static java.lang.Math.min;
 import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -2397,15 +2398,23 @@ public final class BoxParser {
     }
 
     @Nullable List<byte[]> initializationData = null;
+    byte @Nullable [] mpeghConfig = null;
+    byte @Nullable [] mpeghCompatibleProfileLevelSet = null;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
       int childAtomSize = parent.readInt();
       ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
       int childAtomType = parent.readInt();
-      if (childAtomType == Mp4Box.TYPE_mhaC) {
+      if (childAtomType == Mp4Box.TYPE_mhaC && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHADecoderConfigurationRecord
         // The header consists of: size (4), boxtype 'mhaC' (4), configurationVersion (1),
         // mpegh3daProfileLevelIndication (1), referenceChannelLayout (1), mpegh3daConfigLength (2).
+        int maxChildAtomSize =
+            min(size - (childPosition - position), parent.limit() - childPosition);
+        int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 5,
+            "mhaC box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         parent.skipBytes(1); // configurationVersion
         int mpeghProfileLevelIndication = parent.readUnsignedByte();
@@ -2415,32 +2424,28 @@ public final class BoxParser {
                 ? String.format("mhm1.%02X", mpeghProfileLevelIndication)
                 : String.format("mha1.%02X", mpeghProfileLevelIndication);
         int mpegh3daConfigLength = parent.readUnsignedShort();
-        byte[] initializationDataBytes = new byte[mpegh3daConfigLength];
-        parent.readBytes(initializationDataBytes, 0, mpegh3daConfigLength);
-        // The mpegh3daConfig should always be the first entry in initializationData.
-        if (initializationData == null) {
-          initializationData = ImmutableList.of(initializationDataBytes);
-        } else {
-          // We assume that the mhaP box has been parsed before and so add the compatible profile
-          // level sets as the second entry.
-          initializationData = ImmutableList.of(initializationDataBytes, initializationData.get(0));
-        }
-      } else if (childAtomType == Mp4Box.TYPE_mhaP) {
+        ExtractorUtil.checkContainerInput(
+            mpegh3daConfigLength <= childAtomBodySize - 5,
+            "mhaC config length exceeds box size: " + mpegh3daConfigLength);
+        mpeghConfig = new byte[mpegh3daConfigLength];
+        parent.readBytes(mpeghConfig, 0, mpegh3daConfigLength);
+      } else if (childAtomType == Mp4Box.TYPE_mhaP && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHAProfileAndLevelCompatibilitySetBox
         // The header consists of: size (4), boxtype 'mhaP' (4), numCompatibleSets (1).
+        int maxChildAtomSize =
+            min(size - (childPosition - position), parent.limit() - childPosition);
+        int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 1,
+            "mhaP box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         int numCompatibleSets = parent.readUnsignedByte();
+        ExtractorUtil.checkContainerInput(
+            numCompatibleSets <= childAtomBodySize - 1,
+            "mhaP compatible sets count exceeds box size: " + numCompatibleSets);
         if (numCompatibleSets > 0) {
-          byte[] mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
+          mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
           parent.readBytes(mpeghCompatibleProfileLevelSet, 0, numCompatibleSets);
-          if (initializationData == null) {
-            initializationData = ImmutableList.of(mpeghCompatibleProfileLevelSet);
-          } else {
-            // We assume that the mhaC box has been parsed before and so add the compatible profile
-            // level sets as the second entry.
-            initializationData =
-                ImmutableList.of(initializationData.get(0), mpeghCompatibleProfileLevelSet);
-          }
         }
       } else if (childAtomType == Mp4Box.TYPE_esds
           || (isQuickTime && childAtomType == Mp4Box.TYPE_wave)) {
@@ -2589,6 +2594,19 @@ public final class BoxParser {
       childPosition += childAtomSize;
     }
 
+    if (isMpeghMimeType(mimeType)) {
+      if (mpeghCompatibleProfileLevelSet != null) {
+        // The mpegh3daConfig is always at index 0 (empty if absent) and compatible profile-level
+        // sets at index 1, matching MpeghReader.
+        initializationData =
+            ImmutableList.of(
+                mpeghConfig != null ? mpeghConfig : Util.EMPTY_BYTE_ARRAY,
+                mpeghCompatibleProfileLevelSet);
+      } else if (mpeghConfig != null) {
+        initializationData = ImmutableList.of(mpeghConfig);
+      }
+    }
+
     if (out.format == null && mimeType != null) {
       Format.Builder formatBuilder =
           new Format.Builder()
@@ -2615,6 +2633,11 @@ public final class BoxParser {
 
       out.format = formatBuilder.build();
     }
+  }
+
+  private static boolean isMpeghMimeType(@Nullable String mimeType) {
+    return Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHA1)
+        || Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHM1);
   }
 
   /**
