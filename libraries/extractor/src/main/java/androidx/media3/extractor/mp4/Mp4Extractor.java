@@ -20,6 +20,7 @@ import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_DEPTH_LINEAR;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_ORIGINAL;
 import static androidx.media3.common.C.AUXILIARY_TRACK_TYPE_UNDEFINED;
 import static androidx.media3.common.Flags.FLAG_IGNORE_SHORT_MP4_MDHD_DURATION;
+import static androidx.media3.common.Flags.FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES;
 import static androidx.media3.common.Flags.isEnabled;
 import static androidx.media3.container.MdtaMetadataEntry.AUXILIARY_TRACKS_SAMPLES_NOT_INTERLEAVED;
 import static androidx.media3.extractor.mp4.BoxParser.parseTraks;
@@ -32,6 +33,7 @@ import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Label;
@@ -68,6 +70,7 @@ import androidx.media3.extractor.metadata.mp4.SlowMotionData;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.collect.ImmutableList;
+import com.google.common.math.LongMath;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -239,6 +242,12 @@ public final class Mp4Extractor implements Extractor {
    * ahead before the source will be reloaded at a new position to read another track.
    */
   private static final long MAXIMUM_READ_AHEAD_BYTES_STREAM = 10 * 1024 * 1024;
+
+  /**
+   * Maximum number of samples to scan in {@link #mayRequireReloadToLaggingTrack} before falling
+   * back to {@link #calculateAccumulatedSampleSizes} to bound per-sample overhead.
+   */
+  private static final int MAX_SAMPLES_TO_SCAN_FOR_READ_AHEAD = 64;
 
   private final SubtitleParser.Factory subtitleParserFactory;
   private final @Flags int flags;
@@ -845,7 +854,9 @@ public final class Mp4Extractor implements Extractor {
     }
     this.tracks = tracks.toArray(new Mp4Track[0]);
     accumulatedSampleSizes =
-        !omitTrackSampleTable ? calculateAccumulatedSampleSizes(this.tracks) : null;
+        isEnabled(FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES) || omitTrackSampleTable
+            ? null
+            : calculateAccumulatedSampleSizes(this.tracks);
     xmpData = null; // Release reference to allow GC once attached to track formats.
 
     extractorOutput.endTracks();
@@ -1265,10 +1276,7 @@ public final class Mp4Extractor implements Extractor {
     long preferredSkipAmount = Long.MAX_VALUE;
     boolean preferredRequiresReload = true;
     int preferredTrackIndex = C.INDEX_UNSET;
-    long preferredAccumulatedBytes = Long.MAX_VALUE;
-    long minAccumulatedBytes = Long.MAX_VALUE;
-    boolean minAccumulatedBytesRequiresReload = true;
-    int minAccumulatedBytesTrackIndex = C.INDEX_UNSET;
+    int tracksRequiringReloadCount = 0;
 
     long minVideoTimestampUs = Long.MAX_VALUE;
     long minIt35TimestampUs = Long.MAX_VALUE;
@@ -1291,20 +1299,16 @@ public final class Mp4Extractor implements Extractor {
         }
       }
       long sampleOffset = track.sampleTable.offsets[sampleIndex];
-      long sampleAccumulatedBytes = checkNotNull(accumulatedSampleSizes)[trackIndex][sampleIndex];
       long skipAmount = sampleOffset - inputPosition;
-      boolean requiresReload = skipAmount < 0 || skipAmount >= RELOAD_MINIMUM_SEEK_DISTANCE;
+      boolean requiresReload = requiresReload(skipAmount);
+      if (requiresReload) {
+        tracksRequiringReloadCount++;
+      }
       if ((!requiresReload && preferredRequiresReload)
           || (requiresReload == preferredRequiresReload && skipAmount < preferredSkipAmount)) {
         preferredRequiresReload = requiresReload;
         preferredSkipAmount = skipAmount;
         preferredTrackIndex = trackIndex;
-        preferredAccumulatedBytes = sampleAccumulatedBytes;
-      }
-      if (sampleAccumulatedBytes < minAccumulatedBytes) {
-        minAccumulatedBytes = sampleAccumulatedBytes;
-        minAccumulatedBytesRequiresReload = requiresReload;
-        minAccumulatedBytesTrackIndex = trackIndex;
       }
     }
     if (minVideoTimestampUs != Long.MAX_VALUE
@@ -1313,11 +1317,114 @@ public final class Mp4Extractor implements Extractor {
       return minIt35TrackIndex;
     }
 
-    return minAccumulatedBytes == Long.MAX_VALUE
-            || !minAccumulatedBytesRequiresReload
-            || preferredAccumulatedBytes < minAccumulatedBytes + MAXIMUM_READ_AHEAD_BYTES_STREAM
-        ? preferredTrackIndex
-        : minAccumulatedBytesTrackIndex;
+    if (preferredTrackIndex == C.INDEX_UNSET
+        || tracksRequiringReloadCount <= (preferredRequiresReload ? 1 : 0)
+        || (accumulatedSampleSizes == null
+            && !mayRequireReloadToLaggingTrack(inputPosition, preferredTrackIndex))) {
+      return preferredTrackIndex;
+    }
+    if (accumulatedSampleSizes == null) {
+      accumulatedSampleSizes = calculateAccumulatedSampleSizes(tracks);
+    }
+    long preferredAccumulatedBytes =
+        accumulatedSampleSizes[preferredTrackIndex][tracks[preferredTrackIndex].sampleIndex];
+    long minAccumulatedBytes = Long.MAX_VALUE;
+    int minAccumulatedBytesTrackIndex = preferredTrackIndex;
+    for (int trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      Mp4Track track = tracks[trackIndex];
+      int sampleIndex = track.sampleIndex;
+      if (sampleIndex != track.sampleTable.sampleCount
+          && accumulatedSampleSizes[trackIndex][sampleIndex] < minAccumulatedBytes) {
+        minAccumulatedBytes = accumulatedSampleSizes[trackIndex][sampleIndex];
+        minAccumulatedBytesTrackIndex = trackIndex;
+      }
+    }
+    if (preferredAccumulatedBytes < minAccumulatedBytes + MAXIMUM_READ_AHEAD_BYTES_STREAM) {
+      return preferredTrackIndex;
+    }
+    Mp4Track minAccumulatedBytesTrack = tracks[minAccumulatedBytesTrackIndex];
+    long minAccumulatedBytesSkipAmount =
+        minAccumulatedBytesTrack.sampleTable.offsets[minAccumulatedBytesTrack.sampleIndex]
+            - inputPosition;
+    return requiresReload(minAccumulatedBytesSkipAmount)
+        ? minAccumulatedBytesTrackIndex
+        : preferredTrackIndex;
+  }
+
+  private static boolean requiresReload(long skipAmount) {
+    return skipAmount < 0 || skipAmount >= RELOAD_MINIMUM_SEEK_DISTANCE;
+  }
+
+  @VisibleForTesting
+  /* package */ boolean hasAccumulatedSampleSizes() {
+    return accumulatedSampleSizes != null;
+  }
+
+  /**
+   * Returns whether any track other than {@code preferredTrackIndex} requires a reload and could
+   * lag behind {@code preferredTrackIndex} by at least {@link #MAXIMUM_READ_AHEAD_BYTES_STREAM}.
+   */
+  private boolean mayRequireReloadToLaggingTrack(long inputPosition, int preferredTrackIndex) {
+    Mp4Track preferredTrack = tracks[preferredTrackIndex];
+    long maxPreferredTimestampUs = preferredTrack.getMaxTimestampUpTo(preferredTrack.sampleIndex);
+    long minLaggingTimestampUs = Long.MAX_VALUE;
+    boolean hasLaggingTrackRequiringReload = false;
+    for (int trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      if (trackIndex == preferredTrackIndex) {
+        continue;
+      }
+      Mp4Track track = tracks[trackIndex];
+      int sampleIndex = track.sampleIndex;
+      if (sampleIndex == track.sampleTable.sampleCount) {
+        continue;
+      }
+      long sampleOffset = track.sampleTable.offsets[sampleIndex];
+      long skipAmount = sampleOffset - inputPosition;
+      if (!requiresReload(skipAmount)) {
+        continue;
+      }
+      long sampleTimestampUs = track.sampleTable.timestampsUs[sampleIndex];
+      if (sampleTimestampUs < maxPreferredTimestampUs
+          || (sampleTimestampUs == maxPreferredTimestampUs && trackIndex > preferredTrackIndex)) {
+        hasLaggingTrackRequiringReload = true;
+        minLaggingTimestampUs = min(minLaggingTimestampUs, sampleTimestampUs);
+      }
+    }
+    if (!hasLaggingTrackRequiringReload) {
+      return false;
+    }
+    long maxReadAheadBytes = 0;
+    int scannedSamples = 0;
+    for (int trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      Mp4Track track = tracks[trackIndex];
+      long[] timestampsUs = track.sampleTable.timestampsUs;
+      int[] sizes = track.sampleTable.sizes;
+      for (int j = track.sampleIndex - 1; j >= 0; j--) {
+        if (track.getMaxTimestampUpTo(j) < minLaggingTimestampUs) {
+          break;
+        }
+        maxReadAheadBytes += sizes[j];
+        if (maxReadAheadBytes >= MAXIMUM_READ_AHEAD_BYTES_STREAM
+            || ++scannedSamples > MAX_SAMPLES_TO_SCAN_FOR_READ_AHEAD) {
+          return true;
+        }
+      }
+      if (trackIndex != preferredTrackIndex) {
+        for (int j = track.sampleIndex; j < track.sampleTable.sampleCount; j++) {
+          long timestampUs = timestampsUs[j];
+          if (timestampUs > maxPreferredTimestampUs
+              || (timestampUs == maxPreferredTimestampUs && trackIndex < preferredTrackIndex)) {
+            break;
+          }
+          maxReadAheadBytes += sizes[j];
+          if (maxReadAheadBytes >= MAXIMUM_READ_AHEAD_BYTES_STREAM
+              || ++scannedSamples > MAX_SAMPLES_TO_SCAN_FOR_READ_AHEAD) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /** Updates a track's sample index to point its latest sync sample before/at {@code timeUs}. */
@@ -1507,6 +1614,7 @@ public final class Mp4Extractor implements Extractor {
     private final boolean isItutT35;
 
     public int sampleIndex;
+    private long maxTimestampReorderingUs;
 
     /**
      * A {@link Format} that needs to be passed to {@link #trackOutput}, after being possibly
@@ -1524,6 +1632,31 @@ public final class Mp4Extractor implements Extractor {
           MimeTypes.AUDIO_TRUEHD.equals(track.format.sampleMimeType)
               ? new TrueHdSampleRechunker()
               : null;
+      maxTimestampReorderingUs = C.TIME_UNSET;
+    }
+
+    private long getMaxTimestampUpTo(int sampleIndex) {
+      if (sampleIndex == 0) {
+        return sampleTable.timestampsUs[0];
+      }
+      if (maxTimestampReorderingUs == C.TIME_UNSET) {
+        maxTimestampReorderingUs = calculateMaxTimestampReorderingUs(sampleTable.timestampsUs);
+      }
+      return LongMath.saturatedAdd(sampleTable.timestampsUs[sampleIndex], maxTimestampReorderingUs);
+    }
+
+    private static long calculateMaxTimestampReorderingUs(long[] timestampsUs) {
+      long maxTimestampUs = Long.MIN_VALUE;
+      long maxReorderingUs = 0;
+      for (long timestampUs : timestampsUs) {
+        if (timestampUs > maxTimestampUs) {
+          maxTimestampUs = timestampUs;
+        } else {
+          maxReorderingUs =
+              max(maxReorderingUs, LongMath.saturatedSubtract(maxTimestampUs, timestampUs));
+        }
+      }
+      return maxReorderingUs;
     }
   }
 

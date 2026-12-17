@@ -149,6 +149,7 @@ public final class Flags {
    *   <li>{@link #FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING}
    *   <li>{@link #FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE}
    *   <li>{@link #FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING}
+   *   <li>{@link #FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES}
    * </ul>
    */
   @Documented
@@ -191,6 +192,7 @@ public final class Flags {
         FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING,
         FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE,
         FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING,
+        FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES,
       })
   public @interface Flag {}
 
@@ -591,7 +593,18 @@ public final class Flags {
   @ExperimentalApi // TODO(b/596948039): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING = 34;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 35;
+  /**
+   * Flag to lazily calculate {@code accumulatedSampleSizes} in {@code Mp4Extractor}.
+   *
+   * <p>When enabled, {@code Mp4Extractor} defers allocating {@code accumulatedSampleSizes} until a
+   * non-preferred track requires a reload and may lag behind the preferred track by at least the 10
+   * MB read-ahead limit. When disabled, {@code accumulatedSampleSizes} is calculated eagerly when
+   * parsing the {@code moov} box.
+   */
+  @ExperimentalApi // TODO(b/577056041): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES = 35;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 36;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
