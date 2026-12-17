@@ -568,4 +568,15 @@ public final class RtspMessageUtilTest {
 
     assertThat(lines).asList().containsExactly("line1", "line2", "line3").inOrder();
   }
+
+  @Test
+  public void splitRtspMessageBody_withMixedLineTerminatorMessageBody_splitsMessageBody() {
+    String[] lines =
+        RtspMessageUtil.splitRtspMessageBody("line1\r\nline2\nline3\rline4\n\r\nline5 ");
+
+    assertThat(lines)
+        .asList()
+        .containsExactly("line1", "line2", "line3", "line4", "", "line5 ")
+        .inOrder();
+  }
 }
