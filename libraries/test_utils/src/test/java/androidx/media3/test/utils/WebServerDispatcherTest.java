@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.net.HttpHeaders;
 import java.util.Arrays;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.mockwebserver.MockWebServer;
@@ -589,6 +590,24 @@ public class WebServerDispatcherTest {
       assertThat(response.header(HttpHeaders.CONTENT_LENGTH))
           .isEqualTo(String.valueOf(GZIP_FORCED_DATA.length));
       assertThat(response.body().bytes()).isEqualTo(GZIP_FORCED_DATA);
+    }
+  }
+
+  @Test
+  public void rangeRequestsSupported_lengthUnknownHttp2_omitsLengthHeaders() throws Exception {
+    mockWebServer.setProtocols(ImmutableList.of(Protocol.H2_PRIOR_KNOWLEDGE));
+    OkHttpClient client =
+        new OkHttpClient.Builder().protocols(ImmutableList.of(Protocol.H2_PRIOR_KNOWLEDGE)).build();
+    Request request =
+        new Request.Builder().url(mockWebServer.url(RANGE_SUPPORTED_LENGTH_UNKNOWN_PATH)).build();
+    try (Response response = client.newCall(request).execute()) {
+      assertThat(response.protocol()).isEqualTo(Protocol.H2_PRIOR_KNOWLEDGE);
+      assertThat(response.code()).isEqualTo(200);
+      assertThat(response.header(HttpHeaders.ACCEPT_RANGES)).isEqualTo("bytes");
+      assertThat(response.header(HttpHeaders.CONTENT_LENGTH)).isNull();
+      assertThat(response.header(HttpHeaders.TRANSFER_ENCODING)).isNull();
+      assertThat(response.body().contentLength()).isEqualTo(-1);
+      assertThat(response.body().bytes()).isEqualTo(RANGE_SUPPORTED_LENGTH_UNKNOWN_DATA);
     }
   }
 }

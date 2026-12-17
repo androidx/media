@@ -22,7 +22,7 @@
 
   <application
       android:allowBackup="false"
-      android:usesCleartextTraffic="true"
+      android:networkSecurityConfig="@xml/media3_test_network_security_config"
       tools:ignore="MissingApplicationIcon,HardcodedDebugMode">
     <provider
       android:authorities="androidx.media3.datasource.test.AssetContentProvider"

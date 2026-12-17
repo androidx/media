@@ -15,12 +15,15 @@
  */
 package androidx.media3.test.utils;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
 import android.net.Uri;
 import androidx.media3.common.C;
@@ -43,6 +46,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -50,6 +54,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
+import org.junit.rules.TestRule;
 
 /**
  * A collection of contract tests for {@link HttpDataSource} implementations.
@@ -59,6 +65,13 @@ import org.junit.Test;
  * #createHttpDataSourceFactories()}). They shouldn't include any new {@link Test @Test} methods -
  * implementation-specific tests should be in a separate class.
  *
+ * <p>By default, every test runs against both cleartext HTTP/1.1 and HTTPS (with ALPN for HTTP/2
+ * negotiation) using a bundled localhost certificate. To trust this certificate, add {@code
+ * android:networkSecurityConfig="@xml/media3_test_network_security_config"} to the test manifest's
+ * {@code <application>} tag, or add {@code @raw/media3_test_localhost_cert} to a custom network
+ * security config. Subclasses that do not want HTTPS testing can opt out via {@link
+ * #HttpDataSourceContractTest(boolean)}.
+ *
  * <p>Most implementations should pass all these tests. If necessary, subclasses can disable tests
  * by overriding the {@link Test @Test} method with a no-op implementation. It's recommended (but
  * not required) to also annotate this {@link Ignore @Ignore} so that JUnit correctly reports the
@@ -67,7 +80,35 @@ import org.junit.Test;
 @UnstableApi
 public abstract class HttpDataSourceContractTest extends DataSourceContractTest {
 
-  @Rule public final HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+  @Rule public final TestRule testEnvRule;
+
+  private final HttpDataSourceTestEnv httpDataSourceTestEnv;
+  private final @Nullable HttpDataSourceTestEnv httpsDataSourceTestEnv;
+
+  /** Creates a contract test suite running against both cleartext HTTP/1.1 and HTTPS. */
+  protected HttpDataSourceContractTest() {
+    this(/* useHttps= */ true);
+  }
+
+  /**
+   * Creates a contract test suite.
+   *
+   * @param useHttps Whether to also run tests against HTTPS servers in addition to cleartext
+   *     HTTP/1.1. See the class Javadoc for the required network security config when {@code true}.
+   */
+  protected HttpDataSourceContractTest(boolean useHttps) {
+    // On API 25-28, platform Conscrypt's ExtendedSSLSession.getRequestedServerNames() returns null
+    // instead of an empty list when no SNI is sent for localhost
+    // (https://github.com/google/conscrypt/issues/977), causing OkHttp 5 MockWebServer to throw
+    // NullPointerException (fixed in https://github.com/lysine-dev/okhttp/issues/9523).
+    boolean enableHttps = useHttps && (SDK_INT <= 24 || SDK_INT >= 29);
+    this.httpDataSourceTestEnv = HttpDataSourceTestEnv.createHttp();
+    this.httpsDataSourceTestEnv = enableHttps ? HttpDataSourceTestEnv.createHttps() : null;
+    this.testEnvRule =
+        httpsDataSourceTestEnv != null
+            ? RuleChain.outerRule(httpDataSourceTestEnv).around(httpsDataSourceTestEnv)
+            : httpDataSourceTestEnv;
+  }
 
   /**
    * Creates and returns an instance of {@link HttpDataSource.Factory}.
@@ -110,12 +151,62 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
 
   @Override
   protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
+    if (httpsDataSourceTestEnv == null) {
+      return httpDataSourceTestEnv.getServedResources();
+    }
+    return ImmutableList.<TestResource>builder()
+        .addAll(httpDataSourceTestEnv.getServedResources())
+        .addAll(httpsDataSourceTestEnv.getServedResources())
+        .build();
   }
 
   @Override
   protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+    if (httpsDataSourceTestEnv == null) {
+      return httpDataSourceTestEnv.getNotFoundResources();
+    }
+    return ImmutableList.<TestResource>builder()
+        .addAll(httpDataSourceTestEnv.getNotFoundResources())
+        .addAll(httpsDataSourceTestEnv.getNotFoundResources())
+        .build();
+  }
+
+  /**
+   * Verifies that at least one {@link HttpDataSource.Factory} under test negotiates HTTP/2 over
+   * HTTPS ALPN. Subclasses testing HTTP/1.1-only implementations should override and {@link
+   * Ignore @Ignore} this test.
+   */
+  @Test
+  public void open_https_negotiatesHttp2() throws Exception {
+    assumeTrue(httpsDataSourceTestEnv != null);
+    // Multi-factory suites may mix HTTP/2-capable and HTTP/1.1-only implementations (for example,
+    // Ktor's Android engine alongside OkHttp, or Cronet's fallback provider alongside native
+    // Cronet), so assert that at least one factory negotiates HTTP/2.
+    AtomicBoolean negotiatedHttp2 = new AtomicBoolean();
+
+    forAllHttpDataSourceFactories(
+        /* useHttps= */ true,
+        /* extraFailureInfo= */ null,
+        (mockWebServer, factory) -> {
+          mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("hello"));
+          DataSpec dataSpec =
+              new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+          HttpDataSource dataSource = factory.createDataSource();
+          try {
+            dataSource.open(dataSpec);
+            DataSourceUtil.readToEnd(dataSource);
+          } finally {
+            dataSource.close();
+          }
+          RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+          if (WebServerDispatcher.isHttp2Request(request)) {
+            negotiatedHttp2.set(true);
+          }
+        });
+
+    assertWithMessage("None of the HttpDataSource factories negotiated HTTP/2 over HTTPS.")
+        .that(negotiatedHttp2.get())
+        .isTrue();
   }
 
   @Test
@@ -744,10 +835,26 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
 
   private void forAllHttpDataSourceFactories(
       @Nullable String extraFailureInfo, HttpDataSourceFactoryTest test) throws Exception {
+    forAllHttpDataSourceFactories(/* useHttps= */ false, extraFailureInfo, test);
+    if (httpsDataSourceTestEnv != null) {
+      forAllHttpDataSourceFactories(/* useHttps= */ true, extraFailureInfo, test);
+    }
+  }
+
+  private void forAllHttpDataSourceFactories(
+      boolean useHttps, @Nullable String extraFailureInfo, HttpDataSourceFactoryTest test)
+      throws Exception {
     List<HttpDataSource.Factory> factories = createHttpDataSourceFactoriesInternal();
+    String schemeLabel = useHttps ? "https" : "http";
+    String failureInfo =
+        isNullOrEmpty(extraFailureInfo) ? schemeLabel : schemeLabel + ", " + extraFailureInfo;
     for (int i = 0; i < factories.size(); i++) {
-      additionalFailureInfo.setInfo(getFailureLabel(factories, i, extraFailureInfo));
+      additionalFailureInfo.setInfo(getFailureLabel(factories, i, failureInfo));
       try (MockWebServer mockWebServer = new MockWebServer()) {
+        if (useHttps) {
+          mockWebServer.useHttps(
+              HttpDataSourceTestEnv.getLocalhostSslSocketFactory(), /* tunnelProxy= */ false);
+        }
         mockWebServer.start();
         test.run(mockWebServer, factories.get(i));
       }
