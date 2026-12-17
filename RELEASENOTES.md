@@ -7,6 +7,12 @@
         `AudioTrack` timestamps could continue polling at 10-second intervals
         across a track transition, losing up to 10 seconds from the reported
         playback position.
+*   Cast extension:
+    *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
+        a race condition when selecting a newly visible route via the system
+        output switcher, crashes when unparceling route descriptor bundles with
+        unknown `Parcelable` classes or unexpected types, and accessibility
+        click activation in `MediaRouteChooserDialog`.
 
 ## 1.12
 
