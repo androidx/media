@@ -825,11 +825,42 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    *     set}.
    */
   public void setWithSkippedAdGroup(int adGroupIndex) {
+    setWithSkippedAdGroup(adGroupIndex, /* contentResumeOffsetUs= */ C.TIME_UNSET);
+  }
+
+  /**
+   * Skips the ad group as in {@link #setWithSkippedAdGroup(int)} and overrides its content resume
+   * offset in the same ad playback state update.
+   *
+   * <p>An offset of zero targets the start of the ad group. When skipping a playing ad, the player
+   * may resume at a later requested content position. For live streams, the target should be within
+   * the available live window.
+   *
+   * @param adGroupIndex The index of the ad group in the ad playback state.
+   * @param contentResumeOffsetUs The signed offset in microseconds from the start of the ad group
+   *     at which to resume content, or {@link C#TIME_UNSET} to keep the current offset.
+   * @throws IllegalArgumentException if there is no ad group available for the given index.
+   * @throws IllegalStateException if called when the player {@linkplain #setPlayer(Player) is not
+   *     set}.
+   */
+  public void setWithSkippedAdGroup(int adGroupIndex, long contentResumeOffsetUs) {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(
+          adGroupIndex >= adPlaybackState.removedAdGroupCount
+              && adGroupIndex < adPlaybackState.adGroupCount);
       adPlaybackState = adPlaybackState.withSkippedAdGroup(adGroupIndex);
+      if (contentResumeOffsetUs != C.TIME_UNSET) {
+        HlsAdSession session =
+            adsMediaSourceSessionManager.getSession(checkNotNull(adPlaybackState.adsId));
+        if (session != null) {
+          // Prevent a pending snap-in from changing the explicit offset on playlist refresh.
+          session.removePendingSnapInResolutions(adGroupIndex);
+        }
+        adPlaybackState =
+            adPlaybackState.withContentResumeOffsetUs(adGroupIndex, contentResumeOffsetUs);
+      }
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
       putAndNotifyAdPlaybackStateUpdate(checkNotNull(adPlaybackState.adsId), adPlaybackState);
       removeUnresolvedAssetListOfAdGroup(adPlaybackState, adGroup);
@@ -2520,6 +2551,12 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       pendingSnapInResolutions.put(
           resumeTimeUs,
           new PendingSnapInResolution(adGroupIndex, interstitial.id, assetListDurationUs));
+    }
+
+    /* package */ void removePendingSnapInResolutions(int adGroupIndex) {
+      pendingSnapInResolutions
+          .values()
+          .removeIf(resolution -> resolution.adGroupIndex == adGroupIndex);
     }
 
     @CanIgnoreReturnValue
