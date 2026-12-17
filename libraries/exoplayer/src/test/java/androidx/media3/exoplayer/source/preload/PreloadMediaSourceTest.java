@@ -172,6 +172,25 @@ public final class PreloadMediaSourceTest {
   }
 
   @Test
+  public void factory_withNoOpBandwidthMeter_createsMediaSource() {
+    TrackSelector trackSelector = new FakeTrackSelector();
+    trackSelector.init(unused -> {}, BandwidthMeter.NO_OP);
+    PreloadMediaSource.Factory factory =
+        new PreloadMediaSource.Factory(
+            new FakeMediaSourceFactory(),
+            mockPreloadControl,
+            trackSelector,
+            BandwidthMeter.NO_OP,
+            getRendererCapabilities(renderersFactory),
+            loadControl,
+            Util.getCurrentOrMainLooper());
+
+    preloadMediaSource = factory.createMediaSource(mediaItem);
+
+    assertThat(preloadMediaSource.getMediaItem()).isEqualTo(mediaItem);
+  }
+
+  @Test
   public void preload_loadPeriodToTargetPreloadPosition() throws Exception {
     AtomicBoolean preloadTerminated = new AtomicBoolean();
     when(mockPreloadControl.onContinueLoadingRequested(any(), anyLong()))

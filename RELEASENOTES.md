@@ -119,6 +119,10 @@
         empty buffer. This is guarded by
         `Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES`, which is enabled in
         canary mode.
+    *   Allow `BandwidthMeter.getBitrateEstimate()` to return `C.RATE_UNSET_INT`
+        when no estimate is available (including for `BandwidthMeter.NO_OP`),
+        and allow passing `BandwidthMeter.NO_OP` to `ExoPlayer.Builder`,
+        `DefaultPreloadManager.Builder`, and `PreloadMediaSource.Factory`.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

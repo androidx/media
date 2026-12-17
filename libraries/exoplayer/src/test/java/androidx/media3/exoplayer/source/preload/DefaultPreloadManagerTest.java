@@ -77,6 +77,7 @@ import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager.SimpleRankingDataComparator;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
@@ -215,6 +216,14 @@ public class DefaultPreloadManagerTest {
       shadowOf(preloadThread.getLooper()).idle();
       preloadThread.quit();
     }
+  }
+
+  @Test
+  public void builder_setBandwidthMeterNoOp_builds() {
+    preloadManager =
+        new DefaultPreloadManager.Builder(context, mockTargetPreloadStatusControl)
+            .setBandwidthMeter(BandwidthMeter.NO_OP)
+            .build();
   }
 
   @Test

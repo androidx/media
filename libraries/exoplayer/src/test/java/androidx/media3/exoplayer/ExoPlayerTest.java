@@ -182,6 +182,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocation;
 import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
@@ -13898,6 +13899,13 @@ public final class ExoPlayerTest {
 
     assertThat(builderThrow.get()).isNull();
     playerReference.get().release();
+  }
+
+  @Test
+  public void builder_setBandwidthMeterNoOp_buildsAndReleases() {
+    ExoPlayer player =
+        new ExoPlayer.Builder(context).setBandwidthMeter(BandwidthMeter.NO_OP).build();
+    player.release();
   }
 
   @Test
