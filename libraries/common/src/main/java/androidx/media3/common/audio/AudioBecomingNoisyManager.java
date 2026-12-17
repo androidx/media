@@ -145,9 +145,9 @@ public final class AudioBecomingNoisyManager {
    * AudioManager#ACTION_AUDIO_BECOMING_NOISY}.
    *
    * <p>When constructed with a {@link Player}, the broadcast receiver is only registered and the
-   * listener is only notified while {@code enabled} is {@code true} and the player is in {@link
+   * listener is only notified while {@code enabled} is {@code true}, the player is in {@link
    * Player#STATE_READY} or {@link Player#STATE_BUFFERING} with {@link Player#getPlayWhenReady()}
-   * equal to {@code true}.
+   * equal to {@code true}, and {@link Player#getVolume()} is greater than {@code 0}.
    *
    * @param enabled True if the listener should be notified when audio is becoming noisy.
    */
@@ -202,7 +202,8 @@ public final class AudioBecomingNoisyManager {
     }
     @Player.State int playbackState = player.getPlaybackState();
     return player.getPlayWhenReady()
-        && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING);
+        && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+        && (!player.isCommandAvailable(Player.COMMAND_GET_VOLUME) || player.getVolume() > 0f);
   }
 
   private void setReceiverEnabled(boolean enabled) {
@@ -317,7 +318,10 @@ public final class AudioBecomingNoisyManager {
     @Override
     public void onEvents(Player player, Player.Events events) {
       if (events.containsAny(
-          Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+          Player.EVENT_PLAYBACK_STATE_CHANGED,
+          Player.EVENT_PLAY_WHEN_READY_CHANGED,
+          Player.EVENT_VOLUME_CHANGED,
+          Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
         updateReceiverEnabled();
       }
     }

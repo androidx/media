@@ -614,6 +614,8 @@ public final class AudioBecomingNoisyManagerTest {
     manager.setEnabled(true);
     setPlaybackState(player, /* playWhenReady= */ false, Player.STATE_IDLE);
     setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setVolume(player, 0f);
+    setVolume(player, 1f);
     shadowOf(backgroundThread.getLooper()).idle();
     boolean registeredAfterRelease = !context.activeReceivers.isEmpty();
     deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
@@ -622,6 +624,172 @@ public final class AudioBecomingNoisyManagerTest {
     assertThat(listenerCountAfterRelease).isEqualTo(0);
     assertThat(registeredAfterRelease).isFalse();
     verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_volumeZeroWhilePlaying_unregistersUntilNonZero() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setVolume(player, 0f);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhenMuted = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    setVolume(player, 0.5f);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterUnmute = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhenMuted).isFalse();
+    assertThat(registeredAfterUnmute).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_volumeZeroBeforePlaying_doesNotRegisterUntilNonZero() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setVolume(player, 0f);
+
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhileMuted = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    setVolume(player, 0.25f);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterUnmute = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhileMuted).isFalse();
+    assertThat(registeredAfterUnmute).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_initiallyMutedPlayingPlayer_doesNotRegisterAfterSync() {
+    TestPlayer player = new TestPlayer();
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackState(Player.STATE_READY)
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setVolume(0f)
+            .build());
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+
+    manager.setEnabled(true);
+    ShadowLooper.idleMainLooper();
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhileMuted = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhileMuted).isFalse();
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_volumePositiveToPositive_keepsReceiverRegistered() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setVolume(player, 0.5f);
+    setVolume(player, 0.2f);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterVolumeChange = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredAfterVolumeChange).isTrue();
+    assertThat(context.registerAttemptCount.get()).isEqualTo(1);
+    assertThat(context.unregisterAttemptCount.get()).isEqualTo(1);
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_getVolumeCommandUnavailable_registersUntilAvailable() {
+    TestPlayer player = new TestPlayer();
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder().add(Player.COMMAND_GET_TIMELINE).build())
+            .setVolume(0f)
+            .build());
+    Player guardedPlayer =
+        new ForwardingPlayer(player) {
+          @Override
+          public float getVolume() {
+            assertThat(isCommandAvailable(Player.COMMAND_GET_VOLUME)).isTrue();
+            return super.getVolume();
+          }
+        };
+    AudioBecomingNoisyManager manager = createPlayerManager(guardedPlayer);
+    manager.setEnabled(true);
+
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithoutCommand = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder()
+                    .addAll(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_VOLUME)
+                    .build())
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithCommand = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder().add(Player.COMMAND_GET_TIMELINE).build())
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterCommandRemoved = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWithoutCommand).isTrue();
+    assertThat(registeredWithCommand).isFalse();
+    assertThat(registeredAfterCommandRemoved).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_volumeZeroWhenFlagDisabled_keepsReceiverRegistered() {
+    Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setVolume(player, 0f);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhenMuted = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhenMuted).isTrue();
+    verify(listener).onAudioBecomingNoisy();
   }
 
   @Test
@@ -687,6 +855,10 @@ public final class AudioBecomingNoisyManagerTest {
             .build());
   }
 
+  private static void setVolume(TestPlayer player, float volume) {
+    player.setState(player.buildUponState().setVolume(volume).build());
+  }
+
   private ConditionVariable blockLooper(Looper looper) throws Exception {
     ConditionVariable blockerEntered = new ConditionVariable();
     ConditionVariable unblock = new ConditionVariable();
@@ -713,7 +885,10 @@ public final class AudioBecomingNoisyManagerTest {
       super(Looper.getMainLooper(), Clock.DEFAULT);
       state =
           new State.Builder()
-              .setAvailableCommands(new Commands.Builder().add(Player.COMMAND_GET_TIMELINE).build())
+              .setAvailableCommands(
+                  new Commands.Builder()
+                      .addAll(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_VOLUME)
+                      .build())
               .setPlaylist(
                   ImmutableList.of(new SimpleBasePlayer.MediaItemData.Builder("uid").build()))
               .build();

@@ -792,7 +792,7 @@ public interface ExoPlayer extends Player {
      *
      * <p>When enabled, the player only handles audio becoming noisy events while it is in the
      * {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING} states with {@code playWhenReady
-     * = true}.
+     * = true} and a non-zero {@link Player#getVolume() volume}.
      *
      * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
      *     rerouted from a headset to device speakers.
@@ -1979,7 +1979,8 @@ public interface ExoPlayer extends Player {
    * becoming noisy</a> documentation for more information.
    *
    * <p>When enabled, the player only handles audio becoming noisy events while it is in the {@link
-   * #STATE_READY} or {@link #STATE_BUFFERING} states with {@code playWhenReady = true}.
+   * #STATE_READY} or {@link #STATE_BUFFERING} states with {@code playWhenReady = true} and a
+   * non-zero {@link #getVolume() volume}.
    *
    * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
    *     rerouted from a headset to device speakers.

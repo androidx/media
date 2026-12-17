@@ -340,6 +340,119 @@ public final class ExoPlayerAudioBecomingNoisyTest {
   }
 
   @Test
+  public void becomingNoisy_setVolumeZeroWhilePlaying_unregistersAndIgnores() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.setVolume(0f);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean registeredWhenMuted = hasRegisteredBecomingNoisyReceiver(context);
+    deliverBecomingNoisyBroadcast(player);
+    boolean playWhenReadyAfterBroadcast = player.getPlayWhenReady();
+    player.release();
+
+    assertThat(registeredWhenMuted).isFalse();
+    assertThat(playWhenReadyAfterBroadcast).isTrue();
+    verify(listener, never())
+        .onPlayWhenReadyChanged(
+            anyBoolean(), eq(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY));
+  }
+
+  @Test
+  public void becomingNoisy_setVolumeNonZeroAfterZero_registersAndPauses() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    player.setHandleAudioBecomingNoisy(true);
+    player.setVolume(0f);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean registeredWhileMuted = hasRegisteredBecomingNoisyReceiver(context);
+
+    player.setVolume(0.5f);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean registeredAfterUnmute = hasRegisteredBecomingNoisyReceiver(context);
+    deliverBecomingNoisyBroadcast(player);
+    boolean playWhenReadyAfterBroadcast = player.getPlayWhenReady();
+    player.release();
+
+    assertThat(registeredWhileMuted).isFalse();
+    assertThat(registeredAfterUnmute).isTrue();
+    assertThat(playWhenReadyAfterBroadcast).isFalse();
+  }
+
+  @Test
+  public void becomingNoisy_muteAndUnmuteWhilePlaying_updatesHandling() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.mute();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean registeredWhenMuted = hasRegisteredBecomingNoisyReceiver(context);
+    deliverBecomingNoisyBroadcast(player);
+    boolean playWhenReadyWhenMuted = player.getPlayWhenReady();
+    player.unmute();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean registeredAfterUnmute = hasRegisteredBecomingNoisyReceiver(context);
+    deliverBecomingNoisyBroadcast(player);
+    boolean playWhenReadyAfterUnmute = player.getPlayWhenReady();
+    player.release();
+
+    assertThat(registeredWhenMuted).isFalse();
+    assertThat(playWhenReadyWhenMuted).isTrue();
+    assertThat(registeredAfterUnmute).isTrue();
+    assertThat(playWhenReadyAfterUnmute).isFalse();
+    verify(listener)
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
+  }
+
+  @Test
+  public void becomingNoisy_flagDisabledWhenMuted_pausesPlayback() throws Exception {
+    Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.play();
+    player.mute();
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    boolean registeredWhenMuted = hasRegisteredBecomingNoisyReceiver(context);
+    deliverBecomingNoisyBroadcast(player);
+    boolean playWhenReadyAfterBroadcast = player.getPlayWhenReady();
+    player.release();
+
+    assertThat(registeredWhenMuted).isTrue();
+    assertThat(playWhenReadyAfterBroadcast).isFalse();
+    verify(listener)
+        .onPlayWhenReadyChanged(
+            /* playWhenReady= */ false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
+  }
+
+  @Test
   public void becomingNoisy_flagDisabledWhenIdle_pausesPlayback() throws Exception {
     Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
     ExoPlayer player =
