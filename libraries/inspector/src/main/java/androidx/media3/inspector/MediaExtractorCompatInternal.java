@@ -30,6 +30,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaDataSource;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -92,6 +93,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
@@ -1141,6 +1143,9 @@ import org.jspecify.annotations.Nullable;
       }
       Pair<Integer, Integer> profileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
+      if (profileAndLevel == null && Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_MP4V)) {
+        profileAndLevel = getMpeg4VideoProfileAndLevel(format);
+      }
       if (profileAndLevel != null) {
         mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profileAndLevel.first);
         if (profileAndLevel.second > 0) {
@@ -1183,6 +1188,164 @@ import org.jspecify.annotations.Nullable;
             Log.w(TAG, "Ignoring malformed AV1 initialization data.", e);
             return null;
           }
+        default:
+          return null;
+      }
+    }
+
+    /**
+     * Returns the profile and level that platform {@code MediaExtractor} reports for an MPEG-4
+     * video track, or {@code null} if they are unknown.
+     */
+    private static @Nullable Pair<Integer, Integer> getMpeg4VideoProfileAndLevel(Format format) {
+      if (format.initializationData.isEmpty()) {
+        return null;
+      }
+      byte[] config = format.initializationData.get(0);
+      // The visual object sequence start code is followed by profile_and_level_indication.
+      for (int i = 0; i <= config.length - 5; i++) {
+        if (config[i] == 0
+            && config[i + 1] == 0
+            && config[i + 2] == 1
+            && config[i + 3] == (byte) 0xB0) {
+          return getMpeg4VideoProfileAndLevel(config[i + 4] & 0xFF);
+        }
+      }
+      return null;
+    }
+
+    private static @Nullable Pair<Integer, Integer> getMpeg4VideoProfileAndLevel(
+        int profileAndLevelIndication) {
+      switch (profileAndLevelIndication) {
+        case 0x01:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level1);
+        case 0x02:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level2);
+        case 0x03:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level3);
+        case 0x04:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level4a);
+        case 0x05:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level5);
+        case 0x06:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level6);
+        case 0x08:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level0);
+        case 0x09:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level0b);
+        case 0x10:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level0);
+        case 0x11:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level1);
+        case 0x12:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level2);
+        case 0x21:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileCore, CodecProfileLevel.MPEG4Level1);
+        case 0x22:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileCore, CodecProfileLevel.MPEG4Level2);
+        case 0x32:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level2);
+        case 0x33:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level3);
+        case 0x34:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level4);
+        case 0x51:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileScalableTexture, CodecProfileLevel.MPEG4Level1);
+        case 0x61:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFace, CodecProfileLevel.MPEG4Level1);
+        case 0x62:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFace, CodecProfileLevel.MPEG4Level2);
+        case 0x63:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFBA, CodecProfileLevel.MPEG4Level1);
+        case 0x64:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFBA, CodecProfileLevel.MPEG4Level2);
+        case 0x71:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileBasicAnimated, CodecProfileLevel.MPEG4Level1);
+        case 0x72:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileBasicAnimated, CodecProfileLevel.MPEG4Level2);
+        case 0x81:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileHybrid, CodecProfileLevel.MPEG4Level1);
+        case 0x82:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileHybrid, CodecProfileLevel.MPEG4Level2);
+        case 0x91:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level1);
+        case 0x92:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level2);
+        case 0x93:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level3);
+        case 0x94:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level4);
+        case 0xA1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level1);
+        case 0xA2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level2);
+        case 0xA3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level3);
+        case 0xB1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level1);
+        case 0xB2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level2);
+        case 0xB3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level3);
+        case 0xB4:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level4);
+        case 0xC1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCore, CodecProfileLevel.MPEG4Level1);
+        case 0xC2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCore, CodecProfileLevel.MPEG4Level2);
+        case 0xD1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level1);
+        case 0xD2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level2);
+        case 0xD3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level3);
+        case 0xF0:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level0);
+        case 0xF1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level1);
+        case 0xF2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level2);
+        case 0xF3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level3);
+        case 0xF4:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level4);
+        case 0xF5:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level5);
+        case 0xF7:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level3b);
         default:
           return null;
       }

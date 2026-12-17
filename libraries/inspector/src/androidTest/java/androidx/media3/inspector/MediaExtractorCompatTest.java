@@ -1934,6 +1934,88 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  public void getTrackFormat_advancedSimpleMpeg4Video_returnsProfileAndLevel() throws Exception {
+    // A visual object sequence start code after a leading zero byte, followed by
+    // profile_and_level_indication 0xF5 (Advanced Simple Profile, Level 5).
+    byte[] config = TestUtil.createByteArray(0x00, 0x00, 0x00, 0x01, 0xB0, 0xF5);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(config))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4ProfileAdvancedSimple);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4Level5);
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoTruncatedConfig_omitsProfileAndLevel() throws Exception {
+    // A visual object sequence start code without the profile_and_level_indication after it.
+    byte[] truncatedConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0xB0);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(truncatedConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoUnknownProfile_omitsProfileAndLevel() throws Exception {
+    // A visual object sequence start code followed by an unrecognized profile_and_level_indication.
+    byte[] unknownProfileConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0xB0, 0xFF);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(unknownProfileConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoNoCsd_omitsProfileAndLevel() throws Exception {
+    queueVideoTrack(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MP4V).build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoNoStartCode_omitsProfileAndLevel() throws Exception {
+    // Visual object layer start code (0x20) without a visual object sequence start code (0xB0).
+    byte[] volOnlyConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0x20, 0x01);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(volOnlyConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
   public void getTrackFormat_withFrameRateRoundingToZero_omitsFrameRate() throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
       TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);

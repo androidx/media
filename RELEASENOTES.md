@@ -212,6 +212,9 @@
     *   Fix `MediaExtractorCompat.setDataSource()` to wrap unchecked exceptions
         and `OutOfMemoryError` from opening or initializing the input as an
         `IOException`, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat.getTrackFormat()` to report
+        `MediaFormat.KEY_PROFILE` and `MediaFormat.KEY_LEVEL` for MPEG-4 video
+        tracks, matching the platform `MediaExtractor`.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
