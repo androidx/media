@@ -157,6 +157,10 @@
         `FragmentedMp4Extractor` when seeking to a `moof` that omits one or more
         tracks in a partially fragmented MP4
         ([#3548](https://github.com/androidx/media/issues/3548)).
+    *   MP4: Fix `SeekParameters.NEXT_SYNC` and `CLOSEST_SYNC` seeking in
+        `FragmentedMp4Extractor` when using `mfra` seek maps
+        (`FLAG_READ_MFRA_FOR_SEEK_MAP`), ignore empty or out-of-order `tfra`
+        entries, and extend short `moov` durations to cover indexed fragments.
     *   MP3: Add `Mp3Extractor.FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION` to
         disable assuming a constant bitrate for streams without explicit seeking
         or bitrate metadata, allowing fallback to `FLAG_ENABLE_INDEX_SEEKING`

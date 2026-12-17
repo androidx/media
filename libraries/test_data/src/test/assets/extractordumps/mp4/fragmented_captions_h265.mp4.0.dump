@@ -2,7 +2,7 @@ seekMap:
   isSeekable = true
   duration = UNSET TIME
   getPosition(0) = [[timeUs=0, position=3203]]
-  getPosition(1) = [[timeUs=0, position=3203]]
+  getPosition(1) = [[timeUs=0, position=3203], [timeUs=66733, position=3203]]
 numberOfTracks = 2
 track 0:
   total output bytes = 24020
