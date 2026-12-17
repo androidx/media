@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueUtil
+import androidx.media3.common.text.SubtitleStyle
+import androidx.media3.ui.compose.state.CaptioningState
 import androidx.media3.ui.compose.state.rememberCaptioningState
 import androidx.media3.ui.compose.state.rememberCuesState
 
@@ -40,18 +42,21 @@ import androidx.media3.ui.compose.state.rememberCuesState
  *
  * This view observes cue changes from the [Player] using [rememberCuesState].
  *
- * Text cues are styled using the user's system caption preferences (see
+ * By default, text cues are styled using the user's system caption preferences (see
  * [CaptioningManager][android.view.accessibility.CaptioningManager]), which are observed using
  * [rememberCaptioningState]. Styling embedded in the cue text (for example colors, bold or
- * underline) is applied on top of the caption style, depending on [embeddedStyling]. Text cues with
- * an unset or [Cue.LINE_TYPE_NUMBER] line are moved vertically so they don't overlap other text
- * cues.
+ * underline) is applied on top of [style], depending on [embeddedStyling]. Text cues with an unset
+ * or [Cue.LINE_TYPE_NUMBER] line are moved vertically so they don't overlap other text cues.
  *
  * This component currently only supports horizontal text and bitmap cues, support for vertical text
  * cues will be added later.
  *
  * @param player The [Player] instance to observe for cues.
  * @param modifier The [Modifier] to be applied to the layout.
+ * @param captioningState The [CaptioningState] providing the user's system caption preferences.
+ *   Defaults to [rememberCaptioningState].
+ * @param style The [SubtitleStyle] used to style text cues. Defaults to the user's system caption
+ *   style from [captioningState].
  * @param embeddedStyling Which styling embedded within cues is applied. One of
  *   [EMBEDDED_STYLING_ALL] (the default), [EMBEDDED_STYLING_NO_FONT_SIZES] or
  *   [EMBEDDED_STYLING_NONE].
@@ -60,10 +65,10 @@ import androidx.media3.ui.compose.state.rememberCuesState
 internal fun Subtitles(
   player: Player?,
   modifier: Modifier = Modifier,
+  captioningState: CaptioningState = rememberCaptioningState(),
+  style: SubtitleStyle = captioningState.subtitleStyle,
   embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
 ) {
-  // Remembered before the early return, so it keeps observing while no cues are shown.
-  val captioningState = rememberCaptioningState()
   val playerCues = rememberCuesState(player).cues
   // Cues without content render nothing, so they're removed to keep one layout child per cue.
   // Remembered, so the cues aren't copied on every recomposition.
@@ -79,7 +84,6 @@ internal fun Subtitles(
     }
   if (cues.isEmpty()) return
 
-  val subtitleStyle = captioningState.subtitleStyle
   val defaultTextSizeFraction = CueUtil.DEFAULT_TEXT_SIZE_FRACTION * captioningState.fontScale
 
   BoxWithConstraints(modifier = modifier) {
@@ -94,7 +98,7 @@ internal fun Subtitles(
               TextCue(
                 cue,
                 viewportSize,
-                subtitleStyle = subtitleStyle,
+                subtitleStyle = style,
                 defaultTextSizeFraction = defaultTextSizeFraction,
               )
             }

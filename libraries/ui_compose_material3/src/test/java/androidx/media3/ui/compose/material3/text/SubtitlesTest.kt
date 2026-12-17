@@ -51,6 +51,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.text.CueUtil
+import androidx.media3.common.text.SubtitleStyle
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.material3.R
 import androidx.test.core.app.ApplicationProvider
@@ -177,6 +178,20 @@ class SubtitlesTest {
     val expectedFontSize =
       with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp() }
     assertThat(fontSize.value).isWithin(0.01f).of(expectedFontSize.value)
+  }
+
+  @Test
+  fun subtitles_customStyle_overridesUserStyle() = runComposeUiTest {
+    setUserStyle(foregroundColor = Color.Yellow)
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+    val customStyle =
+      SubtitleStyle.Builder().setForegroundColor(android.graphics.Color.CYAN).build()
+
+    setContent { Subtitles(player = player, style = customStyle) }
+
+    val style = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style
+    assertThat(style.color).isEqualTo(Color.Cyan)
   }
 
   @Test
