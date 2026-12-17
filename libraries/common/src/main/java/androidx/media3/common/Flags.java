@@ -548,14 +548,17 @@ public final class Flags {
 
   /**
    * Flag to limit audio becoming noisy handling in {@link
-   * androidx.media3.common.audio.AudioBecomingNoisyManager} to active unmuted playback.
+   * androidx.media3.common.audio.AudioBecomingNoisyManager} to active audible playback.
    *
    * <p>When enabled, {@link androidx.media3.common.audio.AudioBecomingNoisyManager} (when
    * constructed with a {@link Player}) only registers for and handles {@link
    * android.media.AudioManager#ACTION_AUDIO_BECOMING_NOISY} while {@code playWhenReady} is {@code
-   * true}, the playback state is {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING}, and
-   * the player volume is greater than {@code 0}. When disabled, handling stays active whenever
-   * enabled via {@link androidx.media3.common.audio.AudioBecomingNoisyManager#setEnabled(boolean)}.
+   * true}, the playback state is {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING}, the
+   * player volume is greater than {@code 0}, audio is not disabled in {@link
+   * TrackSelectionParameters#disabledTrackTypes}, and an audio track is selected (assuming audio is
+   * present initially before tracks load, and carrying over the previous audio track state across
+   * {@link Tracks#EMPTY} transitions). When disabled, handling stays active whenever enabled via
+   * {@link androidx.media3.common.audio.AudioBecomingNoisyManager#setEnabled(boolean)}.
    */
   @ExperimentalApi // TODO(b/449706805): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING = 32;

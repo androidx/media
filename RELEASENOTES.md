@@ -102,7 +102,7 @@
     *   Work around a memory leak on Fire TV Stick 4K 2nd gen (`AFTKM`) when
         switching from a `PlaceholderSurface` to a video `Surface`
         ([#3634](https://github.com/androidx/media/issues/3634)).
-    *   Limit automatic audio becoming noisy handling to active, unmuted
+    *   Limit automatic audio becoming noisy handling to active, audible
         playback. This is guarded by
         `Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING`, which is
         enabled in canary mode.

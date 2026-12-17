@@ -32,10 +32,16 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import androidx.media3.common.C;
 import androidx.media3.common.Flags;
+import androidx.media3.common.Format;
 import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Player;
 import androidx.media3.common.SimpleBasePlayer;
+import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.test.utils.Media3FlagsRule;
@@ -793,6 +799,400 @@ public final class AudioBecomingNoisyManagerTest {
   }
 
   @Test
+  public void playerConstructor_videoOnlyTracks_unregistersUntilAudioSelected() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setTracks(player, createVideoOnlyTracks());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithVideoOnly = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithAudio = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWithVideoOnly).isFalse();
+    assertThat(registeredWithAudio).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_tracksEmpty_carriesOverAudioTrackState() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setTracks(player, Tracks.EMPTY);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterAudioEmpty = !context.activeReceivers.isEmpty();
+    setTracks(player, createVideoOnlyTracks());
+    shadowOf(backgroundThread.getLooper()).idle();
+    setTracks(player, Tracks.EMPTY);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterVideoOnlyEmpty = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredAfterAudioEmpty).isTrue();
+    assertThat(registeredAfterVideoOnlyEmpty).isFalse();
+  }
+
+  @Test
+  public void playerConstructor_idleAfterVideoOnly_preservesAudioTrackState() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoOnlyTracks());
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_IDLE);
+    setTracks(player, Tracks.EMPTY);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_BUFFERING);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterIdle = !context.activeReceivers.isEmpty();
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredOnceAudioSelected = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredAfterIdle).isFalse();
+    assertThat(registeredOnceAudioSelected).isTrue();
+  }
+
+  @Test
+  public void playerConstructor_audioDisabledInParameters_unregistersUntilReenabled() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setAudioTrackDisabled(player, /* disabled= */ true);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ false, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhenDisabled = !context.activeReceivers.isEmpty();
+    setAudioTrackDisabled(player, /* disabled= */ false);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredBeforeTracksRepopulated = !context.activeReceivers.isEmpty();
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterAudioReselected = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhenDisabled).isFalse();
+    assertThat(registeredBeforeTracksRepopulated).isFalse();
+    assertThat(registeredAfterAudioReselected).isTrue();
+  }
+
+  @Test
+  public void playerConstructor_audioDisabledAndReenabledBeforeTracks_updatesRegistration() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setAudioTrackDisabled(player, /* disabled= */ true);
+
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_BUFFERING);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhenDisabled = !context.activeReceivers.isEmpty();
+    setAudioTrackDisabled(player, /* disabled= */ false);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterReenable = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhenDisabled).isFalse();
+    assertThat(registeredAfterReenable).isTrue();
+  }
+
+  @Test
+  public void playerConstructor_audioDisabledAndReenabledSameTick_keepsRegistered() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    player.setStateInline(
+        player
+            .buildUponState()
+            .setTrackSelectionParameters(
+                TrackSelectionParameters.DEFAULT
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build())
+            .build());
+    player.setStateInline(
+        player
+            .buildUponState()
+            .setTrackSelectionParameters(TrackSelectionParameters.DEFAULT)
+            .build());
+    ShadowLooper.idleMainLooper();
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterToggle = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredAfterToggle).isTrue();
+  }
+
+  @Test
+  public void playerConstructor_initiallyDisabledAudioParameters_doesNotRegisterAfterSync() {
+    TestPlayer player = new TestPlayer();
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackState(Player.STATE_BUFFERING)
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setTrackSelectionParameters(
+                TrackSelectionParameters.DEFAULT
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build())
+            .build());
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+
+    manager.setEnabled(true);
+    ShadowLooper.idleMainLooper();
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWhileDisabled = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWhileDisabled).isFalse();
+  }
+
+  @Test
+  public void playerConstructor_scrubbingDisablesAudioFlagDisabled_preservesSelection() {
+    Flags.disableFlag(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING)
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid")
+                        .setTracks(
+                            createVideoAndAudioTracks(/* audioSelected= */ false, C.FORMAT_HANDLED))
+                        .build()))
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredDuringAudioScrub = !context.activeReceivers.isEmpty();
+    setTracks(player, createVideoOnlyTracks());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterSeekingToVideoOnly = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredDuringAudioScrub).isTrue();
+    assertThat(registeredAfterSeekingToVideoOnly).isFalse();
+  }
+
+  @Test
+  public void playerConstructor_scrubbingDisablesAudioFlagEnabled_unregistersReceiver() {
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING)
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid")
+                        .setTracks(
+                            createVideoAndAudioTracks(/* audioSelected= */ false, C.FORMAT_HANDLED))
+                        .build()))
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredDuringAudioScrub = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredDuringAudioScrub).isFalse();
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_scrubbingUnsupportedAudioFlagDisabled_unregisters() {
+    Flags.disableFlag(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING)
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid")
+                        .setTracks(
+                            createVideoAndAudioTracks(
+                                /* audioSelected= */ false, C.FORMAT_UNSUPPORTED_SUBTYPE))
+                        .build()))
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithUnsupportedAudio = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWithUnsupportedAudio).isFalse();
+    verify(listener, never()).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_scrubbingExitBeforeReselectFlagDisabled_keepsRegistered() {
+    Flags.disableFlag(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    setTracks(player, createVideoAndAudioTracks(/* audioSelected= */ true, C.FORMAT_HANDLED));
+    shadowOf(backgroundThread.getLooper()).idle();
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING)
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid")
+                        .setTracks(
+                            createVideoAndAudioTracks(/* audioSelected= */ false, C.FORMAT_HANDLED))
+                        .build()))
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+            .setVolume(0.5f)
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredBeforeReselection = !context.activeReceivers.isEmpty();
+    int unregisterCountBeforeRelease = context.unregisterAttemptCount.get();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredBeforeReselection).isTrue();
+    assertThat(unregisterCountBeforeRelease).isEqualTo(0);
+  }
+
+  @Test
+  public void playerConstructor_getTracksCommandUnavailable_registersUntilAvailable() {
+    TestPlayer player = new TestPlayer();
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder()
+                    .addAll(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_VOLUME)
+                    .build())
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid")
+                        .setTracks(createVideoOnlyTracks())
+                        .build()))
+            .build());
+    Player guardedPlayer =
+        new ForwardingPlayer(player) {
+          @Override
+          public Tracks getCurrentTracks() {
+            assertThat(isCommandAvailable(Player.COMMAND_GET_TRACKS)).isTrue();
+            return super.getCurrentTracks();
+          }
+        };
+    AudioBecomingNoisyManager manager = createPlayerManager(guardedPlayer);
+    manager.setEnabled(true);
+
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithoutCommand = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder()
+                    .addAll(
+                        Player.COMMAND_GET_TIMELINE,
+                        Player.COMMAND_GET_VOLUME,
+                        Player.COMMAND_GET_TRACKS)
+                    .build())
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithCommand = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    player.setState(
+        player
+            .buildUponState()
+            .setAvailableCommands(
+                new Player.Commands.Builder()
+                    .addAll(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_VOLUME)
+                    .build())
+            .build());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredAfterCommandRemoved = !context.activeReceivers.isEmpty();
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWithoutCommand).isTrue();
+    assertThat(registeredWithCommand).isFalse();
+    assertThat(registeredAfterCommandRemoved).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
+  public void playerConstructor_videoOnlyWhenFlagDisabled_keepsReceiverRegistered() {
+    Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
+    TestPlayer player = new TestPlayer();
+    AudioBecomingNoisyManager manager = createPlayerManager(player);
+    manager.setEnabled(true);
+    setPlaybackState(player, /* playWhenReady= */ true, Player.STATE_READY);
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    setTracks(player, createVideoOnlyTracks());
+    shadowOf(backgroundThread.getLooper()).idle();
+    boolean registeredWithVideoOnly = !context.activeReceivers.isEmpty();
+    deliverBroadcast(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    manager.release();
+    shadowOf(backgroundThread.getLooper()).idle();
+
+    assertThat(registeredWithVideoOnly).isTrue();
+    verify(listener).onAudioBecomingNoisy();
+  }
+
+  @Test
   public void setEnabled_withPlayerFlagDisabled_registersRegardlessOfState() {
     Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
     TestPlayer player = new TestPlayer();
@@ -859,6 +1259,60 @@ public final class AudioBecomingNoisyManagerTest {
     player.setState(player.buildUponState().setVolume(volume).build());
   }
 
+  private static void setTracks(TestPlayer player, Tracks tracks) {
+    player.setState(
+        player
+            .buildUponState()
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder("uid").setTracks(tracks).build()))
+            .build());
+  }
+
+  private static void setAudioTrackDisabled(TestPlayer player, boolean disabled) {
+    player.setState(
+        player
+            .buildUponState()
+            .setTrackSelectionParameters(
+                TrackSelectionParameters.DEFAULT
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disabled)
+                    .build())
+            .build());
+  }
+
+  private static Tracks createVideoOnlyTracks() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    return new Tracks(
+        ImmutableList.of(
+            new Tracks.Group(
+                videoGroup,
+                /* adaptiveSupported= */ false,
+                new int[] {C.FORMAT_HANDLED},
+                new boolean[] {true})));
+  }
+
+  private static Tracks createVideoAndAudioTracks(
+      boolean audioSelected, @C.FormatSupport int audioFormatSupport) {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    TrackGroup audioGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build());
+    return new Tracks(
+        ImmutableList.of(
+            new Tracks.Group(
+                videoGroup,
+                /* adaptiveSupported= */ false,
+                new int[] {C.FORMAT_HANDLED},
+                new boolean[] {true}),
+            new Tracks.Group(
+                audioGroup,
+                /* adaptiveSupported= */ false,
+                new int[] {audioFormatSupport},
+                new boolean[] {audioSelected})));
+  }
+
   private ConditionVariable blockLooper(Looper looper) throws Exception {
     ConditionVariable blockerEntered = new ConditionVariable();
     ConditionVariable unblock = new ConditionVariable();
@@ -887,7 +1341,10 @@ public final class AudioBecomingNoisyManagerTest {
           new State.Builder()
               .setAvailableCommands(
                   new Commands.Builder()
-                      .addAll(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_VOLUME)
+                      .addAll(
+                          Player.COMMAND_GET_TIMELINE,
+                          Player.COMMAND_GET_VOLUME,
+                          Player.COMMAND_GET_TRACKS)
                       .build())
               .setPlaylist(
                   ImmutableList.of(new SimpleBasePlayer.MediaItemData.Builder("uid").build()))

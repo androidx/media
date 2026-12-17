@@ -25,8 +25,11 @@ import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Looper;
 import androidx.annotation.GuardedBy;
+import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
@@ -58,6 +61,7 @@ public final class AudioBecomingNoisyManager {
 
   private boolean isEnabled;
   private boolean isReceiverEnabled;
+  private boolean hasSelectedAudioTrack;
   private boolean released;
   private @Nullable AtomicBoolean pendingEmergencyUnregister;
 
@@ -131,6 +135,7 @@ public final class AudioBecomingNoisyManager {
     this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
     this.mainHandler = clock.createHandler(Looper.getMainLooper(), /* callback= */ null);
     this.player = player;
+    this.hasSelectedAudioTrack = true;
     if (player != null) {
       this.playerListener = new PlayerListener();
       player.addListener(playerListener);
@@ -147,7 +152,10 @@ public final class AudioBecomingNoisyManager {
    * <p>When constructed with a {@link Player}, the broadcast receiver is only registered and the
    * listener is only notified while {@code enabled} is {@code true}, the player is in {@link
    * Player#STATE_READY} or {@link Player#STATE_BUFFERING} with {@link Player#getPlayWhenReady()}
-   * equal to {@code true}, and {@link Player#getVolume()} is greater than {@code 0}.
+   * equal to {@code true}, {@link Player#getVolume()} is greater than {@code 0}, audio is not
+   * disabled in {@link TrackSelectionParameters#disabledTrackTypes}, and an audio track is selected
+   * (assuming audio is present initially before tracks load, and carrying over the previous audio
+   * track state across {@link Tracks#EMPTY} transitions).
    *
    * @param enabled True if the listener should be notified when audio is becoming noisy.
    */
@@ -185,6 +193,31 @@ public final class AudioBecomingNoisyManager {
     setReceiverEnabled(false);
   }
 
+  private void updateSelectedAudioTrack() {
+    if (player == null) {
+      return;
+    }
+    if (!player.isCommandAvailable(Player.COMMAND_GET_TRACKS)) {
+      hasSelectedAudioTrack = true;
+      return;
+    }
+    Tracks tracks = player.getCurrentTracks();
+    if (tracks.isEmpty()) {
+      return;
+    }
+    if (!Flags.isEnabled(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING)) {
+      boolean isScrubbing =
+          player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_SCRUBBING;
+      if (isScrubbing
+          && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+          && tracks.isTypeSupported(C.TRACK_TYPE_AUDIO, /* allowExceedsCapabilities= */ true)) {
+        // Preserve the pre-scrubbing audio track state while scrubbing temporarily disables audio.
+        return;
+      }
+    }
+    hasSelectedAudioTrack = tracks.isTypeSelected(C.TRACK_TYPE_AUDIO);
+  }
+
   private void updateReceiverEnabled() {
     if (released) {
       return;
@@ -203,7 +236,9 @@ public final class AudioBecomingNoisyManager {
     @Player.State int playbackState = player.getPlaybackState();
     return player.getPlayWhenReady()
         && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
-        && (!player.isCommandAvailable(Player.COMMAND_GET_VOLUME) || player.getVolume() > 0f);
+        && (!player.isCommandAvailable(Player.COMMAND_GET_VOLUME) || player.getVolume() > 0f)
+        && !player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+        && hasSelectedAudioTrack;
   }
 
   private void setReceiverEnabled(boolean enabled) {
@@ -317,10 +352,19 @@ public final class AudioBecomingNoisyManager {
 
     @Override
     public void onEvents(Player player, Player.Events events) {
+      if (released) {
+        return;
+      }
+      if (events.containsAny(
+          Player.EVENT_TRACKS_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
+        updateSelectedAudioTrack();
+      }
       if (events.containsAny(
           Player.EVENT_PLAYBACK_STATE_CHANGED,
           Player.EVENT_PLAY_WHEN_READY_CHANGED,
           Player.EVENT_VOLUME_CHANGED,
+          Player.EVENT_TRACKS_CHANGED,
+          Player.EVENT_TRACK_SELECTION_PARAMETERS_CHANGED,
           Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
         updateReceiverEnabled();
       }
