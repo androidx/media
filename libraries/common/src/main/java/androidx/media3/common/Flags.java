@@ -150,6 +150,7 @@ public final class Flags {
    *   <li>{@link #FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE}
    *   <li>{@link #FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING}
    *   <li>{@link #FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES}
+   *   <li>{@link #FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES}
    * </ul>
    */
   @Documented
@@ -193,6 +194,7 @@ public final class Flags {
         FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE,
         FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING,
         FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES,
+        FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES,
       })
   public @interface Flag {}
 
@@ -604,7 +606,22 @@ public final class Flags {
   @ExperimentalApi // TODO(b/577056041): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES = 35;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 36;
+  /**
+   * Flag to limit playlist preloading buffer memory in {@code DefaultLoadControl} and release
+   * preloaded periods in {@code ExoPlayer} if active loading is blocked on memory with an empty
+   * buffer.
+   *
+   * <p>When enabled, {@code DefaultLoadControl.shouldContinuePreloading()} stops playlist
+   * preloading once allocated buffer bytes for the player reach {@code targetBufferBytes} plus a
+   * bounded preload allowance or when available JVM heap headroom drops below 10%, and {@code
+   * ExoPlayer} releases the preload pool if active loading is blocked with a nearly empty buffer.
+   * When disabled, {@code DefaultLoadControl.shouldContinuePreloading()} only checks whether any
+   * player is actively loading.
+   */
+  @ExperimentalApi // TODO(b/577054368): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES = 36;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 37;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

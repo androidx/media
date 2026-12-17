@@ -19,9 +19,12 @@ import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_FOR_LOCAL_PLAYBACK_MS;
 import static androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_FOR_LOCAL_PLAYBACK_MS;
 import static androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES_FOR_PRELOAD;
+import static androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE_FOR_LOCAL_PLAYBACK;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -39,14 +42,22 @@ import androidx.media3.exoplayer.upstream.Allocation;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeTimeline;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.media3.test.utils.Media3FlagsRule;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit tests for {@link DefaultLoadControl}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public class DefaultLoadControlTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private static final float SPEED = 1f;
   private static final long MAX_BUFFER_US = msToUs(DefaultLoadControl.DEFAULT_MAX_BUFFER_MS);
@@ -1777,6 +1788,317 @@ public class DefaultLoadControlTest {
                     /* targetLiveOffsetUs= */ C.TIME_UNSET,
                     /* lastRebufferRealtimeMs= */ C.TIME_UNSET)))
         .isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_whenPlayerIsLoading_returnsFalse() {
+    build();
+    assertThat(
+            loadControl.shouldContinueLoading(
+                new LoadControl.Parameters(
+                    playerId,
+                    timeline,
+                    mediaPeriodId,
+                    /* playbackPositionUs= */ 0L,
+                    /* bufferedDurationUs= */ 0L,
+                    SPEED,
+                    /* playWhenReady= */ false,
+                    /* rebuffering= */ false,
+                    /* targetLiveOffsetUs= */ C.TIME_UNSET,
+                    /* lastRebufferRealtimeMs= */ C.TIME_UNSET)))
+        .isTrue();
+
+    boolean shouldContinuePreloading =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(shouldContinuePreloading).isFalse();
+  }
+
+  @Test
+  public void shouldContinuePreloading_smallTargetBuffer_capsAtDoubleTarget(
+      @TestParameter boolean limitPreloadBufferBytesEnabled) {
+    setLimitPlaylistPreloadBufferBytesFlag(limitPreloadBufferBytesEnabled);
+    build();
+    Allocator playerAllocator = loadControl.getAllocator(playerId);
+    // Allocate up to targetBufferBytes; preloading should still have allowance above target.
+    allocateBytes(playerAllocator, TARGET_BUFFER_BYTES);
+
+    boolean atTarget =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+    // Allocate up to 1 segment below double targetBufferBytes.
+    allocateBytes(playerAllocator, 2 * TARGET_BUFFER_BYTES - C.DEFAULT_BUFFER_SEGMENT_SIZE);
+    boolean belowCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+    // Reach double targetBufferBytes.
+    allocateBytes(playerAllocator, 2 * TARGET_BUFFER_BYTES);
+    boolean atCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(atTarget).isTrue();
+    assertThat(belowCap).isTrue();
+    assertThat(atCap).isEqualTo(!limitPreloadBufferBytesEnabled);
+  }
+
+  @Test
+  public void shouldContinuePreloading_largeTargetBuffer_capsExtraAllowance(
+      @TestParameter boolean limitPreloadBufferBytesEnabled) {
+    setLimitPlaylistPreloadBufferBytesFlag(limitPreloadBufferBytesEnabled);
+    int largeTargetBufferBytes =
+        DEFAULT_VIDEO_BUFFER_SIZE_FOR_LOCAL_PLAYBACK + C.DEFAULT_BUFFER_SEGMENT_SIZE;
+    int expectedCapBytes = largeTargetBufferBytes + DEFAULT_VIDEO_BUFFER_SIZE_FOR_LOCAL_PLAYBACK;
+    builder.setAllocator(allocator).setTargetBufferBytes(largeTargetBufferBytes);
+    loadControl = builder.build();
+    loadControl.onPrepared(playerId);
+    Allocator playerAllocator = loadControl.getAllocator(playerId);
+
+    allocateBytes(playerAllocator, expectedCapBytes - C.DEFAULT_BUFFER_SEGMENT_SIZE);
+    boolean belowCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+    allocateBytes(playerAllocator, expectedCapBytes);
+    boolean atCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(belowCap).isTrue();
+    assertThat(atCap).isEqualTo(!limitPreloadBufferBytesEnabled);
+  }
+
+  @Test
+  public void shouldContinuePreloading_afterCapReached_staysFalseAfterRelease() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    build();
+    Allocator playerAllocator = loadControl.getAllocator(playerId);
+    MediaSource.MediaPeriodId firstPreloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period1", /* windowSequenceNumber= */ 1);
+    MediaSource.MediaPeriodId secondPreloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period2", /* windowSequenceNumber= */ 2);
+    // Start preloading firstPreloadPeriodId, then hit the preload cap (2 * TARGET_BUFFER_BYTES).
+    assertThat(
+            loadControl.shouldContinuePreloading(
+                playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L))
+        .isTrue();
+    Allocation lastAllocation = allocateBytes(playerAllocator, 2 * TARGET_BUFFER_BYTES);
+
+    boolean atCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+    // Simulate active playback consuming and releasing a segment (dropping below cap).
+    playerAllocator.release(lastAllocation);
+    boolean samePeriodAfterRelease =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+    boolean newPeriodAfterRelease =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, secondPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(atCap).isFalse();
+    assertThat(samePeriodAfterRelease).isFalse();
+    assertThat(newPeriodAfterRelease).isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_alreadyAtCapBeforeStart_allowsAfterRelease() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    build();
+    Allocator playerAllocator = loadControl.getAllocator(playerId);
+    MediaSource.MediaPeriodId preloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period1", /* windowSequenceNumber= */ 1);
+    Allocation lastAllocation = allocateBytes(playerAllocator, 2 * TARGET_BUFFER_BYTES);
+
+    boolean beforeStartAtCap =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L);
+    playerAllocator.release(lastAllocation);
+    boolean afterRelease =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(beforeStartAtCap).isFalse();
+    assertThat(afterRelease).isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_afterOnPrepared_resetsPreloadLimitLatch() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    build();
+    Allocator playerAllocator = loadControl.getAllocator(playerId);
+    MediaSource.MediaPeriodId preloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period1", /* windowSequenceNumber= */ 1);
+    assertThat(
+            loadControl.shouldContinuePreloading(
+                playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L))
+        .isTrue();
+    Allocation lastAllocation = allocateBytes(playerAllocator, 2 * TARGET_BUFFER_BYTES);
+    assertThat(
+            loadControl.shouldContinuePreloading(
+                playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L))
+        .isFalse();
+    playerAllocator.release(lastAllocation);
+
+    boolean beforeOnPrepared =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L);
+    loadControl.onPrepared(playerId);
+    boolean afterOnPrepared =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, preloadPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(beforeOnPrepared).isFalse();
+    assertThat(afterOnPrepared).isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_unregisteredPlayerId_returnsTrueWhenIdle() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    build();
+
+    boolean shouldContinuePreloading =
+        loadControl.shouldContinuePreloading(
+            PlayerId.PRELOAD, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(shouldContinuePreloading).isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_maxIntTargetBuffer_doesNotOverflow() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    builder.setAllocator(allocator).setTargetBufferBytes(Integer.MAX_VALUE);
+    loadControl = builder.build();
+    loadControl.onPrepared(playerId);
+    loadControl.getAllocator(playerId).allocate();
+
+    boolean shouldContinuePreloading =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(shouldContinuePreloading).isTrue();
+  }
+
+  @Test
+  public void shouldContinuePreloading_lowHeapHeadroom_stopsPreloading(
+      @TestParameter boolean limitPreloadBufferBytesEnabled) {
+    setLimitPlaylistPreloadBufferBytesFlag(limitPreloadBufferBytesEnabled);
+    loadControl =
+        new DefaultLoadControl() {
+          @Override
+          boolean heapHasEnoughHeadroomForPreloading() {
+            return false;
+          }
+        };
+    loadControl.onPrepared(playerId);
+
+    boolean shouldContinuePreloading =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, mediaPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(shouldContinuePreloading).isEqualTo(!limitPreloadBufferBytesEnabled);
+  }
+
+  @Test
+  public void shouldContinuePreloading_afterLowHeapHeadroom_staysFalseAfterRecovery() {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    AtomicBoolean hasHeapHeadroom = new AtomicBoolean(true);
+    loadControl =
+        new DefaultLoadControl() {
+          @Override
+          boolean heapHasEnoughHeadroomForPreloading() {
+            return hasHeapHeadroom.get();
+          }
+        };
+    loadControl.onPrepared(playerId);
+    MediaSource.MediaPeriodId firstPreloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period1", /* windowSequenceNumber= */ 1);
+    MediaSource.MediaPeriodId secondPreloadPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ "period2", /* windowSequenceNumber= */ 2);
+    assertThat(
+            loadControl.shouldContinuePreloading(
+                playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L))
+        .isTrue();
+
+    hasHeapHeadroom.set(false);
+    boolean atLowHeadroom =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+    hasHeapHeadroom.set(true);
+    boolean samePeriodAfterRecovery =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, firstPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+    boolean newPeriodAfterRecovery =
+        loadControl.shouldContinuePreloading(
+            playerId, timeline, secondPreloadPeriodId, /* bufferedDurationUs= */ 0L);
+
+    assertThat(atLowHeadroom).isFalse();
+    assertThat(samePeriodAfterRecovery).isFalse();
+    assertThat(newPeriodAfterRecovery).isTrue();
+  }
+
+  @Test
+  public void heapHasEnoughHeadroomForPreloading_atAndBelowThreshold_returnsExpected() {
+    boolean atTenPercent =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ 1000L,
+            /* totalMemory= */ 1000L,
+            /* freeMemory= */ 100L,
+            /* unusedAllocatorBytes= */ 0);
+    boolean belowTenPercent =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ 1000L,
+            /* totalMemory= */ 1000L,
+            /* freeMemory= */ 99L,
+            /* unusedAllocatorBytes= */ 0);
+    boolean atTenPercentWithGrowthRoom =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ 1000L,
+            /* totalMemory= */ 950L,
+            /* freeMemory= */ 50L,
+            /* unusedAllocatorBytes= */ 0);
+    boolean belowTenPercentWithGrowthRoom =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ 1000L,
+            /* totalMemory= */ 950L,
+            /* freeMemory= */ 49L,
+            /* unusedAllocatorBytes= */ 0);
+    boolean atTenPercentWithUnusedAllocatorBytes =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ 1000L,
+            /* totalMemory= */ 1000L,
+            /* freeMemory= */ 50L,
+            /* unusedAllocatorBytes= */ 50);
+    boolean unboundedMaxMemory =
+        DefaultLoadControl.heapHasEnoughHeadroomForPreloading(
+            /* maxMemory= */ Long.MAX_VALUE,
+            /* totalMemory= */ 1000L,
+            /* freeMemory= */ 0L,
+            /* unusedAllocatorBytes= */ 0);
+
+    assertThat(atTenPercent).isTrue();
+    assertThat(belowTenPercent).isFalse();
+    assertThat(atTenPercentWithGrowthRoom).isTrue();
+    assertThat(belowTenPercentWithGrowthRoom).isFalse();
+    assertThat(atTenPercentWithUnusedAllocatorBytes).isTrue();
+    assertThat(unboundedMaxMemory).isTrue();
+  }
+
+  private static void setLimitPlaylistPreloadBufferBytesFlag(boolean enabled) {
+    if (enabled) {
+      Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    } else {
+      Flags.disableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    }
+  }
+
+  @CanIgnoreReturnValue
+  private static Allocation allocateBytes(Allocator allocator, int targetBytes) {
+    @Nullable Allocation lastAllocation = null;
+    while (allocator.getTotalBytesAllocated() < targetBytes) {
+      lastAllocation = allocator.allocate();
+    }
+    return checkNotNull(lastAllocation);
   }
 
   private void build() {

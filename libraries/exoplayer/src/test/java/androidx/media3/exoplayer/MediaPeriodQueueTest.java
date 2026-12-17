@@ -23,6 +23,7 @@ import static androidx.media3.test.utils.ExoPlayerTestRunner.VIDEO_FORMAT;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.AD_PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.fail;
@@ -3057,6 +3058,41 @@ public final class MediaPeriodQueueTest {
     assertThat(mediaPeriodHolderFactoryRendererPositionOffsets)
         .containsExactly(1_000_000_000_000L, 1_000_010_000_000L)
         .inOrder();
+  }
+
+  @Test
+  public void hasStartedPreloading_acrossPreloadLifecycle_returnsExpected() {
+    setupTimelines(new FakeTimeline(), new FakeTimeline());
+    enqueueNext();
+
+    boolean whenEmpty = mediaPeriodQueue.hasStartedPreloading();
+    mediaPeriodQueue.updatePreloadConfiguration(
+        playbackInfo.timeline, new PreloadConfiguration(/* targetPreloadDurationUs= */ 5_000_000L));
+    boolean beforePrepare = mediaPeriodQueue.hasStartedPreloading();
+    MediaPeriodHolder preloadingPeriod = checkNotNull(mediaPeriodQueue.getPreloadingPeriod());
+    preloadingPeriod.prepare(
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod mediaPeriod) {}
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {}
+        },
+        preloadingPeriod.info.startPositionUs);
+    boolean afterPrepare = mediaPeriodQueue.hasStartedPreloading();
+    preloadingPeriod.prepared = true;
+    mediaPeriodQueue.maybeUpdatePreloadMediaPeriodHolder();
+    MediaPeriodHolder preloadingPeriodAfterComplete = mediaPeriodQueue.getPreloadingPeriod();
+    boolean afterPreloadComplete = mediaPeriodQueue.hasStartedPreloading();
+    mediaPeriodQueue.releasePreloadPool();
+    boolean afterRelease = mediaPeriodQueue.hasStartedPreloading();
+
+    assertThat(whenEmpty).isFalse();
+    assertThat(beforePrepare).isFalse();
+    assertThat(afterPrepare).isTrue();
+    assertThat(preloadingPeriodAfterComplete).isNull();
+    assertThat(afterPreloadComplete).isTrue();
+    assertThat(afterRelease).isFalse();
   }
 
   @Test

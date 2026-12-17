@@ -112,6 +112,13 @@
         transitions. This is guarded by
         `Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING`, which is enabled in
         canary mode.
+    *   Limit playlist preloading memory in
+        `DefaultLoadControl.shouldContinuePreloading()` based on
+        `targetBufferBytes` and available heap headroom, and release preloaded
+        periods in `ExoPlayer` if active loading is blocked on memory with an
+        empty buffer. This is guarded by
+        `Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES`, which is enabled in
+        canary mode.
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a

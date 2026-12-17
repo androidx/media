@@ -30,6 +30,7 @@ import android.text.TextUtils;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Log;
@@ -838,6 +839,33 @@ public class DefaultLoadControl implements LoadControl {
         return false;
       }
     }
+    if (Flags.isEnabled(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES)) {
+      @Nullable PlayerLoadingState playerLoadingState = loadingStates.get(playerId);
+      if (playerLoadingState == null) {
+        return heapHasEnoughHeadroomForPreloading();
+      }
+      boolean isSamePreloadingPeriod =
+          mediaPeriodId.equals(playerLoadingState.lastPreloadingPeriodId);
+      if (isSamePreloadingPeriod && playerLoadingState.preloadBufferLimitReached) {
+        return false;
+      }
+      long targetBufferBytes = playerLoadingState.targetBufferBytes;
+      // Grant a bounded extra preload allowance above targetBufferBytes so preloading can still
+      // proceed when the active buffer is full, capped to targetBufferBytes for small targets.
+      long maxPreloadBufferBytes =
+          targetBufferBytes + min(targetBufferBytes, DEFAULT_VIDEO_BUFFER_SIZE_FOR_LOCAL_PLAYBACK);
+      long allocatedBytes =
+          (long) playerLoadingState.getAllocatedCounts()
+              * allocator.getIndividualAllocationLength();
+      if (allocatedBytes >= maxPreloadBufferBytes || !heapHasEnoughHeadroomForPreloading()) {
+        if (isSamePreloadingPeriod) {
+          playerLoadingState.preloadBufferLimitReached = true;
+        }
+        return false;
+      }
+      playerLoadingState.lastPreloadingPeriodId = mediaPeriodId;
+      playerLoadingState.preloadBufferLimitReached = false;
+    }
     return true;
   }
 
@@ -894,6 +922,8 @@ public class DefaultLoadControl implements LoadControl {
             ? targetBufferBytesOverwrite
             : DEFAULT_MIN_BUFFER_SIZE;
     playerLoadingState.isLoading = false;
+    playerLoadingState.lastPreloadingPeriodId = null;
+    playerLoadingState.preloadBufferLimitReached = false;
   }
 
   private int getTargetBufferBytesOverwrite(PlayerId playerId) {
@@ -1019,10 +1049,38 @@ public class DefaultLoadControl implements LoadControl {
         || runtime.freeMemory() + allocator.getUnusedBytesAllocated() >= (maxMemory / 25);
   }
 
+  /**
+   * Determines whether the heap has enough free space to continue playlist preloading.
+   *
+   * <p>'Enough space' is defined as at least 10% of the max heap size, including unallocated heap
+   * growth headroom and unused allocations pooled inside {@link DefaultAllocator}.
+   */
+  @VisibleForTesting
+  /* package */ boolean heapHasEnoughHeadroomForPreloading() {
+    Runtime runtime = getRuntime();
+    return heapHasEnoughHeadroomForPreloading(
+        runtime.maxMemory(),
+        runtime.totalMemory(),
+        runtime.freeMemory(),
+        allocator.getUnusedBytesAllocated());
+  }
+
+  @VisibleForTesting
+  /* package */ static boolean heapHasEnoughHeadroomForPreloading(
+      long maxMemory, long totalMemory, long freeMemory, int unusedAllocatorBytes) {
+    if (maxMemory == Long.MAX_VALUE) {
+      return true;
+    }
+    long usedMemory = max(0L, totalMemory - freeMemory - unusedAllocatorBytes);
+    return maxMemory - usedMemory >= maxMemory / 10;
+  }
+
   private static class PlayerLoadingState {
     public int referenceCount;
     public boolean isLoading;
     public int targetBufferBytes;
+    private @Nullable MediaPeriodId lastPreloadingPeriodId;
+    private boolean preloadBufferLimitReached;
 
     @GuardedBy("this")
     private int allocatedCounts;

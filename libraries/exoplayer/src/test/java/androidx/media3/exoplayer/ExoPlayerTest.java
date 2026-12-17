@@ -136,6 +136,7 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.common.util.StuckPlayerException;
 import androidx.media3.common.util.SystemClock;
 import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.Util;
@@ -179,6 +180,7 @@ import androidx.media3.exoplayer.source.ads.AdTimeline;
 import androidx.media3.exoplayer.text.TextOutput;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.exoplayer.upstream.Allocation;
 import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
@@ -191,8 +193,12 @@ import androidx.media3.test.utils.ActionSchedule.PlayerTarget;
 import androidx.media3.test.utils.BindFlag;
 import androidx.media3.test.utils.EmptyMediaSource;
 import androidx.media3.test.utils.ExoPlayerTestRunner;
+import androidx.media3.test.utils.FakeAdaptiveDataSet;
+import androidx.media3.test.utils.FakeAdaptiveMediaSource;
 import androidx.media3.test.utils.FakeAudioRenderer;
+import androidx.media3.test.utils.FakeChunkSource;
 import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.FakeDataSource;
 import androidx.media3.test.utils.FakeMediaClockRenderer;
 import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaSource;
@@ -229,6 +235,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeoutException;
@@ -14224,6 +14231,138 @@ public final class ExoPlayerTest {
     // Assert that playing works without getting stuck due to the memory used by the back buffer.
 
     player.release();
+  }
+
+  @Test
+  public void loadControlPreloadPool_insufficientMemory_releasesPoolAndFinishes() throws Exception {
+    Flags.enableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    int targetBufferBytes = 4 * C.DEFAULT_BUFFER_SEGMENT_SIZE;
+    AtomicBoolean preloadedAllocated = new AtomicBoolean();
+    AtomicInteger secondPeriodCreatedCount = new AtomicInteger();
+    AtomicInteger secondPeriodReleasedCount = new AtomicInteger();
+    ExoPlayer player =
+        createPlayerWithAllocatingPreloadSource(
+            targetBufferBytes,
+            preloadedAllocated,
+            secondPeriodCreatedCount,
+            secondPeriodReleasedCount);
+
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    advance(player).untilLoadingIs(false);
+    player.play();
+    advance(player).untilState(Player.STATE_ENDED);
+
+    assertThat(preloadedAllocated.get()).isTrue();
+    assertThat(secondPeriodReleasedCount.get()).isEqualTo(1);
+    assertThat(secondPeriodCreatedCount.get()).isEqualTo(2);
+    player.release();
+  }
+
+  @Test
+  public void loadControlPreloadPool_flagDisabled_getsStuckBuffering() throws Exception {
+    Flags.disableFlag(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES);
+    int targetBufferBytes = 4 * C.DEFAULT_BUFFER_SEGMENT_SIZE;
+    AtomicBoolean preloadedAllocated = new AtomicBoolean();
+    AtomicInteger secondPeriodCreatedCount = new AtomicInteger();
+    ExoPlayer player =
+        createPlayerWithAllocatingPreloadSource(
+            targetBufferBytes,
+            preloadedAllocated,
+            secondPeriodCreatedCount,
+            /* secondPeriodReleasedCount= */ new AtomicInteger());
+
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    advance(player).untilLoadingIs(false);
+    player.play();
+    ExoPlaybackException error = advance(player).untilPlayerError();
+
+    assertThat(preloadedAllocated.get()).isTrue();
+    assertThat(secondPeriodCreatedCount.get()).isEqualTo(1);
+    assertThat(error.getUnexpectedException()).isInstanceOf(StuckPlayerException.class);
+    assertThat(((StuckPlayerException) error.getUnexpectedException()).stuckType)
+        .isEqualTo(StuckPlayerException.STUCK_BUFFERING_NOT_LOADING);
+    player.release();
+  }
+
+  private ExoPlayer createPlayerWithAllocatingPreloadSource(
+      int targetBufferBytes,
+      AtomicBoolean preloadedAllocated,
+      AtomicInteger secondPeriodCreatedCount,
+      AtomicInteger secondPeriodReleasedCount) {
+    DefaultLoadControl loadControl =
+        new DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs= */ 1_000,
+                /* maxBufferMs= */ 2_000,
+                /* bufferForPlaybackMs= */ 500,
+                /* bufferForPlaybackAfterRebufferMs= */ 500)
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build();
+    FakeAdaptiveDataSet.Factory dataSetFactory =
+        new FakeAdaptiveDataSet.Factory(
+            /* chunkDurationUs= */ 500_000, /* bitratePercentStdDev= */ 10.0, new Random(0));
+    MediaSource firstMediaSource =
+        new FakeAdaptiveMediaSource(
+            new FakeTimeline(),
+            new TrackGroupArray(new TrackGroup(ExoPlayerTestRunner.VIDEO_FORMAT)),
+            new FakeChunkSource.Factory(dataSetFactory, new FakeDataSource.Factory()));
+    MediaSource secondMediaSource =
+        new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT) {
+          @Override
+          protected MediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            boolean isFirstPeriod = secondPeriodCreatedCount.incrementAndGet() == 1;
+            List<Allocation> allocations = new ArrayList<>();
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                FakeMediaPeriod.TrackDataFactory.singleSampleWithTimeUs(/* sampleTimeUs= */ 0L),
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              public boolean continueLoading(LoadingInfo loadingInfo) {
+                if (isFirstPeriod && allocations.isEmpty()) {
+                  while (allocations.size() * allocator.getIndividualAllocationLength()
+                      < targetBufferBytes) {
+                    allocations.add(allocator.allocate());
+                  }
+                  preloadedAllocated.set(true);
+                }
+                return super.continueLoading(loadingInfo);
+              }
+
+              @Override
+              public void release() {
+                for (Allocation allocation : allocations) {
+                  allocator.release(allocation);
+                }
+                allocations.clear();
+                secondPeriodReleasedCount.incrementAndGet();
+                super.release();
+              }
+            };
+          }
+        };
+    ExoPlayer player =
+        // Intentionally not using `parameterizeTestExoPlayerBuilder()` for preload specific test.
+        new TestExoPlayerBuilder(context)
+            .setLoadControl(loadControl)
+            .setPreloadConfiguration(
+                new ExoPlayer.PreloadConfiguration(/* targetPreloadDurationUs= */ 5_000_000L))
+            .build();
+    player.setMediaSources(ImmutableList.of(firstMediaSource, secondMediaSource));
+    return player;
   }
 
   @Test
