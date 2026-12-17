@@ -574,9 +574,21 @@
         `Timeline.getPeriodPositionUs(Window, Period, int, long)` instead.
     *   Remove `Tracks.isTypeSupportedOrEmpty(int)`. Use
         `Tracks.containsType(int)` and `Tracks.isTypeSupported(int)` instead.
+    *   Remove `TsExtractor()`. Use `TsExtractor(SubtitleParser.Factory)`
+        instead.
     *   Remove `TsExtractor(int)`. Use `TsExtractor(int, int,
         SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
         int)` instead.
+    *   Remove `TsExtractor(int, int, int)`. Use `TsExtractor(int, int,
+        SubtitleParser.Factory, TimestampAdjuster, TsPayloadReader.Factory,
+        int)` instead.
+    *   Remove `TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory)`.
+        Use `TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+        TsPayloadReader.Factory, int)` instead.
+    *   Remove
+        `TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory, int)`. Use
+        `TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+        TsPayloadReader.Factory, int)` instead.
     *   Remove `UnrecognizedInputFormatException(String, Uri)`. Use
         `UnrecognizedInputFormatException(String, Uri, List)` instead.
 *   Build:

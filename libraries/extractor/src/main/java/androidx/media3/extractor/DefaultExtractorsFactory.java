@@ -342,7 +342,8 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
   /**
    * Sets the mode for {@link TsExtractor} instances created by the factory.
    *
-   * @see TsExtractor#TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory, int)
+   * @see TsExtractor#TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+   *     TsPayloadReader.Factory, int)
    * @param mode The mode to use.
    * @return The factory, for convenience.
    */
@@ -385,7 +386,8 @@ public final class DefaultExtractorsFactory implements ExtractorsFactory {
    * Sets the number of bytes searched to find a timestamp for {@link TsExtractor} instances created
    * by the factory.
    *
-   * @see TsExtractor#TsExtractor(int, TimestampAdjuster, TsPayloadReader.Factory, int)
+   * @see TsExtractor#TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
+   *     TsPayloadReader.Factory, int)
    * @param timestampSearchBytes The number of search bytes to use.
    * @return The factory, for convenience.
    */
