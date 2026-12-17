@@ -140,6 +140,30 @@ public final class DefaultAudioSinkTest {
   }
 
   @Test
+  public void hasAudibleOutput_returnsTrue() {
+    assertThat(defaultAudioSink.hasAudibleOutput()).isTrue();
+  }
+
+  @Test
+  public void hasAudibleOutput_nonAudibleOutputProvider_returnsFalse() {
+    DefaultAudioSink audioSink =
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioOutputProvider(createStubAudioOutputProvider())
+            .build();
+
+    assertThat(audioSink.hasAudibleOutput()).isFalse();
+  }
+
+  @Test
+  public void hasAudibleOutput_afterSetAudioOutputProvider_updatesValue() {
+    checkState(defaultAudioSink.hasAudibleOutput());
+
+    defaultAudioSink.setAudioOutputProvider(createStubAudioOutputProvider());
+
+    assertThat(defaultAudioSink.hasAudibleOutput()).isFalse();
+  }
+
+  @Test
   public void handlesSpecializedAudioProcessorArray() {
     defaultAudioSink =
         new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
@@ -4455,6 +4479,34 @@ public final class DefaultAudioSinkTest {
           }
         };
       }
+    };
+  }
+
+  private static AudioOutputProvider createStubAudioOutputProvider() {
+    return new AudioOutputProvider() {
+      @Override
+      public FormatSupport getFormatSupport(FormatConfig formatConfig) {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public OutputConfig getOutputConfig(FormatConfig formatConfig) {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public AudioOutput getAudioOutput(OutputConfig config) {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public void addListener(Listener listener) {}
+
+      @Override
+      public void removeListener(Listener listener) {}
+
+      @Override
+      public void release() {}
     };
   }
 

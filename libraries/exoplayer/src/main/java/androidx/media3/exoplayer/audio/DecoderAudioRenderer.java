@@ -71,6 +71,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -101,6 +102,9 @@ import org.jspecify.annotations.Nullable;
  *       underlying audio track.
  *   <li>Message with type {@link #MSG_SET_AUDIO_OUTPUT_PROVIDER} to set the audio output provider.
  *       The message payload must be an {@link AudioOutputProvider} instance.
+ *   <li>Message with type {@link #MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT} to query whether this
+ *       renderer outputs audible local audio. The message payload must be a {@code
+ *       Consumer<Boolean>}.
  * </ul>
  */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -826,6 +830,11 @@ public abstract class DecoderAudioRenderer<
         break;
       case MSG_SET_AUDIO_OUTPUT_PROVIDER:
         audioSink.setAudioOutputProvider((AudioOutputProvider) checkNotNull(message));
+        break;
+      case MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT:
+        @SuppressWarnings("unchecked") // Payload is always a Consumer<Boolean>.
+        Consumer<Boolean> hasAudibleOutputConsumer = (Consumer<Boolean>) checkNotNull(message);
+        hasAudibleOutputConsumer.accept(audioSink.hasAudibleOutput());
         break;
       case MSG_SET_WAKEUP_LISTENER:
         wakeupListener = (Renderer.WakeupListener) message;

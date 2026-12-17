@@ -108,6 +108,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -4905,6 +4906,38 @@ public class MediaCodecAudioRendererTest {
             secondStreamOffsetUs,
             secondStreamOffsetUs)
         .inOrder();
+  }
+
+  @Test
+  public void handleMessage_queryAudibleOutputWithAudibleSink_reportsTrue() throws Exception {
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build());
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+
+    assertThat(reportedValue.get()).isTrue();
+  }
+
+  @Test
+  public void handleMessage_queryAudibleOutputWithNonAudibleSink_reportsFalse() throws Exception {
+    AudioSink nonAudibleSink =
+        new ForwardingAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+          @Override
+          public boolean hasAudibleOutput() {
+            return false;
+          }
+        };
+    MediaCodecAudioRenderer renderer = createRendererWithAudioSink(nonAudibleSink);
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+
+    assertThat(reportedValue.get()).isFalse();
   }
 
   private static byte[] createOpusHeader(int channelCount) {

@@ -83,6 +83,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -114,6 +115,9 @@ import org.jspecify.annotations.Nullable;
  *       message payload should be an {@link Integer}.
  *   <li>Message with type {@link #MSG_SET_AUDIO_OUTPUT_PROVIDER} to set the audio output provider.
  *       The message payload must be an {@link AudioOutputProvider} instance.
+ *   <li>Message with type {@link #MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT} to query whether this
+ *       renderer outputs audible local audio. The message payload must be a {@code
+ *       Consumer<Boolean>}.
  *   <li>Message with type {@link #MSG_SET_CODEC_PARAMETERS} to set a collection of codec
  *       parameters. The message payload should be a {@link CodecParameters} instance. This is only
  *       supported on API level 29 and above.
@@ -1172,6 +1176,11 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         break;
       case MSG_SET_AUDIO_OUTPUT_PROVIDER:
         audioSink.setAudioOutputProvider((AudioOutputProvider) checkNotNull(message));
+        break;
+      case MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT:
+        @SuppressWarnings("unchecked") // Payload is always a Consumer<Boolean>.
+        Consumer<Boolean> hasAudibleOutputConsumer = (Consumer<Boolean>) checkNotNull(message);
+        hasAudibleOutputConsumer.accept(audioSink.hasAudibleOutput());
         break;
       default:
         super.handleMessage(messageType, message);

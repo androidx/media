@@ -444,6 +444,12 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
     return AudioTrackAudioOutput.hasPendingReleases();
   }
 
+  @UnstableApi
+  @Override
+  public boolean hasAudibleOutput() {
+    return true;
+  }
+
   @Override
   public void release() {
     volumeRampBuffer.release();

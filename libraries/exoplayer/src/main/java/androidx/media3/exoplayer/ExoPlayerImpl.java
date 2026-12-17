@@ -22,6 +22,7 @@ import static androidx.media3.common.C.TRACK_TYPE_CAMERA_MOTION;
 import static androidx.media3.common.C.TRACK_TYPE_IMAGE;
 import static androidx.media3.common.C.TRACK_TYPE_VIDEO;
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.exoplayer.Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUDIO_ATTRIBUTES;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUDIO_OUTPUT_PROVIDER;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUX_EFFECT_INFO;
@@ -57,6 +58,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.BasePlayer;
@@ -137,6 +139,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import org.jspecify.annotations.Nullable;
 
@@ -228,6 +231,7 @@ import org.jspecify.annotations.Nullable;
   private float volume;
   private float unmuteVolume;
   private boolean skipSilenceEnabled;
+  private boolean hasAudibleAudioRenderer;
   private CueGroup currentCueGroup;
   // TODO(b/552972009): Remove when deprecated set/clearVideoFrameMetadataListener methods are
   // removed.
@@ -519,6 +523,10 @@ import org.jspecify.annotations.Nullable;
         sendRendererMessage(
             TRACK_TYPE_AUDIO, MSG_SET_AUDIO_OUTPUT_PROVIDER, builder.audioOutputProvider);
       }
+      sendRendererMessage(
+          TRACK_TYPE_AUDIO,
+          MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT,
+          (Consumer<Boolean>) this::onAudioRendererAudibilityQueried);
     } finally {
       constructorFinished.open();
     }
@@ -1825,6 +1833,13 @@ import org.jspecify.annotations.Nullable;
       return;
     }
     audioBecomingNoisyManager.setEnabled(handleAudioBecomingNoisy);
+  }
+
+  /** Returns whether any audio renderer attached to this player outputs audible audio. */
+  @VisibleForTesting
+  /* package */ boolean hasAudibleAudioRenderer() {
+    verifyApplicationThread();
+    return hasAudibleAudioRenderer;
   }
 
   @Override
@@ -3300,6 +3315,16 @@ import org.jspecify.annotations.Nullable;
     internalPlayer.setAudioSessionId(newAudioSessionId, /* isInitialAudioSessionId= */ false);
     listeners.sendEvent(
         EVENT_AUDIO_SESSION_ID, listener -> listener.onAudioSessionIdChanged(newAudioSessionId));
+  }
+
+  private void onAudioRendererAudibilityQueried(boolean hasAudibleOutput) {
+    if (hasAudibleOutput) {
+      playbackInfoUpdateHandler.post(() -> {
+        if (!playerReleased) {
+          hasAudibleAudioRenderer = true;
+        }
+      });
+    }
   }
 
   private static DeviceInfo createDeviceInfo(@Nullable StreamVolumeManager streamVolumeManager) {

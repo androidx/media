@@ -150,6 +150,7 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider;
 import androidx.media3.exoplayer.audio.ForwardingAudioSink;
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
@@ -235,6 +236,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
@@ -18296,6 +18298,160 @@ public final class ExoPlayerTest {
     // Assert this condition becomes true because the custom provider from the builder is used.
     runMainLooperUntil(() -> player.getAudioSessionId() == 1234);
     player.release();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_defaultRenderersFactory_returnsTrue() throws Exception {
+    ExoPlayer player =
+        new ExoPlayer.Builder(context).setClock(new FakeClock(/* isAutoAdvancing= */ true)).build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isTrue();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_nonAudibleAudioSink_returnsFalse() throws Exception {
+    RenderersFactory renderersFactory =
+        new DefaultRenderersFactory(context) {
+          @Override
+          protected AudioSink buildAudioSink(
+              Context context, boolean enableFloatOutput, boolean enableAudioOutputPlaybackParams) {
+            return new ForwardingAudioSink(
+                checkNotNull(
+                    super.buildAudioSink(
+                        context, enableFloatOutput, enableAudioOutputPlaybackParams))) {
+              @Override
+              public boolean hasAudibleOutput() {
+                return false;
+              }
+            };
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context).setRenderersFactory(renderersFactory).build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isFalse();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_fakeAudioRenderer_returnsFalse() throws Exception {
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isFalse();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_noAudioRenderer_returnsFalse() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setRenderers(new FakeRenderer(C.TRACK_TYPE_VIDEO))
+            .build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isFalse();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_audibleAndNonAudible_returnsTrue() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(context)
+            .setRenderers(
+                createAudibilityReportingAudioRenderer(/* hasAudibleOutput= */ true),
+                createAudibilityReportingAudioRenderer(/* hasAudibleOutput= */ false))
+            .build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isTrue();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_audioOutputProvider_queriesAfterSet() throws Exception {
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          private boolean receivedAudioOutputProvider;
+
+          @Override
+          public void handleMessage(@MessageType int messageType, @Nullable Object message)
+              throws ExoPlaybackException {
+            if (messageType == Renderer.MSG_SET_AUDIO_OUTPUT_PROVIDER) {
+              receivedAudioOutputProvider = true;
+            } else if (messageType == Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT) {
+              @SuppressWarnings("unchecked") // Payload is always a Consumer<Boolean>.
+              Consumer<Boolean> consumer = (Consumer<Boolean>) checkNotNull(message);
+              consumer.accept(receivedAudioOutputProvider);
+            }
+            super.handleMessage(messageType, message);
+          }
+        };
+    ExoPlayer player =
+        new ExoPlayer.Builder(
+                context,
+                (eventHandler, videoListener, audioListener, textOutput, metadataOutput) ->
+                    new Renderer[] {audioRenderer})
+            .setAudioOutputProvider(new AudioTrackAudioOutputProvider.Builder(context).build())
+            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
+            .build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isTrue();
+  }
+
+  @Test
+  public void hasAudibleAudioRenderer_nonAudibleOutputProvider_returnsFalse() throws Exception {
+    AudioOutputProvider nonAudibleProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(context).build()) {
+          @Override
+          public boolean hasAudibleOutput() {
+            return false;
+          }
+        };
+    ExoPlayer player =
+        new ExoPlayer.Builder(context)
+            .setAudioOutputProvider(nonAudibleProvider)
+            .setClock(new FakeClock(/* isAutoAdvancing= */ true))
+            .build();
+
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean hasAudibleAudioRenderer = ((ExoPlayerImpl) player).hasAudibleAudioRenderer();
+    player.release();
+
+    assertThat(hasAudibleAudioRenderer).isFalse();
+  }
+
+  private static FakeRenderer createAudibilityReportingAudioRenderer(boolean hasAudibleOutput) {
+    return new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+      @Override
+      public void handleMessage(@MessageType int messageType, @Nullable Object message)
+          throws ExoPlaybackException {
+        if (messageType == Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT) {
+          @SuppressWarnings("unchecked") // Payload is always a Consumer<Boolean>.
+          Consumer<Boolean> consumer = (Consumer<Boolean>) checkNotNull(message);
+          consumer.accept(hasAudibleOutput);
+        }
+        super.handleMessage(messageType, message);
+      }
+    };
   }
 
   @Test

@@ -223,6 +223,11 @@ public class ForwardingAudioSink implements AudioSink {
   }
 
   @Override
+  public boolean hasAudibleOutput() {
+    return sink.hasAudibleOutput();
+  }
+
+  @Override
   public void setVolume(float volume) {
     sink.setVolume(volume);
   }

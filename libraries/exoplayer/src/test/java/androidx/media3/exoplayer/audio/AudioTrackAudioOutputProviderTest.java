@@ -82,6 +82,11 @@ public class AudioTrackAudioOutputProviderTest {
   }
 
   @Test
+  public void hasAudibleOutput_returnsTrue() {
+    assertThat(audioOutputProvider.hasAudibleOutput()).isTrue();
+  }
+
+  @Test
   public void getFormatSupport_pcm16Bit_isSupportedDirectly() {
     Format format =
         new Format.Builder()

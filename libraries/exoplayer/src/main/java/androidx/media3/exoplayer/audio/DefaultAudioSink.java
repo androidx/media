@@ -1699,6 +1699,11 @@ public final class DefaultAudioSink implements AudioSink {
   }
 
   @Override
+  public boolean hasAudibleOutput() {
+    return audioOutputProvider.hasAudibleOutput();
+  }
+
+  @Override
   public void setVolume(float volume) {
     if (this.volume != volume) {
       this.volume = volume;
