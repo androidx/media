@@ -7,6 +7,11 @@
         `AudioTrack` timestamps could continue polling at 10-second intervals
         across a track transition, losing up to 10 seconds from the reported
         playback position.
+*   Session:
+    *   Add a Gradle dependency constraint requiring
+        `androidx.mediarouter:mediarouter` `1.9.1` or later when also used by
+        the app, avoiding `BadParcelableException` and `ClassCastException`
+        crashes when unparceling route descriptor bundles on API 30+.
 *   Cast extension:
     *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
         a race condition when selecting a newly visible route via the system

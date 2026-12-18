@@ -25,6 +25,12 @@ android {
 }
 
 dependencies {
+  constraints {
+    // Ensure apps that also depend on androidx.mediarouter resolve at least 1.9.1. See b/560689183.
+    implementation("androidx.mediarouter:mediarouter:1.9.1") {
+      because("Avoids BadParcelableException and ClassCastException in older versions")
+    }
+  }
   api(project(":lib-common"))
   api(libs.androidx.lifecycle.service)
   implementation(project(":lib-datasource"))
