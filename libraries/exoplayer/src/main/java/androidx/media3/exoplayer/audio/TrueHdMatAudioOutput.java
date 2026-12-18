@@ -223,19 +223,20 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private final MatPacket matPacket = new MatPacket(IEC_61937_HEADER, IEC_61937_FOOTER);
 
   // true if the clockIsValid (we have started packing)
-  boolean clockValid = false;
-  short clock;
+  private boolean clockValid = false;
+  private short clock;
   // last timing_info value (DTS)
-  short lastDts;
-  // Number of bytes written to the MAT for this access unit.  May not be flushed.
-  int accessUnitBytes = 0;
+  private short lastDts;
+  // Number of access unit bytes written to the MAT/IEC 61937 stream.  This includes the MAT/IEC
+  // overhead and is used for calculating the amount of padding to keep the IEC stream in sync.
+  private int streamAccessUnitBytes = 0;
   // Remaining amount of padding to write
-  int padding = 0;
+  private int padding = 0;
 
-  // The number of bytes already written in a reconstituted access unit.
+  // The number of access unit bytes previously written to the MatPacket
   // This allows us to recreate the access unit buffer across write()s.
-  // ACCESS_UNIT_NEW is a special flag indicating this is the first time we have encountered
-  // this access unit and we need to call processTiming().
+  // ACCESS_UNIT_NEW is a special flag indicating this is the first time
+  // we have encountered this access unit and we need to call processTiming().
   private int accessUnitWritten = ACCESS_UNIT_NEW;
 
   /**
@@ -314,7 +315,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   /**
    * Appends the remaining bytes of {@code accessUnitBuffer} into {@link #matPacket}, writing
    * completed packets to {@link #passthroughOutput} as needed and tracking written bytes in {@link
-   * #accessUnitBytes}.
+   * #streamAccessUnitBytes}.
    *
    * @param accessUnitBuffer A buffer containing the remaining bytes of the current TrueHD access
    *     unit.
@@ -325,7 +326,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
   private boolean writeAccessUnit(ByteBuffer accessUnitBuffer) throws WriteException {
     while (ensureMatCapacity()) {
       if (accessUnitBuffer.hasRemaining()) {
-        accessUnitBytes += matPacket.append(accessUnitBuffer);
+        streamAccessUnitBytes += matPacket.append(accessUnitBuffer);
       } else {
         return true;
       }
@@ -432,19 +433,19 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
       accessUnit.position(accessUnit.limit());
       return;
     }
-    if (accessUnitBytes > 0) {
+    if (streamAccessUnitBytes > 0) {
       short decoderAdvance = (short)(timingInfo - lastDts);
       if (decoderAdvance < 0) {
         padding = 0;
         Log.w(TAG, "timingInfo time went backwards! advance=" + decoderAdvance);
       } else {
-        int auPadding = decoderAdvance * bytesPerTick - accessUnitBytes;
+        int auPadding = decoderAdvance * bytesPerTick - streamAccessUnitBytes;
         if (auPadding < 0) {
           Log.w(TAG,"Warning: negative padding=" + auPadding);
         }
         padding += auPadding;
       }
-      accessUnitBytes = 0;
+      streamAccessUnitBytes = 0;
     }
     clock += frameTicks;
     lastDts = timingInfo;
@@ -458,7 +459,7 @@ public final class TrueHdMatAudioOutput extends ForwardingAudioOutput {
     clockValid = false;
     lastDts = clock = 0; // Not necessary, but added for completeness.
     accessUnitWritten = ACCESS_UNIT_NEW;
-    accessUnitBytes = padding = 0;
+    streamAccessUnitBytes = padding = 0;
   }
 
   @Override
