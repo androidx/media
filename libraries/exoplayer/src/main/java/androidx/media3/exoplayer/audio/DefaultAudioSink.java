@@ -58,6 +58,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
+import androidx.media3.extractor.DtsUtil;
 import androidx.media3.extractor.ExtractorUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -591,6 +592,7 @@ public final class DefaultAudioSink implements AudioSink {
   private long writtenPcmBytes;
   private long writtenEncodedFrames;
   private int framesPerEncodedSample;
+  private long inputBufferEncodedFrames;
   private int inputBufferOriginalRemaining;
   private long currentBufferFramesWritten;
   private boolean startMediaTimeUsNeedsSync;
@@ -1120,7 +1122,13 @@ public final class DefaultAudioSink implements AudioSink {
       if (configuration.isPcm()) {
         submittedPcmBytes += buffer.remaining();
       } else {
-        submittedEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
+        int dtsHdFrames =
+            configuration.outputConfig.shouldParseDtsHdSampleCount(encodedAccessUnitCount)
+                ? DtsUtil.parseDtsHdAudioSampleCount(buffer, configuration.inputFormat.sampleRate)
+                : 0;
+        inputBufferEncodedFrames =
+            dtsHdFrames != 0 ? dtsHdFrames : (long) framesPerEncodedSample * encodedAccessUnitCount;
+        submittedEncodedFrames += inputBufferEncodedFrames;
       }
 
       inputBuffer = buffer;
@@ -1446,9 +1454,7 @@ public final class DefaultAudioSink implements AudioSink {
         // must be the current input buffer.
         checkState(outputBuffer == inputBuffer);
         // Add only the remaining unreconciled frames to ensure exact sample accuracy.
-        writtenEncodedFrames +=
-            ((long) framesPerEncodedSample * inputBufferAccessUnitCount)
-                - currentBufferFramesWritten;
+        writtenEncodedFrames += inputBufferEncodedFrames - currentBufferFramesWritten;
         currentBufferFramesWritten = 0;
       }
       outputBuffer = null;
@@ -1460,7 +1466,7 @@ public final class DefaultAudioSink implements AudioSink {
         long totalFramesWrittenForCurrentBuffer =
             Util.scaleLargeValue(
                 totalBytesWrittenForCurrentBuffer,
-                (long) framesPerEncodedSample * inputBufferAccessUnitCount,
+                inputBufferEncodedFrames,
                 inputBufferOriginalRemaining,
                 RoundingMode.CEILING);
         long newFramesWritten = totalFramesWrittenForCurrentBuffer - currentBufferFramesWritten;
@@ -1829,6 +1835,7 @@ public final class DefaultAudioSink implements AudioSink {
     writtenEncodedFrames = 0;
     isWaitingForOffloadEndOfStreamHandled = false;
     framesPerEncodedSample = 0;
+    inputBufferEncodedFrames = 0;
     inputBufferOriginalRemaining = 0;
     currentBufferFramesWritten = 0;
     mediaPositionParameters =
