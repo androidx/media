@@ -50,7 +50,8 @@ import kotlinx.coroutines.withContext
  * [android.view.TextureView].
  *
  * [Player] takes care of attaching the rendered output to the [android.view.Surface] and clearing
- * it, when it is destroyed.
+ * it when the surface is destroyed, while [PlayerSurface] clears the view from the [Player] when
+ * leaving the composition.
  *
  * See
  * [Choosing a surface type](https://developer.android.com/media/media3/ui/playerview#surfacetype)
@@ -140,6 +141,7 @@ private fun <T : View> PlayerSurfaceInternal(
     modifier = modifier,
     factory = { createView(it) },
     onReset = {},
+    onRelease = { releasedView -> releasedView.clearAttachedPlayer(clearVideoView) },
     update = { view = it },
   )
 
@@ -160,13 +162,8 @@ private fun <T : View> PlayerSurfaceInternal(
 
     LaunchedEffect(view, player) {
       if (player != null) {
-        view.attachedPlayer?.let { previousPlayer ->
-          if (
-            previousPlayer != player &&
-              previousPlayer.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)
-          ) {
-            previousPlayer.clearVideoView(view)
-          }
+        if (view.attachedPlayer != player) {
+          view.clearAttachedPlayer(clearVideoView)
         }
         if (player.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
           player.setVideoView(view)
@@ -177,17 +174,18 @@ private fun <T : View> PlayerSurfaceInternal(
         // previous player. Instead, we schedule clearing of the view for later on the main thread,
         // since that player might have a new view attached to it in the meantime. This will avoid
         // unnecessarily creating a Surface placeholder.
-        withContext(Dispatchers.Main) {
-          view.attachedPlayer?.let { previousPlayer ->
-            if (previousPlayer.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
-              previousPlayer.clearVideoView(view)
-            }
-            view.attachedPlayer = null
-          }
-        }
+        withContext(Dispatchers.Main) { view.clearAttachedPlayer(clearVideoView) }
       }
     }
   }
+}
+
+private fun <T : View> T.clearAttachedPlayer(clearVideoView: Player.(T) -> Unit) {
+  val previousPlayer = attachedPlayer ?: return
+  if (previousPlayer.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
+    previousPlayer.clearVideoView(this)
+  }
+  attachedPlayer = null
 }
 
 private var View.attachedPlayer: Player?

@@ -18,13 +18,17 @@ package androidx.media3.ui.compose
 import android.os.Looper
 import android.view.SurfaceView
 import android.view.TextureView
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -47,6 +51,7 @@ import org.mockito.AdditionalAnswers.delegatesTo
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.spy
 import org.mockito.Mockito.verify
 
@@ -157,6 +162,164 @@ class PlayerSurfaceTest {
 
     assertThat(nonNullPlayer.videoOutput).isNull()
     verify(spyPlayer).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_removedFromComposition_clearsSurfaceViewOnPlayer() {
+    val player = FakePlayer()
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    check(player.videoOutput is SurfaceView)
+
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player.videoOutput).isNull()
+  }
+
+  @Test
+  fun playerSurface_textureViewRemovedFromComposition_clearsTextureViewOnPlayer() {
+    val player = FakePlayer()
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_TEXTURE_VIEW)
+      }
+    }
+    check(player.videoOutput is TextureView)
+
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player.videoOutput).isNull()
+  }
+
+  @Test
+  fun playerSurface_removedWithNullPlayer_clearsSurfaceOnOldPlayer() {
+    val player = FakePlayer()
+    lateinit var showSurface: MutableState<Boolean>
+    lateinit var attachedPlayer: MutableState<Player?>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      attachedPlayer = remember { mutableStateOf(player) }
+      if (showSurface.value) {
+        PlayerSurface(player = attachedPlayer.value, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    check(player.videoOutput is SurfaceView)
+
+    attachedPlayer.value = null
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player.videoOutput).isNull()
+  }
+
+  @Test
+  fun playerSurface_removedWithoutSurfaceCommand_doesNotClearSurface() {
+    val player = FakePlayer()
+    val spyPlayer = spy(ForwardingPlayer(player))
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = spyPlayer, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    check(player.videoOutput is SurfaceView)
+
+    player.removeCommands(Player.COMMAND_SET_VIDEO_SURFACE)
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    verify(spyPlayer, never()).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_newPlayerWithoutSurfaceCommand_clearsOldPlayerOnce() {
+    val player0 = FakePlayer()
+    val spyPlayer0 = spy(ForwardingPlayer(player0))
+    val player1 = FakePlayer()
+    player1.removeCommands(Player.COMMAND_SET_VIDEO_SURFACE)
+    lateinit var showSurface: MutableState<Boolean>
+    lateinit var currentPlayer: MutableState<Player>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      currentPlayer = remember { mutableStateOf(spyPlayer0) }
+      if (showSurface.value) {
+        PlayerSurface(player = currentPlayer.value, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    check(player0.videoOutput is SurfaceView)
+
+    currentPlayer.value = player1
+    composeTestRule.waitForIdle()
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player0.videoOutput).isNull()
+    assertThat(player1.videoOutput).isNull()
+    verify(spyPlayer0).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_movedWithMovableContent_keepsSurfaceWithoutRemoval() {
+    val tracker = PlayerSurfaceTracker()
+    val player = tracker.createPlayer()
+    lateinit var inFirstSlot: MutableState<Boolean>
+    composeTestRule.setContent {
+      inFirstSlot = remember { mutableStateOf(true) }
+      val movableSurface = remember {
+        movableContentOf { PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW) }
+      }
+      if (inFirstSlot.value) {
+        Box { movableSurface() }
+      } else {
+        Box { movableSurface() }
+      }
+    }
+
+    inFirstSlot.value = false
+    composeTestRule.waitForIdle()
+    inFirstSlot.value = true
+    composeTestRule.waitForIdle()
+
+    assertThat(tracker.getTotalSurfaceCount()).isEqualTo(1)
+    assertThat(tracker.getCurrentSurface(player)).isNotNull()
+    assertThat(tracker.isAnySurfaceRemovedWithoutNeedingItForAnotherPlayer()).isFalse()
+  }
+
+  @Test
+  fun twoPlayerSurfaces_newEntersBeforeOldLeaves_avoidsUnnecessaryRemoval() {
+    val tracker = PlayerSurfaceTracker()
+    val player = tracker.createPlayer()
+    lateinit var showFirst: MutableState<Boolean>
+    lateinit var showSecond: MutableState<Boolean>
+    composeTestRule.setContent {
+      showFirst = remember { mutableStateOf(true) }
+      showSecond = remember { mutableStateOf(false) }
+      if (showFirst.value) {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+      if (showSecond.value) {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+
+    showSecond.value = true
+    composeTestRule.waitForIdle()
+    showFirst.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(tracker.getAssignedSurfaceCount(player)).isEqualTo(2)
+    assertThat(tracker.getCurrentSurface(player)).isNotNull()
+    assertThat(tracker.isAnySurfaceRemovedWithoutNeedingItForAnotherPlayer()).isFalse()
   }
 
   @Test
@@ -488,6 +651,41 @@ class PlayerSurfaceTest {
     assertThat(tracker.isAnySurfaceRemovedWithoutNeedingItForAnotherPlayer()).isFalse()
   }
 
+  @Test
+  fun playerSurface_reusableContainerRemoved_clearsActiveAndPooledSurfaces() {
+    val tracker = PlayerSurfaceTracker()
+    val players = List(3) { tracker.createPlayer() }
+    lateinit var showList: MutableState<Boolean>
+    composeTestRule.setContent {
+      showList = remember { mutableStateOf(true) }
+      if (showList.value) {
+        LazyColumn(modifier = Modifier.testTag("lazyColumn")) {
+          items(count = 3) { index ->
+            // Show items 0 and 1 together first, then only item 2 so one view stays deactivated in
+            // the reuse pool when the LazyColumn is removed.
+            val itemHeight = if (index < 2) 100.dp else 10000.dp
+            PlayerSurface(
+              modifier = Modifier.defaultMinSize(minHeight = itemHeight),
+              player = players[index],
+              surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+            )
+          }
+        }
+      }
+    }
+    composeTestRule.onNodeWithTag("lazyColumn").performScrollToIndex(2)
+    composeTestRule.waitForIdle()
+    val attachedCountBeforeRemoval = players.count { tracker.getCurrentSurface(it) != null }
+    // Ensure both an active surface and at least one deactivated pooled surface are attached before
+    // removal.
+    check(attachedCountBeforeRemoval > 1)
+
+    showList.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(players.map { tracker.getCurrentSurface(it) }).containsExactly(null, null, null)
+  }
+
   private class PlayerSurfaceTracker {
 
     private enum class SurfaceChangeType {
@@ -503,11 +701,10 @@ class PlayerSurfaceTest {
     )
 
     private val interactions: MutableList<Interaction> = mutableListOf()
+    private val currentSurfaces: MutableMap<Player, SurfaceView> = mutableMapOf()
 
     fun createPlayer(): Player {
       return object : SimpleBasePlayer(Looper.myLooper()!!) {
-        var currentSurface: SurfaceView? = null
-
         override fun getState(): State {
           return State.Builder()
             .setAvailableCommands(Player.Commands.Builder().add(COMMAND_SET_VIDEO_SURFACE).build())
@@ -515,25 +712,28 @@ class PlayerSurfaceTest {
         }
 
         override fun handleSetVideoOutput(videoOutput: Any): ListenableFuture<*> {
-          currentSurface?.let {
+          currentSurfaces[this]?.let {
             interactions.add(Interaction(player = this, surface = it, SurfaceChangeType.REPLACE))
           }
-          currentSurface = videoOutput as SurfaceView
-          interactions.add(Interaction(player = this, videoOutput, SurfaceChangeType.ADD))
+          val surfaceView = videoOutput as SurfaceView
+          currentSurfaces[this] = surfaceView
+          interactions.add(Interaction(player = this, surfaceView, SurfaceChangeType.ADD))
           return Futures.immediateVoidFuture()
         }
 
         override fun handleClearVideoOutput(videoOutput: Any?): ListenableFuture<*> {
-          currentSurface?.let { current ->
+          currentSurfaces[this]?.let { current ->
             if (videoOutput == null || videoOutput == current) {
               interactions.add(Interaction(player = this, current, SurfaceChangeType.REMOVE))
-              currentSurface = null
+              currentSurfaces.remove(this)
             }
           }
           return Futures.immediateVoidFuture()
         }
       }
     }
+
+    fun getCurrentSurface(player: Player): SurfaceView? = currentSurfaces[player]
 
     fun getTotalSurfaceCount(): Int {
       return interactions.map { interaction -> interaction.surface }.distinct().count()

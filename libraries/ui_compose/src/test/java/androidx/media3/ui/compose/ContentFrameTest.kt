@@ -83,6 +83,24 @@ class ContentFrameTest {
   }
 
   @Test
+  fun contentFrame_removedFromComposition_clearsVideoOutputOnPlayer() {
+    val player = FakePlayer()
+    lateinit var showFrame: MutableState<Boolean>
+    composeTestRule.setContent {
+      showFrame = remember { mutableStateOf(true) }
+      if (showFrame.value) {
+        ContentFrame(player = player)
+      }
+    }
+    check(player.videoOutput is SurfaceView)
+
+    showFrame.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player.videoOutput).isNull()
+  }
+
+  @Test
   fun contentFrame_withIdlePlayer_shutterShown() {
     val player = FakePlayer()
 

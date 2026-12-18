@@ -468,6 +468,11 @@
         unsuitable would not auto-resume when a suitable output reconnected.
     *   Add `AdOverlay` for displaying ad UI overlays from an `AdViewProvider`,
         and an `ads` slot on `Player`.
+    *   Fix a memory leak where `PlayerSurface` and `ContentFrame` left their
+        `SurfaceView` or `TextureView` attached to the `Player` after leaving
+        composition, keeping the closed `Activity` alive when the `Player`
+        outlived the UI
+        ([#3640](https://github.com/androidx/media/issues/3640)).
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
