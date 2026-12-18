@@ -732,21 +732,29 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public void onFastForward() {
+    onFastForward(/* isPackageNameEnforcedByPlatform= */ true);
+  }
+
+  /* package */ void onFastForward(boolean isPackageNameEnforcedByPlatform) {
     dispatchSessionTaskWithPlayerCommand(
         COMMAND_SEEK_FORWARD,
         controller -> sessionImpl.getPlayerWrapper().seekForward(),
         sessionCompat.getCurrentControllerInfo(),
-        /* isPackageNameEnforcedByPlatform= */ true,
+        isPackageNameEnforcedByPlatform,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
   @Override
   public void onRewind() {
+    onRewind(/* isPackageNameEnforcedByPlatform= */ true);
+  }
+
+  /* package */ void onRewind(boolean isPackageNameEnforcedByPlatform) {
     dispatchSessionTaskWithPlayerCommand(
         COMMAND_SEEK_BACK,
         controller -> sessionImpl.getPlayerWrapper().seekBack(),
         sessionCompat.getCurrentControllerInfo(),
-        /* isPackageNameEnforcedByPlatform= */ true,
+        isPackageNameEnforcedByPlatform,
         /* callOnPlayerInteractionFinished= */ true);
   }
 

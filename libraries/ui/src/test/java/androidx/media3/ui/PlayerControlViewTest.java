@@ -25,6 +25,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -350,6 +351,62 @@ public final class PlayerControlViewTest {
 
       assertThat(player.isScrubbingModeEnabled()).isFalse();
       assertThat(seekPositionsMs).hasSize(2);
+    } finally {
+      player.release();
+    }
+  }
+
+  @Test
+  public void dispatchMediaKeyEvent_skipForward_seeksForward() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    try {
+      FakeTimeline timeline =
+          new FakeTimeline(
+              new TimelineWindowDefinition.Builder().setUid(0).setDurationUs(60_000_000L).build(),
+              new TimelineWindowDefinition.Builder().setUid(1).setDurationUs(60_000_000L).build());
+      player.setMediaSource(new FakeMediaSource(timeline));
+      player.prepare();
+      advance(player).untilState(Player.STATE_READY);
+      player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 20_000L);
+      PlayerControlView playerControlView = new PlayerControlView(context);
+      playerControlView.setPlayer(player);
+
+      boolean handled =
+          playerControlView.dispatchMediaKeyEvent(
+              new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD));
+
+      assertThat(handled).isTrue();
+      assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+      assertThat(player.getCurrentPosition()).isEqualTo(20_000L + player.getSeekForwardIncrement());
+    } finally {
+      player.release();
+    }
+  }
+
+  @Test
+  public void dispatchMediaKeyEvent_skipBackward_seeksBack() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    ExoPlayer player = new TestExoPlayerBuilder(context).build();
+    try {
+      FakeTimeline timeline =
+          new FakeTimeline(
+              new TimelineWindowDefinition.Builder().setUid(0).setDurationUs(60_000_000L).build(),
+              new TimelineWindowDefinition.Builder().setUid(1).setDurationUs(60_000_000L).build());
+      player.setMediaSource(new FakeMediaSource(timeline));
+      player.prepare();
+      advance(player).untilState(Player.STATE_READY);
+      player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 20_000L);
+      PlayerControlView playerControlView = new PlayerControlView(context);
+      playerControlView.setPlayer(player);
+
+      boolean handled =
+          playerControlView.dispatchMediaKeyEvent(
+              new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD));
+
+      assertThat(handled).isTrue();
+      assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+      assertThat(player.getCurrentPosition()).isEqualTo(20_000L - player.getSeekBackIncrement());
     } finally {
       player.release();
     }

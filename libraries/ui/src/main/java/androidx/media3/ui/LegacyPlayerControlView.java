@@ -1202,11 +1202,15 @@ public class LegacyPlayerControlView extends FrameLayout {
       return false;
     }
     if (event.getAction() == KeyEvent.ACTION_DOWN) {
-      if (keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
-        if (player.getPlaybackState() != Player.STATE_ENDED) {
+      if (keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+          || keyCode == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD) {
+        if (player.getPlaybackState() != Player.STATE_ENDED
+            && player.isCommandAvailable(COMMAND_SEEK_FORWARD)) {
           player.seekForward();
         }
-      } else if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+      } else if ((keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+              || keyCode == KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD)
+          && player.isCommandAvailable(COMMAND_SEEK_BACK)) {
         player.seekBack();
       } else if (event.getRepeatCount() == 0) {
         switch (keyCode) {
@@ -1236,7 +1240,9 @@ public class LegacyPlayerControlView extends FrameLayout {
 
   private static boolean isHandledMediaKey(int keyCode) {
     return keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+        || keyCode == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD
         || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+        || keyCode == KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD
         || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
         || keyCode == KeyEvent.KEYCODE_HEADSETHOOK
         || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY

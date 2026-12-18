@@ -208,11 +208,21 @@ import org.jspecify.annotations.Nullable;
  *   <td>{@link Player#stop()}</td>
  * </tr>
  * <tr>
- *   <td>{@link KeyEvent#KEYCODE_MEDIA_FAST_FORWARD}</td>
+ *   <td>
+ *     <ul>
+ *       <li>{@link KeyEvent#KEYCODE_MEDIA_FAST_FORWARD}</li>
+ *       <li>{@link KeyEvent#KEYCODE_MEDIA_SKIP_FORWARD}</li>
+ *     </ul>
+ *   </td>
  *   <td>{@link Player#seekForward()}</td>
  * </tr>
  * <tr>
- *   <td>{@link KeyEvent#KEYCODE_MEDIA_REWIND}</td>
+ *   <td>
+ *     <ul>
+ *       <li>{@link KeyEvent#KEYCODE_MEDIA_REWIND}</li>
+ *       <li>{@link KeyEvent#KEYCODE_MEDIA_SKIP_BACKWARD}</li>
+ *     </ul>
+ *   </td>
  *   <td>{@link Player#seekBack()}</td>
  * </tr>
  * </table>

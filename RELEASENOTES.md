@@ -419,6 +419,10 @@
         key events and controller-restricted legacy skip actions when
         `Player.COMMAND_SEEK_TO_PREVIOUS` or `Player.COMMAND_SEEK_TO_NEXT` is
         unavailable.
+    *   Map `KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD` and
+        `KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD` to `Player.seekForward()` and
+        `Player.seekBack()` instead of `Player.seekToNext()` and
+        `Player.seekToPrevious()`.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.
@@ -473,6 +477,10 @@
         composition, keeping the closed `Activity` alive when the `Player`
         outlived the UI
         ([#3640](https://github.com/androidx/media/issues/3640)).
+    *   Handle `KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD` and
+        `KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD` in `PlayerControlView` and
+        `LegacyPlayerControlView` by calling `Player.seekForward()` and
+        `Player.seekBack()`.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:

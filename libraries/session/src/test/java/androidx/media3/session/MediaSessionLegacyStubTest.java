@@ -15,6 +15,7 @@
  */
 package androidx.media3.session;
 
+import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -36,11 +37,15 @@ import android.os.Process;
 import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.ViewConfiguration;
+import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.session.MediaSession.ControllerInfo;
 import androidx.media3.session.legacy.MediaDescriptionCompat;
 import androidx.media3.session.legacy.MediaSessionCompat;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
+import androidx.media3.test.utils.FakeMediaSource;
+import androidx.media3.test.utils.FakeTimeline;
+import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -532,6 +537,108 @@ public class MediaSessionLegacyStubTest {
     ControllerInfo controller = lastMediaButtonCaller.get();
     assertThat(controller).isNotNull();
     assertThat(controller.isPackageNameVerified()).isTrue();
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipForward_seeksForward() throws Exception {
+    installPackage(NOTIFICATION_LISTENER_PACKAGE, notificationListenerUid);
+    FakeTimeline timeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder().setUid(0).setDurationUs(60_000_000L).build(),
+            new TimelineWindowDefinition.Builder().setUid(1).setDurationUs(60_000_000L).build());
+    player.setMediaSource(new FakeMediaSource(timeline));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 20_000L);
+    ShadowLooper.idleMainLooper();
+    RemoteUserInfo caller =
+        new RemoteUserInfo(
+            NOTIFICATION_LISTENER_PACKAGE, NOTIFICATION_LISTENER_PID, notificationListenerUid);
+    Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+    mediaButtonIntent.putExtra(
+        Intent.EXTRA_KEY_EVENT,
+        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD));
+
+    boolean[] handled = new boolean[1];
+    dispatchToLegacyStub(
+        caller, legacyStub -> handled[0] = legacyStub.onMediaButtonEvent(mediaButtonIntent));
+
+    assertThat(handled[0]).isTrue();
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(0);
+    assertThat(player.getCurrentPosition()).isEqualTo(20_000L + player.getSeekForwardIncrement());
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipBackward_seeksBack() throws Exception {
+    installPackage(NOTIFICATION_LISTENER_PACKAGE, notificationListenerUid);
+    FakeTimeline timeline =
+        new FakeTimeline(
+            new TimelineWindowDefinition.Builder().setUid(0).setDurationUs(60_000_000L).build(),
+            new TimelineWindowDefinition.Builder().setUid(1).setDurationUs(60_000_000L).build());
+    player.setMediaSource(new FakeMediaSource(timeline));
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 20_000L);
+    ShadowLooper.idleMainLooper();
+    RemoteUserInfo caller =
+        new RemoteUserInfo(
+            NOTIFICATION_LISTENER_PACKAGE, NOTIFICATION_LISTENER_PID, notificationListenerUid);
+    Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+    mediaButtonIntent.putExtra(
+        Intent.EXTRA_KEY_EVENT,
+        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD));
+
+    boolean[] handled = new boolean[1];
+    dispatchToLegacyStub(
+        caller, legacyStub -> handled[0] = legacyStub.onMediaButtonEvent(mediaButtonIntent));
+
+    assertThat(handled[0]).isTrue();
+    assertThat(player.getCurrentMediaItemIndex()).isEqualTo(1);
+    assertThat(player.getCurrentPosition()).isEqualTo(20_000L - player.getSeekBackIncrement());
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void onMediaButtonEvent_skipForwardUnresolvableCallerOnApi33_matchesIsMediaSessionKey() {
+    int otherUserUid = 10 * 100_000 + notificationListenerUid;
+    RemoteUserInfo caller =
+        new RemoteUserInfo(NOTIFICATION_LISTENER_PACKAGE, NOTIFICATION_LISTENER_PID, otherUserUid);
+    session.release();
+    session = createSession(createContextRejectingPackageLookupForUid(otherUserUid));
+    Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+    mediaButtonIntent.putExtra(
+        Intent.EXTRA_KEY_EVENT,
+        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD));
+
+    dispatchMediaButtonEvent(caller, mediaButtonIntent);
+
+    assertThat(connectedControllers).hasSize(1);
+    ControllerInfo controller = connectedControllers.get(0);
+    assertThat(controller.isPackageNameVerified())
+        .isEqualTo(KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD));
+    assertThat(controller.isTrusted()).isFalse();
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void onMediaButtonEvent_skipBackwardUnresolvableCallerOnApi33_matchesIsMediaSessionKey() {
+    int otherUserUid = 10 * 100_000 + notificationListenerUid;
+    RemoteUserInfo caller =
+        new RemoteUserInfo(NOTIFICATION_LISTENER_PACKAGE, NOTIFICATION_LISTENER_PID, otherUserUid);
+    session.release();
+    session = createSession(createContextRejectingPackageLookupForUid(otherUserUid));
+    Intent mediaButtonIntent = new Intent(Intent.ACTION_MEDIA_BUTTON);
+    mediaButtonIntent.putExtra(
+        Intent.EXTRA_KEY_EVENT,
+        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD));
+
+    dispatchMediaButtonEvent(caller, mediaButtonIntent);
+
+    assertThat(connectedControllers).hasSize(1);
+    ControllerInfo controller = connectedControllers.get(0);
+    assertThat(controller.isPackageNameVerified())
+        .isEqualTo(KeyEvent.isMediaSessionKey(KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD));
+    assertThat(controller.isTrusted()).isFalse();
   }
 
   private MediaSession.ConnectionResult createAcceptedConnectionResult(ControllerInfo controller) {

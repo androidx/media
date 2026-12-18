@@ -1666,11 +1666,11 @@ import org.jspecify.annotations.Nullable;
         case KEYCODE_MEDIA_PLAY:
         case KEYCODE_MEDIA_PAUSE:
         case KEYCODE_MEDIA_NEXT:
-        case KEYCODE_MEDIA_SKIP_FORWARD:
         case KEYCODE_MEDIA_PREVIOUS:
-        case KEYCODE_MEDIA_SKIP_BACKWARD:
         case KEYCODE_MEDIA_FAST_FORWARD:
+        case KEYCODE_MEDIA_SKIP_FORWARD:
         case KEYCODE_MEDIA_REWIND:
+        case KEYCODE_MEDIA_SKIP_BACKWARD:
         case KEYCODE_MEDIA_STOP:
           // The default implementation is handling action down of these key codes. Signal to handle
           // corresponding non-down actions as well.
@@ -1717,7 +1717,29 @@ import org.jspecify.annotations.Nullable;
         sessionLegacyStub.onSkipToNext();
         return true;
       } else if (callerInfo.getControllerVersion() != ControllerInfo.LEGACY_CONTROLLER_VERSION) {
-        sessionLegacyStub.getSessionCompat().getController().dispatchMediaButtonEvent(keyEvent);
+        if (keyCode == KEYCODE_MEDIA_SKIP_FORWARD) {
+          // Platform MediaController.dispatchMediaButtonEvent filters out SKIP_FORWARD via
+          // KeyEvent.isMediaSessionKey, so dispatch via TransportControls directly.
+          sessionLegacyStub.getSessionCompat().getController().getTransportControls().fastForward();
+        } else if (keyCode == KEYCODE_MEDIA_SKIP_BACKWARD) {
+          // Platform MediaController.dispatchMediaButtonEvent filters out SKIP_BACKWARD via
+          // KeyEvent.isMediaSessionKey, so dispatch via TransportControls directly.
+          sessionLegacyStub.getSessionCompat().getController().getTransportControls().rewind();
+        } else {
+          sessionLegacyStub.getSessionCompat().getController().dispatchMediaButtonEvent(keyEvent);
+        }
+        return true;
+      } else if (keyCode == KEYCODE_MEDIA_SKIP_FORWARD) {
+        // Platform MediaSession.Callback.onMediaButtonEvent does not handle SKIP_FORWARD.
+        sessionLegacyStub.onFastForward(
+            /* isPackageNameEnforcedByPlatform= */ Build.VERSION.SDK_INT >= 33
+                && KeyEvent.isMediaSessionKey(keyCode));
+        return true;
+      } else if (keyCode == KEYCODE_MEDIA_SKIP_BACKWARD) {
+        // Platform MediaSession.Callback.onMediaButtonEvent does not handle SKIP_BACKWARD.
+        sessionLegacyStub.onRewind(
+            /* isPackageNameEnforcedByPlatform= */ Build.VERSION.SDK_INT >= 33
+                && KeyEvent.isMediaSessionKey(keyCode));
         return true;
       }
       // This is an unhandled framework event. Return false to let the framework resolve by calling
@@ -1760,18 +1782,18 @@ import org.jspecify.annotations.Nullable;
         command = () -> sessionStub.pauseForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
       case KEYCODE_MEDIA_NEXT:
-      case KEYCODE_MEDIA_SKIP_FORWARD:
         command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ true);
         break;
       case KEYCODE_MEDIA_PREVIOUS:
-      case KEYCODE_MEDIA_SKIP_BACKWARD:
         command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ false);
         break;
       case KEYCODE_MEDIA_FAST_FORWARD:
+      case KEYCODE_MEDIA_SKIP_FORWARD:
         command =
             () -> sessionStub.seekForwardForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
       case KEYCODE_MEDIA_REWIND:
+      case KEYCODE_MEDIA_SKIP_BACKWARD:
         command =
             () -> sessionStub.seekBackForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
