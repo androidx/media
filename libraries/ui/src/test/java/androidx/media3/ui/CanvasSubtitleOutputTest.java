@@ -29,6 +29,7 @@ import android.text.TextDirectionHeuristic;
 import android.text.TextDirectionHeuristics;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.CharacterStyle;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.ReplacementSpan;
 import android.text.style.UnderlineSpan;
@@ -1158,7 +1159,7 @@ public final class CanvasSubtitleOutputTest {
   public void dispatchDraw_nestedForegroundSpansWithDropShadow_preservesShadowAndSingleAlpha() {
     CanvasSubtitleOutput output = createLaidOutOutput();
     Bitmap target = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
-    SpannableString spanned = new SpannableString("ببب في عيونك");
+    SpannableString spanned = new SpannableString("ببب في\n\nعيونك");
     spanned.setSpan(
         new ForegroundColorSpan(Color.WHITE), 0, spanned.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     spanned.setSpan(
@@ -1181,7 +1182,7 @@ public final class CanvasSubtitleOutputTest {
             .setEdgeType(SubtitleStyle.EDGE_TYPE_DROP_SHADOW)
             .setEdgeColor(Color.BLUE)
             .build(),
-        /* textSize= */ 40f,
+        /* textSize= */ 36f,
         Cue.TEXT_SIZE_TYPE_ABSOLUTE,
         SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
         TextDirectionHeuristics.FIRSTSTRONG_RTL);
@@ -1189,7 +1190,14 @@ public final class CanvasSubtitleOutputTest {
     output.dispatchDraw(new Canvas(target));
 
     int maxPureGreen = 0;
-    int maxShadowBlueInInnerRegion = 0;
+    int greenLeft = Integer.MAX_VALUE;
+    int greenTop = Integer.MAX_VALUE;
+    int greenRight = Integer.MIN_VALUE;
+    int greenBottom = Integer.MIN_VALUE;
+    int whiteLeft = Integer.MAX_VALUE;
+    int whiteTop = Integer.MAX_VALUE;
+    int whiteRight = Integer.MIN_VALUE;
+    int whiteBottom = Integer.MIN_VALUE;
     for (int y = 0; y < target.getHeight(); y++) {
       for (int x = 0; x < target.getWidth(); x++) {
         int pixel = target.getPixel(x, y);
@@ -1199,14 +1207,130 @@ public final class CanvasSubtitleOutputTest {
         if (r == 0 && b == 0) {
           maxPureGreen = Math.max(maxPureGreen, g);
         }
-        if (r == 0 && g == 0) {
-          maxShadowBlueInInnerRegion = Math.max(maxShadowBlueInInnerRegion, b);
+        if (g > 40 && r < 20 && b < 20) {
+          greenLeft = Math.min(greenLeft, x);
+          greenTop = Math.min(greenTop, y);
+          greenRight = Math.max(greenRight, x);
+          greenBottom = Math.max(greenBottom, y);
+        }
+        if (r > 180 && g > 180) {
+          whiteLeft = Math.min(whiteLeft, x);
+          whiteTop = Math.min(whiteTop, y);
+          whiteRight = Math.max(whiteRight, x);
+          whiteBottom = Math.max(whiteBottom, y);
+        }
+      }
+    }
+    assertThat(greenLeft).isLessThan(Integer.MAX_VALUE);
+    assertThat(whiteLeft).isLessThan(Integer.MAX_VALUE);
+    assertThat(whiteTop).isGreaterThan(greenBottom + 16);
+
+    int maxShadowBlueInInnerRegion = 0;
+    int searchLeft = Math.max(0, greenLeft - 8);
+    int searchRight = Math.min(target.getWidth() - 1, greenRight + 8);
+    int searchTop = Math.max(0, greenTop - 8);
+    int searchBottom = Math.min(whiteTop - 12, greenBottom + 8);
+    assertThat(searchBottom).isAtLeast(searchTop);
+    for (int y = searchTop; y <= searchBottom; y++) {
+      for (int x = searchLeft; x <= searchRight; x++) {
+        int pixel = target.getPixel(x, y);
+        if (Color.red(pixel) == 0 && Color.green(pixel) == 0) {
+          maxShadowBlueInInnerRegion = Math.max(maxShadowBlueInInnerRegion, Color.blue(pixel));
         }
       }
     }
     assertThat(maxPureGreen).isGreaterThan(100);
     assertThat(maxPureGreen).isAtMost(130);
     assertThat(maxShadowBlueInInnerRegion).isGreaterThan(50);
+  }
+
+  @Test
+  public void dispatchDraw_wrappedForegroundSpan_matchesUnwrappedOpaqueRedAndPreservesOtherSpans() {
+    CanvasSubtitleOutput output = createLaidOutOutput();
+    SubtitleStyle style =
+        new SubtitleStyle.Builder()
+            .setForegroundColor(Color.argb(128, 255, 255, 255))
+            .setBackgroundColor(Color.TRANSPARENT)
+            .setWindowColor(Color.TRANSPARENT)
+            .build();
+
+    String text = "ببب في";
+    int spanStart = "ببب ".length();
+    int spanEnd = text.length();
+
+    android.text.SpannableStringBuilder unwrappedText = new android.text.SpannableStringBuilder(text);
+    unwrappedText.setSpan(
+        new ForegroundColorSpan(Color.RED), spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    unwrappedText.setSpan(
+        new UnderlineSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    android.text.SpannableStringBuilder wrappedText = new android.text.SpannableStringBuilder(text);
+    CharacterStyle wrappedRedSpan = CharacterStyle.wrap(new ForegroundColorSpan(Color.RED));
+    UnderlineSpan underlineSpan = new UnderlineSpan();
+    wrappedText.setSpan(wrappedRedSpan, spanStart, spanEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    wrappedText.setSpan(underlineSpan, 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    Bitmap unwrappedTarget = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    output.update(
+        ImmutableList.of(
+            new Cue.Builder()
+                .setText(unwrappedText)
+                .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+                .build()),
+        style,
+        /* textSize= */ 40f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(unwrappedTarget));
+
+    Bitmap wrappedTarget = createSolidBitmap(VIEW_WIDTH, VIEW_HEIGHT, Color.BLACK);
+    output.update(
+        ImmutableList.of(
+            new Cue.Builder()
+                .setText(wrappedText)
+                .setLine(0.5f, Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+                .build()),
+        style,
+        /* textSize= */ 40f,
+        Cue.TEXT_SIZE_TYPE_ABSOLUTE,
+        SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION,
+        TextDirectionHeuristics.FIRSTSTRONG_RTL);
+    output.dispatchDraw(new Canvas(wrappedTarget));
+
+    int maxPureRedUnwrapped = 0;
+    int maxPureRedWrapped = 0;
+    int maxWhiteBaseWrapped = 0;
+    int differingPixels = 0;
+    for (int y = 0; y < VIEW_HEIGHT; y++) {
+      for (int x = 0; x < VIEW_WIDTH; x++) {
+        int unwrappedPixel = unwrappedTarget.getPixel(x, y);
+        int wrappedPixel = wrappedTarget.getPixel(x, y);
+        if (unwrappedPixel != wrappedPixel) {
+          differingPixels++;
+        }
+        if (Color.green(unwrappedPixel) == 0 && Color.blue(unwrappedPixel) == 0) {
+          maxPureRedUnwrapped = Math.max(maxPureRedUnwrapped, Color.red(unwrappedPixel));
+        }
+        if (Color.green(wrappedPixel) == 0 && Color.blue(wrappedPixel) == 0) {
+          maxPureRedWrapped = Math.max(maxPureRedWrapped, Color.red(wrappedPixel));
+        }
+        if (Color.red(wrappedPixel) == Color.green(wrappedPixel)
+            && Color.green(wrappedPixel) == Color.blue(wrappedPixel)) {
+          maxWhiteBaseWrapped = Math.max(maxWhiteBaseWrapped, Color.red(wrappedPixel));
+        }
+      }
+    }
+    assertThat(maxPureRedUnwrapped).isEqualTo(255);
+    assertThat(maxPureRedWrapped).isEqualTo(255);
+    assertThat(maxWhiteBaseWrapped).isIn(com.google.common.collect.Range.closed(124, 130));
+    assertThat(differingPixels).isEqualTo(0);
+    assertThat(wrappedText.getSpanStart(wrappedRedSpan)).isEqualTo(spanStart);
+    assertThat(wrappedText.getSpanEnd(wrappedRedSpan)).isEqualTo(spanEnd);
+    assertThat(wrappedText.getSpanStart(underlineSpan)).isEqualTo(0);
+    assertThat(wrappedText.getSpanEnd(underlineSpan)).isEqualTo(text.length());
   }
 
   @Test

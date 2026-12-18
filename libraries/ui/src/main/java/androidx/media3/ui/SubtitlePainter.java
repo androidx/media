@@ -332,7 +332,7 @@ import org.jspecify.annotations.Nullable;
     // Remove embedded font color to not destroy edges, otherwise it overrides edge color.
     SpannableStringBuilder cueTextEdge = new SpannableStringBuilder(cueText);
     if (edgeType == SubtitleStyle.EDGE_TYPE_OUTLINE) {
-      stripSpans(cueTextEdge, ForegroundColorSpan.class);
+      stripForegroundColorSpans(cueTextEdge);
     }
 
     int fgAlpha = Color.alpha(foregroundColor);
@@ -382,7 +382,7 @@ import org.jspecify.annotations.Nullable;
             cueTextBackground.length(),
             Spanned.SPAN_PRIORITY);
       }
-      stripSpans(cueTextBackground, ForegroundColorSpan.class);
+      stripForegroundColorSpans(cueTextBackground);
       disableReplacementSpanDrawing(cueTextBackground);
       stripSpans(cueText, BackgroundColorSpan.class);
       stripSpans(cueTextEdge, BackgroundColorSpan.class);
@@ -641,6 +641,30 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
+  private static void stripForegroundColorSpans(SpannableStringBuilder builder) {
+    CharacterStyle[] spans = builder.getSpans(0, builder.length(), CharacterStyle.class);
+    for (CharacterStyle span : spans) {
+      if (unwrapForegroundColorSpan(span) != null) {
+        builder.removeSpan(span);
+      }
+    }
+  }
+
+  private static @Nullable ForegroundColorSpan unwrapForegroundColorSpan(CharacterStyle span) {
+    CharacterStyle current = span;
+    for (int i = 0; i < 8; i++) {
+      if (current instanceof ForegroundColorSpan) {
+        return (ForegroundColorSpan) current;
+      }
+      CharacterStyle next = current.getUnderlying();
+      if (next == null || next == current) {
+        return null;
+      }
+      current = next;
+    }
+    return null;
+  }
+
   private static void disableReplacementSpanDrawing(SpannableStringBuilder builder) {
     ReplacementSpan[] spans = builder.getSpans(0, builder.length(), ReplacementSpan.class);
     for (ReplacementSpan span : spans) {
@@ -663,12 +687,16 @@ import org.jspecify.annotations.Nullable;
     int length = cueText.length();
     int[] effectiveColors = new int[length];
     Arrays.fill(effectiveColors, foregroundColor);
-    ForegroundColorSpan[] spans = cueText.getSpans(0, length, ForegroundColorSpan.class);
-    for (ForegroundColorSpan span : spans) {
+    CharacterStyle[] spans = cueText.getSpans(0, length, CharacterStyle.class);
+    for (CharacterStyle span : spans) {
+      ForegroundColorSpan fgSpan = unwrapForegroundColorSpan(span);
+      if (fgSpan == null) {
+        continue;
+      }
       int start = Math.max(0, cueText.getSpanStart(span));
       int end = Math.min(length, cueText.getSpanEnd(span));
       if (start < end) {
-        Arrays.fill(effectiveColors, start, end, span.getForegroundColor());
+        Arrays.fill(effectiveColors, start, end, fgSpan.getForegroundColor());
       }
     }
     return effectiveColors;
@@ -692,7 +720,7 @@ import org.jspecify.annotations.Nullable;
       int foregroundColor,
       int targetAlpha) {
     SpannableStringBuilder passText = new SpannableStringBuilder(cueText);
-    stripSpans(passText, ForegroundColorSpan.class);
+    stripForegroundColorSpans(passText);
     int length = passText.length();
     int fgAlpha = Color.alpha(foregroundColor);
     int opaqueFgColor = foregroundColor | 0xFF000000;
