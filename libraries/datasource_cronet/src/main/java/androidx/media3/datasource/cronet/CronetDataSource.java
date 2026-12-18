@@ -26,6 +26,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Clock;
@@ -40,6 +41,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpUtil;
 import androidx.media3.datasource.RedirectedUriCache;
+import androidx.media3.datasource.RedirectedUriCache.PermanentRedirectTracker;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.UnexpectedEndOfInputTracker;
 import com.google.common.base.Ascii;
@@ -346,7 +348,9 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
      *       for CDN steering or failover.
      * </ul>
      *
-     * <p>The default is {@code false}.
+     * <p>The default is {@code false}. Even when {@code false}, cacheable permanent redirects
+     * ({@code 301} and {@code 308}) are reused when {@link
+     * Flags#FLAG_REUSE_PERMANENT_REDIRECTED_URI} is enabled.
      *
      * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
      *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
@@ -704,6 +708,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     totalBytesRead = 0;
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    @Nullable PermanentRedirectTracker permanentRedirectTracker =
+        redirectedUriCache.createPermanentRedirectTracker(dataSpec);
     DataSpec requestDataSpec =
         requestUri.equals(dataSpec.uri) ? dataSpec : dataSpec.withUri(requestUri);
     UrlRequest urlRequest;
@@ -711,7 +717,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       pendingOpenRequestDataSpec = requestDataSpec;
       pendingOpenRequestHeaders = requestHeaders;
       try {
-        createCurrentUrlRequestAndCallback(requestDataSpec);
+        createCurrentUrlRequestAndCallback(requestDataSpec, permanentRedirectTracker);
       } finally {
         pendingOpenRequestDataSpec = null;
         pendingOpenRequestHeaders = null;
@@ -770,7 +776,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
         long documentSize =
             HttpUtil.getDocumentSize(getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
-          redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+          redirectedUriCache.onOpenSuccess(
+              dataSpec, responseInfo.getUrl(), permanentRedirectTracker);
           bytesRemaining = 0;
           transferStarted = true;
           transferStarted(dataSpec);
@@ -841,7 +848,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     transferStarted(dataSpec);
 
     skipFully(bytesToSkip, dataSpec);
-    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl(), permanentRedirectTracker);
     return bytesRemaining;
   }
 
@@ -1026,8 +1033,10 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   // TODO: Add @SideEffectFree to the UrlRequest.Builder.build() stub
   @SuppressWarnings("nullness:contracts.postcondition.not.satisfied")
   @EnsuresNonNull({"this.currentUrlRequestCallback", "this.currentUrlRequest"})
-  private void createCurrentUrlRequestAndCallback(DataSpec dataSpec) throws IOException {
-    currentUrlRequestCallback = new UrlRequestCallback();
+  private void createCurrentUrlRequestAndCallback(
+      DataSpec dataSpec, @Nullable PermanentRedirectTracker permanentRedirectTracker)
+      throws IOException {
+    currentUrlRequestCallback = new UrlRequestCallback(permanentRedirectTracker);
     currentUrlRequest = buildRequestBuilder(dataSpec).build();
   }
 
@@ -1309,7 +1318,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   @VisibleForTesting
   /* package */ final class UrlRequestCallback extends UrlRequest.Callback {
 
+    private final @Nullable PermanentRedirectTracker permanentRedirectTracker;
     private volatile boolean isClosed = false;
+
+    UrlRequestCallback(@Nullable PermanentRedirectTracker permanentRedirectTracker) {
+      this.permanentRedirectTracker = permanentRedirectTracker;
+    }
 
     public void close() {
       this.isClosed = true;
@@ -1366,6 +1380,9 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       if (!shouldKeepPost) {
         // No cookies, or we're not handling them - so just follow the redirect.
         if (!handleSetCookieRequests || TextUtils.isEmpty(cookieHeaders)) {
+          if (permanentRedirectTracker != null) {
+            permanentRedirectTracker.onRedirect(responseCode, headers, newLocationUrl);
+          }
           request.followRedirect();
           return;
         }
@@ -1396,7 +1413,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
       closeCurrentUrlRequestAndCallback();
       try {
-        createCurrentUrlRequestAndCallback(redirectUrlDataSpec);
+        createCurrentUrlRequestAndCallback(
+            redirectUrlDataSpec, /* permanentRedirectTracker= */ null);
       } catch (IOException e) {
         exception = e;
         return;

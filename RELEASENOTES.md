@@ -314,6 +314,9 @@
         skipped.
 *   Image:
 *   DataSource:
+    *   Reuse cacheable permanent (`301` and `308`) HTTP redirects by default
+        across HTTP `DataSource` implementations (guarded by
+        `Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI`).
     *   Add `setReuseRedirectedUri()` to `DefaultHttpDataSource.Factory`,
         `HttpEngineDataSource.Factory`, `CronetDataSource.Factory`, and
         `OkHttpDataSource.Factory` (and the `reuseRedirectedUri` parameter to

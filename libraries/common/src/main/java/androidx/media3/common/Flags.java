@@ -155,6 +155,7 @@ public final class Flags {
    *   <li>{@link #FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES}
    *   <li>{@link #FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP}
    *   <li>{@link #FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER}
+   *   <li>{@link #FLAG_REUSE_PERMANENT_REDIRECTED_URI}
    * </ul>
    */
   @Documented
@@ -201,6 +202,7 @@ public final class Flags {
         FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES,
         FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP,
         FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER,
+        FLAG_REUSE_PERMANENT_REDIRECTED_URI,
       })
   public @interface Flag {}
 
@@ -655,7 +657,19 @@ public final class Flags {
   @ExperimentalApi // TODO(b/595124549): Remove this flag.
   public static final int FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER = 38;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 39;
+  /**
+   * Flag to enable reusing cacheable permanent ({@code 301} and {@code 308}) HTTP redirects by
+   * default across {@code HttpDataSource} implementations.
+   *
+   * <p>When enabled, consecutive {@code GET} or {@code HEAD} requests on the same {@code
+   * HttpDataSource} instance reuse the longest contiguous prefix of cacheable permanent redirects
+   * for the same original {@code Uri} unless explicitly opted into full redirect reuse. When
+   * disabled, redirects are only reused when explicitly enabled on the factory.
+   */
+  @ExperimentalApi // TODO(b/595956834): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_REUSE_PERMANENT_REDIRECTED_URI = 39;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 40;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

@@ -34,11 +34,13 @@ import android.text.TextUtils;
 import androidx.annotation.RequiresExtension;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
+import androidx.media3.datasource.RedirectedUriCache.PermanentRedirectTracker;
 import com.google.common.base.Ascii;
 import com.google.common.base.Predicate;
 import com.google.common.net.HttpHeaders;
@@ -276,7 +278,9 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
      *       for CDN steering or failover.
      * </ul>
      *
-     * <p>The default is {@code false}.
+     * <p>The default is {@code false}. Even when {@code false}, cacheable permanent redirects
+     * ({@code 301} and {@code 308}) are reused when {@link
+     * Flags#FLAG_REUSE_PERMANENT_REDIRECTED_URI} is enabled.
      *
      * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
      *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
@@ -520,9 +524,12 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     totalBytesRead = 0;
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    @Nullable PermanentRedirectTracker permanentRedirectTracker =
+        redirectedUriCache.createPermanentRedirectTracker(dataSpec);
     UrlRequestWrapper urlRequestWrapper;
     try {
-      urlRequestWrapper = buildRequestWrapper(dataSpec, requestUri, requestHeaders);
+      urlRequestWrapper =
+          buildRequestWrapper(dataSpec, requestUri, requestHeaders, permanentRedirectTracker);
       currentUrlRequestWrapper = urlRequestWrapper;
     } catch (IOException e) {
       if (e instanceof HttpDataSourceException) {
@@ -577,7 +584,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
         long documentSize =
             HttpUtil.getDocumentSize(getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
-          redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+          redirectedUriCache.onOpenSuccess(
+              dataSpec, responseInfo.getUrl(), permanentRedirectTracker);
           bytesRemaining = 0;
           transferStarted = true;
           transferStarted(dataSpec);
@@ -648,7 +656,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
     transferStarted(dataSpec);
 
     skipFully(bytesToSkip, dataSpec);
-    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl());
+    redirectedUriCache.onOpenSuccess(dataSpec, responseInfo.getUrl(), permanentRedirectTracker);
     return bytesRemaining;
   }
 
@@ -827,18 +835,28 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
   }
 
   private UrlRequestWrapper buildRequestWrapper(
-      DataSpec dataSpec, Uri requestUri, Map<String, String> requestHeaders) throws IOException {
+      DataSpec dataSpec,
+      Uri requestUri,
+      Map<String, String> requestHeaders,
+      @Nullable PermanentRedirectTracker permanentRedirectTracker)
+      throws IOException {
     return buildRequestWrapper(
-        dataSpec, requestUri, requestHeaders, /* baseRequestHeaders= */ requestHeaders);
+        dataSpec,
+        requestUri,
+        requestHeaders,
+        /* baseRequestHeaders= */ requestHeaders,
+        permanentRedirectTracker);
   }
 
   private UrlRequestWrapper buildRequestWrapper(
       DataSpec dataSpec,
       Uri requestUri,
       Map<String, String> requestHeaders,
-      Map<String, String> baseRequestHeaders)
+      Map<String, String> baseRequestHeaders,
+      @Nullable PermanentRedirectTracker permanentRedirectTracker)
       throws IOException {
-    UrlRequestCallback callback = new UrlRequestCallback(baseRequestHeaders);
+    UrlRequestCallback callback =
+        new UrlRequestCallback(baseRequestHeaders, permanentRedirectTracker);
     return new UrlRequestWrapper(
         buildRequestBuilder(dataSpec, requestUri, requestHeaders, callback).build(), callback);
   }
@@ -1136,10 +1154,14 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
 
   final class UrlRequestCallback implements UrlRequest.Callback {
     private final Map<String, String> baseRequestHeaders;
+    private final @Nullable PermanentRedirectTracker permanentRedirectTracker;
     private volatile boolean isClosed = false;
 
-    UrlRequestCallback(Map<String, String> baseRequestHeaders) {
+    UrlRequestCallback(
+        Map<String, String> baseRequestHeaders,
+        @Nullable PermanentRedirectTracker permanentRedirectTracker) {
       this.baseRequestHeaders = baseRequestHeaders;
+      this.permanentRedirectTracker = permanentRedirectTracker;
     }
 
     public void close() {
@@ -1197,6 +1219,9 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
       if (!shouldKeepPost) {
         // No cookies, or we're not handling them - so just follow the redirect.
         if (!handleSetCookieRequests || TextUtils.isEmpty(cookieHeaders)) {
+          if (permanentRedirectTracker != null) {
+            permanentRedirectTracker.onRedirect(responseCode, headers, newLocationUrl);
+          }
           request.followRedirect();
           return;
         }
@@ -1231,7 +1256,8 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
                 redirectUrlDataSpec,
                 redirectUrlDataSpec.uri,
                 redirectRequestHeaders,
-                baseRequestHeaders);
+                baseRequestHeaders,
+                /* permanentRedirectTracker= */ null);
       } catch (IOException e) {
         exception = e;
         return;

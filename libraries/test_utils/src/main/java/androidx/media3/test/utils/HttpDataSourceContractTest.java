@@ -27,6 +27,7 @@ import static org.junit.Assume.assumeTrue;
 
 import android.net.Uri;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -109,6 +110,14 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
             ? RuleChain.outerRule(httpDataSourceTestEnv).around(httpsDataSourceTestEnv)
             : httpDataSourceTestEnv;
   }
+
+  // Passing 'this' during field initialization to Media3FlagsRule.
+  @SuppressWarnings({
+    "nullness:assignment.type.incompatible",
+    "nullness:argument.type.incompatible"
+  })
+  @Rule
+  public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   /**
    * Creates and returns an instance of {@link HttpDataSource.Factory}.
@@ -810,6 +819,177 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
     });
   }
 
+  @Test
+  public void open_permanentRedirect301And308_reusesRedirectedUri() throws Exception {
+    for (int statusCode : new int[] {301, 308}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) -> {
+            String redirectedUrl = mockWebServer.url("/redirected").toString();
+            mockWebServer.enqueue(redirectResponse(statusCode, redirectedUrl));
+            mockWebServer.enqueue(new MockResponse().setBody("first"));
+            mockWebServer.enqueue(new MockResponse().setBody("second"));
+            DataSpec dataSpec =
+                new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+            dataSource.open(dataSpec);
+            @Nullable Uri firstUri = dataSource.getUri();
+            dataSource.close();
+            dataSource.open(dataSpec);
+            @Nullable Uri secondUri = dataSource.getUri();
+            byte[] secondBytes = DataSourceUtil.readToEnd(dataSource);
+            dataSource.close();
+
+            assertThat(firstUri).isEqualTo(Uri.parse(redirectedUrl));
+            assertThat(secondUri).isEqualTo(Uri.parse(redirectedUrl));
+            assertThat(secondBytes).isEqualTo(Util.getUtf8Bytes("second"));
+            assertThat(takeAllRequestPaths(mockWebServer))
+                .containsExactly("/original", "/redirected", "/redirected")
+                .inOrder();
+          });
+    }
+  }
+
+  @Test
+  public void open_permanentRedirect301FlagDisabled_doesNotReuseUri() throws Exception {
+    Flags.disableFlag(Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI);
+    forAllHttpDataSources((mockWebServer, dataSource) ->
+        assertRedirectNotReused(
+            mockWebServer, dataSource, /* statusCode= */ 301, /* cacheControl= */ null));
+  }
+
+  @Test
+  public void open_temporaryRedirect302And307_doesNotReuseUri() throws Exception {
+    for (int statusCode : new int[] {302, 307}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) ->
+              assertRedirectNotReused(
+                  mockWebServer, dataSource, statusCode, /* cacheControl= */ null));
+    }
+  }
+
+  @Test
+  public void open_permanentThenTemporaryRedirect_reusesPermanentPrefix() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String permanentUrl = mockWebServer.url("/permanent").toString();
+      String temp1Url = mockWebServer.url("/temp1").toString();
+      String temp2Url = mockWebServer.url("/temp2").toString();
+      String temp3Url = mockWebServer.url("/temp3").toString();
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, permanentUrl));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp1Url));
+      mockWebServer.enqueue(new MockResponse().setBody("one"));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp2Url));
+      mockWebServer.enqueue(new MockResponse().setBody("two"));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp3Url));
+      mockWebServer.enqueue(new MockResponse().setBody("three"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+      dataSource.open(dataSpec);
+      @Nullable Uri firstResolvedUri = dataSource.getUri();
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri secondResolvedUri = dataSource.getUri();
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri thirdResolvedUri = dataSource.getUri();
+      dataSource.close();
+
+      assertThat(firstResolvedUri).isEqualTo(Uri.parse(temp1Url));
+      assertThat(secondResolvedUri).isEqualTo(Uri.parse(temp2Url));
+      assertThat(thirdResolvedUri).isEqualTo(Uri.parse(temp3Url));
+      assertThat(takeAllRequestPaths(mockWebServer))
+          .containsExactly(
+              "/original", "/permanent", "/temp1", "/permanent", "/temp2", "/permanent", "/temp3")
+          .inOrder();
+    });
+  }
+
+  @Test
+  public void open_permanentRedirectNoStore_doesNotReuseUri() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) ->
+        assertRedirectNotReused(
+            mockWebServer, dataSource, /* statusCode= */ 301, /* cacheControl= */ "no-store"));
+  }
+
+  @Test
+  public void open_reusedPermanentRedirectFails_clearsCacheAndThrows() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String staleUrl = mockWebServer.url("/stale").toString();
+      String freshUrl = mockWebServer.url("/fresh").toString();
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, staleUrl));
+      mockWebServer.enqueue(new MockResponse().setBody("initial"));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(404));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, freshUrl));
+      mockWebServer.enqueue(new MockResponse().setBody("fresh"));
+      mockWebServer.enqueue(new MockResponse().setBody("cached"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+      dataSource.open(dataSpec);
+      dataSource.close();
+      InvalidResponseCodeException exception =
+          assertThrows(InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri recoveredUri = dataSource.getUri();
+      byte[] recoveredBytes = DataSourceUtil.readToEnd(dataSource);
+      dataSource.close();
+      dataSource.open(dataSpec);
+      byte[] reusedBytes = DataSourceUtil.readToEnd(dataSource);
+      dataSource.close();
+
+      assertThat(exception.responseCode).isEqualTo(404);
+      assertThat(exception.dataSpec).isEqualTo(dataSpec);
+      assertThat(recoveredUri).isEqualTo(Uri.parse(freshUrl));
+      assertThat(recoveredBytes).isEqualTo(Util.getUtf8Bytes("fresh"));
+      assertThat(reusedBytes).isEqualTo(Util.getUtf8Bytes("cached"));
+      assertThat(takeAllRequestPaths(mockWebServer))
+          .containsExactly("/original", "/stale", "/stale", "/original", "/fresh", "/fresh")
+          .inOrder();
+    });
+  }
+
+  @Test
+  public void open_crossOriginPermanentRedirectWithSensitiveHeader_doesNotReuse() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      try (MockWebServer targetServer = new MockWebServer()) {
+        if (mockWebServer.url("/").isHttps()) {
+          targetServer.useHttps(
+              HttpDataSourceTestEnv.getLocalhostSslSocketFactory(), /* tunnelProxy= */ false);
+        }
+        targetServer.start();
+        String targetUrl = targetServer.url("/redirected").toString();
+        mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, targetUrl));
+        targetServer.enqueue(new MockResponse().setBody("first"));
+        mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, targetUrl));
+        targetServer.enqueue(new MockResponse().setBody("second"));
+        DataSpec dataSpec =
+            new DataSpec.Builder()
+                .setUri(mockWebServer.url("/original").toString())
+                .setHttpRequestHeaders(ImmutableMap.of(HttpHeaders.AUTHORIZATION, "Bearer secret"))
+                .build();
+
+        dataSource.open(dataSpec);
+        @Nullable Uri firstUri = dataSource.getUri();
+        dataSource.close();
+        dataSource.open(dataSpec);
+        @Nullable Uri secondUri = dataSource.getUri();
+        dataSource.close();
+
+        assertThat(firstUri).isEqualTo(Uri.parse(targetUrl));
+        assertThat(secondUri).isEqualTo(Uri.parse(targetUrl));
+        assertThat(takeAllRequestPaths(mockWebServer))
+            .containsExactly("/original", "/original")
+            .inOrder();
+        assertThat(takeAllRequestPaths(targetServer))
+            .containsExactly("/redirected", "/redirected")
+            .inOrder();
+      }
+    });
+  }
+
   private List<HttpDataSource.Factory> createHttpDataSourceFactoriesInternal() throws Exception {
     try {
       List<HttpDataSource.Factory> factories = createHttpDataSourceFactories();
@@ -897,6 +1077,34 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
       return "";
     }
     return String.format("httpDataSourceFactory[%s]", factoryIndex);
+  }
+
+  private static void assertRedirectNotReused(
+      MockWebServer mockWebServer,
+      HttpDataSource dataSource,
+      int statusCode,
+      @Nullable String cacheControl)
+      throws Exception {
+    String redirectedUrl = mockWebServer.url("/redirected").toString();
+    for (String body : new String[] {"first", "second"}) {
+      MockResponse redirect = redirectResponse(statusCode, redirectedUrl);
+      if (cacheControl != null) {
+        redirect.addHeader(HttpHeaders.CACHE_CONTROL, cacheControl);
+      }
+      mockWebServer.enqueue(redirect);
+      mockWebServer.enqueue(new MockResponse().setBody(body));
+    }
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    dataSource.open(dataSpec);
+    dataSource.close();
+
+    assertThat(takeAllRequestPaths(mockWebServer))
+        .containsExactly("/original", "/redirected", "/original", "/redirected")
+        .inOrder();
   }
 
   private static MockResponse redirectResponse(int responseCode, String location) {

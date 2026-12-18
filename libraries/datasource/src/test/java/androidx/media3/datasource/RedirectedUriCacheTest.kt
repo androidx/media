@@ -16,12 +16,16 @@
 package androidx.media3.datasource
 
 import android.net.Uri
+import androidx.media3.common.Flags
+import androidx.media3.datasource.RedirectedUriCache.isCacheablePermanentRedirect
+import androidx.media3.test.utils.Media3FlagsRule
 import com.google.common.truth.Truth.assertThat
 import com.google.testing.junit.testparameterinjector.KotlinTestParameters.namedTestValues
 import com.google.testing.junit.testparameterinjector.TestParameter
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestParameterInjector
@@ -29,6 +33,8 @@ import org.robolectric.RobolectricTestParameterInjector
 /** Unit tests for [RedirectedUriCache]. */
 @RunWith(RobolectricTestParameterInjector::class)
 class RedirectedUriCacheTest {
+
+  @get:Rule val flagsRule = Media3FlagsRule(this)
 
   private val originalUri = Uri.parse("http://origin.example/media")
   private val sameOriginRedirectUri = Uri.parse("http://origin.example/redirected")
@@ -144,16 +150,36 @@ class RedirectedUriCacheTest {
 
   @Test
   fun prepareOpen_disabled_returnsOriginalAndDoesNotCache() {
+    Flags.disableFlag(Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI)
     val cache = RedirectedUriCache(/* reuseRedirectedUri= */ false)
     val dataSpec = DataSpec.Builder().setUri(originalUri).build()
 
     val firstPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
-    cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString())
+    val tracker = cache.createPermanentRedirectTracker(dataSpec)
+    cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString(), tracker)
     cache.onClose()
     val secondPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
 
+    assertThat(tracker).isNull()
     assertThat(firstPrepared).isEqualTo(originalUri)
     assertThat(secondPrepared).isEqualTo(originalUri)
+  }
+
+  @Test
+  fun prepareOpen_flagDisabledWithReuseEnabled_cachesAndReuses() {
+    Flags.disableFlag(Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI)
+    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ true)
+    val dataSpec = DataSpec.Builder().setUri(originalUri).build()
+
+    val firstPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+    val tracker = cache.createPermanentRedirectTracker(dataSpec)
+    cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString(), tracker)
+    cache.onClose()
+    val secondPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+
+    assertThat(tracker).isNull()
+    assertThat(firstPrepared).isEqualTo(originalUri)
+    assertThat(secondPrepared).isEqualTo(sameOriginRedirectUri)
   }
 
   @Test
@@ -256,13 +282,13 @@ class RedirectedUriCacheTest {
     cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString())
     cache.onClose()
     val fourthPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
-    cache.onOpenSuccess(dataSpec, /* resolvedUrl= */ null)
+    cache.onOpenSuccess(dataSpec, resolvedUrl = null)
     cache.onClose()
     val afterNull = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
     cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString())
     cache.onClose()
     val fifthPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
-    cache.onOpenSuccess(dataSpec, /* resolvedUrl= */ "")
+    cache.onOpenSuccess(dataSpec, resolvedUrl = "")
     cache.onClose()
     val afterEmpty = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
 
@@ -441,6 +467,7 @@ class RedirectedUriCacheTest {
 
   @Test
   fun onOpenSuccess_crossOriginWithSensitiveHeaders_skipsCaching(
+    @TestParameter reuseRedirectedUri: Boolean,
     @TestParameter
     requestHeaders: Map<String, String> =
       namedTestValues(
@@ -448,13 +475,17 @@ class RedirectedUriCacheTest {
         "proxyAuthorization" to mapOf("proxy-authorization" to "Basic abc"),
         "cookie" to mapOf("cookie" to "a=1"),
         "host" to mapOf("Host" to "origin.example"),
-      )
+      ),
   ) {
-    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ true)
+    val cache = RedirectedUriCache(reuseRedirectedUri)
     val dataSpec = DataSpec.Builder().setUri(originalUri).build()
 
     val firstPrepared = cache.prepareOpen(dataSpec, requestHeaders)
-    cache.onOpenSuccess(dataSpec, crossOriginRedirectUri.toString())
+    val tracker =
+      cache.createPermanentRedirectTracker(dataSpec)?.apply {
+        onRedirect(301, /* cacheControlHeaders= */ null, crossOriginRedirectUri.toString())
+      }
+    cache.onOpenSuccess(dataSpec, crossOriginRedirectUri.toString(), tracker)
     cache.onClose()
     val secondPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
 
@@ -463,8 +494,10 @@ class RedirectedUriCacheTest {
   }
 
   @Test
-  fun prepareOpen_sensitiveHeaderAddedBeforeSecondOpen_skipsCrossOriginCache() {
-    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ true)
+  fun prepareOpen_sensitiveHeaderAddedBeforeSecondOpen_skipsCrossOriginCache(
+    @TestParameter reuseRedirectedUri: Boolean
+  ) {
+    val cache = RedirectedUriCache(reuseRedirectedUri)
     val unauthenticatedSpec = DataSpec.Builder().setUri(originalUri).build()
     val authenticatedSpec =
       DataSpec.Builder()
@@ -474,7 +507,11 @@ class RedirectedUriCacheTest {
 
     val firstPrepared =
       cache.prepareOpen(unauthenticatedSpec, unauthenticatedSpec.httpRequestHeaders)
-    cache.onOpenSuccess(unauthenticatedSpec, crossOriginRedirectUri.toString())
+    val tracker =
+      cache.createPermanentRedirectTracker(unauthenticatedSpec)?.apply {
+        onRedirect(301, /* cacheControlHeaders= */ null, crossOriginRedirectUri.toString())
+      }
+    cache.onOpenSuccess(unauthenticatedSpec, crossOriginRedirectUri.toString(), tracker)
     cache.onClose()
     val reusedPrepared =
       cache.prepareOpen(unauthenticatedSpec, unauthenticatedSpec.httpRequestHeaders)
@@ -514,5 +551,157 @@ class RedirectedUriCacheTest {
     assertThat(secondPrepared).isEqualTo(sameOriginRedirectUri)
   }
 
+  @Test
+  fun isCacheablePermanentRedirect_cacheableCase_returnsTrue(
+    @TestParameter
+    redirectCase: PermanentRedirectCase =
+      namedTestValues(
+        "status301NullHeaders" to PermanentRedirectCase(301, cacheControlHeaders = null),
+        "status308NullHeaders" to PermanentRedirectCase(308, cacheControlHeaders = null),
+        "status301EmptyList" to PermanentRedirectCase(301, emptyList()),
+        "status308EmptyValue" to PermanentRedirectCase(308, listOf("")),
+        "status301PublicMaxAge" to PermanentRedirectCase(301, listOf("public, max-age=3600")),
+        "status308PrivateMustRevalidate" to
+          PermanentRedirectCase(308, listOf("private, must-revalidate")),
+        "status308SMaxAgeZero" to PermanentRedirectCase(308, listOf("s-maxage=0")),
+        "status301QuotedMaxAge" to PermanentRedirectCase(301, listOf("max-age=\"60\"")),
+        "status301InvalidMaxAge" to PermanentRedirectCase(301, listOf("max-age=invalid")),
+      )
+  ) {
+    assertThat(
+        isCacheablePermanentRedirect(redirectCase.statusCode, redirectCase.cacheControlHeaders)
+      )
+      .isTrue()
+  }
+
+  @Test
+  fun isCacheablePermanentRedirect_nonCacheableCase_returnsFalse(
+    @TestParameter
+    redirectCase: PermanentRedirectCase =
+      namedTestValues(
+        "status302NullHeaders" to PermanentRedirectCase(302, cacheControlHeaders = null),
+        "status303NullHeaders" to PermanentRedirectCase(303, cacheControlHeaders = null),
+        "status307NullHeaders" to PermanentRedirectCase(307, cacheControlHeaders = null),
+        "status200NullHeaders" to PermanentRedirectCase(200, cacheControlHeaders = null),
+        "status301NoStore" to PermanentRedirectCase(301, listOf("no-store")),
+        "status308NoCacheUpperCase" to PermanentRedirectCase(308, listOf("NO-CACHE")),
+        "status301NoCacheField" to PermanentRedirectCase(301, listOf("no-cache=\"Location\"")),
+        "status301NoCacheFieldSpaced" to
+          PermanentRedirectCase(301, listOf("no-cache = \"Location\"")),
+        "status301MaxAgeZero" to PermanentRedirectCase(301, listOf("max-age=0")),
+        "status308QuotedMaxAgeZero" to PermanentRedirectCase(308, listOf("max-age=\"0\"")),
+        "status301NegativeMaxAge" to PermanentRedirectCase(301, listOf("max-age = -1")),
+        "status301MultipleWithNoStore" to
+          PermanentRedirectCase(301, listOf("public", "max-age=3600, no-store")),
+      )
+  ) {
+    assertThat(
+        isCacheablePermanentRedirect(redirectCase.statusCode, redirectCase.cacheControlHeaders)
+      )
+      .isFalse()
+  }
+
+  @Test
+  fun createPermanentRedirectTracker_mixedHops_tracksContiguousPrefix() {
+    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ false)
+    val getSpec = DataSpec.Builder().setUri(originalUri).build()
+    val headSpec =
+      DataSpec.Builder().setUri(originalUri).setHttpMethod(DataSpec.HTTP_METHOD_HEAD).build()
+    val postSpec =
+      DataSpec.Builder().setUri(originalUri).setHttpMethod(DataSpec.HTTP_METHOD_POST).build()
+    val perm1Uri = Uri.parse("http://origin.example/perm1")
+    val perm2Uri = Uri.parse("http://origin.example/perm2")
+    val tempUri = Uri.parse("http://origin.example/temp")
+    val cacheableHeaders = mapOf("cache-control" to listOf("max-age=60"))
+    val optOutHeaders =
+      mapOf<String?, List<String>>(
+        null to listOf("HTTP/1.1 301 Moved"),
+        "Cache-Control" to listOf("public"),
+        "cache-control" to listOf("max-age=3600, no-store"),
+      )
+
+    val prefixTracker = checkNotNull(cache.createPermanentRedirectTracker(getSpec))
+    prefixTracker.onRedirect(301, /* cacheControlHeaders= */ null, perm1Uri.toString())
+    prefixTracker.onRedirect(308, cacheableHeaders, perm2Uri.toString())
+    prefixTracker.onRedirect(302, /* cacheControlHeaders= */ null, tempUri.toString())
+    prefixTracker.onRedirect(301, /* cacheControlHeaders= */ null, tempUri.toString())
+    prefixTracker.onRedirect(301, cacheableHeaders, tempUri.toString())
+    val headTracker = checkNotNull(cache.createPermanentRedirectTracker(headSpec))
+    headTracker.onRedirect(301, cacheableHeaders, perm1Uri.toString())
+    val nonPermanentFirst = checkNotNull(cache.createPermanentRedirectTracker(getSpec))
+    nonPermanentFirst.onRedirect(302, cacheableHeaders, tempUri.toString())
+    nonPermanentFirst.onRedirect(301, /* cacheControlHeaders= */ null, perm1Uri.toString())
+    val optOutTracker = checkNotNull(cache.createPermanentRedirectTracker(getSpec))
+    optOutTracker.onRedirect(301, optOutHeaders, perm1Uri.toString())
+    val emptyUrlTracker = checkNotNull(cache.createPermanentRedirectTracker(getSpec))
+    emptyUrlTracker.onRedirect(301, /* cacheControlHeaders= */ null, /* nextUrl= */ "")
+    emptyUrlTracker.onRedirect(301, /* cacheControlHeaders= */ null, perm1Uri.toString())
+
+    assertThat(cache.createPermanentRedirectTracker(postSpec)).isNull()
+    assertThat(
+        RedirectedUriCache(/* reuseRedirectedUri= */ true).createPermanentRedirectTracker(getSpec)
+      )
+      .isNull()
+    assertThat(prefixTracker.targetUri).isEqualTo(perm2Uri)
+    assertThat(headTracker.targetUri).isEqualTo(perm1Uri)
+    assertThat(nonPermanentFirst.targetUri).isNull()
+    assertThat(optOutTracker.targetUri).isNull()
+    assertThat(emptyUrlTracker.targetUri).isNull()
+  }
+
+  @Test
+  fun prepareOpen_nonCacheablePermanentRedirect_doesNotCache() {
+    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ false)
+    val dataSpec = DataSpec.Builder().setUri(originalUri).build()
+
+    val firstPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+    val tracker = checkNotNull(cache.createPermanentRedirectTracker(dataSpec))
+    tracker.onRedirect(301, listOf("no-store"), sameOriginRedirectUri.toString())
+    cache.onOpenSuccess(dataSpec, sameOriginRedirectUri.toString(), tracker)
+    cache.onClose()
+    val secondPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+
+    assertThat(firstPrepared).isEqualTo(originalUri)
+    assertThat(secondPrepared).isEqualTo(originalUri)
+  }
+
+  @Test
+  fun prepareOpen_permanentThenTemporary_preservesAndAdvancesPrefix() {
+    val cache = RedirectedUriCache(/* reuseRedirectedUri= */ false)
+    val dataSpec = DataSpec.Builder().setUri(originalUri).build()
+    val perm1Uri = Uri.parse("http://origin.example/perm1")
+    val perm2Uri = Uri.parse("http://origin.example/perm2")
+    val tempUri = Uri.parse("http://origin.example/temp")
+
+    val firstPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+    val firstTracker = checkNotNull(cache.createPermanentRedirectTracker(dataSpec))
+    firstTracker.onRedirect(301, /* cacheControlHeaders= */ null, perm1Uri.toString())
+    firstTracker.onRedirect(302, /* cacheControlHeaders= */ null, tempUri.toString())
+    cache.onOpenSuccess(dataSpec, tempUri.toString(), firstTracker)
+    cache.onClose()
+    val secondPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+    val secondTracker = checkNotNull(cache.createPermanentRedirectTracker(dataSpec))
+    secondTracker.onRedirect(302, /* cacheControlHeaders= */ null, tempUri.toString())
+    cache.onOpenSuccess(dataSpec, tempUri.toString(), secondTracker)
+    cache.onClose()
+    val thirdPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+    val thirdTracker = checkNotNull(cache.createPermanentRedirectTracker(dataSpec))
+    thirdTracker.onRedirect(301, /* cacheControlHeaders= */ null, perm2Uri.toString())
+    cache.onOpenSuccess(dataSpec, perm2Uri.toString(), thirdTracker)
+    cache.onClose()
+    val fourthPrepared = cache.prepareOpen(dataSpec, /* requestHeaders= */ emptyMap())
+
+    assertThat(firstPrepared).isEqualTo(originalUri)
+    assertThat(secondPrepared).isEqualTo(perm1Uri)
+    assertThat(thirdPrepared).isEqualTo(perm1Uri)
+    assertThat(fourthPrepared).isEqualTo(perm2Uri)
+  }
+
+  private fun RedirectedUriCache.onOpenSuccess(dataSpec: DataSpec, resolvedUrl: String?) {
+    onOpenSuccess(dataSpec, resolvedUrl, /* permanentRedirectTracker= */ null)
+  }
+
   data class RedirectCase(val originalUrl: String, val resolvedUrl: String)
+
+  data class PermanentRedirectCase(val statusCode: Int, val cacheControlHeaders: List<String>?)
 }

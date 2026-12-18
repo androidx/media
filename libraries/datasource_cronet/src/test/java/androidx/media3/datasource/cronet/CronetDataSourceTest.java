@@ -1739,22 +1739,7 @@ public final class CronetDataSourceTest {
     @Nullable CookieHandler previousCookieHandler = CookieHandler.getDefault();
     CookieHandler.setDefault(null);
     try {
-      List<Map<String, String>> capturedHeaders = new ArrayList<>();
-      when(mockCronetEngine.newUrlRequestBuilder(anyString(), any(), any()))
-          .thenAnswer(invocation -> {
-            Map<String, String> headers = new HashMap<>();
-            capturedHeaders.add(headers);
-            UrlRequest.Builder builder = mock(UrlRequest.Builder.class);
-            when(builder.setPriority(anyInt())).thenReturn(builder);
-            when(builder.allowDirectExecutor()).thenReturn(builder);
-            when(builder.addHeader(anyString(), anyString()))
-                .thenAnswer(headerInvocation -> {
-                  headers.put(headerInvocation.getArgument(0), headerInvocation.getArgument(1));
-                  return builder;
-                });
-            when(builder.build()).thenReturn(mockUrlRequest);
-            return builder;
-          });
+      List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
       dataSourceUnderTest =
           (CronetDataSource)
               createCronetDataSourceFactory()
@@ -1978,6 +1963,145 @@ public final class CronetDataSourceTest {
         .inOrder();
   }
 
+  @Test
+  public void open_permanentThenTemporaryRedirect_reusesPermanentPrefix() throws Exception {
+    String permanentUrl = "http://cdn.example.com/permanent";
+    String temp1Url = "http://cdn.example.com/temp1";
+    String temp2Url = "http://cdn.example.com/temp2";
+    String temp3Url = "http://cdn.example.com/temp3";
+    mockStartActions(
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfo(301), permanentUrl),
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp2Url),
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp3Url));
+    mockFollowRedirectActions(
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp1Url),
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                mockUrlRequest, createUrlResponseInfoWithUrl(temp1Url, 200)),
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                mockUrlRequest, createUrlResponseInfoWithUrl(temp2Url, 200)),
+        () ->
+            dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                mockUrlRequest, createUrlResponseInfoWithUrl(temp3Url, 200)));
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    Uri secondUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    Uri thirdUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+
+    assertThat(secondUri).isEqualTo(Uri.parse(temp2Url));
+    assertThat(thirdUri).isEqualTo(Uri.parse(temp3Url));
+    assertRequestedUrls(TEST_URL, permanentUrl, permanentUrl);
+  }
+
+  @Test
+  public void open_permanentRedirectWithSetCookie_stopsBeforeCookieHop() throws Exception {
+    @Nullable CookieHandler previousCookieHandler = CookieHandler.getDefault();
+    CookieHandler.setDefault(null);
+    try {
+      List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
+      dataSourceUnderTest =
+          (CronetDataSource)
+              createCronetDataSourceFactory().setHandleSetCookieRequests(true).createDataSource();
+      String perm1Url = "https://cdn.example.com/perm1";
+      String perm2Url = "https://cdn.example.com/perm2";
+      String perm3Url = "https://cdn.example.com/perm3";
+      mockStartActions(
+          () ->
+              dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfo(301), perm1Url),
+          () -> {
+            testResponseHeader.remove("Set-Cookie");
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(perm2Url, 301), perm3Url);
+          },
+          () -> {
+            testResponseHeader.put("Set-Cookie", "session=fresh; Path=/");
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(perm1Url, 301), perm2Url);
+          },
+          () -> {
+            testResponseHeader.remove("Set-Cookie");
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(perm2Url, 301), perm3Url);
+          });
+      mockFollowRedirectActions(
+          () -> {
+            testResponseHeader.put("Set-Cookie", "session=fresh; Path=/");
+            dataSourceUnderTest.currentUrlRequestCallback.onRedirectReceived(
+                mockUrlRequest, createUrlResponseInfoWithUrl(perm1Url, 301), perm2Url);
+          },
+          () ->
+              dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm3Url, 200)),
+          () ->
+              dataSourceUnderTest.currentUrlRequestCallback.onResponseStarted(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm3Url, 200)));
+      DataSpec specWithHeaders =
+          new DataSpec.Builder()
+              .setUri(TEST_URL)
+              .setHttpRequestHeaders(Collections.singletonMap("X-Custom", "keep"))
+              .build();
+
+      dataSourceUnderTest.open(specWithHeaders);
+      dataSourceUnderTest.close();
+      dataSourceUnderTest.open(specWithHeaders);
+      Uri resolvedUri = dataSourceUnderTest.getUri();
+      dataSourceUnderTest.close();
+
+      assertThat(resolvedUri).isEqualTo(Uri.parse(perm3Url));
+      assertThat(capturedHeaders).hasSize(4);
+      assertThat(capturedHeaders.get(1)).containsEntry("Cookie", "session=fresh;");
+      assertThat(capturedHeaders.get(1)).containsEntry("X-Custom", "keep");
+      assertThat(capturedHeaders.get(3)).containsEntry("Cookie", "session=fresh;");
+      assertThat(capturedHeaders.get(3)).containsEntry("X-Custom", "keep");
+      verify(mockUrlRequest, times(3)).followRedirect();
+      assertRequestedUrls(TEST_URL, perm2Url, perm1Url, perm2Url);
+    } finally {
+      CookieHandler.setDefault(previousCookieHandler);
+    }
+  }
+
+  private List<Map<String, String>> mockCapturingUrlRequestBuilder() {
+    List<Map<String, String>> capturedHeaders = new ArrayList<>();
+    when(mockCronetEngine.newUrlRequestBuilder(anyString(), any(), any()))
+        .thenAnswer(invocation -> {
+          Map<String, String> headers = new HashMap<>();
+          capturedHeaders.add(headers);
+          UrlRequest.Builder builder = mock(UrlRequest.Builder.class);
+          when(builder.setPriority(anyInt())).thenReturn(builder);
+          when(builder.allowDirectExecutor()).thenReturn(builder);
+          when(builder.addHeader(anyString(), anyString()))
+              .thenAnswer(headerInvocation -> {
+                headers.put(headerInvocation.getArgument(0), headerInvocation.getArgument(1));
+                return builder;
+              });
+          when(builder.build()).thenReturn(mockUrlRequest);
+          return builder;
+        });
+    return capturedHeaders;
+  }
+
+  private void assertRequestedUrls(String... expectedUrls) {
+    ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+    verify(mockCronetEngine, times(expectedUrls.length))
+        .newUrlRequestBuilder(urlCaptor.capture(), any(), any());
+    assertThat(urlCaptor.getAllValues()).containsExactlyElementsIn(expectedUrls).inOrder();
+  }
+
   private CronetDataSource createReuseRedirectedUriDataSource() {
     CronetDataSource dataSource =
         (CronetDataSource)
@@ -1994,6 +2118,16 @@ public final class CronetDataSourceTest {
         })
         .when(mockUrlRequest)
         .start();
+  }
+
+  private void mockFollowRedirectActions(Runnable... actions) {
+    Queue<Runnable> actionQueue = new ArrayDeque<>(Arrays.asList(actions));
+    doAnswer(invocation -> {
+          actionQueue.remove().run();
+          return null;
+        })
+        .when(mockUrlRequest)
+        .followRedirect();
   }
 
   private void mockReadBytesThenFail(int bytesBeforeFailure) {

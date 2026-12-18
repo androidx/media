@@ -25,6 +25,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableMap;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.util.Arrays;
@@ -530,5 +531,140 @@ public class DefaultHttpDataSourceTest {
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
     assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/fresh");
+  }
+
+  @Test
+  public void open_getRedirectCrossProtocol_throwsInvalidResponseCode() {
+    DefaultHttpDataSource dataSource =
+        new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(1000)
+            .setReadTimeoutMs(1000)
+            .createDataSource();
+    String httpsUrl = mockWebServer.url("/redirect").toString().replaceFirst("http", "https");
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(HttpURLConnection.HTTP_MOVED_PERM)
+            .addHeader("Location", httpsUrl));
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(HttpURLConnection.HTTP_MOVED_PERM);
+  }
+
+  @Test
+  public void open_getRedirectMalformedLocation_throwsInvalidResponseCode() {
+    DefaultHttpDataSource dataSource =
+        new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(1000)
+            .setReadTimeoutMs(1000)
+            .createDataSource();
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(HttpURLConnection.HTTP_MOVED_PERM)
+            .addHeader("Location", "http://host:invalidport/redirect"));
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(HttpURLConnection.HTTP_MOVED_PERM)
+            .addHeader("Location", "http://"));
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException malformedException =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+    HttpDataSource.InvalidResponseCodeException emptyHostException =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+
+    assertThat(malformedException.responseCode).isEqualTo(HttpURLConnection.HTTP_MOVED_PERM);
+    assertThat(emptyHostException.responseCode).isEqualTo(HttpURLConnection.HTTP_MOVED_PERM);
+  }
+
+  @Test
+  public void open_getRedirectMissingLocation_throwsInvalidResponseCode() {
+    DefaultHttpDataSource dataSource =
+        new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(1000)
+            .setReadTimeoutMs(1000)
+            .createDataSource();
+    mockWebServer.enqueue(new MockResponse().setResponseCode(HttpURLConnection.HTTP_MOVED_PERM));
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    HttpDataSource.InvalidResponseCodeException exception =
+        assertThrows(
+            HttpDataSource.InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+
+    assertThat(exception.responseCode).isEqualTo(HttpURLConnection.HTTP_MOVED_PERM);
+  }
+
+  @Test
+  public void open_getRedirectCrossOrigin_stripsAuthorizationHeader() throws Exception {
+    DefaultHttpDataSource dataSource =
+        new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(1000)
+            .setReadTimeoutMs(1000)
+            .createDataSource();
+    try (MockWebServer targetServer = new MockWebServer()) {
+      targetServer.start();
+      String targetUrl = targetServer.url("/target").toString();
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(HttpURLConnection.HTTP_MOVED_PERM)
+              .addHeader("Location", targetUrl));
+      targetServer.enqueue(new MockResponse().setBody("ok"));
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/original").toString())
+              .setHttpRequestHeaders(
+                  ImmutableMap.of(
+                      "Authorization", "Bearer secret",
+                      "X-Custom", "keep"))
+              .build();
+
+      dataSource.open(dataSpec);
+      dataSource.close();
+
+      RecordedRequest originRequest = mockWebServer.takeRequest(10, SECONDS);
+      RecordedRequest targetRequest = targetServer.takeRequest(10, SECONDS);
+      assertThat(originRequest.getHeader("Authorization")).isEqualTo("Bearer secret");
+      assertThat(targetRequest.getHeader("Authorization")).isNull();
+      assertThat(targetRequest.getHeader("X-Custom")).isEqualTo("keep");
+    }
+  }
+
+  @Test
+  public void open_allowCrossProtocolPermanentRedirect_reusesUri() throws Exception {
+    DefaultHttpDataSource dataSource =
+        new DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(1000)
+            .setReadTimeoutMs(1000)
+            .setAllowCrossProtocolRedirects(true)
+            .createDataSource();
+    String permanentUrl = mockWebServer.url("/permanent").toString();
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(HttpURLConnection.HTTP_MOVED_PERM)
+            .addHeader("Location", permanentUrl));
+    mockWebServer.enqueue(new MockResponse().setBody("first"));
+    mockWebServer.enqueue(new MockResponse().setBody("second"));
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    dataSource.open(dataSpec);
+    Uri secondUri = dataSource.getUri();
+    dataSource.close();
+
+    assertThat(secondUri).isEqualTo(Uri.parse(permanentUrl));
+    assertThat(mockWebServer.getRequestCount()).isEqualTo(3);
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/permanent");
+    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/permanent");
   }
 }
