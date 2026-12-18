@@ -27,16 +27,6 @@ if (project.file("src/main/jni/iamf_tools").exists()) {
   android.externalNativeBuild.cmake {
     path = file("src/main/jni/CMakeLists.txt")
     version = "3.21.0+"
-    if (project.hasProperty("externalNativeBuildDir")) {
-      val externalNativeBuildDirProp = project.property("externalNativeBuildDir") as String
-      val externalNativeBuildDirFile =
-        if (File(externalNativeBuildDirProp).isAbsolute) {
-          File(externalNativeBuildDirProp)
-        } else {
-          File(rootDir, externalNativeBuildDirProp)
-        }
-      buildStagingDirectory = File(externalNativeBuildDirFile, project.name)
-    }
   }
 }
 

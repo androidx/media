@@ -41,6 +41,17 @@ android {
   testOptions.targetSdk = libs.findVersion("libTestTargetSdkVersion").get().requiredVersion.toInt()
 }
 
+androidComponents {
+  finalizeDsl { ext ->
+    val externalNativeBuildDir =
+      findProperty("externalNativeBuildDir") as String? ?: return@finalizeDsl
+    if (ext.externalNativeBuild.cmake.path != null) {
+      ext.externalNativeBuild.cmake.buildStagingDirectory =
+        rootDir.resolve(externalNativeBuildDir).resolve(name)
+    }
+  }
+}
+
 val moduleInfo = Media3Modules.EXTERNAL_MODULES[project.name]
 
 if (moduleInfo?.publishedToGmaven == true) {
