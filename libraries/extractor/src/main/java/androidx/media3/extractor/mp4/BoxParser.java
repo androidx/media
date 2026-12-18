@@ -217,6 +217,9 @@ public final class BoxParser {
    */
   public static Metadata parseUdta(LeafBox udtaBox, boolean ignoreArtwork) {
     ParsableByteArray udtaData = udtaBox.data;
+    if (udtaData.limit() < Mp4Box.HEADER_SIZE) {
+      return new Metadata();
+    }
     udtaData.setPosition(Mp4Box.HEADER_SIZE);
     Metadata metadata = new Metadata();
     while (udtaData.bytesLeft() >= Mp4Box.HEADER_SIZE) {
@@ -237,7 +240,8 @@ public final class BoxParser {
             metadata.copyWithAppendedEntriesFrom(
                 SmtaAtomUtil.parseSmta(udtaData, atomPosition + atomSize));
       } else if (atomType == Mp4Box.TYPE_xyz) {
-        metadata = metadata.copyWithAppendedEntriesFrom(parseXyz(udtaData));
+        metadata =
+            metadata.copyWithAppendedEntriesFrom(parseXyz(udtaData, atomPosition + atomSize));
       } else if (atomType == Mp4Box.TYPE_chpl) {
         metadata =
             metadata.copyWithAppendedEntriesFrom(parseChpl(udtaData, atomPosition + atomSize));
@@ -1058,12 +1062,21 @@ public final class BoxParser {
 
   private static @Nullable Metadata parseUdtaMeta(
       ParsableByteArray meta, int limit, boolean ignoreArtwork) {
+    // Minimum valid meta box: 8-byte box header + 8 bytes inspected by
+    // maybeSkipRemainingMetaBoxHeaderBytes.
+    if (limit - meta.getPosition() < Mp4Box.HEADER_SIZE + 8) {
+      return null;
+    }
     meta.skipBytes(Mp4Box.HEADER_SIZE);
     maybeSkipRemainingMetaBoxHeaderBytes(meta);
-    while (meta.getPosition() < limit) {
+    while (limit - meta.getPosition() >= Mp4Box.HEADER_SIZE) {
       int atomPosition = meta.getPosition();
       int atomSize = meta.readInt();
       int atomType = meta.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE
+          || atomSize - Mp4Box.HEADER_SIZE > limit - meta.getPosition()) {
+        break;
+      }
       if (atomType == Mp4Box.TYPE_ilst) {
         meta.setPosition(atomPosition);
         return parseIlst(meta, atomPosition + atomSize, ignoreArtwork);
@@ -1077,8 +1090,8 @@ public final class BoxParser {
       ParsableByteArray ilst, int limit, boolean ignoreArtwork) {
     ilst.skipBytes(Mp4Box.HEADER_SIZE);
     ArrayList<Metadata.Entry> entries = new ArrayList<>();
-    while (ilst.getPosition() < limit) {
-      Metadata.@Nullable Entry entry = MetadataUtil.parseIlstElement(ilst, ignoreArtwork);
+    while (limit - ilst.getPosition() >= 4) {
+      Metadata.@Nullable Entry entry = MetadataUtil.parseIlstElement(ilst, limit, ignoreArtwork);
       if (entry != null) {
         entries.add(entry);
       }
@@ -1089,11 +1102,25 @@ public final class BoxParser {
   private static final Pattern XYZ_PATTERN =
       Pattern.compile("([+-][0-9.]+)([+-][0-9.]+)(?:([+-][0-9.]+))?(?:CRS[^/]*)?/.*");
 
-  /** Parses the location metadata from the xyz atom. */
+  /**
+   * Parses the location metadata from the xyz atom.
+   *
+   * @param xyzBox The {@link ParsableByteArray} positioned at the start of the xyz payload.
+   * @param limit The exclusive end position of the xyz atom within {@code xyzBox}.
+   * @return The parsed {@link Metadata}, or {@code null} if the atom is truncated or invalid.
+   */
   @VisibleForTesting
-  /* package */ static @Nullable Metadata parseXyz(ParsableByteArray xyzBox) {
-    int length = xyzBox.readShort();
+  /* package */ static @Nullable Metadata parseXyz(ParsableByteArray xyzBox, int limit) {
+    int endPosition = min(limit, xyzBox.limit());
+    if (endPosition < xyzBox.getPosition() || endPosition - xyzBox.getPosition() < 4) {
+      // Fewer bytes than 2 bytes length + 2 bytes language code.
+      return null;
+    }
+    int length = xyzBox.readUnsignedShort();
     xyzBox.skipBytes(2); // language code.
+    if (endPosition - xyzBox.getPosition() < length) {
+      return null;
+    }
     String location = xyzBox.readString(length);
     // The location string looks like "+35.1345-15.1020/" or "+37.7749-122.4194+15.0000/".
     Matcher matcher = XYZ_PATTERN.matcher(location);

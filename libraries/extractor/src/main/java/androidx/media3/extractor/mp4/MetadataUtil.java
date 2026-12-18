@@ -138,19 +138,33 @@ import org.jspecify.annotations.Nullable;
   /**
    * Parses a single userdata ilst element from a {@link ParsableByteArray}. The element is read
    * starting from the current position of the {@link ParsableByteArray}, and the position is
-   * advanced by the size of the element. The position is advanced even if the element's type is
-   * unrecognized.
+   * advanced by the size of the element (or to {@code limit} if the element is truncated). The
+   * position is advanced even if the element's type is unrecognized.
    *
    * @param ilst Holds the data to be parsed.
+   * @param limit The exclusive end position of the enclosing {@code ilst} box within {@code ilst}.
    * @param ignoreArtwork Whether to ignore artwork metadata.
-   * @return The parsed element, or null if the element's type was not recognized.
+   * @return The parsed element, or null if the element's type was not recognized or malformed.
    */
   public static Metadata.@Nullable Entry parseIlstElement(
-      ParsableByteArray ilst, boolean ignoreArtwork) {
+      ParsableByteArray ilst, int limit, boolean ignoreArtwork) {
+    int ilstEndPosition = min(limit, ilst.limit());
     int position = ilst.getPosition();
+    if (ilstEndPosition < position) {
+      return null;
+    }
+    if (ilstEndPosition - position < 4) {
+      ilst.setPosition(ilstEndPosition);
+      return null;
+    }
     int size = ilst.readInt();
     if (size < Mp4Box.HEADER_SIZE) {
       Log.w(TAG, "Skipped empty metadata entry");
+      return null;
+    }
+    if (size - 4 > ilstEndPosition - ilst.getPosition()) {
+      Log.w(TAG, "Skipped truncated metadata entry");
+      ilst.setPosition(ilstEndPosition);
       return null;
     }
     int endPosition = position + size;
@@ -165,62 +179,62 @@ import org.jspecify.annotations.Nullable;
       if (typeTopByte == TYPE_TOP_BYTE_COPYRIGHT || typeTopByte == TYPE_TOP_BYTE_REPLACEMENT) {
         int shortType = type & 0x00FFFFFF;
         if (shortType == SHORT_TYPE_COMMENT) {
-          return parseCommentAttribute(type, ilst);
+          return parseCommentAttribute(type, ilst, endPosition);
         } else if (shortType == SHORT_TYPE_NAME_1 || shortType == SHORT_TYPE_NAME_2) {
-          return parseTextAttribute(type, "TIT2", ilst);
+          return parseTextAttribute(type, "TIT2", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_COMPOSER_1 || shortType == SHORT_TYPE_COMPOSER_2) {
-          return parseTextAttribute(type, "TCOM", ilst);
+          return parseTextAttribute(type, "TCOM", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_YEAR) {
-          return parseTextAttribute(type, "TDRC", ilst);
+          return parseTextAttribute(type, "TDRC", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_ARTIST) {
-          return parseTextAttribute(type, "TPE1", ilst);
+          return parseTextAttribute(type, "TPE1", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_ENCODER) {
-          return parseTextAttribute(type, "TSSE", ilst);
+          return parseTextAttribute(type, "TSSE", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_ALBUM) {
-          return parseTextAttribute(type, "TALB", ilst);
+          return parseTextAttribute(type, "TALB", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_LYRICS) {
-          return parseTextAttribute(type, "USLT", ilst);
+          return parseTextAttribute(type, "USLT", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_GENRE) {
-          return parseTextAttribute(type, "TCON", ilst);
+          return parseTextAttribute(type, "TCON", ilst, endPosition);
         } else if (shortType == TYPE_GROUPING) {
-          return parseTextAttribute(type, "TIT1", ilst);
+          return parseTextAttribute(type, "TIT1", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_MOVEMENT_NAME) {
-          return parseTextAttribute(type, "MVNM", ilst);
+          return parseTextAttribute(type, "MVNM", ilst, endPosition);
         } else if (shortType == SHORT_TYPE_MOVEMENT_INDEX) {
-          return parseIntegerAttribute(type, "MVIN", ilst, true, false);
+          return parseIntegerAttribute(type, "MVIN", ilst, endPosition, true, false);
         }
       } else if (type == TYPE_GENRE) {
-        return parseStandardGenreAttribute(ilst);
+        return parseStandardGenreAttribute(ilst, endPosition);
       } else if (type == TYPE_DISK_NUMBER) {
-        return parseIndexAndCountAttribute(type, "TPOS", ilst);
+        return parseIndexAndCountAttribute(type, "TPOS", ilst, endPosition);
       } else if (type == TYPE_TRACK_NUMBER) {
-        return parseIndexAndCountAttribute(type, "TRCK", ilst);
+        return parseIndexAndCountAttribute(type, "TRCK", ilst, endPosition);
       } else if (type == TYPE_TEMPO) {
-        return parseIntegerAttribute(type, "TBPM", ilst, true, false);
+        return parseIntegerAttribute(type, "TBPM", ilst, endPosition, true, false);
       } else if (type == TYPE_COMPILATION) {
-        return parseIntegerAttribute(type, "TCMP", ilst, true, true);
+        return parseIntegerAttribute(type, "TCMP", ilst, endPosition, true, true);
       } else if (type == TYPE_COVER_ART) {
-        return ignoreArtwork ? null : parseCoverArt(ilst);
+        return ignoreArtwork ? null : parseCoverArt(ilst, endPosition);
       } else if (type == TYPE_ALBUM_ARTIST) {
-        return parseTextAttribute(type, "TPE2", ilst);
+        return parseTextAttribute(type, "TPE2", ilst, endPosition);
       } else if (type == TYPE_SORT_TRACK_NAME) {
-        return parseTextAttribute(type, "TSOT", ilst);
+        return parseTextAttribute(type, "TSOT", ilst, endPosition);
       } else if (type == TYPE_SORT_ALBUM) {
-        return parseTextAttribute(type, "TSOA", ilst);
+        return parseTextAttribute(type, "TSOA", ilst, endPosition);
       } else if (type == TYPE_SORT_ARTIST) {
-        return parseTextAttribute(type, "TSOP", ilst);
+        return parseTextAttribute(type, "TSOP", ilst, endPosition);
       } else if (type == TYPE_SORT_ALBUM_ARTIST) {
-        return parseTextAttribute(type, "TSO2", ilst);
+        return parseTextAttribute(type, "TSO2", ilst, endPosition);
       } else if (type == TYPE_SORT_COMPOSER) {
-        return parseTextAttribute(type, "TSOC", ilst);
+        return parseTextAttribute(type, "TSOC", ilst, endPosition);
       } else if (type == TYPE_RATING) {
-        return parseIntegerAttribute(type, "ITUNESADVISORY", ilst, false, false);
+        return parseIntegerAttribute(type, "ITUNESADVISORY", ilst, endPosition, false, false);
       } else if (type == TYPE_GAPLESS_ALBUM) {
-        return parseIntegerAttribute(type, "ITUNESGAPLESS", ilst, false, true);
+        return parseIntegerAttribute(type, "ITUNESGAPLESS", ilst, endPosition, false, true);
       } else if (type == TYPE_TV_SORT_SHOW) {
-        return parseTextAttribute(type, "TVSHOWSORT", ilst);
+        return parseTextAttribute(type, "TVSHOWSORT", ilst, endPosition);
       } else if (type == TYPE_TV_SHOW) {
-        return parseTextAttribute(type, "TVSHOW", ilst);
+        return parseTextAttribute(type, "TVSHOW", ilst, endPosition);
       } else if (type == TYPE_INTERNAL) {
         return parseInternalAttribute(ilst, endPosition);
       }
@@ -282,10 +296,9 @@ import org.jspecify.annotations.Nullable;
   }
 
   private static @Nullable TextInformationFrame parseTextAttribute(
-      int type, String id, ParsableByteArray data) {
-    int atomSize = data.readInt();
-    int atomType = data.readInt();
-    if (atomType == Mp4Box.TYPE_data) {
+      int type, String id, ParsableByteArray data, int endPosition) {
+    int atomSize = readDataAtomSize(data, endPosition, /* minAtomSize= */ 16);
+    if (atomSize != -1) {
       data.skipBytes(8); // version (1), flags (3), empty (4)
       String value = data.readNullTerminatedString(atomSize - 16);
       return new TextInformationFrame(id, /* description= */ null, ImmutableList.of(value));
@@ -294,10 +307,10 @@ import org.jspecify.annotations.Nullable;
     return null;
   }
 
-  private static @Nullable CommentFrame parseCommentAttribute(int type, ParsableByteArray data) {
-    int atomSize = data.readInt();
-    int atomType = data.readInt();
-    if (atomType == Mp4Box.TYPE_data) {
+  private static @Nullable CommentFrame parseCommentAttribute(
+      int type, ParsableByteArray data, int endPosition) {
+    int atomSize = readDataAtomSize(data, endPosition, /* minAtomSize= */ 16);
+    if (atomSize != -1) {
       data.skipBytes(8); // version (1), flags (3), empty (4)
       String value = data.readNullTerminatedString(atomSize - 16);
       return new CommentFrame(C.LANGUAGE_UNDETERMINED, value, value);
@@ -310,9 +323,10 @@ import org.jspecify.annotations.Nullable;
       int type,
       String id,
       ParsableByteArray data,
+      int endPosition,
       boolean isTextInformationFrame,
       boolean isBoolean) {
-    int value = parseIntegerAttribute(data);
+    int value = parseIntegerAttribute(data, endPosition);
     if (isBoolean) {
       value = min(1, value);
     }
@@ -326,10 +340,9 @@ import org.jspecify.annotations.Nullable;
     return null;
   }
 
-  private static int parseIntegerAttribute(ParsableByteArray data) {
-    int atomSize = data.readInt();
-    int atomType = data.readInt();
-    if (atomType == Mp4Box.TYPE_data) {
+  private static int parseIntegerAttribute(ParsableByteArray data, int endPosition) {
+    int atomSize = readDataAtomSize(data, endPosition, /* minAtomSize= */ 16);
+    if (atomSize != -1) {
       data.skipBytes(8); // version (1), flags (3), empty (4)
       switch (atomSize - 16) {
         case 1:
@@ -349,10 +362,9 @@ import org.jspecify.annotations.Nullable;
   }
 
   private static @Nullable TextInformationFrame parseIndexAndCountAttribute(
-      int type, String attributeName, ParsableByteArray data) {
-    int atomSize = data.readInt();
-    int atomType = data.readInt();
-    if (atomType == Mp4Box.TYPE_data && atomSize >= 22) {
+      int type, String attributeName, ParsableByteArray data, int endPosition) {
+    int atomSize = readDataAtomSize(data, endPosition, /* minAtomSize= */ 22);
+    if (atomSize != -1) {
       data.skipBytes(10); // version (1), flags (3), empty (4), empty (2)
       int index = data.readUnsignedShort();
       if (index > 0) {
@@ -370,8 +382,8 @@ import org.jspecify.annotations.Nullable;
   }
 
   private static @Nullable TextInformationFrame parseStandardGenreAttribute(
-      ParsableByteArray data) {
-    int genreCode = parseIntegerAttribute(data);
+      ParsableByteArray data, int endPosition) {
+    int genreCode = parseIntegerAttribute(data, endPosition);
     // ID3 tags are zero-indexed, but MP4 gnre codes are 1-indexed (the list of genres is otherwise
     // the same).
     @Nullable String genreString = Id3Util.resolveV1Genre(genreCode - 1);
@@ -383,10 +395,9 @@ import org.jspecify.annotations.Nullable;
     return null;
   }
 
-  private static @Nullable ApicFrame parseCoverArt(ParsableByteArray data) {
-    int atomSize = data.readInt();
-    int atomType = data.readInt();
-    if (atomType == Mp4Box.TYPE_data) {
+  private static @Nullable ApicFrame parseCoverArt(ParsableByteArray data, int endPosition) {
+    int atomSize = readDataAtomSize(data, endPosition, /* minAtomSize= */ 16);
+    if (atomSize != -1) {
       int fullVersionInt = data.readInt();
       int flags = BoxParser.parseFullBoxFlags(fullVersionInt);
       @Nullable String mimeType = flags == 13 ? "image/jpeg" : flags == 14 ? "image/png" : null;
@@ -407,30 +418,52 @@ import org.jspecify.annotations.Nullable;
     return null;
   }
 
+  private static int readDataAtomSize(ParsableByteArray data, int endPosition, int minAtomSize) {
+    int atomSize = data.readInt();
+    int atomType = data.readInt();
+    if (atomType != Mp4Box.TYPE_data
+        || atomSize < minAtomSize
+        || atomSize - Mp4Box.HEADER_SIZE > endPosition - data.getPosition()) {
+      return -1;
+    }
+    return atomSize;
+  }
+
   private static @Nullable Id3Frame parseInternalAttribute(
       ParsableByteArray data, int endPosition) {
     @Nullable String domain = null;
     @Nullable String name = null;
     int dataAtomPosition = -1;
     int dataAtomSize = -1;
-    while (data.getPosition() < endPosition) {
+    while (endPosition - data.getPosition() >= Mp4Box.HEADER_SIZE) {
       int atomPosition = data.getPosition();
       int atomSize = data.readInt();
       int atomType = data.readInt();
-      data.skipBytes(4); // version (1), flags (3)
+      if (atomSize < Mp4Box.HEADER_SIZE
+          || atomSize - Mp4Box.HEADER_SIZE > endPosition - data.getPosition()) {
+        return null;
+      }
       if (atomType == Mp4Box.TYPE_mean) {
+        if (atomSize < Mp4Box.FULL_HEADER_SIZE) {
+          return null;
+        }
+        data.skipBytes(4); // version (1), flags (3)
         domain = data.readNullTerminatedString(atomSize - 12);
       } else if (atomType == Mp4Box.TYPE_name) {
+        if (atomSize < Mp4Box.FULL_HEADER_SIZE) {
+          return null;
+        }
+        data.skipBytes(4); // version (1), flags (3)
         name = data.readNullTerminatedString(atomSize - 12);
       } else {
         if (atomType == Mp4Box.TYPE_data) {
           dataAtomPosition = atomPosition;
           dataAtomSize = atomSize;
         }
-        data.skipBytes(atomSize - 12);
+        data.setPosition(atomPosition + atomSize);
       }
     }
-    if (domain == null || name == null || dataAtomPosition == -1) {
+    if (domain == null || name == null || dataAtomPosition == -1 || dataAtomSize < 16) {
       return null;
     }
     data.setPosition(dataAtomPosition);

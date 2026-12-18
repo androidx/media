@@ -33,6 +33,7 @@ import androidx.media3.container.Mp4TrackReferenceData;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.GaplessInfoHolder;
 import androidx.media3.extractor.metadata.Chapter;
+import androidx.media3.extractor.metadata.id3.TextInformationFrame;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.ImmutableLongArray;
@@ -652,7 +653,7 @@ public final class BoxParserTest {
   public void parseXyz_withTwoCoordinates_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("+35.1345-15.1020/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -664,7 +665,7 @@ public final class BoxParserTest {
   public void parseXyz_withThreeCoordinates_returnsLocationDataWithAltitude() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194+15.0000/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -677,7 +678,7 @@ public final class BoxParserTest {
   public void parseXyz_withNegativeAltitudeAndCrs_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("-12.3456+78.9012-100.5CRSWGS_84/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -692,7 +693,7 @@ public final class BoxParserTest {
   public void parseXyz_withTwoCoordinatesAndCrs_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194CRSWGS_84/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -704,7 +705,7 @@ public final class BoxParserTest {
   public void parseXyz_withInvalidFormat_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("invalid-location");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -713,7 +714,7 @@ public final class BoxParserTest {
   public void parseXyz_withCoordinatesOutOfRange_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+95.0000-122.4194/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -722,7 +723,7 @@ public final class BoxParserTest {
   public void parseXyz_withoutTerminatingSlash_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194+15.0000");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -731,9 +732,183 @@ public final class BoxParserTest {
   public void parseXyz_withExtraCoordinates_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+10-20+30-40/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_shortBox_returnsNull(@TestParameter({"0", "3"}) int size) {
+    ParsableByteArray xyzBox = new ParsableByteArray(new byte[size]);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_lengthExceedsLimit_returnsNull() {
+    ParsableByteArray xyzBox = createXyzBox("+35.1345-15.1020/");
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, /* limit= */ xyzBox.limit() - 1);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_highBitLength_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(8)
+            .putShort((short) 0x8000) // unsigned 32768 (negative if read as signed short)
+            .putShort((short) 0x15C7)
+            .put(new byte[4])
+            .array();
+    ParsableByteArray xyzBox = new ParsableByteArray(data);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_limitBeforePosition_returnsNull(
+      @TestParameter({"2", "-2147483648"}) int limit) {
+    byte[] payload = createXyzBox("+35.1345-15.1020/").getData();
+    byte[] data = Bytes.concat(new byte[4], payload);
+    ParsableByteArray xyzBox = new ParsableByteArray(data);
+    xyzBox.setPosition(4);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, limit);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseUdta_shortUdtaBox_returnsEmptyMetadata(@TestParameter({"0", "7"}) int size) {
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(new byte[size])),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_shortXyzBox_returnsEmptyMetadata(@TestParameter({"0", "2"}) int payload) {
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(new byte[payload]))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_nonTrailingTruncatedXyz_ignoresXyzAndParsesFollowingXyz() {
+    byte[] validPayload = createXyzBox("+35.1345-15.1020/").getData();
+    // Claims an 18-byte string while only 17 bytes fit in this xyz box; an unbounded read spills
+    // 1 byte into validXyzBox and would match XYZ_PATTERN as "+10.0000-20.0000/\0".
+    byte[] truncatedPayload =
+        ByteBuffer.allocate(21)
+            .putShort((short) 18)
+            .putShort((short) 0x15C7)
+            .put("+10.0000-20.0000/".getBytes(UTF_8))
+            .array();
+    byte[] truncatedXyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(truncatedPayload))
+            .array();
+    byte[] validXyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(validPayload))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", truncatedXyzBox, validXyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_shortMetaBox_returnsEmptyMetadata(
+      @TestParameter({"0", "4", "7"}) int payloadSize) {
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("meta", new byte[payloadSize]));
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_metaWithInvalidChildSize_ignoresMetaAndParsesFollowingXyz(
+      @TestParameter({"0", "-12", "4", "100", "2147483647"}) int invalidAtomSize) {
+    byte[] malformedChild =
+        ByteBuffer.allocate(Mp4Box.HEADER_SIZE)
+            .putInt(invalidAtomSize)
+            .putInt(0x78787878) // 'xxxx'
+            .array();
+    byte[] metaBox = BoxUtils.wrapIntoBox("meta", new byte[4], malformedChild);
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", metaBox, xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_metaWithTruncatedIlstEntry_returnsPrecedingEntries() {
+    byte[] titleData =
+        ByteBuffer.allocate(21)
+            .putInt(21)
+            .putInt(Mp4Box.TYPE_data)
+            .put(new byte[8]) // version (1), flags (3), empty (4)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    byte[] validNamBox =
+        BoxUtils.wrapIntoBox(new byte[] {(byte) 0xA9, 'n', 'a', 'm'}, ByteBuffer.wrap(titleData))
+            .array();
+    byte[] truncatedEntry =
+        ByteBuffer.allocate(8)
+            .putInt(100) // Exceeds remaining ilst bytes
+            .put(new byte[] {(byte) 0xA9, 'a', 'l', 'b'})
+            .array();
+    byte[] ilstBox = BoxUtils.wrapIntoBox("ilst", validNamBox, truncatedEntry);
+    byte[] metaBox = BoxUtils.wrapIntoBox("meta", new byte[4], ilstBox);
+    byte[] data = BoxUtils.wrapIntoBox("udta", metaBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new TextInformationFrame(
+                    "TIT2", /* description= */ null, ImmutableList.of("Title"))));
   }
 
   @Test
