@@ -472,6 +472,9 @@
         back buffer while an unpublished preload part is buffered could stall
         playback until the next playlist reload
         ([#3616](https://github.com/androidx/media/issues/3616)).
+    *   Add `HlsInterstitialsAdsLoader.setWithSkippedAdGroup(int, long)` to
+        allow specifying a content resume offset when skipping an ad group
+        ([#3642](https://github.com/androidx/media/pull/3642)).
 *   DASH extension:
     *   Fix off-by-one millisecond errors when parsing `xs:duration` attributes
         with fractional seconds (such as `Period@start`)
