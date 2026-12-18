@@ -449,8 +449,15 @@ import org.jspecify.annotations.Nullable;
       });
       audioBecomingNoisyManager =
           new AudioBecomingNoisyManager(
-              builder.context, /* player= */ this, playbackLooper, componentListener, clock);
-      audioBecomingNoisyManager.setEnabled(builder.handleAudioBecomingNoisy);
+              builder.context,
+              /* player= */ this,
+              playbackLooper,
+              componentListener,
+              clock,
+              builder.handleAudioBecomingNoisy
+                  ? AudioBecomingNoisyManager.MODE_ENABLED
+                  : AudioBecomingNoisyManager.MODE_DISABLED,
+              /* initialAutoModeEligible= */ true);
 
       if (builder.suppressPlaybackOnUnsuitableOutput) {
         suitableOutputChecker = builder.suitableOutputChecker;

@@ -16,6 +16,7 @@
 package androidx.media3.common.audio;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
@@ -25,6 +26,7 @@ import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.Looper;
 import androidx.annotation.GuardedBy;
+import androidx.annotation.IntDef;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Player;
@@ -34,19 +36,61 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import java.lang.annotation.Documented;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Utility class to detect when audio is becoming noisy.
  *
- * <p>The constructor and an initial {@link #setEnabled(boolean)} call may be made on any thread
- * before the player is used; all subsequent calls must be made on the thread associated with {@link
- * Player#getApplicationLooper()}. This can be the main thread as all blocking operations are
- * internally handled on the background {@link Looper} thread provided in the constructor.
+ * <p>The constructor accepting a {@link Player} may be called on any thread before the player is
+ * used, provided there is a happens-before relationship between construction and any subsequent use
+ * of this manager or the player on {@link Player#getApplicationLooper()}. All other methods must be
+ * called on the thread associated with {@link Player#getApplicationLooper()} (or {@code
+ * eventLooper} when using the deprecated constructor). This can be the main thread as all blocking
+ * operations are internally handled on the background {@link Looper} thread provided in the
+ * constructor.
  */
 @UnstableApi
 public final class AudioBecomingNoisyManager {
+
+  /**
+   * Modes for handling audio becoming noisy events. One of {@link #MODE_DISABLED}, {@link
+   * #MODE_ENABLED}, or {@link #MODE_AUTO}.
+   */
+  @Documented
+  @Retention(RetentionPolicy.SOURCE)
+  @Target(TYPE_USE)
+  @IntDef({MODE_DISABLED, MODE_ENABLED, MODE_AUTO})
+  public @interface Mode {}
+
+  /** Never notifies the listener when audio is becoming noisy. */
+  public static final int MODE_DISABLED = 0;
+
+  /**
+   * Always notifies the listener when audio is becoming noisy during active audible playback,
+   * regardless of audio attributes or {@link #setAutoModeEligible(boolean)}.
+   *
+   * <p>Use this mode when becoming noisy handling is explicitly requested. When constructed with a
+   * {@link Player}, notifications are still limited to active audible playback (playing or
+   * buffering with non-zero volume and an enabled, selected audio track).
+   */
+  public static final int MODE_ENABLED = 1;
+
+  /**
+   * Automatically notifies the listener when audio is becoming noisy during active audible playback
+   * only when additional default-safe heuristics indicate media-style output.
+   *
+   * <p>Use this mode for default-on handling where unexpected pauses should be avoided for
+   * non-media audio usages or ineligible outputs. In addition to the active audible playback checks
+   * applied in {@link #MODE_ENABLED}, notifications require {@link #setAutoModeEligible(boolean)}
+   * to be {@code true} and, when constructed with a {@link Player}, the player's audio usage to be
+   * {@link C#USAGE_MEDIA} or {@link C#USAGE_UNKNOWN}.
+   */
+  public static final int MODE_AUTO = 2;
 
   private static final String TAG = "AudioBecomingNoisyMgr";
   private static final String THREAD_NAME = "ExoPlayer:AudioBecomingNoisyManager";
@@ -64,9 +108,10 @@ public final class AudioBecomingNoisyManager {
   private final @Nullable Player player;
   private final Player.@Nullable Listener playerListener;
 
-  private boolean isEnabled;
+  private @Mode int mode;
   private boolean isReceiverEnabled;
   private boolean hasSelectedAudioTrack;
+  private boolean isAutoModeEligible;
   private boolean released;
   private @Nullable AtomicBoolean pendingEmergencyUnregister;
 
@@ -85,8 +130,8 @@ public final class AudioBecomingNoisyManager {
    *     methods of this class must be called.
    * @param listener The {@link Listener}.
    * @param clock The {@link Clock} to schedule handler messages.
-   * @deprecated Use {@link #AudioBecomingNoisyManager(Context, Player, Looper, Listener, Clock)}
-   *     instead.
+   * @deprecated Use {@link #AudioBecomingNoisyManager(Context, Player, Looper, Listener, Clock,
+   *     int, boolean)} instead.
    */
   @Deprecated
   public AudioBecomingNoisyManager(
@@ -95,7 +140,15 @@ public final class AudioBecomingNoisyManager {
       Looper eventLooper,
       Listener listener,
       Clock clock) {
-    this(context, /* player= */ null, backgroundLooper, eventLooper, listener, clock);
+    this(
+        context,
+        /* player= */ null,
+        backgroundLooper,
+        eventLooper,
+        listener,
+        clock,
+        MODE_DISABLED,
+        /* initialAutoModeEligible= */ true);
   }
 
   /**
@@ -105,34 +158,52 @@ public final class AudioBecomingNoisyManager {
    * delivers becoming noisy events while playback is active. Call {@link #release()} when the
    * manager is no longer needed.
    *
+   * <p>This constructor may be called on any thread before {@code player} is used, provided there
+   * is a happens-before relationship between construction and any subsequent use of this manager or
+   * {@code player} on {@link Player#getApplicationLooper()}.
+   *
    * @param context A {@link Context}.
-   * @param player The {@link Player} to observe. After construction and any initial {@link
-   *     #setEnabled(boolean)} call, all methods must be called on the thread associated with {@link
-   *     Player#getApplicationLooper()}.
+   * @param player The {@link Player} to observe. All methods on this manager must be called on the
+   *     thread associated with {@link Player#getApplicationLooper()}.
    * @param backgroundLooper A background {@link Looper} for broadcast receiver registration.
    * @param listener The {@link Listener} to notify on {@link Player#getApplicationLooper()} when
    *     audio is becoming noisy.
    * @param clock The {@link Clock} to schedule handler messages.
+   * @param initialMode The initial {@link Mode}.
+   * @param initialAutoModeEligible The initial eligibility for {@link #MODE_AUTO}.
    */
   public AudioBecomingNoisyManager(
-      Context context, Player player, Looper backgroundLooper, Listener listener, Clock clock) {
+      Context context,
+      Player player,
+      Looper backgroundLooper,
+      Listener listener,
+      Clock clock,
+      @Mode int initialMode,
+      boolean initialAutoModeEligible) {
     this(
         context,
         checkNotNull(player),
         backgroundLooper,
         player.getApplicationLooper(),
         listener,
-        clock);
+        clock,
+        initialMode,
+        initialAutoModeEligible);
   }
 
-  @SuppressWarnings("method.invocation.invalid") // Using inner listener after all fields are set.
+  @SuppressWarnings({
+    "method.invocation.invalid", // Using inner listener and helpers after all fields are set.
+    "methodref.receiver.bound.invalid" // Posting updateReceiverEnabled after all fields are set.
+  })
   private AudioBecomingNoisyManager(
       Context context,
       @Nullable Player player,
       Looper backgroundLooper,
       Looper eventLooper,
       Listener listener,
-      Clock clock) {
+      Clock clock,
+      @Mode int initialMode,
+      boolean initialAutoModeEligible) {
     this.eventHandler = clock.createHandler(eventLooper, /* callback= */ null);
     AudioBecomingNoisyReceiver receiver = new AudioBecomingNoisyReceiver(listener);
     this.managerInternal =
@@ -140,45 +211,90 @@ public final class AudioBecomingNoisyManager {
     this.backgroundHandler = clock.createHandler(backgroundLooper, /* callback= */ null);
     this.mainHandler = clock.createHandler(Looper.getMainLooper(), /* callback= */ null);
     this.player = player;
+    this.mode = initialMode;
     this.hasSelectedAudioTrack = true;
+    this.isAutoModeEligible = initialAutoModeEligible;
     if (player != null) {
       this.playerListener = new PlayerListener();
       player.addListener(playerListener);
+      if (!isHandlingDisabled()) {
+        if (!Flags.isEnabled(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING)) {
+          setReceiverEnabled(true);
+        } else {
+          // Post to eventHandler rather than querying player synchronously, as the constructor may
+          // be called before the player can be accessed on its application looper.
+          eventHandler.post(this::updateReceiverEnabled);
+        }
+      }
     } else {
       this.playerListener = null;
     }
   }
 
   /**
-   * Enables the {@link AudioBecomingNoisyManager} which calls {@link
-   * Listener#onAudioBecomingNoisy()} upon receiving an intent of {@link
-   * AudioManager#ACTION_AUDIO_BECOMING_NOISY}.
-   *
-   * <p>When constructed with a {@link Player}, the broadcast receiver is only registered and the
-   * listener is only notified while {@code enabled} is {@code true}, the player is in {@link
-   * Player#STATE_READY} or {@link Player#STATE_BUFFERING} with {@link Player#getPlayWhenReady()}
-   * equal to {@code true}, {@link Player#getVolume()} is greater than {@code 0}, audio is not
-   * disabled in {@link TrackSelectionParameters#disabledTrackTypes}, and an audio track is selected
-   * (assuming audio is present initially before tracks load, and carrying over the previous audio
-   * track state across {@link Tracks#EMPTY} transitions).
+   * Enables or disables the manager, equivalent to calling {@link #setMode(int)} with {@link
+   * #MODE_ENABLED} or {@link #MODE_DISABLED}.
    *
    * @param enabled True if the listener should be notified when audio is becoming noisy.
    */
   public void setEnabled(boolean enabled) {
-    if (released || enabled == isEnabled) {
+    setMode(enabled ? MODE_ENABLED : MODE_DISABLED);
+  }
+
+  /**
+   * Sets the {@link Mode} controlling how the manager handles {@link
+   * AudioManager#ACTION_AUDIO_BECOMING_NOISY} events and notifies {@link
+   * Listener#onAudioBecomingNoisy()}.
+   *
+   * <p>When constructed with a {@link Player}, {@link #MODE_ENABLED} and {@link #MODE_AUTO} differ
+   * in two tiers of gating:
+   *
+   * <ul>
+   *   <li><b>Active audible playback (both {@link #MODE_ENABLED} and {@link #MODE_AUTO}):</b> the
+   *       broadcast receiver is only registered and the listener is only notified while the player
+   *       is in {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING} with {@link
+   *       Player#getPlayWhenReady()} equal to {@code true}, {@link Player#getVolume()} is greater
+   *       than {@code 0}, audio is not disabled in {@link
+   *       TrackSelectionParameters#disabledTrackTypes}, and an audio track is selected (assuming
+   *       audio is present initially before tracks load, and carrying over the previous audio track
+   *       state across {@link Tracks#EMPTY} transitions).
+   *   <li><b>Default-safe usage and output heuristics ({@link #MODE_AUTO} only):</b> broadcast
+   *       receiver registration and notifications additionally require {@link
+   *       #setAutoModeEligible(boolean)} to be {@code true} and, when constructed with a {@link
+   *       Player}, {@link Player#getAudioAttributes()} usage to be {@link C#USAGE_MEDIA} or {@link
+   *       C#USAGE_UNKNOWN}.
+   * </ul>
+   *
+   * @param mode The {@link Mode}.
+   */
+  public void setMode(@Mode int mode) {
+    if (released || mode == this.mode) {
       return;
     }
-    isEnabled = enabled;
-    if (!enabled
-        || player == null
-        || !Flags.isEnabled(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING)) {
-      setReceiverEnabled(enabled);
+    this.mode = mode;
+    updateReceiverEnabled();
+  }
+
+  /**
+   * Sets whether the caller is eligible for automatic becoming noisy handling in {@link
+   * #MODE_AUTO}.
+   *
+   * <p>Only takes effect in {@link #MODE_AUTO}; values set in {@link #MODE_ENABLED} or {@link
+   * #MODE_DISABLED} are retained and applied if the mode changes to {@link #MODE_AUTO}. Callers can
+   * use this to suppress automatic handling based on player-specific output or routing state not
+   * exposed on {@link Player} (such as non-audible audio pipelines, non-default virtual devices, or
+   * preferred built-in audio devices).
+   *
+   * @param autoModeEligible Whether automatic becoming noisy handling is eligible.
+   */
+  public void setAutoModeEligible(boolean autoModeEligible) {
+    if (released || autoModeEligible == isAutoModeEligible) {
       return;
     }
-    // Post to eventHandler rather than querying player synchronously, as setEnabled may be called
-    // during player construction from any thread before the player can be accessed on its
-    // application looper.
-    eventHandler.post(this::updateReceiverEnabled);
+    isAutoModeEligible = autoModeEligible;
+    if (mode == MODE_AUTO) {
+      updateReceiverEnabled();
+    }
   }
 
   /**
@@ -190,12 +306,19 @@ public final class AudioBecomingNoisyManager {
       return;
     }
     released = true;
-    isEnabled = false;
+    mode = MODE_DISABLED;
     if (player != null && playerListener != null) {
       player.removeListener(playerListener);
     }
     eventHandler.removeCallbacksAndMessages(/* token= */ null);
     setReceiverEnabled(false);
+  }
+
+  private boolean isHandlingDisabled() {
+    return mode == MODE_DISABLED
+        || (mode == MODE_AUTO
+            && (!isAutoModeEligible
+                || !Flags.isEnabled(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING)));
   }
 
   private void updateSelectedAudioTrack() {
@@ -231,7 +354,7 @@ public final class AudioBecomingNoisyManager {
   }
 
   private boolean shouldEnableReceiver() {
-    if (!isEnabled) {
+    if (isHandlingDisabled()) {
       return false;
     }
     if (player == null
@@ -243,7 +366,16 @@ public final class AudioBecomingNoisyManager {
         && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
         && (!player.isCommandAvailable(Player.COMMAND_GET_VOLUME) || player.getVolume() > 0f)
         && !player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
-        && hasSelectedAudioTrack;
+        && hasSelectedAudioTrack
+        && (mode != MODE_AUTO || hasEligibleAudioAttributes(player));
+  }
+
+  private static boolean hasEligibleAudioAttributes(Player player) {
+    if (!player.isCommandAvailable(Player.COMMAND_GET_AUDIO_ATTRIBUTES)) {
+      return true;
+    }
+    @C.AudioUsage int usage = player.getAudioAttributes().usage;
+    return usage == C.USAGE_MEDIA || usage == C.USAGE_UNKNOWN;
   }
 
   private void setReceiverEnabled(boolean enabled) {
@@ -373,6 +505,7 @@ public final class AudioBecomingNoisyManager {
           Player.EVENT_PLAYBACK_STATE_CHANGED,
           Player.EVENT_PLAY_WHEN_READY_CHANGED,
           Player.EVENT_VOLUME_CHANGED,
+          Player.EVENT_AUDIO_ATTRIBUTES_CHANGED,
           Player.EVENT_TRACKS_CHANGED,
           Player.EVENT_TRACK_SELECTION_PARAMETERS_CHANGED,
           Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
