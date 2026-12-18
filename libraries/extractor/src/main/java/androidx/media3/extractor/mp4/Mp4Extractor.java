@@ -514,7 +514,9 @@ public final class Mp4Extractor implements Extractor {
     }
 
     if (shouldParseContainerAtom(atomType)) {
-      long endPosition = input.getPosition() + atomSize - atomHeaderBytesRead;
+      long endPosition =
+          BoxParser.validateAtomEndPosition(
+              input, atomSize, atomHeaderBytesRead, containerAtoms.peek());
       if (atomSize != atomHeaderBytesRead && atomType == Mp4Box.TYPE_meta) {
         maybeSkipRemainingMetaAtomHeaderBytes(input);
       }
@@ -526,14 +528,7 @@ public final class Mp4Extractor implements Extractor {
         enterReadingAtomHeaderState();
       }
     } else if (shouldParseLeafAtom(atomType)) {
-      if (atomHeaderBytesRead != Mp4Box.HEADER_SIZE) {
-        throw ParserException.createForUnsupportedContainerFeature(
-            "Leaf atom defines extended atom size (unsupported).");
-      }
-      if (atomSize > Integer.MAX_VALUE) {
-        throw ParserException.createForUnsupportedContainerFeature(
-            "Leaf atom with length > 2147483647 (unsupported).");
-      }
+      BoxParser.validateLeafAtomSize(input, atomSize, atomHeaderBytesRead, containerAtoms.peek());
       ParsableByteArray atomData = new ParsableByteArray((int) atomSize);
       System.arraycopy(atomHeader.getData(), 0, atomData.getData(), 0, Mp4Box.HEADER_SIZE);
       this.atomData = atomData;

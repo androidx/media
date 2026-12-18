@@ -55,6 +55,7 @@ import androidx.media3.extractor.Ac3Util;
 import androidx.media3.extractor.Ac4Util;
 import androidx.media3.extractor.Av1Config;
 import androidx.media3.extractor.AvcConfig;
+import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorUtil;
 import androidx.media3.extractor.GaplessInfoHolder;
 import androidx.media3.extractor.HevcConfig;
@@ -67,6 +68,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.math.LongMath;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -1097,6 +1099,70 @@ public final class BoxParser {
       }
     }
     return entries.isEmpty() ? null : new Metadata(entries);
+  }
+
+  /**
+   * Validates that a leaf atom uses a standard header, fits in an {@code int} buffer, and ends
+   * within its enclosing container without overflowing {@code long}.
+   *
+   * <p>The caller must ensure {@code input} is positioned immediately after the {@code
+   * atomHeaderBytesRead}-byte header and {@code atomSize >= atomHeaderBytesRead}.
+   */
+  /* package */ static void validateLeafAtomSize(
+      ExtractorInput input,
+      long atomSize,
+      int atomHeaderBytesRead,
+      Mp4Box.@Nullable ContainerBox parentContainer)
+      throws ParserException {
+    if (atomHeaderBytesRead != Mp4Box.HEADER_SIZE) {
+      throw ParserException.createForUnsupportedContainerFeature(
+          "Leaf atom defines extended atom size (unsupported).");
+    }
+    if (atomSize > Integer.MAX_VALUE) {
+      throw ParserException.createForUnsupportedContainerFeature(
+          "Leaf atom with length > 2147483647 (unsupported).");
+    }
+    // Intentionally omit validation against input.getLength(): some callers pass a subrange length
+    // rather than an end byte position, and truncated inputs should fail with EOFException on read.
+    validateAtomEndPosition(input, atomSize, atomHeaderBytesRead, parentContainer);
+  }
+
+  /**
+   * Validates that an atom's end position does not overflow {@code long} or exceed its enclosing
+   * container, and returns that end position.
+   *
+   * <p>The caller must ensure {@code input} is positioned immediately after the {@code
+   * atomHeaderBytesRead}-byte header and {@code atomSize >= atomHeaderBytesRead}.
+   */
+  @CanIgnoreReturnValue
+  /* package */ static long validateAtomEndPosition(
+      ExtractorInput input,
+      long atomSize,
+      int atomHeaderBytesRead,
+      Mp4Box.@Nullable ContainerBox parentContainer)
+      throws ParserException {
+    long inputPosition = input.getPosition();
+    long atomPayloadSize = atomSize - atomHeaderBytesRead;
+    if (atomPayloadSize > Long.MAX_VALUE - inputPosition) {
+      throw ParserException.createForMalformedContainer(
+          "Atom end position overflows long (position="
+              + inputPosition
+              + ", payloadSize="
+              + atomPayloadSize
+              + ")",
+          /* cause= */ null);
+    }
+    long atomEndPosition = inputPosition + atomPayloadSize;
+    if (parentContainer != null && atomEndPosition > parentContainer.endPosition) {
+      throw ParserException.createForMalformedContainer(
+          "Atom end position ("
+              + atomEndPosition
+              + ") exceeds enclosing container end position ("
+              + parentContainer.endPosition
+              + ")",
+          /* cause= */ null);
+    }
+    return atomEndPosition;
   }
 
   private static final Pattern XYZ_PATTERN =

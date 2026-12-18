@@ -628,6 +628,7 @@ public class FragmentedMp4Extractor implements Extractor {
 
     if (seekPositionBeforeSidxProcessing != C.INDEX_UNSET) {
       if (atomType == Mp4Box.TYPE_sidx) {
+        BoxParser.validateLeafAtomSize(input, atomSize, atomHeaderBytesRead, containerAtoms.peek());
         scratch.reset((int) atomSize);
         System.arraycopy(atomHeader.getData(), 0, scratch.getData(), 0, Mp4Box.HEADER_SIZE);
         input.readFully(
@@ -680,7 +681,9 @@ public class FragmentedMp4Extractor implements Extractor {
     }
 
     if (shouldParseContainerAtom(atomType)) {
-      long endPosition = input.getPosition() + atomSize - Mp4Box.HEADER_SIZE;
+      long endPosition =
+          BoxParser.validateAtomEndPosition(
+              input, atomSize, atomHeaderBytesRead, containerAtoms.peek());
       if (atomSize != atomHeaderBytesRead && atomType == Mp4Box.TYPE_meta) {
         maybeSkipRemainingMetaAtomHeaderBytes(input);
       }
@@ -692,14 +695,7 @@ public class FragmentedMp4Extractor implements Extractor {
         enterReadingAtomHeaderState();
       }
     } else if (shouldParseLeafAtom(atomType)) {
-      if (atomHeaderBytesRead != Mp4Box.HEADER_SIZE) {
-        throw ParserException.createForUnsupportedContainerFeature(
-            "Leaf atom defines extended atom size (unsupported).");
-      }
-      if (atomSize > Integer.MAX_VALUE) {
-        throw ParserException.createForUnsupportedContainerFeature(
-            "Leaf atom with length > 2147483647 (unsupported).");
-      }
+      BoxParser.validateLeafAtomSize(input, atomSize, atomHeaderBytesRead, containerAtoms.peek());
       ParsableByteArray atomData = new ParsableByteArray((int) atomSize);
       System.arraycopy(atomHeader.getData(), 0, atomData.getData(), 0, Mp4Box.HEADER_SIZE);
       this.atomData = atomData;

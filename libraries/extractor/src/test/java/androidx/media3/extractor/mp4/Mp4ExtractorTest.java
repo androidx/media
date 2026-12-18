@@ -30,6 +30,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.container.BoxUtils;
 import androidx.media3.container.Mp4Box;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
@@ -61,6 +62,7 @@ import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -989,6 +991,81 @@ public final class Mp4ExtractorTest {
       buffer.putInt(field);
     }
     return buffer.array();
+  }
+
+  @Test
+  public void extract_childAtomExceedsEnclosingContainer_throwsParserException(
+      @TestParameter({"mvhd", "trak"}) String childBoxType,
+      @TestParameter boolean useExtendedContainerSize) {
+    // A moov box whose child box (leaf mvhd or container trak) declares 1 byte past the moov end
+    // position, followed by padding so it still fits within overall input length.
+    byte[] oversizedChild =
+        Bytes.concat(Ints.toByteArray(17), childBoxType.getBytes(US_ASCII), new byte[8]);
+    byte[] moov =
+        useExtendedContainerSize
+            ? Bytes.concat(
+                Ints.toByteArray(Mp4Box.DEFINES_LARGE_SIZE),
+                "moov".getBytes(US_ASCII),
+                Longs.toByteArray(Mp4Box.LONG_HEADER_SIZE + oversizedChild.length),
+                oversizedChild)
+            : BoxUtils.wrapIntoBox("moov", oversizedChild);
+    byte[] inputData = Bytes.concat(moov, new byte[100]);
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void extract_truncatedLeafAtom_throwsEofException() {
+    byte[] inputData = Bytes.concat(Ints.toByteArray(64), "ftyp".getBytes(US_ASCII), new byte[8]);
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    assertThrows(
+        EOFException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+  }
+
+  @Test
+  public void extract_containerExceedsInputLength_allowsInBoundsChildAtom() throws Exception {
+    // An axte container extending past EOF (e.g., truncated auxiliary mdat) does not allocate a
+    // buffer, so its in-bounds child atom should still be read without throwing ParserException.
+    byte[] inputData =
+        Bytes.concat(
+            Ints.toByteArray(0x40000000),
+            "axte".getBytes(US_ASCII),
+            BoxUtils.wrapIntoBox("ftyp", "isom".getBytes(US_ASCII), Ints.toByteArray(0)));
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(inputData).build();
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+    extractor.init(new FakeExtractorOutput());
+
+    int result = extractor.read(input, new PositionHolder());
+
+    assertThat(result).isEqualTo(Extractor.RESULT_END_OF_INPUT);
+    assertThat(input.getPosition()).isEqualTo(inputData.length);
+  }
+
+  @Test
+  public void extract_containerWithExtendedSizeOverflow_throwsParserException() {
+    // Leading 8-byte free box shifts input position to 24 after the 16-byte extended moov header,
+    // so position + (Long.MAX_VALUE - 16) overflows long.
+    byte[] inputData =
+        Bytes.concat(
+            BoxUtils.wrapIntoBox("free"),
+            Ints.toByteArray(Mp4Box.DEFINES_LARGE_SIZE),
+            "moov".getBytes(US_ASCII),
+            Longs.toByteArray(Long.MAX_VALUE));
+    Mp4Extractor extractor = new Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isTrue();
   }
 
   private static String getDumpFilePath(String inputFilePath, String suffix) {

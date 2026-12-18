@@ -161,6 +161,10 @@
         sample counts before allocating sample tables, throwing a
         `ParserException` instead of `OutOfMemoryError` on malformed containers
         ([#3622](https://github.com/androidx/media/issues/3622)).
+    *   MP4: Validate parsed box sizes in `Mp4Extractor` and
+        `FragmentedMp4Extractor` against the enclosing container (and for `long`
+        overflow) before allocating box buffers, throwing a `ParserException` on
+        malformed containers.
     *   MP4: Fix gapless audio playback for tracks whose `elst` edit list
         duration rounds slightly past the track duration due to a coarser `mvhd`
         movie timescale (for example, 1000 Hz), which previously caused leading

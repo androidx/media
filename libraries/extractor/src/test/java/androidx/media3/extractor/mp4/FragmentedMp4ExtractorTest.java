@@ -18,6 +18,7 @@ package androidx.media3.extractor.mp4;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -26,6 +27,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.TimestampAdjuster;
 import androidx.media3.container.BoxUtils;
 import androidx.media3.container.Mp4Box;
@@ -51,6 +53,7 @@ import com.google.common.primitives.Bytes;
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -630,6 +633,105 @@ public final class FragmentedMp4ExtractorTest {
                 BoxUtils.wrapIntoBox("trun", Ints.toByteArray(0), Ints.toByteArray(0)))),
         BoxUtils.wrapIntoBox("mdat"),
         mfra);
+  }
+
+  @Test
+  public void extract_childAtomExceedsEnclosingContainer_throwsParserException(
+      @TestParameter({"mvhd", "trak"}) String childBoxType,
+      @TestParameter boolean useExtendedContainerSize) {
+    // A moov box whose child box (leaf mvhd or container trak) declares 1 byte past the moov end
+    // position, followed by padding so it still fits within overall input length.
+    byte[] oversizedChild =
+        Bytes.concat(Ints.toByteArray(17), childBoxType.getBytes(US_ASCII), new byte[8]);
+    byte[] moov =
+        useExtendedContainerSize
+            ? Bytes.concat(
+                Ints.toByteArray(Mp4Box.DEFINES_LARGE_SIZE),
+                "moov".getBytes(US_ASCII),
+                Longs.toByteArray(Mp4Box.LONG_HEADER_SIZE + oversizedChild.length),
+                oversizedChild)
+            : BoxUtils.wrapIntoBox("moov", oversizedChild);
+    byte[] inputData = Bytes.concat(moov, new byte[100]);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void extract_truncatedLeafAtom_throwsEofException() {
+    byte[] inputData = Bytes.concat(Ints.toByteArray(64), "sidx".getBytes(US_ASCII), new byte[8]);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+
+    assertThrows(
+        EOFException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+  }
+
+  @Test
+  public void extract_upfrontSidxScanSidxExceedsIntMax_throwsParserException() {
+    byte[] oversizedSidx =
+        Bytes.concat(Ints.toByteArray(0x80000000), "sidx".getBytes(US_ASCII), new byte[8]);
+    byte[] inputData =
+        Bytes.concat(
+            createMinimalSidxBox(/* earliestPresentationTime= */ 0),
+            createMinimalSidxBox(/* earliestPresentationTime= */ 1000),
+            oversizedSidx);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isFalse();
+  }
+
+  @Test
+  public void extract_upfrontSidxScanExtendedSizeSidx_throwsParserException() {
+    byte[] extendedSizeSidx =
+        Bytes.concat(
+            Ints.toByteArray(Mp4Box.DEFINES_LARGE_SIZE),
+            "sidx".getBytes(US_ASCII),
+            Longs.toByteArray(24),
+            new byte[8]);
+    byte[] inputData =
+        Bytes.concat(
+            createMinimalSidxBox(/* earliestPresentationTime= */ 0),
+            createMinimalSidxBox(/* earliestPresentationTime= */ 1000),
+            extendedSizeSidx);
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isFalse();
+  }
+
+  private static byte[] createMinimalSidxBox(int earliestPresentationTime) {
+    ByteBuffer payload = ByteBuffer.allocate(36);
+    payload.putInt(0); // version = 0, flags = 0.
+    payload.putInt(1); // reference_ID.
+    payload.putInt(1000); // timescale.
+    payload.putInt(earliestPresentationTime);
+    payload.putInt(0); // first_offset.
+    payload.putShort((short) 0); // reserved.
+    payload.putShort((short) 1); // reference_count.
+    payload.putInt(100); // reference_type = 0, referenced_size = 100.
+    payload.putInt(1000); // subsegment_duration.
+    payload.putInt(0x80000000); // starts_with_SAP = 1.
+    return BoxUtils.wrapIntoBox("sidx", payload.array());
   }
 
   private static void assertTrackSamplesMatchSuffix(
