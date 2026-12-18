@@ -223,6 +223,9 @@ public final class BoxParser {
       int atomPosition = udtaData.getPosition();
       int atomSize = udtaData.readInt();
       int atomType = udtaData.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE || atomSize - Mp4Box.HEADER_SIZE > udtaData.bytesLeft()) {
+        break;
+      }
       if (atomType == Mp4Box.TYPE_meta) {
         udtaData.setPosition(atomPosition);
         metadata =
@@ -236,7 +239,8 @@ public final class BoxParser {
       } else if (atomType == Mp4Box.TYPE_xyz) {
         metadata = metadata.copyWithAppendedEntriesFrom(parseXyz(udtaData));
       } else if (atomType == Mp4Box.TYPE_chpl) {
-        metadata = metadata.copyWithAppendedEntriesFrom(parseChpl(udtaData));
+        metadata =
+            metadata.copyWithAppendedEntriesFrom(parseChpl(udtaData, atomPosition + atomSize));
       }
       udtaData.setPosition(atomPosition + atomSize);
     }
@@ -1113,30 +1117,48 @@ public final class BoxParser {
     }
   }
 
-  /** Parses the Nero chapters from the chpl atom. */
-  /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData) {
-    try {
-      chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
-      int chapterCount = chplData.readInt();
-      List<Metadata.Entry> chapters = new ArrayList<>();
-      for (int i = 0; i < chapterCount; i++) {
-        long startTimeMs = chplData.readLong() / 10000; // Start time in 100-nanoseconds resolution
-        if (startTimeMs < 0) {
-          startTimeMs = C.TIME_UNSET;
-        }
-        int titleLength = chplData.readUnsignedByte();
-        String title = chplData.readString(titleLength);
-        chapters.add(
-            new Chapter.Builder()
-                .setStartTimeMs(startTimeMs)
-                .setTitle(new Label(null, title))
-                .build());
-      }
-      return chapters.isEmpty() ? null : new Metadata(chapters);
-    } catch (IndexOutOfBoundsException e) {
-      // Invalid input.
+  /**
+   * Parses the Nero chapters from the chpl atom.
+   *
+   * @param chplData The {@link ParsableByteArray} positioned at the start of the chpl payload.
+   * @param limit The exclusive end position of the chpl atom within {@code chplData}.
+   * @return The parsed {@link Metadata}, or {@code null} if the atom is truncated or contains no
+   *     chapters.
+   */
+  @VisibleForTesting
+  /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData, int limit) {
+    int endPosition = min(limit, chplData.limit());
+    if (endPosition < chplData.getPosition() || endPosition - chplData.getPosition() < 9) {
+      // Fewer bytes than 1 byte version + 3 bytes flags + 1 byte reserved + 4 bytes chapter count.
       return null;
     }
+    chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
+    int chapterCount = chplData.readInt();
+    if (chapterCount <= 0 || chapterCount > (endPosition - chplData.getPosition()) / 9) {
+      return null;
+    }
+    List<Metadata.Entry> chapters = new ArrayList<>();
+    for (int i = 0; i < chapterCount; i++) {
+      if (endPosition - chplData.getPosition() < 9) {
+        // Fewer bytes than 8 bytes start time + 1 byte title length.
+        return null;
+      }
+      long startTimeMs = chplData.readLong() / 10000; // Start time in 100-nanoseconds resolution
+      if (startTimeMs < 0) {
+        startTimeMs = C.TIME_UNSET;
+      }
+      int titleLength = chplData.readUnsignedByte();
+      if (endPosition - chplData.getPosition() < titleLength) {
+        return null;
+      }
+      String title = chplData.readString(titleLength);
+      chapters.add(
+          new Chapter.Builder()
+              .setStartTimeMs(startTimeMs)
+              .setTitle(new Label(null, title))
+              .build());
+    }
+    return new Metadata(chapters);
   }
 
   /**

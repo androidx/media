@@ -387,7 +387,7 @@ public final class BoxParserTest {
             .put("Chapter 3".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
 
     assertThat(metadata.length()).isEqualTo(3);
     Chapter chapter1 = (Chapter) metadata.get(0);
@@ -416,7 +416,7 @@ public final class BoxParserTest {
             .put("Chapter 1".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
 
     assertThat(metadata.length()).isEqualTo(1);
     Chapter chapter = (Chapter) metadata.get(0);
@@ -436,8 +436,216 @@ public final class BoxParserTest {
             .put("Title".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
     assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_emptyData_returnsNull() {
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(new byte[0]), /* limit= */ 0);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_shortHeader_returnsNull() {
+    byte[] data = new byte[8];
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_nonPositiveChapterCount_returnsNull(
+      @TestParameter({"0", "-1"}) int chapterCount) {
+    byte[] data = ByteBuffer.allocate(9).put(new byte[5]).putInt(chapterCount).array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_truncatedSecondChapterHeader_returnsNull() {
+    // 22 bytes after the 9-byte header pass the upfront chapterCount check (22 / 9 >= 2),
+    // but chapter 1 consumes 14 bytes, leaving only 8 bytes (< 9) for chapter 2's header.
+    byte[] data =
+        ByteBuffer.allocate(31)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // chapter count
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .putLong(2000) // Truncated second chapter (missing title length byte)
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_truncatedTitle_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 10) // Claims 10-byte title, but only 5 bytes remain
+            .put("Title".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_titleExceedsLimitWithTrailingBytes_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(28)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 10) // Claims 10-byte title, but limit cuts off after 5 bytes
+            .put("Title12345".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), /* limit= */ 23);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_limitBeforePosition_returnsNull(
+      @TestParameter({"2", "-2147483648"}) int limit) {
+    byte[] data =
+        ByteBuffer.allocate(27)
+            .put(new byte[4]) // prefix before position
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    ParsableByteArray chplData = new ParsableByteArray(data);
+    chplData.setPosition(4);
+
+    Metadata metadata = BoxParser.parseChpl(chplData, limit);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_limitExceedsBufferLimit_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // Claims 2 chapters, but only has data for 1
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length + 100);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseUdta_emptyTrailingChpl_returnsEmptyMetadata() {
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl"));
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_nonTrailingEmptyChpl_ignoresChplAndParsesXyz() {
+    // Unknown sibling crafted so bytes 5..18 decode as 1 chapter if chpl overruns its boundary.
+    byte[] siblingPayload =
+        ByteBuffer.allocate(10)
+            .put((byte) 1) // Low byte of chapterCount = 1 when paired with 3 zero bytes of type
+            .put(new byte[9]) // 8-byte start time (0) + 1-byte title length (0)
+            .array();
+    byte[] siblingBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(0x78000000), ByteBuffer.wrap(siblingPayload)).array();
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl"), siblingBox, xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_nonTrailingTruncatedChpl_ignoresChplAndParsesXyz() {
+    byte[] chplPayload =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // Claims 2 chapters, but only has data for 1
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl", chplPayload), xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_invalidChildAtomSize_returnsPrecedingMetadata(
+      @TestParameter({"0", "-29", "4", "100", "2147483647"}) int invalidAtomSize) {
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] malformedChpl =
+        ByteBuffer.allocate(Mp4Box.HEADER_SIZE)
+            .putInt(invalidAtomSize)
+            .putInt(Mp4Box.TYPE_chpl)
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", xyzBox, malformedChpl);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
   }
 
   @Test
