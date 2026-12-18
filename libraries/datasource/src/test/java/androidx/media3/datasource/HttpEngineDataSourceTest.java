@@ -771,6 +771,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void requestReadByteBufferTwice() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -797,6 +798,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void requestIntermixRead() throws HttpDataSourceException {
     mockResponseStartSuccess();
     // Chunking reads into parts 6, 7, 8, 9.
@@ -839,6 +841,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void secondRequestNoContentLengthReadByteBuffer() throws HttpDataSourceException {
     mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
@@ -868,6 +871,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void rangeRequestWith206ResponseReadByteBuffer() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(1000, 5000);
@@ -887,6 +891,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void rangeRequestWith200ResponseReadByteBuffer() throws HttpDataSourceException {
     // Tests for skipping bytes.
     mockResponseStartSuccess();
@@ -907,6 +912,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferWithUnsetLength() throws HttpDataSourceException {
     testResponseHeader.remove("Content-Length");
     mockResponseStartSuccess();
@@ -925,6 +931,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferReturnsWhatItCan() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -941,6 +948,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void overreadByteBuffer() throws HttpDataSourceException {
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), 0, 16);
     testResponseHeader.put("Content-Length", Long.toString(16L));
@@ -997,6 +1005,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void closedMeansClosedReadByteBuffer() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -1392,6 +1401,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferFailure() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadFailure();
@@ -1407,6 +1417,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readNonDirectedByteBufferFailure() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadFailure();
@@ -1453,6 +1464,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferInterrupted() throws HttpDataSourceException, InterruptedException {
     mockResponseStartSuccess();
     dataSourceUnderTest.open(testDataSpec);
@@ -1670,6 +1682,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void read_byteBufferReusedFailAfterBytes_preservesCache() throws Exception {
     dataSourceUnderTest = createReuseRedirectedUriDataSource();
     String redirectedUrl = "http://cdn.example.com/redirected";
@@ -1695,6 +1708,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void read_byteBufferReusedFailAtZeroBytes_clearsCache() throws Exception {
     dataSourceUnderTest = createReuseRedirectedUriDataSource();
     String redirectedUrl = "http://cdn.example.com/redirected";

@@ -715,30 +715,9 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
   }
 
   /**
-   * Reads up to {@code buffer.remaining()} bytes of data and stores them into {@code buffer},
-   * starting at {@code buffer.position()}. Advances the position of the buffer by the number of
-   * bytes read and returns this length.
-   *
-   * <p>If there is an error, a {@link HttpDataSourceException} is thrown and the contents of {@code
-   * buffer} should be ignored. If the exception has error code {@code
-   * HttpDataSourceException.TYPE_READ}, note that HttpEngine may continue writing into {@code
-   * buffer} after the method has returned. Thus the caller should not attempt to reuse the buffer.
-   *
-   * <p>If {@code buffer.remaining()} is zero then 0 is returned. Otherwise, if no data is available
-   * because the end of the opened range has been reached, then {@link C#RESULT_END_OF_INPUT} is
-   * returned. Otherwise, the call will block until at least one byte of data has been read and the
-   * number of bytes read is returned.
-   *
-   * <p>Passed buffer must be direct ByteBuffer. If you have a non-direct ByteBuffer, consider the
-   * alternative read method with its backed array.
-   *
-   * @param buffer The ByteBuffer into which the read data should be stored. Must be a direct
-   *     ByteBuffer.
-   * @return The number of bytes read, or {@link C#RESULT_END_OF_INPUT} if no data is available
-   *     because the end of the opened range has been reached.
-   * @throws HttpDataSourceException If an error occurs reading from the source.
-   * @throws IllegalArgumentException If {@code buffer} is not a direct ByteBuffer.
+   * @deprecated Use {@link #read(byte[], int, int)} instead.
    */
+  @Deprecated
   @UnstableApi
   public int read(ByteBuffer buffer) throws HttpDataSourceException {
     checkState(transferStarted);
