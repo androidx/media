@@ -19,6 +19,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.util.SparseBooleanArray;
+import android.view.SurfaceControl;
+import android.view.SurfaceView;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.util.ExperimentalApi;
@@ -152,6 +154,7 @@ public final class Flags {
    *   <li>{@link #FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES}
    *   <li>{@link #FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES}
    *   <li>{@link #FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP}
+   *   <li>{@link #FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER}
    * </ul>
    */
   @Documented
@@ -197,6 +200,7 @@ public final class Flags {
         FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES,
         FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES,
         FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP,
+        FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER,
       })
   public @interface Flag {}
 
@@ -638,7 +642,20 @@ public final class Flags {
   @ExperimentalApi // TODO(b/594759084): Remove this flag.
   public static final int FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP = 37;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 38;
+  /**
+   * Flag to present video frames using {@link SurfaceControl} transactions in {@code
+   * CompositionPlayer} on API 35 and above.
+   *
+   * <p>When enabled on API 35 and above with a {@code FrameProcessor} configured, {@code
+   * CompositionPlayer} requires a {@link SurfaceView} video output set via {@link
+   * Player#setVideoSurfaceView}.
+   *
+   * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
+   */
+  @ExperimentalApi // TODO(b/595124549): Remove this flag.
+  public static final int FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER = 38;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 39;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
@@ -656,6 +673,7 @@ public final class Flags {
     STATIC_FLAG_STATES.put(FLAG_ENABLE_PCM_AUDIO_OFFLOAD, false);
     STATIC_FLAG_STATES.put(FLAG_UNIFIED_DECODER_RENDERER, false);
     STATIC_FLAG_STATES.put(FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP, false);
+    STATIC_FLAG_STATES.put(FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER, false);
 
     // Statically enabled flags (kept as fallback for opt-out).
     STATIC_FLAG_STATES.put(FLAG_DYNAMIC_SCHEDULING, true);

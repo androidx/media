@@ -78,6 +78,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Rational;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.media3.common.C;
@@ -104,6 +105,7 @@ import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.SurfaceHolderFrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.AlphaScale;
 import androidx.media3.effect.ColorConversion;
@@ -903,6 +905,78 @@ public class CompositionPlayerTest {
     player.release();
     surface.release();
     surfaceTexture.release();
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setComposition_surfaceControlFlag_selectsExpectedFrameWriter(
+      @TestParameter boolean useSurfaceControl) {
+    if (useSurfaceControl) {
+      Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    } else {
+      Flags.disableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    }
+    AtomicReference<FrameWriter> frameWriterRef = new AtomicReference<>();
+    FrameProcessor.Factory capturingFactory =
+        (output, listenerExecutor, listener) -> {
+          frameWriterRef.set(output);
+          return frameProcessorFactory.create(output, listenerExecutor, listener);
+        };
+    player = createTestHardwareBufferCompositionPlayerBuilder(capturingFactory).build();
+
+    player.setComposition(buildComposition());
+
+    assertThat(frameWriterRef.get())
+        .isInstanceOf(
+            useSurfaceControl ? SurfaceViewFrameWriter.class : SurfaceHolderFrameWriter.class);
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void setComposition_surfaceControlFlagBelowApi35_usesSurfaceHolderFrameWriter() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    AtomicReference<FrameWriter> frameWriterRef = new AtomicReference<>();
+    FrameProcessor.Factory capturingFactory =
+        (output, listenerExecutor, listener) -> {
+          frameWriterRef.set(output);
+          return frameProcessorFactory.create(output, listenerExecutor, listener);
+        };
+    player = createTestHardwareBufferCompositionPlayerBuilder(capturingFactory).build();
+
+    player.setComposition(buildComposition());
+
+    assertThat(frameWriterRef.get()).isInstanceOf(SurfaceHolderFrameWriter.class);
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setVideoSurfaceHolder_surfaceControlFlag_throwsUnsupportedOperationException() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceView surfaceView = new SurfaceView(getApplicationContext());
+    SurfaceHolder surfaceHolder = surfaceView.getHolder();
+
+    assertThrows(
+        UnsupportedOperationException.class, () -> player.setVideoSurfaceHolder(surfaceHolder));
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setVideoSurface_surfaceControlFlag_throwsUnsupportedOperationException() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceTexture surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+    Surface surface = new Surface(surfaceTexture);
+    Size videoOutputSize = new Size(/* width= */ 320, /* height= */ 240);
+
+    try {
+      assertThrows(
+          UnsupportedOperationException.class,
+          () -> player.setVideoSurface(surface, videoOutputSize));
+    } finally {
+      surface.release();
+      surfaceTexture.release();
+    }
   }
 
   @Test

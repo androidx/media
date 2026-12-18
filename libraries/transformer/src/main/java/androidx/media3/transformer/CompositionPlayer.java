@@ -15,6 +15,7 @@
  */
 package androidx.media3.transformer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
 import static androidx.media3.common.util.Util.usToMs;
 import static androidx.media3.effect.DebugTraceUtil.COMPONENT_COMPOSITION_PLAYER;
@@ -52,6 +53,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.GlObjectsProvider;
 import androidx.media3.common.MediaItem;
@@ -80,6 +82,7 @@ import androidx.media3.common.util.Size;
 import androidx.media3.common.util.Util;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
+import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.SurfaceHolderFrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.DebugTraceUtil;
@@ -634,6 +637,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   private final AudioFocusManager audioFocusManager;
   private final InternalListener internalListener;
   private final FrameProcessor.@Nullable Factory frameProcessorFactory;
+  private final boolean useSurfaceViewFrameWriter;
 
   private final ImageReaderAdapter.Factory imageReaderAdapterFactory;
   private final @Nullable HardwareBufferJniWrapper hardwareBufferJniWrapper;
@@ -656,6 +660,7 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   private @MonotonicNonNull VideoFrameMetadataListener videoFrameMetadataListener;
   private @MonotonicNonNull CompositionVideoPacketReleaseControl videoPacketReleaseControl;
   private @MonotonicNonNull SurfaceHolderFrameWriter surfaceHolderFrameWriter;
+  private @MonotonicNonNull SurfaceViewFrameWriter surfaceViewFrameWriter;
 
   /**
    * The frame processor used to process video frames.
@@ -734,6 +739,10 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     playbackAudioGraphWrapper = new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink);
     hardwareBufferJniWrapper = builder.hardwareBufferJniWrapper;
     frameProcessorFactory = builder.frameProcessorFactory;
+    useSurfaceViewFrameWriter =
+        SDK_INT >= 35
+            && frameProcessorFactory != null
+            && Flags.isEnabled(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
     playbackThread =
         new HandlerThread(/* name= */ "CompositionPlaybackThread", Process.THREAD_PRIORITY_AUDIO);
     try {
@@ -910,6 +919,10 @@ public final class CompositionPlayer extends SimpleBasePlayer {
    *     #setVideoSurfaceHolder} instead.
    */
   public void setVideoSurface(Surface surface, Size videoOutputSize) {
+    if (useSurfaceViewFrameWriter) {
+      throw new UnsupportedOperationException(
+          "Use CompositionPlayer.setVideoSurfaceView() when SurfaceControl output is enabled.");
+    }
     if (frameProcessorFactory != null) {
       // TODO: b/592231686 - Support Surface output with FrameProcessor.
       throw new UnsupportedOperationException();
@@ -1041,6 +1054,9 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     if (surfaceHolderFrameWriter != null) {
       surfaceHolderFrameWriter.close();
     }
+    if (SDK_INT >= 35 && surfaceViewFrameWriter != null) {
+      surfaceViewFrameWriter.close();
+    }
     // Remove any queued callback from the internal player.
     compositionInternalListenerHandler.removeCallbacksAndMessages(/* token= */ null);
     displaySurface = null;
@@ -1081,6 +1097,12 @@ public final class CompositionPlayer extends SimpleBasePlayer {
         /* presentationTimeUs= */ C.TIME_UNSET,
         "%s",
         videoOutput);
+    if (useSurfaceViewFrameWriter && !(videoOutput instanceof SurfaceView)) {
+      throw new UnsupportedOperationException(
+          videoOutput.getClass()
+              + ". Use CompositionPlayer.setVideoSurfaceView() when SurfaceControl output is"
+              + " enabled.");
+    }
     if (!(videoOutput instanceof SurfaceHolder || videoOutput instanceof SurfaceView)) {
       throw new UnsupportedOperationException(
           videoOutput.getClass() + ". Use CompositionPlayer.setVideoSurface() for Surface output.");
@@ -1494,16 +1516,25 @@ public final class CompositionPlayer extends SimpleBasePlayer {
             new HandlerExecutor(playbackThreadHandler, internalListener);
         Executor applicationThreadExecutor =
             new HandlerExecutor(applicationHandler, internalListener);
-        surfaceHolderFrameWriter =
-            SurfaceHolderFrameWriter.create(
-                /* surfaceHolder= */ null,
-                /* surfaceHolderExecutor= */ applicationThreadExecutor,
-                internalListener,
-                applicationThreadExecutor,
-                checkNotNull(hardwareBufferJniWrapper));
+        FrameWriter frameWriter;
+        if (SDK_INT >= 35 && useSurfaceViewFrameWriter) {
+          surfaceViewFrameWriter =
+              new SurfaceViewFrameWriter(
+                  internalListener, /* listenerExecutor= */ applicationThreadExecutor);
+          frameWriter = surfaceViewFrameWriter;
+        } else {
+          surfaceHolderFrameWriter =
+              SurfaceHolderFrameWriter.create(
+                  /* surfaceHolder= */ null,
+                  /* surfaceHolderExecutor= */ applicationThreadExecutor,
+                  internalListener,
+                  applicationThreadExecutor,
+                  checkNotNull(hardwareBufferJniWrapper));
+          frameWriter = surfaceHolderFrameWriter;
+        }
         frameProcessor =
             frameProcessorFactory.create(
-                surfaceHolderFrameWriter,
+                frameWriter,
                 /* listenerExecutor= */ playbackThreadExecutor,
                 /* listener= */ internalListener);
 
@@ -1942,7 +1973,9 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     if (videoOutput == null || composition == null) {
       return Futures.immediateVoidFuture();
     }
-    if (videoOutput instanceof SurfaceHolder) {
+    if (SDK_INT >= 35 && surfaceViewFrameWriter != null) {
+      surfaceViewFrameWriter.setSurfaceView((SurfaceView) videoOutput);
+    } else if (videoOutput instanceof SurfaceHolder) {
       setVideoSurfaceHolderInternal((SurfaceHolder) videoOutput);
     } else if (videoOutput instanceof SurfaceView) {
       SurfaceView surfaceView = (SurfaceView) videoOutput;
@@ -2074,6 +2107,10 @@ public final class CompositionPlayer extends SimpleBasePlayer {
       surfaceHolderFrameWriter.setSurfaceHolder(null);
       // When using FrameProcessor, SurfaceHolderFrameWriter owns the output surface rather than
       // CompositionPlayerInternal.
+      return;
+    }
+    if (SDK_INT >= 35 && surfaceViewFrameWriter != null) {
+      surfaceViewFrameWriter.setSurfaceView(null);
       return;
     }
     if (compositionPlayerInternal != null) {
