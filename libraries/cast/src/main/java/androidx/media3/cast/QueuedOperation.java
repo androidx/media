@@ -83,6 +83,14 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
+   * Returns whether dispatching this operation must wait until all pending {@code MediaQueue} item
+   * fetches have completed so receiver item IDs are resolved.
+   */
+  public boolean requiresCompleteTimeline() {
+    return true;
+  }
+
+  /**
    * Applies this operation's optimistic changes onto {@code snapshot} and returns the resulting
    * {@link CastPlayerStateSnapshot}.
    */
@@ -287,6 +295,11 @@ import org.jspecify.annotations.Nullable;
     @Override
     public long getReloadStartPositionMs() {
       return startPositionMs;
+    }
+
+    @Override
+    public boolean requiresCompleteTimeline() {
+      return false;
     }
 
     @Override
@@ -689,6 +702,11 @@ import org.jspecify.annotations.Nullable;
     @Override
     public long getReloadStartPositionMs() {
       return positionMs;
+    }
+
+    @Override
+    public boolean requiresCompleteTimeline() {
+      return isWindowChange;
     }
 
     @Override

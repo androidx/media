@@ -357,6 +357,7 @@ public final class RemoteCastPlayer extends BasePlayer {
   private final ListenerSet<Listener> listeners;
   private @Nullable SessionAvailabilityListener sessionAvailabilityListener;
   private @Nullable SessionAvailabilityListener internalSessionAvailabilityListener;
+  private boolean suppressSnapshotEventFlush;
 
   // Internal state.
   private final StateHolder<Boolean> playWhenReady;
@@ -979,11 +980,15 @@ public final class RemoteCastPlayer extends BasePlayer {
 
   @Override
   public long getCurrentPosition() {
+    return getCurrentPosition(/* isEnded= */ playbackState == STATE_ENDED);
+  }
+
+  private long getCurrentPosition(boolean isEnded) {
     long maskedPositionMs = currentStateSnapshot.maskedPositionMs;
     if (maskedPositionMs != C.TIME_UNSET) {
       return maskedPositionMs;
     }
-    if (playbackState == STATE_ENDED) {
+    if (isEnded) {
       long durationMs = getDuration();
       if (durationMs != C.TIME_UNSET) {
         return durationMs;
@@ -1302,7 +1307,9 @@ public final class RemoteCastPlayer extends BasePlayer {
           Player.EVENT_MEDIA_METADATA_CHANGED,
           listener -> listener.onMediaMetadataChanged(mediaMetadata));
     }
-    listeners.flushEvents();
+    if (!suppressSnapshotEventFlush) {
+      listeners.flushEvents();
+    }
   }
 
   private void updateInternalStateAndNotifyIfChanged() {
@@ -1310,12 +1317,13 @@ public final class RemoteCastPlayer extends BasePlayer {
       // Leave the state of the player as it is when there is no session.
       return;
     }
+    // Update timeline before player state so fetchPlaybackState() sees the latest timeline.
+    updateTimelineAndNotifyIfChanged();
     updatePlayerStateAndNotifyIfChanged(/* resultCallback= */ null);
     updateDeviceVolumeAndNotifyIfChanged();
     updateRepeatModeAndNotifyIfChanged(/* resultCallback= */ null);
     updateVolumeAndNotifyIfChanged(/* resultCallback= */ null);
     updatePlaybackRateAndNotifyIfChanged(/* resultCallback= */ null);
-    updateTimelineAndNotifyIfChanged();
     updateTracksAndNotifyIfChanged(
         /* resultCallback= */ null, TRACK_SELECTION_REQUEST_REASON_RECEIVER_UPDATE);
     updateAvailableCommandsAndNotifyIfChanged();
@@ -1402,8 +1410,13 @@ public final class RemoteCastPlayer extends BasePlayer {
       // We ignore calls when the session is not active.
       return;
     }
-    operationOrchestrator.onReceiverStateUpdated(remoteMediaClient);
-    updateAvailableCommandsAndNotifyIfChanged();
+    boolean previousSuppressFlush = suppressSnapshotEventFlush;
+    suppressSnapshotEventFlush = true;
+    try {
+      operationOrchestrator.onReceiverStateUpdated(remoteMediaClient);
+    } finally {
+      suppressSnapshotEventFlush = previousSuppressFlush;
+    }
   }
 
   /**
@@ -1439,7 +1452,16 @@ public final class RemoteCastPlayer extends BasePlayer {
           listener -> listener.onTimelineChanged(currentTimeline, timelineChangeReason));
 
       if (playingPeriodRemoved && oldPosition != null) {
-        PositionInfo newPosition = getCurrentPositionInfo();
+        // Compute the post-update ended state because playbackState has not yet been updated while
+        // suppressSnapshotEventFlush is true (or before the ended-queue update below).
+        boolean newIsEnded =
+            !currentTimeline.isEmpty()
+                && (remoteMediaClient != null
+                        && (suppressSnapshotEventFlush
+                            || CastUtils.hasQueueEnded(remoteMediaClient))
+                    ? fetchPlaybackState(remoteMediaClient) == STATE_ENDED
+                    : playbackState == STATE_ENDED);
+        PositionInfo newPosition = getCurrentPositionInfo(newIsEnded);
         listeners.queueEvent(
             Player.EVENT_POSITION_DISCONTINUITY,
             listener -> {
@@ -1459,16 +1481,18 @@ public final class RemoteCastPlayer extends BasePlayer {
                     getCurrentMediaItem(), MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED));
       }
     }
-    if (remoteMediaClient != null && CastUtils.hasQueueEnded(remoteMediaClient)) {
-      setPlayerStateAndNotifyIfChanged(
-          playWhenReady.value,
-          PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-          fetchPlaybackState(remoteMediaClient));
-      updateAvailableCommandsAndNotifyIfChanged();
-    } else if (currentTimeline.isEmpty() && playbackState != STATE_IDLE) {
-      setPlayerStateAndNotifyIfChanged(
-          playWhenReady.value, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST, STATE_IDLE);
-      updateAvailableCommandsAndNotifyIfChanged();
+    if (!suppressSnapshotEventFlush) {
+      if (remoteMediaClient != null && CastUtils.hasQueueEnded(remoteMediaClient)) {
+        setPlayerStateAndNotifyIfChanged(
+            playWhenReady.value,
+            PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+            fetchPlaybackState(remoteMediaClient));
+        updateAvailableCommandsAndNotifyIfChanged();
+      } else if (currentTimeline.isEmpty() && playbackState != STATE_IDLE) {
+        setPlayerStateAndNotifyIfChanged(
+            playWhenReady.value, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST, STATE_IDLE);
+        updateAvailableCommandsAndNotifyIfChanged();
+      }
     }
 
     if (timelineChangeReason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE
@@ -1670,6 +1694,10 @@ public final class RemoteCastPlayer extends BasePlayer {
   }
 
   private PositionInfo getCurrentPositionInfo() {
+    return getCurrentPositionInfo(/* isEnded= */ playbackState == STATE_ENDED);
+  }
+
+  private PositionInfo getCurrentPositionInfo(boolean isEnded) {
     Timeline currentTimeline = getCurrentTimeline();
     @Nullable Object newPeriodUid = null;
     @Nullable Object newWindowUid = null;
@@ -1680,14 +1708,15 @@ public final class RemoteCastPlayer extends BasePlayer {
       newWindowUid = currentTimeline.getWindow(period.windowIndex, window).uid;
       newMediaItem = window.mediaItem;
     }
+    long positionMs = getCurrentPosition(isEnded);
     return new PositionInfo(
         newWindowUid,
         getCurrentMediaItemIndex(),
         newMediaItem,
         newPeriodUid,
         getCurrentPeriodIndex(),
-        getCurrentPosition(),
-        getContentPosition(),
+        positionMs,
+        positionMs,
         /* adGroupIndex= */ C.INDEX_UNSET,
         /* adIndexInAdGroup= */ C.INDEX_UNSET);
   }
@@ -1908,6 +1937,12 @@ public final class RemoteCastPlayer extends BasePlayer {
    * state
    */
   private @Player.State int fetchPlaybackState(RemoteMediaClient remoteMediaClient) {
+    if (getCurrentTimeline().isEmpty()) {
+      // The Player interface requires the state to be idle (or ended) when the timeline is empty.
+      // The Cast SDK can briefly report buffering or playing before the queue is populated or after
+      // it is cleared; stay in STATE_IDLE so listener callbacks match getPlaybackState().
+      return STATE_IDLE;
+    }
     int receiverAppStatus = remoteMediaClient.getPlayerState();
     switch (receiverAppStatus) {
       case MediaStatus.PLAYER_STATE_BUFFERING:
@@ -1919,7 +1954,7 @@ public final class RemoteCastPlayer extends BasePlayer {
       case MediaStatus.PLAYER_STATE_IDLE:
       case MediaStatus.PLAYER_STATE_UNKNOWN:
       default:
-        if (CastUtils.hasQueueEnded(remoteMediaClient) && !getCurrentTimeline().isEmpty()) {
+        if (CastUtils.hasQueueEnded(remoteMediaClient)) {
           return operationOrchestrator.isReloadingFromQueueEnd() ? STATE_BUFFERING : STATE_ENDED;
         }
         return STATE_IDLE;
@@ -2006,7 +2041,12 @@ public final class RemoteCastPlayer extends BasePlayer {
 
     @Override
     public void onQueueStatusUpdated() {
+      if (!isCastSessionActive()) {
+        return;
+      }
       updateTimelineAndNotifyIfChanged();
+      updatePlayerStateAndNotifyIfChanged(/* resultCallback= */ null);
+      updateAvailableCommandsAndNotifyIfChanged();
       listeners.flushEvents();
     }
 
@@ -2253,6 +2293,8 @@ public final class RemoteCastPlayer extends BasePlayer {
         return;
       }
       updateTimelineAndNotifyIfChanged();
+      updatePlayerStateAndNotifyIfChanged(/* resultCallback= */ null);
+      updateAvailableCommandsAndNotifyIfChanged();
       listeners.flushEvents();
     }
   }
