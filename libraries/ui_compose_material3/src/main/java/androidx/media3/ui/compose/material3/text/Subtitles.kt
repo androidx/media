@@ -17,6 +17,7 @@
 package androidx.media3.ui.compose.material3.text
 
 import android.graphics.Rect
+import androidx.annotation.FloatRange
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -55,8 +56,11 @@ import androidx.media3.ui.compose.state.rememberCuesState
  * @param modifier The [Modifier] to be applied to the layout.
  * @param captioningState The [CaptioningState] providing the user's system caption preferences.
  *   Defaults to [rememberCaptioningState].
- * @param style The [SubtitleStyle] used to style text cues. Defaults to the user's system caption
- *   style from [captioningState].
+ * @param style The [SubtitleStyle] used to style text cues. Defaults to [SubtitlesDefaults.style],
+ *   the user's system caption style from [captioningState].
+ * @param fontScale A positive finite multiplier applied to the default text size, which is used
+ *   when a cue doesn't specify its own [Cue.textSize]. Defaults to [SubtitlesDefaults.fontScale],
+ *   the user's caption font scale from [captioningState].
  * @param embeddedStyling Which styling embedded within cues is applied. One of
  *   [EMBEDDED_STYLING_ALL] (the default), [EMBEDDED_STYLING_NO_FONT_SIZES] or
  *   [EMBEDDED_STYLING_NONE].
@@ -66,9 +70,14 @@ internal fun Subtitles(
   player: Player?,
   modifier: Modifier = Modifier,
   captioningState: CaptioningState = rememberCaptioningState(),
-  style: SubtitleStyle = captioningState.subtitleStyle,
+  style: SubtitleStyle = SubtitlesDefaults.style(captioningState),
+  @FloatRange(from = 0.0, fromInclusive = false)
+  fontScale: Float = SubtitlesDefaults.fontScale(captioningState),
   embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
 ) {
+  require(fontScale > 0f && fontScale.isFinite()) {
+    "fontScale must be positive and finite, got $fontScale"
+  }
   val playerCues = rememberCuesState(player).cues
   // Cues without content render nothing, so they're removed to keep one layout child per cue.
   // Remembered, so the cues aren't copied on every recomposition.
@@ -84,7 +93,7 @@ internal fun Subtitles(
     }
   if (cues.isEmpty()) return
 
-  val defaultTextSizeFraction = CueUtil.DEFAULT_TEXT_SIZE_FRACTION * captioningState.fontScale
+  val defaultTextSizeFraction = CueUtil.DEFAULT_TEXT_SIZE_FRACTION * fontScale
 
   BoxWithConstraints(modifier = modifier) {
     val viewportSize = IntSize(constraints.maxWidth, constraints.maxHeight)

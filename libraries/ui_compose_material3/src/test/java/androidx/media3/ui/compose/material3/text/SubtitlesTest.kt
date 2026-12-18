@@ -55,12 +55,15 @@ import androidx.media3.common.text.SubtitleStyle
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.material3.R
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.namedTestValues
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.testValues
+import com.google.testing.junit.testparameterinjector.TestParameter
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestParameterInjector
 import org.robolectric.Shadows.shadowOf
 
 private val VIEWPORT = IntSize(300, 200)
@@ -70,7 +73,7 @@ private val DEFAULT_CUE_BOTTOM = VIEWPORT.height * (1 - CueUtil.DEFAULT_BOTTOM_P
 
 /** Unit test for [Subtitles]. */
 @OptIn(ExperimentalTestApi::class)
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestParameterInjector::class)
 class SubtitlesTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
@@ -165,19 +168,63 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_withFontScaleChangedWhileCuesShown_rescalesDefaultTextSize() = runComposeUiTest {
+  fun subtitles_withFontScaleChangedWhileCuesShown_rescalesDefaultTextSize(
+    @TestParameter
+    change: FontScaleChange =
+      namedTestValues(
+        "validToValid" to FontScaleChange(newSystemFontScale = 1.5f, expectedFontScale = 1.5f),
+        "validToNan" to FontScaleChange(newSystemFontScale = Float.NaN, expectedFontScale = 1f),
+      )
+  ) = runComposeUiTest {
+    shadowCaptioningManager.setFontScale(2f)
     val cues = listOf(Cue.Builder().setText("Hello").build())
     val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
     setContent { Subtitles(player = player) }
+    val viewHeight = onRoot().fetchSemanticsNode().size.height
+    val fontSizeBefore =
+      onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize.value
 
-    shadowCaptioningManager.setFontScale(2f)
+    shadowCaptioningManager.setFontScale(change.newSystemFontScale)
     waitForIdle()
+
+    val fontSizeAfter =
+      onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize.value
+    assertThat(fontSizeBefore)
+      .isWithin(0.01f)
+      .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp().value })
+    assertThat(fontSizeAfter)
+      .isWithin(0.01f)
+      .of(
+        with(density) {
+          (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * change.expectedFontScale * viewHeight).toSp().value
+        }
+      )
+  }
+
+  @Test
+  fun subtitles_customFontScale_overridesSystemFontScale() = runComposeUiTest {
+    shadowCaptioningManager.setFontScale(2f)
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+
+    setContent { Subtitles(player = player, fontScale = 1f) }
 
     val fontSize = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize
     val viewHeight = onRoot().fetchSemanticsNode().size.height
     val expectedFontSize =
-      with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp() }
+      with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * viewHeight).toSp() }
     assertThat(fontSize.value).isWithin(0.01f).of(expectedFontSize.value)
+  }
+
+  @Test
+  fun subtitles_invalidFontScale_throws(
+    @TestParameter fontScale: Float = testValues(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)
+  ) = runComposeUiTest {
+    val player = FakePlayer()
+
+    assertThrows(IllegalArgumentException::class.java) {
+      setContent { Subtitles(player = player, fontScale = fontScale) }
+    }
   }
 
   @Test
@@ -254,16 +301,17 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_withUnrecognizedEmbeddedStyling_throwsIllegalArgumentException() =
-    runComposeUiTest {
-      assertThrows(IllegalArgumentException::class.java) {
-        setSubtitlesContent(
-          listOf(Cue.Builder().setText("Hello").build()),
-          viewportSize = VIEWPORT,
-          embeddedStyling = 3,
-        )
-      }
+  fun subtitles_withUnrecognizedEmbeddedStyling_throwsIllegalArgumentException(
+    @TestParameter embeddedStyling: Int = testValues(-1, 3)
+  ) = runComposeUiTest {
+    assertThrows(IllegalArgumentException::class.java) {
+      setSubtitlesContent(
+        listOf(Cue.Builder().setText("Hello").build()),
+        viewportSize = VIEWPORT,
+        embeddedStyling = embeddedStyling,
+      )
     }
+  }
 
   @Test
   fun subtitles_textCueWithoutPositionAndLine_fallsBackToDefaultPositions() = runComposeUiTest {
@@ -782,4 +830,9 @@ class SubtitlesTest {
       /* typeface= */ null,
     )
   }
+
+  /**
+   * A change of the system caption font scale, and the font scale [Subtitles] is expected to use.
+   */
+  data class FontScaleChange(val newSystemFontScale: Float, val expectedFontScale: Float)
 }
