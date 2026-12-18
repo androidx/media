@@ -17,6 +17,7 @@ package androidx.media3.extractor.flac;
 
 import static java.lang.Math.max;
 
+import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.extractor.BinarySearchSeeker;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.FlacFrameReader;
@@ -65,11 +66,13 @@ import java.io.IOException;
     private final FlacStreamMetadata flacStreamMetadata;
     private final int frameStartMarker;
     private final SampleNumberHolder sampleNumberHolder;
+    private final ParsableByteArray scratch;
 
     private FlacTimestampSeeker(FlacStreamMetadata flacStreamMetadata, int frameStartMarker) {
       this.flacStreamMetadata = flacStreamMetadata;
       this.frameStartMarker = frameStartMarker;
       sampleNumberHolder = new SampleNumberHolder();
+      scratch = new ParsableByteArray();
     }
 
     @Override
@@ -115,7 +118,7 @@ import java.io.IOException;
     private long findNextFrame(ExtractorInput input) throws IOException {
       while (input.getPeekPosition() < input.getLength() - FlacConstants.MIN_FRAME_HEADER_SIZE
           && !FlacFrameReader.checkFrameHeaderFromPeek(
-              input, flacStreamMetadata, frameStartMarker, sampleNumberHolder)) {
+              input, flacStreamMetadata, frameStartMarker, sampleNumberHolder, scratch)) {
         input.advancePeekPosition(1);
       }
 

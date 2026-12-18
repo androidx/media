@@ -18,6 +18,7 @@ package androidx.media3.extractor;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static com.google.common.truth.Truth.assertThat;
 
+import androidx.media3.common.Flags;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
@@ -26,12 +27,15 @@ import androidx.media3.extractor.FlacMetadataReader.FlacStreamMetadataHolder;
 import androidx.media3.extractor.FlacStreamMetadata.SeekTable;
 import androidx.media3.extractor.flac.FlacConstants;
 import androidx.media3.test.utils.FakeExtractorInput;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.UnsignedBytes;
 import java.io.IOException;
+import java.util.Arrays;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -43,6 +47,8 @@ import org.junit.runner.RunWith;
  */
 @RunWith(AndroidJUnit4.class)
 public class FlacFrameReaderTest {
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Test
   public void checkAndReadFrameHeader_validData_updatesPosition() throws Exception {
@@ -396,6 +402,84 @@ public class FlacFrameReaderTest {
 
     assertThat(input.getPosition()).isEqualTo(0);
     assertThat(input.getPeekPosition()).isEqualTo(peekPosition);
+  }
+
+  @Test
+  public void checkFrameHeaderFromPeek_reusedScratch_validatesRepeatedCalls() throws Exception {
+    FlacStreamMetadataHolder streamMetadataHolder =
+        new FlacStreamMetadataHolder(/* flacStreamMetadata= */ null);
+    ExtractorInput input =
+        buildExtractorInputReadingFromFirstFrame(
+            "media/flac/bear_one_metadata_block.flac", streamMetadataHolder);
+    int frameStartMarker = FlacMetadataReader.getFrameStartMarker(input);
+    SampleNumberHolder sampleNumberHolder = new SampleNumberHolder();
+    ParsableByteArray scratch = new ParsableByteArray();
+
+    boolean firstFrameResult =
+        FlacFrameReader.checkFrameHeaderFromPeek(
+            input,
+            streamMetadataHolder.flacStreamMetadata,
+            frameStartMarker,
+            sampleNumberHolder,
+            scratch);
+    byte[] scratchData = scratch.getData();
+    long firstFrameSampleNumber = sampleNumberHolder.sampleNumber;
+    input.skip(5030);
+    boolean invalidResult =
+        FlacFrameReader.checkFrameHeaderFromPeek(
+            input,
+            streamMetadataHolder.flacStreamMetadata,
+            /* frameStartMarker= */ -1,
+            sampleNumberHolder,
+            scratch);
+    boolean secondFrameResult =
+        FlacFrameReader.checkFrameHeaderFromPeek(
+            input,
+            streamMetadataHolder.flacStreamMetadata,
+            frameStartMarker,
+            sampleNumberHolder,
+            scratch);
+
+    assertThat(firstFrameResult).isTrue();
+    assertThat(firstFrameSampleNumber).isEqualTo(0);
+    assertThat(invalidResult).isFalse();
+    assertThat(secondFrameResult).isTrue();
+    assertThat(sampleNumberHolder.sampleNumber).isEqualTo(4096);
+    assertThat(scratch.getData()).isSameInstanceAs(scratchData);
+  }
+
+  @Test
+  public void checkFrameHeaderFromPeek_reusedScratchTruncatedEof_isFalse() throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENFORCE_PARSABLE_BYTE_ARRAY_LIMIT);
+    FlacStreamMetadataHolder streamMetadataHolder =
+        new FlacStreamMetadataHolder(/* flacStreamMetadata= */ null);
+    ExtractorInput validInput =
+        buildExtractorInputReadingFromFirstFrame(
+            "media/flac/bear_one_metadata_block.flac", streamMetadataHolder);
+    int frameStartMarker = FlacMetadataReader.getFrameStartMarker(validInput);
+    SampleNumberHolder sampleNumberHolder = new SampleNumberHolder();
+    ParsableByteArray scratch = new ParsableByteArray();
+    assertThat(
+            FlacFrameReader.checkFrameHeaderFromPeek(
+                validInput,
+                streamMetadataHolder.flacStreamMetadata,
+                frameStartMarker,
+                sampleNumberHolder,
+                scratch))
+        .isTrue();
+    byte[] truncatedHeader = Arrays.copyOf(scratch.getData(), /* newLength= */ 4);
+    ExtractorInput truncatedInput =
+        new FakeExtractorInput.Builder().setData(truncatedHeader).build();
+
+    boolean result =
+        FlacFrameReader.checkFrameHeaderFromPeek(
+            truncatedInput,
+            streamMetadataHolder.flacStreamMetadata,
+            frameStartMarker,
+            sampleNumberHolder,
+            scratch);
+
+    assertThat(result).isFalse();
   }
 
   @Test
