@@ -21,7 +21,6 @@ import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap
 import static androidx.media3.test.utils.PlayerFence.futureWhen;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assume.assumeTrue;
 
 import android.app.Instrumentation;
@@ -43,7 +42,6 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -240,18 +238,19 @@ public final class CompositionPlayerSurfaceViewDisplayTest {
   }
 
   /**
-   * Waits for {@code future} to complete within {@link #TEST_TIMEOUT_MS}.
+   * Waits for {@code future} to complete.
    *
    * <p>If waiting times out because {@link #surfaceView} lost window focus (for example, due to a
    * system dialog on the test device), skips the test via a JUnit assumption.
    */
   private void awaitOrAssumeWindowFocused(ListenableFuture<?> future)
-      throws ExecutionException, InterruptedException, TimeoutException {
+      throws ExecutionException, InterruptedException {
     try {
-      future.get(TEST_TIMEOUT_MS, MILLISECONDS);
-    } catch (TimeoutException | CancellationException e) {
-      // PlayerFence surfaces its internal timeout as CancellationException.
-      assumeSurfaceViewHasWindowFocus();
+      future.get();
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof TimeoutException) {
+        assumeSurfaceViewHasWindowFocus();
+      }
       throw e;
     }
   }
