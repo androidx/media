@@ -336,17 +336,11 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
             new DefaultHardwareBufferFrame.Builder(
                     nonNullHardwareBuffer,
                     directExecutor(),
-                    releaseFence -> {
+                    /* releaseCallback= */ () -> {
                       try {
-                        if (releaseFence != null) {
-                          releaseFence.close();
-                        }
+                        nonNullHardwareBuffer.close();
                       } finally {
-                        try {
-                          nonNullHardwareBuffer.close();
-                        } finally {
-                          closeInternalImageIfUnqueued(internalImage);
-                        }
+                        closeInternalImageIfUnqueued(internalImage);
                       }
                     })
                 .setInternalImage(internalImage)
@@ -386,10 +380,10 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
           new DefaultHardwareBufferFrame.Builder(
                   bufferWithFence.hardwareBuffer,
                   directExecutor(),
-                  releaseFence -> {
+                  /* releaseCallback= */ () -> {
                     try {
                       checkNotNull(hardwareBufferPool)
-                          .recycle(bufferWithFence.hardwareBuffer, releaseFence);
+                          .recycle(bufferWithFence.hardwareBuffer, /* fence= */ null);
                     } finally {
                       closeInternalImageIfUnqueued(nonNullInternalImage);
                     }
@@ -430,15 +424,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
                   planeListBuilder.build(),
                   frameFormat,
                   directExecutor(),
-                  releaseFence -> {
-                    try {
-                      if (releaseFence != null) {
-                        releaseFence.close();
-                      }
-                    } finally {
-                      closeInternalImageIfUnqueued(internalImage);
-                    }
-                  })
+                  /* releaseCallback= */ () -> closeInternalImageIfUnqueued(internalImage))
               .setInternalImage(internalImage)
               .build();
       return new AsyncFrame(frame, /* acquireFence= */ null);

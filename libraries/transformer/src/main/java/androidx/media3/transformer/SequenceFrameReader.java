@@ -39,13 +39,11 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
-import androidx.media3.common.util.Log;
 import androidx.media3.common.util.TimestampIterator;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.Frame;
-import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.HardwareBufferJniWrapper;
 import androidx.media3.exoplayer.Renderer;
 import com.google.common.collect.ImmutableList;
@@ -95,8 +93,6 @@ import org.jspecify.annotations.Nullable;
   /* package */ static final int CAPACITY = SDK_INT >= 29 ? 3 : 2;
 
   private static final int DEFAULT_FRAME_RATE = 30;
-  private static final String TAG = "SequenceFrameReader";
-  private static final long RELEASE_TIMEOUT_MS = 2000;
 
   private final Composition composition;
   private final int sequenceIndex;
@@ -477,8 +473,7 @@ import org.jspecify.annotations.Nullable;
         .buildOrThrow();
   }
 
-  private void releaseFrame(@Nullable SyncFenceWrapper releaseFence) {
-    awaitAndCloseReleaseFence(releaseFence);
+  private void releaseFrame() {
     synchronized (this) {
       framesInUse--;
     }
@@ -486,9 +481,7 @@ import org.jspecify.annotations.Nullable;
     maybeWakeupVideoRenderer();
   }
 
-  private void releaseFrame(
-      @Nullable SyncFenceWrapper releaseFence, ImageAdapter image, InputSurface inputSurface) {
-    awaitAndCloseReleaseFence(releaseFence);
+  private void releaseFrame(ImageAdapter image, InputSurface inputSurface) {
     try {
       synchronized (this) {
         framesInUse--;
@@ -503,17 +496,15 @@ import org.jspecify.annotations.Nullable;
 
   @RequiresApi(28)
   private void releaseFrame(
-      @Nullable SyncFenceWrapper releaseFence,
-      ImageAdapter image,
-      InputSurface inputSurface,
-      HardwareBuffer hardwareBuffer) {
-    awaitAndCloseReleaseFence(releaseFence);
+      ImageAdapter image, InputSurface inputSurface, HardwareBuffer hardwareBuffer) {
     try {
       synchronized (this) {
         framesInUse--;
         try {
           hardwareBuffer.close();
         } finally {
+          // TODO: b/540859379 - Forward the release fence from FrameSharedState and use the NDK to
+          // set the fence on the Image instead of awaiting on CPU.
           image.close();
         }
       }
@@ -522,16 +513,6 @@ import org.jspecify.annotations.Nullable;
     }
     maybeOutputPendingBitmaps();
     maybeWakeupVideoRenderer();
-  }
-
-  private static void awaitAndCloseReleaseFence(@Nullable SyncFenceWrapper releaseFence) {
-    if (releaseFence != null) {
-      // TODO: b/475744934 - Use the NDK to set the fence on the Image.
-      if (!releaseFence.awaitMs(RELEASE_TIMEOUT_MS)) {
-        Log.w(TAG, "Timed out waiting for release fence to signal.");
-      }
-      releaseFence.close();
-    }
   }
 
   private void maybeWakeupVideoRenderer() {
@@ -871,8 +852,7 @@ import org.jspecify.annotations.Nullable;
           new DefaultHardwareBufferFrame.Builder(
                   hardwareBuffer,
                   playbackExecutor,
-                  /* releaseCallback= */ releaseFence ->
-                      releaseFrame(releaseFence, image, inputSurface, hardwareBuffer))
+                  /* releaseCallback= */ () -> releaseFrame(image, inputSurface, hardwareBuffer))
               .setContentTimeUs(presentationTimeUs + sequenceOffsetUs)
               .setMetadata(createFrameMetadata(presentationTimeUs, indexOfItem, additionalMetadata))
               .setFormat(resolveFrameFormat(format))
@@ -921,8 +901,7 @@ import org.jspecify.annotations.Nullable;
                   image.getPlanes(),
                   resolveFrameFormat(format),
                   playbackExecutor,
-                  /* releaseCallback= */ releaseFence ->
-                      releaseFrame(releaseFence, image, inputSurface))
+                  /* releaseCallback= */ () -> releaseFrame(image, inputSurface))
               .setContentTimeUs(presentationTimeUs + sequenceOffsetUs)
               .setMetadata(createFrameMetadata(presentationTimeUs, indexOfItem, additionalMetadata))
               .setInternalImage(image.getInternalImage())

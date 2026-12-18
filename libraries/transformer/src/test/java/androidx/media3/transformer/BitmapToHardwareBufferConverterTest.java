@@ -142,7 +142,7 @@ public final class BitmapToHardwareBufferConverterTest {
                 new Format.Builder().build(),
                 /* metadata= */ ImmutableMap.of(),
                 directExecutor(),
-                /* onFrameReleased= */ unused -> {
+                /* onFrameReleased= */ () -> {
                   events.add("on_frame_released");
                   onFrameReleasedLatch.countDown();
                 });
@@ -206,6 +206,6 @@ public final class BitmapToHardwareBufferConverterTest {
             new Format.Builder().build(),
             /* metadata= */ ImmutableMap.of(),
             directExecutor(),
-            /* onFrameReleased= */ unused -> {});
+            /* onFrameReleased= */ () -> {});
   }
 }

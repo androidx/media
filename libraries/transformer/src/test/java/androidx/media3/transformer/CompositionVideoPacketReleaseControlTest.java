@@ -1084,7 +1084,7 @@ public class CompositionVideoPacketReleaseControlTest {
         new DefaultHardwareBufferFrame.Builder(
                 checkNotNull(placeholderBuffer),
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 ImmutableMap.of(
@@ -1105,7 +1105,7 @@ public class CompositionVideoPacketReleaseControlTest {
                 ImmutableList.of(plane),
                 IMAGE_PLANES_FORMAT,
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 ImmutableMap.of(

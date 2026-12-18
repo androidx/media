@@ -311,7 +311,7 @@ public final class BitmapToHardwareBufferConverterTest {
             new Format.Builder().build(),
             /* metadata= */ ImmutableMap.of(),
             directExecutor(),
-            /* onFrameReleased= */ unused -> {});
+            /* onFrameReleased= */ () -> {});
   }
 
   private Bitmap readBitmapFromHardwareBuffer(HardwareBuffer hardwareBuffer) throws Exception {

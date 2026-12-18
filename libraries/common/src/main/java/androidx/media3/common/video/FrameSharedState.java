@@ -43,7 +43,7 @@ import org.jspecify.annotations.Nullable;
       Util.newSingleThreadExecutor("FrameSharedState:FenceWaitThread");
 
   private final Object lock;
-  private final ReleaseCallback callback;
+  private final Runnable callback;
   private final Executor executor;
 
   @GuardedBy("lock")
@@ -52,7 +52,7 @@ import org.jspecify.annotations.Nullable;
   @GuardedBy("lock")
   private final List<SyncFenceWrapper> releaseFences;
 
-  /* package */ FrameSharedState(ReleaseCallback callback, Executor executor) {
+  /* package */ FrameSharedState(Runnable callback, Executor executor) {
     this.lock = new Object();
     this.callback = callback;
     this.executor = executor;
@@ -97,7 +97,7 @@ import org.jspecify.annotations.Nullable;
     }
 
     if (fencesToWaitOn.isEmpty()) {
-      executor.execute(() -> callback.release(/* releaseFence= */ null));
+      executor.execute(callback);
       return;
     }
 
@@ -113,7 +113,7 @@ import org.jspecify.annotations.Nullable;
         } finally {
           closeAll(fencesToWaitOn);
           try {
-            executor.execute(() -> callback.release(/* releaseFence= */ null));
+            executor.execute(callback);
           } catch (RejectedExecutionException e) {
             // Executor is shut down, ignore.
           }
