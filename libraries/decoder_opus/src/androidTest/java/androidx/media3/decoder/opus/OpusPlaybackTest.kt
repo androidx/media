@@ -16,16 +16,25 @@
 package androidx.media3.decoder.opus
 
 import android.content.Context
+import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Flags
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.metadata.MetadataOutput
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.test.utils.CapturingAudioSink
 import androidx.media3.test.utils.DumpFileAsserts
 import androidx.media3.test.utils.Media3FlagsRule
@@ -60,9 +69,18 @@ class OpusPlaybackTest {
     assertWithMessage("Opus library not available").that(OpusLibrary.isAvailable()).isTrue()
   }
 
+  enum class OpusPlaybackMode(
+    val isUnifiedMode: Boolean,
+    val useFirstSampleFlagForPreSkip: Boolean,
+  ) {
+    UNIFIED(isUnifiedMode = true, useFirstSampleFlagForPreSkip = false),
+    LEGACY_FLAG_OFF(isUnifiedMode = false, useFirstSampleFlagForPreSkip = false),
+    LEGACY_FLAG_ON(isUnifiedMode = false, useFirstSampleFlagForPreSkip = true),
+  }
+
   @Test
   fun play_withOpusUri_completesSuccessfully(
-    @TestParameter isUnifiedMode: Boolean,
+    @TestParameter mode: OpusPlaybackMode,
     @TestParameter
     file: String =
       namedTestValues(
@@ -72,10 +90,16 @@ class OpusPlaybackTest {
       ),
   ) {
     assumeTrue("Dump files were generated for x86_64", System.getProperty("os.arch") == "x86_64")
-    if (isUnifiedMode) {
+    if (mode.isUnifiedMode) {
       Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER)
     } else {
       Flags.disableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER)
+    }
+    // Both flag states produce the same output for a single stream, so they share a dump file.
+    if (mode.useFirstSampleFlagForPreSkip) {
+      Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    } else {
+      Flags.disableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
     }
     runBlocking(Dispatchers.Main) {
       val context = ApplicationProvider.getApplicationContext<Context>()
@@ -113,7 +137,7 @@ class OpusPlaybackTest {
         player.release()
       }
 
-      if (isUnifiedMode) {
+      if (mode.isUnifiedMode) {
         assertThat(initializedDecoderName).isEqualTo(LibopusCodecInfo.NAME)
       } else {
         assertThat(initializedDecoderName).startsWith("libopus")
@@ -300,6 +324,195 @@ class OpusPlaybackTest {
       assertThat(result.pcmBytes.size).isGreaterThan(0)
     }
 
+  @Test
+  fun play_consecutiveStreamsWithPreSkipFlag_trimsPreSkipOnReusedDecoder() {
+    val item = MediaItem.fromUri(BEAR_OPUS_URI)
+    // bear-opus.mka is stereo 16-bit PCM with a 312-sample pre-skip (312 * 2 * 2 = 1248 bytes).
+    val preSkipBytes = 312 * 2 * 2L
+
+    Flags.disableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val singleStream =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item), startPositionMs = 0L) }
+    val twoStreamsFlagOff =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item, item), startPositionMs = 0L) }
+    Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val twoStreamsFlagOn =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item, item), startPositionMs = 0L) }
+
+    assertThat(twoStreamsFlagOff.decoderInitCount).isEqualTo(1)
+    assertThat(twoStreamsFlagOn.decoderInitCount).isEqualTo(1)
+    assertThat(twoStreamsFlagOff.totalBytes).isEqualTo(2 * singleStream.totalBytes + preSkipBytes)
+    assertThat(twoStreamsFlagOn.totalBytes).isEqualTo(2 * singleStream.totalBytes)
+    assertThat(twoStreamsFlagOn.pcmBytes).isEqualTo(singleStream.pcmBytes + singleStream.pcmBytes)
+  }
+
+  @Test
+  fun play_emptyFirstStreamWithPreSkipFlag_trimsPreSkipOnFollowingStreams() {
+    val bearItem = MediaItem.fromUri(BEAR_OPUS_URI)
+    // Clipped to [0, 0] so the format is read (initializing OpusDecoder) but 0 samples are
+    // queued before transitioning to bearItem #1 and #2 on the same decoder.
+    val emptyBearItem =
+      MediaItem.Builder()
+        .setUri(BEAR_OPUS_URI)
+        .setClippingConfiguration(
+          MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(0L)
+            .setEndPositionMs(0L)
+            .build()
+        )
+        .build()
+    Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val singleBearStream =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(bearItem), startPositionMs = 0L) }
+
+    var streamChangeCount = 0
+    var sawEmptyStreamTransition = false
+    val stats =
+      runBlocking(Dispatchers.Main) {
+        playAndCountBytes(
+          listOf(emptyBearItem, bearItem, bearItem),
+          startPositionMs = 0L,
+          onStreamChanged = { hasDecoderReceivedBuffers, _ ->
+            if (streamChangeCount > 0 && !hasDecoderReceivedBuffers) {
+              sawEmptyStreamTransition = true
+            }
+            streamChangeCount++
+          },
+        )
+      }
+
+    assertThat(stats.decoderInitCount).isEqualTo(1)
+    assertThat(sawEmptyStreamTransition).isTrue()
+    assertThat(stats.totalBytes).isEqualTo(2 * singleBearStream.totalBytes)
+  }
+
+  @Test
+  fun play_emptyIntermediateStreamWithPreSkipFlag_trimsPreSkip() {
+    val bearItem = MediaItem.fromUri(BEAR_OPUS_URI)
+    // Clipped to [0, 0] so the stream change happens after the decoder received stream 1's
+    // buffers, but without queuing any samples of this stream. The empty stream has the same
+    // offset as the stream after it, so a fourth stream is needed to check that the empty
+    // stream's offset doesn't stay queued.
+    val emptyBearItem =
+      MediaItem.Builder()
+        .setUri(BEAR_OPUS_URI)
+        .setClippingConfiguration(
+          MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(0L)
+            .setEndPositionMs(0L)
+            .build()
+        )
+        .build()
+    Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val singleBearStream =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(bearItem), startPositionMs = 0L) }
+
+    var sawEmptyIntermediateStreamTransition = false
+    val stats =
+      runBlocking(Dispatchers.Main) {
+        playAndCountBytes(
+          listOf(bearItem, emptyBearItem, bearItem, bearItem),
+          startPositionMs = 0L,
+          onStreamChanged = { hasDecoderReceivedBuffers, hasQueuedBufferSinceStreamChangeOrReset ->
+            if (hasDecoderReceivedBuffers && !hasQueuedBufferSinceStreamChangeOrReset) {
+              sawEmptyIntermediateStreamTransition = true
+            }
+          },
+        )
+      }
+
+    assertThat(stats.decoderInitCount).isEqualTo(1)
+    assertThat(sawEmptyIntermediateStreamTransition).isTrue()
+    assertThat(stats.totalBytes).isEqualTo(3 * singleBearStream.totalBytes)
+  }
+
+  @Test
+  fun play_midStreamStartWithPreSkipFlag_trimsSeekPreRoll() {
+    // sample_opus.mp4 has 10 ms packets, a 312-sample (6.5 ms) pre-skip and an 80 ms seek
+    // pre-roll. Starting at 500 ms decodes from the packet at 493.5 ms.
+    val item = MediaItem.fromUri(SAMPLE_OPUS_MP4_URI)
+
+    Flags.disableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val flagOff =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item), startPositionMs = 500L) }
+    Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val flagOn =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item), startPositionMs = 500L) }
+
+    // With the flag off, only the pre-skip is trimmed, so output starts with the first packet
+    // at or after the start position.
+    assertThat(flagOff.firstPresentationTimeUs - RENDERER_OFFSET_US).isEqualTo(503_500L)
+    // With the flag on, the 80 ms seek pre-roll after the packet at 493.5 ms is trimmed.
+    assertThat(flagOn.firstPresentationTimeUs - RENDERER_OFFSET_US).isEqualTo(573_500L)
+    assertThat(flagOn.totalBytes).isEqualTo(flagOff.totalBytes - 70 * 48 * 4L)
+  }
+
+  @Test
+  fun play_seekToStartAfterEndedWithPreSkipFlag_trimsPreSkip() {
+    val item = MediaItem.fromUri(BEAR_OPUS_URI)
+    Flags.enableFlag(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP)
+    val singleStream =
+      runBlocking(Dispatchers.Main) { playAndCountBytes(listOf(item), startPositionMs = 0L) }
+
+    val stats =
+      runBlocking(Dispatchers.Main) {
+        playAndCountBytes(listOf(item), startPositionMs = 0L, seekToPositionMsAfterEnded = 0L)
+      }
+
+    assertThat(stats.decoderInitCount).isEqualTo(1)
+    assertThat(stats.totalBytes).isEqualTo(2 * singleStream.totalBytes)
+  }
+
+  private fun createReusingRenderersFactory(
+    audioSink: AudioSink,
+    onStreamChanged:
+      (hasDecoderReceivedBuffers: Boolean, hasQueuedBufferSinceStreamChangeOrReset: Boolean) -> Unit,
+  ): RenderersFactory {
+    return object : RenderersFactory {
+      override fun createRenderers(
+        eventHandler: Handler,
+        videoRendererEventListener: VideoRendererEventListener,
+        audioRendererEventListener: AudioRendererEventListener,
+        textRendererOutput: TextOutput,
+        metadataRendererOutput: MetadataOutput,
+      ): Array<Renderer> {
+        return arrayOf(
+          object : LibopusAudioRenderer(eventHandler, audioRendererEventListener, audioSink) {
+            override fun canReuseDecoder(
+              decoderName: String,
+              oldFormat: Format,
+              newFormat: Format,
+            ): DecoderReuseEvaluation {
+              if (oldFormat == newFormat) {
+                return DecoderReuseEvaluation(
+                  decoderName,
+                  oldFormat,
+                  newFormat,
+                  DecoderReuseEvaluation.REUSE_RESULT_YES_WITHOUT_RECONFIGURATION,
+                  /* discardReasons= */ 0,
+                )
+              }
+              return super.canReuseDecoder(decoderName, oldFormat, newFormat)
+            }
+
+            override fun onStreamChanged(
+              formats: Array<Format>,
+              startPositionUs: Long,
+              offsetUs: Long,
+              mediaPeriodId: MediaSource.MediaPeriodId,
+            ) {
+              onStreamChanged(
+                hasDecoderReceivedBuffers(),
+                hasQueuedBufferSinceStreamChangeOrReset(),
+              )
+              super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+            }
+          }
+        )
+      }
+    }
+  }
+
   private class CapturedPlaybackResult(
     val decoderNames: List<String>,
     val configuredFormat: Format?,
@@ -435,5 +648,83 @@ class OpusPlaybackTest {
       }
       return handled
     }
+  }
+
+  private data class PlaybackStats(
+    val totalBytes: Long,
+    val pcmBytes: List<Byte>,
+    val decoderInitCount: Int,
+    val firstPresentationTimeUs: Long,
+  )
+
+  private suspend fun playAndCountBytes(
+    items: List<MediaItem>,
+    startPositionMs: Long,
+    onStreamChanged:
+      (
+        hasDecoderReceivedBuffers: Boolean, hasQueuedBufferSinceStreamChangeOrReset: Boolean,
+      ) -> Unit =
+      { _, _ ->
+      },
+    seekToPositionMsAfterEnded: Long = C.TIME_UNSET,
+  ): PlaybackStats {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    var totalBytes = 0L
+    val capturedBytes = mutableListOf<Byte>()
+    var firstPresentationTimeUs = C.TIME_UNSET
+    val countingSink: AudioSink =
+      object : ForwardingAudioSink(CapturingAudioSink.create()) {
+        override fun handleBuffer(
+          buffer: ByteBuffer,
+          presentationTimeUs: Long,
+          encodedAccessUnitCount: Int,
+        ): Boolean {
+          if (firstPresentationTimeUs == C.TIME_UNSET) {
+            firstPresentationTimeUs = presentationTimeUs
+          }
+          val initialPosition = buffer.position()
+          val handled = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+          val consumedBytes = buffer.position() - initialPosition
+          if (consumedBytes > 0) {
+            val duplicate = buffer.duplicate()
+            duplicate.position(initialPosition)
+            duplicate.limit(initialPosition + consumedBytes)
+            while (duplicate.hasRemaining()) {
+              capturedBytes.add(duplicate.get())
+            }
+            totalBytes += consumedBytes
+          }
+          return handled
+        }
+      }
+    val renderersFactory = createReusingRenderersFactory(countingSink, onStreamChanged)
+    val player = ExoPlayer.Builder(context).setRenderersFactory(renderersFactory).build()
+    player.setMediaItems(items, /* startIndex= */ 0, startPositionMs)
+    player.prepare()
+    player.play()
+    val decoderInitCount: Int
+    try {
+      player.awaitPlaybackState(Player.STATE_ENDED)
+      if (seekToPositionMsAfterEnded != C.TIME_UNSET) {
+        player.seekTo(seekToPositionMsAfterEnded)
+        player.awaitPlaybackState(Player.STATE_ENDED)
+      }
+      decoderInitCount = player.audioDecoderCounters?.decoderInitCount ?: 0
+    } finally {
+      player.release()
+    }
+    return PlaybackStats(
+      totalBytes,
+      capturedBytes.toList(),
+      decoderInitCount,
+      firstPresentationTimeUs,
+    )
+  }
+
+  companion object {
+    private const val BEAR_OPUS_URI = "asset:///media/mka/bear-opus.mka"
+    private const val SAMPLE_OPUS_MP4_URI = "asset:///media/mp4/sample_opus.mp4"
+    // The renderer offset of the first period in the playlist.
+    private const val RENDERER_OFFSET_US = 1_000_000_000_000L
   }
 }

@@ -151,6 +151,7 @@ public final class Flags {
    *   <li>{@link #FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING}
    *   <li>{@link #FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES}
    *   <li>{@link #FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES}
+   *   <li>{@link #FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP}
    * </ul>
    */
   @Documented
@@ -195,6 +196,7 @@ public final class Flags {
         FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING,
         FLAG_LAZY_ACCUMULATED_SAMPLE_SIZES,
         FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES,
+        FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP,
       })
   public @interface Flag {}
 
@@ -621,7 +623,22 @@ public final class Flags {
   @ExperimentalApi // TODO(b/577054368): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES = 36;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 37;
+  /**
+   * Flag to make {@code LibopusAudioRenderer} apply the Opus pre-skip on stream transitions using
+   * {@link C#BUFFER_FLAG_FIRST_SAMPLE} and the stream offset.
+   *
+   * <p>When enabled, a reused {@code OpusDecoder} resets its native state and trims the pre-skip at
+   * the start of each new stream (for example, on consecutive repetitions of the same media) rather
+   * than only on the first stream, while still trimming the seek pre-roll when a stream starts
+   * mid-stream. A stream is read from its start if it starts (or its position is reset) at the
+   * start of its period, or if its first decoded sample isn't after the stream offset.
+   *
+   * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
+   */
+  @ExperimentalApi // TODO(b/594759084): Remove this flag.
+  public static final int FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP = 37;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 38;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
@@ -638,6 +655,7 @@ public final class Flags {
     STATIC_FLAG_STATES.put(FLAG_METADATA_RENDERER_DURATION_TO_PROGRESS, false);
     STATIC_FLAG_STATES.put(FLAG_ENABLE_PCM_AUDIO_OFFLOAD, false);
     STATIC_FLAG_STATES.put(FLAG_UNIFIED_DECODER_RENDERER, false);
+    STATIC_FLAG_STATES.put(FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP, false);
 
     // Statically enabled flags (kept as fallback for opt-out).
     STATIC_FLAG_STATES.put(FLAG_DYNAMIC_SCHEDULING, true);

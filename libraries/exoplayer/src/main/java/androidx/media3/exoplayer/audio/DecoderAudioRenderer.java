@@ -164,6 +164,7 @@ public abstract class DecoderAudioRenderer<
   private int encoderPadding;
 
   private boolean firstStreamSampleRead;
+  private boolean hasQueuedBufferSinceStreamChangeOrReset;
 
   private @Nullable T decoder;
 
@@ -625,6 +626,7 @@ public abstract class DecoderAudioRenderer<
         inputBuffer.format = inputFormat;
         decoder.queueInputBuffer(inputBuffer);
         decoderReceivedBuffers = true;
+        hasQueuedBufferSinceStreamChangeOrReset = true;
         decoderCounters.queuedInputBufferCount++;
         inputBuffer = null;
         return true;
@@ -739,6 +741,7 @@ public abstract class DecoderAudioRenderer<
     allowPositionDiscontinuity = true;
     inputStreamEnded = false;
     outputStreamEnded = false;
+    hasQueuedBufferSinceStreamChangeOrReset = false;
     if (decoder != null) {
       flushDecoder();
     }
@@ -777,6 +780,32 @@ public abstract class DecoderAudioRenderer<
     }
   }
 
+  /** Returns the current decoder, or null if no decoder is currently initialized. */
+  protected final @Nullable T getDecoder() {
+    return decoder;
+  }
+
+  /**
+   * Returns whether any non-end-of-stream input buffers have been queued to the current decoder
+   * since it was created or last flushed.
+   */
+  protected final boolean hasDecoderReceivedBuffers() {
+    return decoderReceivedBuffers;
+  }
+
+  /**
+   * Returns whether any non-end-of-stream input buffer has been queued to a decoder since the last
+   * {@link #onStreamChanged} or {@link #onPositionReset}.
+   *
+   * <p>Unlike {@link #hasDecoderReceivedBuffers()}, this is not reset when the decoder is released
+   * for an in-stream format change. Both {@link #onStreamChanged} and {@link #onPositionReset}
+   * reset it to {@code false}, so subclasses that need the value for the previous stream must read
+   * it before calling {@code super.onStreamChanged}.
+   */
+  protected final boolean hasQueuedBufferSinceStreamChangeOrReset() {
+    return hasQueuedBufferSinceStreamChangeOrReset;
+  }
+
   @Override
   protected void onStreamChanged(
       Format[] formats,
@@ -786,6 +815,7 @@ public abstract class DecoderAudioRenderer<
       throws ExoPlaybackException {
     super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
     firstStreamSampleRead = false;
+    hasQueuedBufferSinceStreamChangeOrReset = false;
     if (outputStreamOffsetUs == C.TIME_UNSET) {
       setOutputStreamOffsetUs(offsetUs);
     } else {

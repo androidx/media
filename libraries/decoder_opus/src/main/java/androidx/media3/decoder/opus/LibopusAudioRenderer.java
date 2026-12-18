@@ -16,7 +16,9 @@
 package androidx.media3.decoder.opus;
 
 import android.os.Handler;
+import androidx.annotation.CallSuper;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.audio.AudioProcessor;
@@ -24,10 +26,12 @@ import androidx.media3.common.util.TraceUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.decoder.CryptoConfig;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.AudioSink.SinkFormatSupport;
 import androidx.media3.exoplayer.audio.DecoderAudioRenderer;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.extractor.VorbisUtil;
 import com.google.common.primitives.ImmutableIntArray;
 import org.jspecify.annotations.Nullable;
@@ -43,6 +47,12 @@ public class LibopusAudioRenderer extends DecoderAudioRenderer<OpusDecoder> {
 
   /** The default input buffer size. */
   private static final int DEFAULT_INPUT_BUFFER_SIZE = 960 * 6;
+
+  /**
+   * Whether the current stream is read from its start, rather than from a later start or reset
+   * position.
+   */
+  private boolean isAtStreamStart;
 
   public LibopusAudioRenderer() {
     this(/* eventHandler= */ null, /* eventListener= */ null);
@@ -111,6 +121,7 @@ public class LibopusAudioRenderer extends DecoderAudioRenderer<OpusDecoder> {
 
     int initialInputBufferSize =
         format.maxInputSize != Format.NO_VALUE ? format.maxInputSize : DEFAULT_INPUT_BUFFER_SIZE;
+    boolean perStreamPreSkip = Flags.isEnabled(Flags.FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP);
     OpusDecoder decoder =
         new OpusDecoder(
             NUM_BUFFERS,
@@ -118,10 +129,64 @@ public class LibopusAudioRenderer extends DecoderAudioRenderer<OpusDecoder> {
             initialInputBufferSize,
             format.initializationData,
             cryptoConfig,
-            outputFloat);
+            outputFloat,
+            /* useFirstSampleFlagForPreSkip= */ perStreamPreSkip,
+            perStreamPreSkip);
+    if (perStreamPreSkip) {
+      boolean isAtStreamStart = this.isAtStreamStart && !hasQueuedBufferSinceStreamChangeOrReset();
+      decoder.setOutputStreamOffsetUs(getStreamOffsetUs(), isAtStreamStart);
+    }
 
     TraceUtil.endSection();
     return decoder;
+  }
+
+  @CallSuper
+  @Override
+  protected void onStreamChanged(
+      Format[] formats,
+      long startPositionUs,
+      long offsetUs,
+      MediaSource.MediaPeriodId mediaPeriodId)
+      throws ExoPlaybackException {
+    boolean decoderReceivedBuffers = hasDecoderReceivedBuffers();
+    boolean previousStreamHadSamples = hasQueuedBufferSinceStreamChangeOrReset();
+    super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
+    // A stream that starts at the start of its period (rather than at a later position, for
+    // example on a mid-stream start) has its first sample at the start of the stream, even if the
+    // sample's timestamp is positive.
+    isAtStreamStart =
+        offsetUs != C.TIME_UNSET && startPositionUs != C.TIME_UNSET && startPositionUs <= offsetUs;
+    @Nullable OpusDecoder decoder = getDecoder();
+    if (decoder != null && decoder.usesPerStreamPreSkip()) {
+      if (!decoderReceivedBuffers) {
+        decoder.setOutputStreamOffsetUs(offsetUs, isAtStreamStart);
+      } else if (previousStreamHadSamples) {
+        decoder.queueOutputStreamOffsetUs(offsetUs, isAtStreamStart);
+      } else {
+        decoder.replaceLastQueuedOutputStreamOffsetUs(offsetUs, isAtStreamStart);
+      }
+    }
+  }
+
+  @CallSuper
+  @Override
+  protected void onPositionReset(
+      long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
+      throws ExoPlaybackException {
+    // Set before super.onPositionReset(), which may recreate the decoder.
+    long streamOffsetUs = getStreamOffsetUs();
+    isAtStreamStart =
+        streamOffsetUs != C.TIME_UNSET
+            && positionUs != C.TIME_UNSET
+            && positionUs <= streamOffsetUs;
+    @Nullable OpusDecoder decoderBeforeReset = getDecoder();
+    super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+    @Nullable OpusDecoder decoder = getDecoder();
+    if (decoder != null && decoder == decoderBeforeReset && decoder.usesPerStreamPreSkip()) {
+      // The decoder was flushed rather than recreated.
+      decoder.resetOutputStreamOffsetUs(streamOffsetUs, isAtStreamStart);
+    }
   }
 
   @Override
