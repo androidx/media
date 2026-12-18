@@ -17,13 +17,11 @@ import androidx.media3.buildlogic.configurePublishing
 
 plugins { id("com.android.library") }
 
-group = "androidx.media3"
-
 val libs: VersionCatalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
-android {
-  configureCommonConfig(android = this, libs)
+configureCommonConfig(android, libs)
 
+android {
   buildTypes {
     getByName("debug") {
       enableUnitTestCoverage = true
@@ -57,5 +55,3 @@ val moduleInfo = Media3Modules.EXTERNAL_MODULES[project.name]
 if (moduleInfo?.publishedToGmaven == true) {
   configurePublishing(android, libs, moduleInfo)
 }
-
-dependencies { "androidTestUtil"(libs.findLibrary("androidx-test-orchestrator").get()) }
