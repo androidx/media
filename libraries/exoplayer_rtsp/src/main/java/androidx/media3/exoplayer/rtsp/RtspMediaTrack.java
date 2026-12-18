@@ -382,8 +382,12 @@ import org.jspecify.annotations.Nullable;
   /** Returns H264/H265 initialization data from the RTP parameter set. */
   private static byte[] getInitializationDataFromParameterSet(String parameterSet) {
     byte[] decodedParameterNalData = Base64.decode(parameterSet, Base64.DEFAULT);
-    byte[] decodedParameterNalUnit =
-        new byte[decodedParameterNalData.length + NAL_START_CODE.length];
+    // Some RTSP servers include an Annex B start code (0x000001 or 0x00000001) inside the
+    // base64-encoded parameter set, even though RFC 6184 and RFC 7798 specify raw NAL units.
+    // Strip any leading start code before prepending the canonical 4-byte NAL_START_CODE.
+    int startCodeLength = getLeadingStartCodeLength(decodedParameterNalData);
+    int nalPayloadLength = decodedParameterNalData.length - startCodeLength;
+    byte[] decodedParameterNalUnit = new byte[nalPayloadLength + NAL_START_CODE.length];
     System.arraycopy(
         NAL_START_CODE,
         /* srcPos= */ 0,
@@ -392,11 +396,26 @@ import org.jspecify.annotations.Nullable;
         NAL_START_CODE.length);
     System.arraycopy(
         decodedParameterNalData,
-        /* srcPos= */ 0,
+        /* srcPos= */ startCodeLength,
         decodedParameterNalUnit,
         /* destPos= */ NAL_START_CODE.length,
-        decodedParameterNalData.length);
+        nalPayloadLength);
     return decodedParameterNalUnit;
+  }
+
+  /**
+   * Returns the length of a leading Annex B start code ({@code 0x000001} or {@code 0x00000001}) in
+   * {@code data}, or {@code 0} if none is present or no NAL payload bytes follow it.
+   */
+  private static int getLeadingStartCodeLength(byte[] data) {
+    int zeroCount = 0;
+    while (zeroCount < data.length && data[zeroCount] == 0) {
+      zeroCount++;
+    }
+    if (zeroCount >= 2 && zeroCount + 1 < data.length && data[zeroCount] == 1) {
+      return zeroCount + 1;
+    }
+    return 0;
   }
 
   private static void processH264FmtpAttribute(
@@ -428,13 +447,15 @@ import org.jspecify.annotations.Nullable;
             .setChromaBitdepth(spsData.bitDepthChromaMinus8 + 8)
             .build());
 
+    String spsCodecString =
+        CodecSpecificDataUtil.buildAvcCodecString(
+            spsData.profileIdc, spsData.constraintsFlagsAndReservedZero2Bits, spsData.levelIdc);
     @Nullable String profileLevel = fmtpAttributes.get(PARAMETER_PROFILE_LEVEL_ID);
-    if (profileLevel != null) {
+    if (profileLevel != null
+        && (H264_CODECS_PREFIX + profileLevel).equalsIgnoreCase(spsCodecString)) {
       formatBuilder.setCodecs(H264_CODECS_PREFIX + profileLevel);
     } else {
-      formatBuilder.setCodecs(
-          CodecSpecificDataUtil.buildAvcCodecString(
-              spsData.profileIdc, spsData.constraintsFlagsAndReservedZero2Bits, spsData.levelIdc));
+      formatBuilder.setCodecs(spsCodecString);
     }
   }
 
