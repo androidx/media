@@ -83,8 +83,6 @@ import org.jspecify.annotations.Nullable;
 
     // Lines are separated by an CRLF.
     for (String line : RtspMessageUtil.splitRtspMessageBody(sdpString)) {
-      line = line.trim();
-
       if (line.isEmpty()) {
         continue;
       }

@@ -348,9 +348,9 @@ import org.jspecify.annotations.Nullable;
     return STATUS_LINE_PATTERN.matcher(lines.get(0)).matches();
   }
 
-  /** Returns the lines in an RTSP message body split by the line terminator used in body. */
+  /** Returns the lines in an RTSP message body, split at any CRLF, CR or LF line terminator. */
   public static String[] splitRtspMessageBody(String body) {
-    return Util.split(body, body.contains(CRLF) ? CRLF : LF);
+    return Util.split(body, "\r\n|\r|\n");
   }
 
   /**
