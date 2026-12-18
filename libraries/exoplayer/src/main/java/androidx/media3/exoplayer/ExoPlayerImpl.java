@@ -493,10 +493,18 @@ import org.jspecify.annotations.Nullable;
                 ? C.WAKE_MODE_NONE
                 : C.WAKE_MODE_LOCAL;
       }
-      wakeLockManager = new WakeLockManager(builder.context, playbackLooper, clock);
-      wakeLockManager.setEnabled(wakeMode != C.WAKE_MODE_NONE);
-      wifiLockManager = new WifiLockManager(builder.context, playbackLooper, clock);
-      wifiLockManager.setEnabled(wakeMode == C.WAKE_MODE_NETWORK);
+      wakeLockManager =
+          new WakeLockManager(
+              builder.context,
+              playbackLooper,
+              clock,
+              /* initialEnabled= */ wakeMode != C.WAKE_MODE_NONE);
+      wifiLockManager =
+          new WifiLockManager(
+              builder.context,
+              playbackLooper,
+              clock,
+              /* initialEnabled= */ wakeMode == C.WAKE_MODE_NETWORK);
       deviceInfo = DeviceInfo.UNKNOWN;
       videoSize = VideoSize.UNKNOWN;
       surfaceSize = Size.UNKNOWN;

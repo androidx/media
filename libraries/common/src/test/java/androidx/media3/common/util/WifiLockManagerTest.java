@@ -16,6 +16,7 @@
 package androidx.media3.common.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
@@ -29,6 +30,8 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -152,5 +155,58 @@ public class WifiLockManagerTest {
 
     assertThat(lockCountWhenStayAwake).isGreaterThan(initialLockCount);
     assertThat(shadowOf(wifiManager).getActiveLockCount()).isEqualTo(lockCountWhenStayAwake);
+  }
+
+  @Test
+  public void initialEnabledTrue_fromBackgroundThread_acquiresOnStayAwakeWithoutInitWork()
+      throws Exception {
+    int initialLockCount = shadowOf(wifiManager).getActiveLockCount();
+    shadowOf(handlerThread.getLooper()).pause();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    WifiLockManager wifiLockManager;
+    try {
+      wifiLockManager =
+          executor
+              .submit(() ->
+                  new WifiLockManager(
+                      context,
+                      handlerThread.getLooper(),
+                      Clock.DEFAULT,
+                      /* initialEnabled= */ true))
+              .get(5, SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+    boolean backgroundLooperIdleAfterInit = shadowOf(handlerThread.getLooper()).isIdle();
+    Duration nextMainLooperTaskTimeAfterInit =
+        shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime();
+    shadowOf(handlerThread.getLooper()).idle();
+    int lockCountBeforeStayAwake = shadowOf(wifiManager).getActiveLockCount();
+
+    wifiLockManager.setStayAwake(true);
+    shadowOf(handlerThread.getLooper()).idle();
+    int lockCountWhenStayAwake = shadowOf(wifiManager).getActiveLockCount();
+    wifiLockManager.setEnabled(false);
+    shadowOf(handlerThread.getLooper()).idle();
+    int lockCountAfterDisable = shadowOf(wifiManager).getActiveLockCount();
+
+    assertThat(backgroundLooperIdleAfterInit).isTrue();
+    assertThat(nextMainLooperTaskTimeAfterInit).isEqualTo(Duration.ZERO);
+    assertThat(lockCountBeforeStayAwake).isEqualTo(initialLockCount);
+    assertThat(lockCountWhenStayAwake).isGreaterThan(initialLockCount);
+    assertThat(lockCountAfterDisable).isLessThan(lockCountWhenStayAwake);
+  }
+
+  @Test
+  public void initialEnabledFalse_stayAwakeTrue_doesNotAcquireWifiLock() {
+    int initialLockCount = shadowOf(wifiManager).getActiveLockCount();
+    WifiLockManager wifiLockManager =
+        new WifiLockManager(
+            context, handlerThread.getLooper(), Clock.DEFAULT, /* initialEnabled= */ false);
+
+    wifiLockManager.setStayAwake(true);
+    shadowOf(handlerThread.getLooper()).idle();
+
+    assertThat(shadowOf(wifiManager).getActiveLockCount()).isEqualTo(initialLockCount);
   }
 }
