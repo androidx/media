@@ -53,14 +53,11 @@ cronetVersion = "500.0.2"
 dackkaBuildId = "16708830"
 desugarJdkLibsVersion = "2.1.5"
 dexmakerVersion = "2.28.3"
-# Keep in sync with gms.strict-version-matcher-plugin
-errorProneVersion = "2.15.0"
 glideVersion = "4.14.2"
 gmsPlayServicesCastFrameworkVersion = "23.0.0"
 # Use the same Guava version as the Android repo:
 # https://cs.android.com/android/platform/superproject/main/+/main:external/guava/METADATA
 guavaVersion = "33.5.0-android"
-j2objcAnnotationsVersion = "2.8"
 jspecifyVersion = "1.0.0"
 # Use the same JUnit version as the Android repo:
 # https://cs.android.com/android/platform/superproject/main/+/main:external/junit/METADATA
@@ -141,13 +138,11 @@ cronet-embedded = { group = "org.chromium.net", name = "cronet-embedded", versio
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibsVersion" }
 dexmaker-mockito = { group = "com.linkedin.dexmaker", name = "dexmaker-mockito", version.ref = "dexmakerVersion" }
 dokka-devsite-plugin = { group = "com.google.devsite", name = "dokka-devsite-plugin", version = "+" }
-errorprone-annotations = { group = "com.google.errorprone", name = "error_prone_annotations", version.ref = "errorProneVersion" }
 glide = { group = "com.github.bumptech.glide", name = "glide", version.ref = "glideVersion" }
 glide-concurrent-integration = { group = "com.github.bumptech.glide", name = "concurrent-integration", version.ref = "glideVersion" }
 gms-play-services-cast-framework = { group = "com.google.android.gms", name = "play-services-cast-framework", version.ref = "gmsPlayServicesCastFrameworkVersion" }
 guava = { group = "com.google.guava", name = "guava", version.ref = "guavaVersion" }
 guava-testlib = { group = "com.google.guava", name = "guava-testlib", version.ref = "guavaVersion" }
-j2objc-annotations = { group = "com.google.j2objc", name = "j2objc-annotations", version.ref = "j2objcAnnotationsVersion" }
 jspecify = { group = "org.jspecify", name = "jspecify", version.ref = "jspecifyVersion" }
 junit = { group = "junit", name = "junit", version.ref = "junitVersion" }
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }

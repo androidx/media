@@ -71,16 +71,17 @@ fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog
   }
 
   dependencies {
-    // Add the missing annotations to all compile classpaths to satisfy Javac
-    // when it parses Guava and other dependencies, without bundling them in the release.
-    val annotationLibs =
+    // Add compile-only dependencies to all compile classpaths without bundling them in releases.
+    val compileOnlyLibs =
       listOf(
-        "errorprone-annotations",
+        // Unexcluded Guava supplies Guava's excluded annotation deps (error_prone_annotations
+        // and j2objc-annotations) at Guava's own versions, plus Media3's Error Prone annotations.
+        "guava",
+        // Media3's Checker Framework annotations (used by nullnessCheck).
         "checkerframework-qual",
-        "j2objc-annotations", // E.g. j2objc.annotations.ReflectionSupport.Level.FULL
       )
 
-    for (libName in annotationLibs) {
+    for (libName in compileOnlyLibs) {
       val lib = libs.findLibrary(libName).get()
       add("compileOnly", lib)
       add("testCompileOnly", lib)
