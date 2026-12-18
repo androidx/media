@@ -1761,15 +1761,11 @@ import org.jspecify.annotations.Nullable;
         break;
       case KEYCODE_MEDIA_NEXT:
       case KEYCODE_MEDIA_SKIP_FORWARD:
-        command =
-            () -> sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ true);
         break;
       case KEYCODE_MEDIA_PREVIOUS:
       case KEYCODE_MEDIA_SKIP_BACKWARD:
-        command =
-            () ->
-                sessionStub.seekToPreviousForControllerInfo(
-                    controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ false);
         break;
       case KEYCODE_MEDIA_FAST_FORWARD:
         command =
@@ -1796,6 +1792,31 @@ import org.jspecify.annotations.Nullable;
     command.run();
     sessionStub.getConnectedControllersManager().flushCommandQueue(controllerInfo);
     return true;
+  }
+
+  private void applyNextOrPreviousMediaButtonKeyEvent(
+      ControllerInfo controllerInfo, boolean isNext) {
+    ConnectedControllersManager<IBinder> controllersManager =
+        sessionStub.getConnectedControllersManager();
+    if (isNext) {
+      if (!controllersManager.isPlayerCommandAvailable(controllerInfo, Player.COMMAND_SEEK_TO_NEXT)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+        sessionStub.seekToNextMediaItemForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    } else {
+      if (!controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
+        sessionStub.seekToPreviousMediaItemForControllerInfo(
+            controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToPreviousForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    }
   }
 
   private void postOrRunOnApplicationHandler(Runnable runnable) {

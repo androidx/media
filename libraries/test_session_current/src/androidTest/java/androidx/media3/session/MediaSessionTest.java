@@ -23,6 +23,8 @@ import static android.view.KeyEvent.KEYCODE_MEDIA_PLAY;
 import static android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
 import static android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS;
 import static android.view.KeyEvent.KEYCODE_MEDIA_REWIND;
+import static android.view.KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD;
+import static android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD;
 import static android.view.KeyEvent.KEYCODE_MEDIA_STOP;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK;
 import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED;
@@ -31,6 +33,7 @@ import static androidx.media3.common.Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHAN
 import static androidx.media3.test.session.common.TestUtils.LONG_TIMEOUT_MS;
 import static androidx.media3.test.session.common.TestUtils.TIMEOUT_MS;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -110,6 +113,7 @@ public class MediaSessionTest {
   private TestHandler handler;
   private MediaSession session;
   private MediaController controller;
+  private @Nullable MediaController notificationController;
   private MockPlayer player;
 
   @Before
@@ -145,6 +149,10 @@ public class MediaSessionTest {
 
   @After
   public void tearDown() throws Exception {
+    if (notificationController != null) {
+      threadTestRule.getHandler().postAndSync(() -> notificationController.release());
+      notificationController = null;
+    }
     if ((controller != null)) {
       threadTestRule.getHandler().postAndSync(() -> controller.release());
     }
@@ -774,6 +782,101 @@ public class MediaSessionTest {
   }
 
   @Test
+  public void onMediaButtonEvent_previousWithoutPlayerCommand_seeksToPreviousItem()
+      throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        player.notifyAvailableCommandsChanged(
+            new Player.Commands.Builder()
+                .addAllCommands()
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_PREVIOUS)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipBackwardWithoutControllerCommand_seeksToPreviousItem()
+      throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        session.setAvailableCommands(
+            checkNotNull(session.getMediaNotificationControllerInfo()),
+            SessionCommands.EMPTY,
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_SKIP_BACKWARD)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_nextWithoutPlayerCommand_seeksToNextItem() throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        player.notifyAvailableCommandsChanged(
+            new Player.Commands.Builder()
+                .addAllCommands()
+                .remove(Player.COMMAND_SEEK_TO_NEXT)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_NEXT)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipForwardWithoutControllerCommand_seeksToNextItem()
+      throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        session.setAvailableCommands(
+            checkNotNull(session.getMediaNotificationControllerInfo()),
+            SessionCommands.EMPTY,
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_NEXT)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_SKIP_FORWARD)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
+  }
+
+  @Test
   public void
       onMediaButtonEvent_allSupportedKeys_notificationControllerNotConnected_dispatchesEventThroughFrameworkFallback()
           throws Exception {
@@ -1390,6 +1493,17 @@ public class MediaSessionTest {
     } finally {
       threadTestRule.getHandler().postAndSync(() -> player.get().release());
     }
+  }
+
+  private void connectMediaNotificationController() throws Exception {
+    Bundle connectionHints = new Bundle();
+    connectionHints.putBoolean(MediaController.KEY_MEDIA_NOTIFICATION_CONTROLLER_FLAG, true);
+    notificationController =
+        new MediaController.Builder(context, session.getToken())
+            .setConnectionHints(connectionHints)
+            .setApplicationLooper(handler.getLooper())
+            .buildAsync()
+            .get(TIMEOUT_MS, MILLISECONDS);
   }
 
   private static ControllerInfo createMediaButtonCaller() {

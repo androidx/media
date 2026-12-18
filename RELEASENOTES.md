@@ -396,6 +396,11 @@
         `androidx.mediarouter:mediarouter` `1.9.1` or later when also used by
         the app, avoiding `BadParcelableException` and `ClassCastException`
         crashes when unparceling route descriptor bundles on API 30+.
+    *   Fall back to `Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM` and
+        `Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM` on next/previous media button
+        key events and controller-restricted legacy skip actions when
+        `Player.COMMAND_SEEK_TO_PREVIOUS` or `Player.COMMAND_SEEK_TO_NEXT` is
+        unavailable.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.

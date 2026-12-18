@@ -183,17 +183,25 @@ import org.jspecify.annotations.Nullable;
  *       <li>In case the media key events are coming from another package ID than the package ID of
  *         the media app (events coming for instance from Bluetooth), a double tap generating two
  *         key events within a brief amount of time, is converted to {@link Player#seekToNext()}
+ *         (or {@link Player#seekToNextMediaItem()} if {@link Player#COMMAND_SEEK_TO_NEXT} is not
+ *         available)
  *         </li>
  *     </ul>
  *   </td>
  * </tr>
  * <tr>
  *   <td>{@link KeyEvent#KEYCODE_MEDIA_NEXT}</td>
- *   <td>{@link Player#seekToNext()}</td>
+ *   <td>
+ *     {@link Player#seekToNext()}, or {@link Player#seekToNextMediaItem()} if {@link
+ *     Player#COMMAND_SEEK_TO_NEXT} is not available
+ *   </td>
  * </tr>
  * <tr>
  *   <td>{@link KeyEvent#KEYCODE_MEDIA_PREVIOUS}</td>
- *   <td>{@link Player#seekToPrevious()}</td>
+ *   <td>
+ *     {@link Player#seekToPrevious()}, or {@link Player#seekToPreviousMediaItem()} if {@link
+ *     Player#COMMAND_SEEK_TO_PREVIOUS} is not available
+ *   </td>
  * </tr>
  * <tr>
  *   <td>{@link KeyEvent#KEYCODE_MEDIA_STOP}</td>

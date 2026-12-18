@@ -852,6 +852,45 @@ public class MediaSessionCallbackWithMediaControllerCompatTest {
   }
 
   @Test
+  public void
+      skipToPrevious_withoutControllerSeekToPreviousCommandAvailable_callsSeekToPreviousMediaItem()
+          throws Exception {
+    session =
+        new MediaSession.Builder(context, player)
+            .setId("skipToPrevious")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, ControllerInfo controller) {
+                    if (controller.getPackageName().equals(EXPECTED_CONTROLLER_PACKAGE_NAME)) {
+                      return immediateFuture(
+                          new MediaSession.ConnectionResult.AcceptedResultBuilder(
+                                  session, controller)
+                              .setAvailablePlayerCommands(
+                                  MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                                      .buildUpon()
+                                      .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                                      .build())
+                              .build());
+                    }
+                    return immediateFuture(MediaSession.ConnectionResult.reject());
+                  }
+                })
+            .build();
+    controller =
+        new RemoteMediaControllerCompat(
+            context,
+            MediaSessionCompat.Token.fromToken(session.getPlatformToken()),
+            /* waitForConnection= */ true);
+
+    controller.getTransportControls().skipToPrevious();
+
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
+  }
+
+  @Test
   public void skipToNext_withAllCommandsAvailable_callsSeekToNext() throws Exception {
     session =
         new MediaSession.Builder(context, player)
@@ -886,6 +925,44 @@ public class MediaSessionCallbackWithMediaControllerCompatTest {
 
     controller.getTransportControls().skipToNext();
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+  }
+
+  @Test
+  public void skipToNext_withoutControllerSeekToNextCommandAvailable_callsSeekToNextMediaItem()
+      throws Exception {
+    session =
+        new MediaSession.Builder(context, player)
+            .setId("skipToNext")
+            .setCallback(
+                new MediaSession.Callback() {
+                  @Override
+                  public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+                      MediaSession session, ControllerInfo controller) {
+                    if (controller.getPackageName().equals(EXPECTED_CONTROLLER_PACKAGE_NAME)) {
+                      return immediateFuture(
+                          new MediaSession.ConnectionResult.AcceptedResultBuilder(
+                                  session, controller)
+                              .setAvailablePlayerCommands(
+                                  MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                                      .buildUpon()
+                                      .remove(Player.COMMAND_SEEK_TO_NEXT)
+                                      .build())
+                              .build());
+                    }
+                    return immediateFuture(MediaSession.ConnectionResult.reject());
+                  }
+                })
+            .build();
+    controller =
+        new RemoteMediaControllerCompat(
+            context,
+            MediaSessionCompat.Token.fromToken(session.getPlatformToken()),
+            /* waitForConnection= */ true);
+
+    controller.getTransportControls().skipToNext();
+
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
   }
 
   @Test
