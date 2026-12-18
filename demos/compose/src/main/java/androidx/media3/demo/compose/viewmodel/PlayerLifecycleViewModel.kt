@@ -16,11 +16,14 @@
 
 package androidx.media3.demo.compose.viewmodel
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.os.Bundle
+import android.widget.FrameLayout
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.media3.cast.CastPlayer
+import androidx.media3.common.AdViewProvider
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -30,6 +33,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ima.ImaAdsLoader
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.util.EventLogger
+import com.google.ads.interactivemedia.v3.api.AdEvent
 import kotlin.math.max
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +63,17 @@ internal class PlayerLifecycleViewModel(
 
   private val _player = MutableStateFlow<Player?>(null)
   val player: StateFlow<Player?> = _player.asStateFlow()
+
+  // Held in the ViewModel (using the application Context) so it shares the same lifetime as
+  // adsLoader. IMA binds AdViewProvider.getAdViewGroup() once per ad session and cannot swap
+  // containers if a composable recreates its View across configuration changes or recompositions.
+  @SuppressLint("StaticFieldLeak") private val adViewGroup: FrameLayout = FrameLayout(application)
+  val adViewProvider: AdViewProvider = AdViewProvider { adViewGroup }
+
+  /**
+   * Invoked when the IMA ads loader reports a tap on empty ad space ([AdEvent.AdEventType.TAPPED]).
+   */
+  var onAdTapped: (() -> Unit)? = null
 
   private var adsLoader: ImaAdsLoader? = null
 
@@ -111,8 +126,7 @@ internal class PlayerLifecycleViewModel(
             DefaultMediaSourceFactory(getApplication<Application>())
               .setLocalAdInsertionComponents(
                 /* adsLoaderProvider= */ ::getAdsLoader,
-                // TODO: b/589690655 - Provide an attached ViewGroup for IMA ad UI and viewability.
-                /* adViewProvider= */ { null },
+                /* adViewProvider= */ adViewProvider,
               )
           )
           .build()
@@ -134,7 +148,16 @@ internal class PlayerLifecycleViewModel(
 
   private fun getAdsLoader(adsConfiguration: MediaItem.AdsConfiguration): ImaAdsLoader {
     // Reuse the ads loader across player instances, so that ad playback can resume.
-    val loader = adsLoader ?: ImaAdsLoader.Builder(getApplication()).build().also { adsLoader = it }
+    val loader =
+      adsLoader
+        ?: ImaAdsLoader.Builder(getApplication())
+          .setAdEventListener { event ->
+            if (event.type == AdEvent.AdEventType.TAPPED) {
+              onAdTapped?.invoke()
+            }
+          }
+          .build()
+          .also { adsLoader = it }
     // Attach the local ExoPlayer, which the player wraps when casting is enabled.
     loader.setPlayer(_localPlayer.value ?: _player.value)
     return loader
@@ -215,6 +238,7 @@ internal class PlayerLifecycleViewModel(
   fun releaseAdsLoader() {
     adsLoader?.release()
     adsLoader = null
+    adViewGroup.removeAllViews()
   }
 
   /**

@@ -443,6 +443,8 @@
         `WearUnsuitableOutputPlaybackSuppressionResolverListener` where playback
         paused by audio becoming noisy right before audio output became
         unsuitable would not auto-resume when a suitable output reconnected.
+    *   Add `AdOverlay` for displaying ad UI overlays from an `AdViewProvider`,
+        and an `ads` slot on `Player`.
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:
