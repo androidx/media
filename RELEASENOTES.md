@@ -1,6 +1,11 @@
 # Release notes
 
-### Unreleased changes
+## 1.12
+
+### 1.12.0-rc02 (2026-12-21)
+
+This release includes the following changes since
+[1.12.0-rc01](#1120-rc01-2026-11-25):
 
 *   Audio:
     *   Fix an issue during consecutive offloaded audio playback where
@@ -18,8 +23,6 @@
         output switcher, crashes when unparceling route descriptor bundles with
         unknown `Parcelable` classes or unexpected types, and accessibility
         click activation in `MediaRouteChooserDialog`.
-
-## 1.12
 
 ### 1.12.0-rc01 (2026-11-25)
 
