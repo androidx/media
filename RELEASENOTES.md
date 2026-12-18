@@ -389,6 +389,10 @@
     *   Fix an `IllegalArgumentException` in `SizeLimitedBitmapLoader` and
         `BitmapProcessor` when downscaling bitmaps with extreme aspect ratios
         whose shorter dimension would round down to 0 pixels.
+    *   Add a Gradle dependency constraint requiring
+        `androidx.mediarouter:mediarouter` `1.9.1` or later when also used by
+        the app, avoiding `BadParcelableException` and `ClassCastException`
+        crashes when unparceling route descriptor bundles on API 30+.
 *   UI:
     *   Fix `SubtitleView` drawing text sizes in dp, such as TTML `px` font
         sizes, as pixels, which made them too small on most screens.
