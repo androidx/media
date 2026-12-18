@@ -156,6 +156,7 @@ public final class Flags {
    *   <li>{@link #FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP}
    *   <li>{@link #FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER}
    *   <li>{@link #FLAG_REUSE_PERMANENT_REDIRECTED_URI}
+   *   <li>{@link #FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS}
    * </ul>
    */
   @Documented
@@ -203,6 +204,7 @@ public final class Flags {
         FLAG_USE_FIRST_SAMPLE_FLAG_FOR_OPUS_PRE_SKIP,
         FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER,
         FLAG_REUSE_PERMANENT_REDIRECTED_URI,
+        FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS,
       })
   public @interface Flag {}
 
@@ -669,7 +671,21 @@ public final class Flags {
   @ExperimentalApi // TODO(b/595956834): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_REUSE_PERMANENT_REDIRECTED_URI = 39;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 40;
+  /**
+   * Flag to remove legacy {@code MediaBrowserCompat} controllers from {@code
+   * MediaSessionServiceLegacyStub} when all accepted connections for a client process disconnect or
+   * fail to get a library root.
+   *
+   * <p>When enabled, {@code MediaSessionServiceLegacyStub} removes the shared legacy browser
+   * controller and calls {@code MediaSession.Callback.onDisconnected()} once the last accepted
+   * {@code MediaBrowserCompat} connection for a {@code RemoteUserInfo} disconnects, its binder
+   * dies, or its {@code onGetLibraryRoot()} fails. When disabled, legacy browser controllers are
+   * kept until the session is released.
+   */
+  @ExperimentalApi // TODO(b/597717570): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS = 40;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 41;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 

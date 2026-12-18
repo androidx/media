@@ -392,6 +392,17 @@
     *   Trigger `Player.Listener.onTracksChanged` on period transitions in
         `MediaController` even when the new period has equal non-empty `Tracks`,
         matching `ExoPlayer` and the documented `Player.Listener` contract.
+    *   Fix an issue where `MediaSession.Callback.onDisconnected` was not called
+        when a legacy `MediaBrowserCompat` disconnected from a
+        `MediaSessionService` or `MediaLibraryService`, and where the controller
+        remained in `MediaLibrarySession.getConnectedControllers()`. The
+        callback is called when the last `MediaBrowserCompat` of a client
+        process (or client package below API 28) disconnects. It is not called
+        for a process that also connected a platform `MediaBrowser`, or whose
+        `MediaBrowserCompat` disconnected before its connection completed
+        ([#3514](https://github.com/androidx/media/issues/3514)). This is
+        guarded by `Flags.FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS`,
+        which is enabled in canary mode.
     *   Fix an `IllegalArgumentException` in `SizeLimitedBitmapLoader` and
         `BitmapProcessor` when downscaling bitmaps with extreme aspect ratios
         whose shorter dimension would round down to 0 pixels.

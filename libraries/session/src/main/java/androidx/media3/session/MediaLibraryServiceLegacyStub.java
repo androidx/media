@@ -96,9 +96,16 @@ import org.jspecify.annotations.Nullable;
       haveRoot.block();
     } catch (InterruptedException e) {
       Log.e(TAG, "Couldn't get a result from onGetRoot", e);
+      removeAcceptedConnection(browserInfo);
       return null;
     }
-    return rootReference.get();
+    @Nullable BrowserRoot root = rootReference.get();
+    if (root == null) {
+      // The connection is rejected after super.onGetRoot() has counted it as accepted. Removing it
+      // only removes the controller if no other accepted connection uses it.
+      removeAcceptedConnection(browserInfo);
+    }
+    return root;
   }
 
   private void getRootOnHandler(

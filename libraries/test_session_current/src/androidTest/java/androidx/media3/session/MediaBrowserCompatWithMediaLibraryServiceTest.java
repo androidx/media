@@ -75,10 +75,14 @@ import static androidx.media3.test.session.common.TestUtils.SERVICE_CONNECTION_T
 import static androidx.media3.test.session.common.TestUtils.TIMEOUT_MS;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.content.ComponentName;
+import android.media.browse.MediaBrowser.ConnectionCallback;
 import android.os.Bundle;
+import android.os.HandlerThread;
+import android.service.media.MediaBrowserService;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaBrowserCompat.CustomActionCallback;
 import android.support.v4.media.MediaBrowserCompat.ItemCallback;
@@ -88,17 +92,26 @@ import android.support.v4.media.MediaBrowserCompat.SubscriptionCallback;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 import android.text.TextUtils;
+import androidx.media3.common.Flags;
+import androidx.media3.session.MediaLibraryService.LibraryParams;
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession;
+import androidx.media3.session.MediaSession.ControllerInfo;
 import androidx.media3.test.session.common.MediaBrowserConstants;
+import androidx.media3.test.session.common.TestHandler;
 import androidx.media3.test.session.common.TestUtils;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.ext.truth.os.BundleSubject;
 import androidx.test.filters.LargeTest;
 import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -109,9 +122,24 @@ import org.junit.runner.RunWith;
 public class MediaBrowserCompatWithMediaLibraryServiceTest
     extends MediaBrowserCompatWithMediaSessionServiceTest {
 
+  private final List<android.media.browse.MediaBrowser> platformBrowsers = new ArrayList<>();
+
+  @After
+  public void cleanUpPlatformBrowsers() {
+    for (android.media.browse.MediaBrowser platformBrowser : platformBrowsers) {
+      platformBrowser.disconnect();
+    }
+    platformBrowsers.clear();
+  }
+
   @Override
   ComponentName getServiceComponent() {
     return MOCK_MEDIA3_LIBRARY_SERVICE;
+  }
+
+  @Override
+  ComponentName getLocalServiceComponent() {
+    return new ComponentName(context, LocalMockMediaLibraryService.class);
   }
 
   @Test
@@ -1265,5 +1293,445 @@ public class MediaBrowserCompatWithMediaLibraryServiceTest
     String root = browserCompat.getRoot();
 
     assertThat(root).isEqualTo(ROOT_ID);
+  }
+
+  @Test
+  public void connect_onGetLibraryRootError_removesController() throws Exception {
+    RecordingLegacySessionCallback callback =
+        new RecordingLegacySessionCallback() {
+          @Override
+          public ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> onGetLibraryRoot(
+              MediaLibrarySession session, ControllerInfo browser, @Nullable LibraryParams params) {
+            return immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED));
+          }
+        };
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+
+    connectLocalBrowserExpectingFailure(/* rootHints= */ Bundle.EMPTY);
+
+    assertThat(callback.awaitDisconnected(TIMEOUT_MS)).isTrue();
+    assertThat(callback.connectedControllers).hasSize(1);
+    assertThat(callback.disconnectedControllers)
+        .containsExactlyElementsIn(callback.connectedControllers);
+    assertThat(callback.isControllerConnected(callback.connectedControllers.get(0))).isFalse();
+  }
+
+  @Test
+  public void disconnect_flagDisabled_keepsControllerConnected() throws Exception {
+    Flags.disableFlag(Flags.FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS);
+    RecordingLegacySessionCallback callback = new RecordingLegacySessionCallback();
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    MediaBrowserCompat browser = connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+
+    browser.disconnect();
+
+    assertThat(callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+    assertThat(callback.disconnectedControllers).isEmpty();
+    assertThat(callback.isControllerConnected(browserController)).isTrue();
+  }
+
+  @Test
+  public void connect_onGetLibraryRootErrorAndFlagDisabled_keepsController() throws Exception {
+    Flags.disableFlag(Flags.FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS);
+    RecordingLegacySessionCallback callback =
+        new RecordingLegacySessionCallback() {
+          @Override
+          public ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> onGetLibraryRoot(
+              MediaLibrarySession session, ControllerInfo browser, @Nullable LibraryParams params) {
+            return immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED));
+          }
+        };
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+
+    connectLocalBrowserExpectingFailure(/* rootHints= */ Bundle.EMPTY);
+
+    assertThat(callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+    assertThat(callback.connectedControllers).hasSize(1);
+    assertThat(callback.disconnectedControllers).isEmpty();
+    assertThat(callback.isControllerConnected(callback.connectedControllers.get(0))).isTrue();
+  }
+
+  @Test
+  public void connect_secondBrowserGetLibraryRootError_keepsFirstConnected() throws Exception {
+    RecordingLibrarySessionCallback callback =
+        new RecordingLibrarySessionCallback(/* failRecentLibraryRoot= */ true);
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    Bundle recentRootHints = new Bundle();
+    recentRootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true);
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+
+    connectLocalBrowserExpectingFailure(recentRootHints);
+
+    assertThat(callback.isControllerConnected(browserController)).isTrue();
+    assertThat(callback.disconnectedControllers).isEmpty();
+  }
+
+  @Test
+  public void disconnect_afterSecondBrowserGetLibraryRootError_callsOnDisconnected()
+      throws Exception {
+    RecordingLibrarySessionCallback callback =
+        new RecordingLibrarySessionCallback(/* failRecentLibraryRoot= */ true);
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    MediaBrowserCompat browser1 = connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    Bundle recentRootHints = new Bundle();
+    recentRootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true);
+    MediaBrowserCompat browser2 = connectLocalBrowserExpectingFailure(recentRootHints);
+    browser2.disconnect();
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+
+    browser1.disconnect();
+
+    assertThat(callback.awaitDisconnected(TIMEOUT_MS)).isTrue();
+    assertThat(callback.disconnectedControllers).containsExactly(browserController);
+    assertThat(callback.isControllerConnected(browserController)).isFalse();
+  }
+
+  @Test
+  public void connect_platformBrowserThenRejectedSecondConnect_keepsFirstConnected()
+      throws Exception {
+    RecordingLibrarySessionCallback callback =
+        new RecordingLibrarySessionCallback(/* failRecentLibraryRoot= */ true);
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    connectLocalPlatformBrowser();
+    Bundle recentRootHints = new Bundle();
+    recentRootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true);
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+
+    connectLocalBrowserExpectingFailure(recentRootHints);
+
+    assertThat(callback.isControllerConnected(browserController)).isTrue();
+    assertThat(callback.disconnectedControllers).isEmpty();
+  }
+
+  @Test
+  public void disconnect_whileOtherBrowserOfSameProcessIsPending_keepsControllerConnected()
+      throws Exception {
+    try (PendingBrowserSetup setup = setUpPendingSecondBrowser()) {
+
+      setup.browser1.disconnect();
+
+      // The pending browser is still blocked.
+      assertThat(setup.callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+      assertThat(setup.browser2ConnectedLatch.getCount()).isEqualTo(1);
+      assertThat(setup.callback.isControllerConnected(setup.browserController)).isTrue();
+    }
+  }
+
+  @Test
+  public void getItem_onLateRegisteredBrowserAfterFirstBrowserDisconnects_returnsItem()
+      throws Exception {
+    try (PendingBrowserSetup setup = setUpPendingSecondBrowser()) {
+      setup.browser1.disconnect();
+      assertThat(setup.callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+      // Unblock browser that was blocked after onGetRoot but before completing the connection.
+      setup.unblockPendingBrowser();
+      assertThat(setup.browser2ConnectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS))
+          .isTrue();
+      CountDownLatch itemLoadedLatch = new CountDownLatch(1);
+      AtomicReference<MediaItem> loadedItemRef = new AtomicReference<>();
+
+      setup.browser2.getItem(
+          ROOT_ID,
+          new ItemCallback() {
+            @Override
+            public void onItemLoaded(MediaItem item) {
+              loadedItemRef.set(item);
+              itemLoadedLatch.countDown();
+            }
+          });
+
+      assertThat(itemLoadedLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+      assertThat(loadedItemRef.get().getMediaId()).isEqualTo(ROOT_ID);
+    }
+  }
+
+  @Test
+  public void disconnect_afterPendingBrowserRegisters_callsOnDisconnected() throws Exception {
+    try (PendingBrowserSetup setup = setUpPendingSecondBrowser()) {
+      setup.browser1.disconnect();
+      assertThat(setup.callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+      // Unblock browser that was blocked after onGetRoot but before completing the connection.
+      setup.unblockPendingBrowser();
+      assertThat(setup.browser2ConnectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS))
+          .isTrue();
+
+      setup.browser2.disconnect();
+
+      assertThat(setup.callback.awaitDisconnected(TIMEOUT_MS)).isTrue();
+      assertThat(setup.callback.disconnectedControllers).containsExactly(setup.browserController);
+      assertThat(setup.callback.isControllerConnected(setup.browserController)).isFalse();
+    }
+  }
+
+  @Test
+  public void disconnect_compatBrowserWithPlatformBrowserInSameProcess_keepsControllerConnected()
+      throws Exception {
+    RecordingLibrarySessionCallback callback = new RecordingLibrarySessionCallback();
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    connectLocalPlatformBrowser();
+    MediaBrowserCompat compatBrowser = connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+
+    compatBrowser.disconnect();
+
+    assertThat(callback.awaitDisconnected(NO_RESPONSE_TIMEOUT_MS)).isFalse();
+    assertThat(callback.isControllerConnected(browserController)).isTrue();
+  }
+
+  @Test
+  public void disconnect_afterSecondBrowserConnectionRejected_callsOnDisconnectedOnce()
+      throws Exception {
+    String rejectConnectionKey = "rejectConnection";
+    RecordingLegacySessionCallback callback =
+        new RecordingLegacySessionCallback() {
+          @Override
+          public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
+              MediaSession session, ControllerInfo controller) {
+            ListenableFuture<MediaSession.ConnectionResult> connectionResult =
+                super.onConnectAsync(session, controller);
+            if (controller.getConnectionHints().getBoolean(rejectConnectionKey)) {
+              return immediateFuture(MediaSession.ConnectionResult.reject());
+            }
+            return connectionResult;
+          }
+        };
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    MediaBrowserCompat browser1 = connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    Bundle rejectedRootHints = new Bundle();
+    rejectedRootHints.putBoolean(rejectConnectionKey, true);
+    connectLocalBrowserExpectingFailure(rejectedRootHints);
+    ControllerInfo browserController = callback.connectedControllers.get(0);
+    assertThat(callback.connectedControllers).hasSize(2);
+    assertThat(callback.isControllerConnected(browserController)).isTrue();
+    assertThat(callback.disconnectedControllers).isEmpty();
+
+    browser1.disconnect();
+
+    assertThat(callback.awaitDisconnected(TIMEOUT_MS)).isTrue();
+    assertThat(callback.disconnectedControllers).containsExactly(browserController);
+    assertThat(callback.isControllerConnected(browserController)).isFalse();
+  }
+
+  @CanIgnoreReturnValue
+  private MediaBrowserCompat connectLocalBrowser(Bundle rootHints) throws Exception {
+    CountDownLatch connectedLatch = new CountDownLatch(1);
+    MediaBrowserCompat browser =
+        createLocalBrowser(
+            new MediaBrowserCompat.ConnectionCallback() {
+              @Override
+              public void onConnected() {
+                connectedLatch.countDown();
+              }
+            },
+            rootHints);
+    browser.connect();
+    assertThat(connectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    return browser;
+  }
+
+  @CanIgnoreReturnValue
+  private MediaBrowserCompat connectLocalBrowserExpectingFailure(Bundle rootHints)
+      throws Exception {
+    CountDownLatch failedLatch = new CountDownLatch(1);
+    MediaBrowserCompat browser =
+        createLocalBrowser(
+            new MediaBrowserCompat.ConnectionCallback() {
+              @Override
+              public void onConnectionFailed() {
+                failedLatch.countDown();
+              }
+            },
+            rootHints);
+    browser.connect();
+    assertThat(failedLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    return browser;
+  }
+
+  @CanIgnoreReturnValue
+  private android.media.browse.MediaBrowser connectLocalPlatformBrowser() throws Exception {
+    CountDownLatch connectedLatch = new CountDownLatch(1);
+    android.media.browse.MediaBrowser platformBrowser =
+        handler.postAndSync(() ->
+            new android.media.browse.MediaBrowser(
+                context,
+                getLocalServiceComponent(),
+                new ConnectionCallback() {
+                  @Override
+                  public void onConnected() {
+                    connectedLatch.countDown();
+                  }
+                },
+                /* rootHints= */ Bundle.EMPTY));
+    platformBrowsers.add(platformBrowser);
+    platformBrowser.connect();
+    assertThat(connectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS)).isTrue();
+    return platformBrowser;
+  }
+
+  private PendingBrowserSetup setUpPendingSecondBrowser() throws Exception {
+    // The thread of the second browser is blocked once the service has accepted the browser in
+    // onGetRoot. This keeps the browser pending, because it can't register its callback messenger.
+    HandlerThread pendingBrowserThread = new HandlerThread("pendingBrowser");
+    pendingBrowserThread.start();
+    TestHandler pendingBrowserHandler = new TestHandler(pendingBrowserThread.getLooper());
+    CountDownLatch unblockPendingBrowserLatch = new CountDownLatch(1);
+    CountDownLatch pendingBrowserRootRequestedLatch = new CountDownLatch(1);
+    String pendingBrowserKey = "pendingBrowser";
+    RecordingLibrarySessionCallback callback =
+        new RecordingLibrarySessionCallback() {
+          @Override
+          public ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> onGetLibraryRoot(
+              MediaLibrarySession session, ControllerInfo browser, @Nullable LibraryParams params) {
+            if (params != null && params.extras.getBoolean(pendingBrowserKey)) {
+              pendingBrowserHandler.post(() -> {
+                try {
+                  // Blocking the next message prevents the browser from registering its
+                  // callback messenger (CLIENT_MSG_REGISTER_CALLBACK_MESSENGER) and hence
+                  // completing the connection.
+                  unblockPendingBrowserLatch.await();
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                }
+              });
+              pendingBrowserRootRequestedLatch.countDown();
+            }
+            return super.onGetLibraryRoot(session, browser, params);
+          }
+        };
+    TestServiceRegistry.getInstance().setSessionCallback(callback);
+    connectLocalServiceForStart();
+    MediaBrowserCompat browser1 = connectLocalBrowser(/* rootHints= */ Bundle.EMPTY);
+    Bundle pendingBrowserRootHints = new Bundle();
+    pendingBrowserRootHints.putBoolean(pendingBrowserKey, true);
+    CountDownLatch browser2ConnectedLatch = new CountDownLatch(1);
+    MediaBrowserCompat browser2 =
+        pendingBrowserHandler.postAndSync(() ->
+            new MediaBrowserCompat(
+                context,
+                getLocalServiceComponent(),
+                new MediaBrowserCompat.ConnectionCallback() {
+                  @Override
+                  public void onConnected() {
+                    browser2ConnectedLatch.countDown();
+                  }
+                },
+                pendingBrowserRootHints));
+    PendingBrowserSetup setup =
+        new PendingBrowserSetup(
+            callback,
+            callback.connectedControllers.get(0),
+            browser1,
+            browser2,
+            browser2ConnectedLatch,
+            unblockPendingBrowserLatch,
+            pendingBrowserHandler,
+            pendingBrowserThread);
+    boolean pendingBrowserReady = false;
+    try {
+      browser2.connect();
+      assertThat(
+              pendingBrowserRootRequestedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS))
+          .isTrue();
+      pendingBrowserReady = true;
+    } finally {
+      if (!pendingBrowserReady) {
+        setup.close(/* waitForConnection= */ false);
+      }
+    }
+    return setup;
+  }
+
+  private static final class PendingBrowserSetup implements AutoCloseable {
+
+    final RecordingLibrarySessionCallback callback;
+    final ControllerInfo browserController;
+    final MediaBrowserCompat browser1;
+    final MediaBrowserCompat browser2;
+    final CountDownLatch browser2ConnectedLatch;
+    private final CountDownLatch unblockPendingBrowserLatch;
+    private final TestHandler pendingBrowserHandler;
+    private final HandlerThread pendingBrowserThread;
+
+    PendingBrowserSetup(
+        RecordingLibrarySessionCallback callback,
+        ControllerInfo browserController,
+        MediaBrowserCompat browser1,
+        MediaBrowserCompat browser2,
+        CountDownLatch browser2ConnectedLatch,
+        CountDownLatch unblockPendingBrowserLatch,
+        TestHandler pendingBrowserHandler,
+        HandlerThread pendingBrowserThread) {
+      this.callback = callback;
+      this.browserController = browserController;
+      this.browser1 = browser1;
+      this.browser2 = browser2;
+      this.browser2ConnectedLatch = browser2ConnectedLatch;
+      this.unblockPendingBrowserLatch = unblockPendingBrowserLatch;
+      this.pendingBrowserHandler = pendingBrowserHandler;
+      this.pendingBrowserThread = pendingBrowserThread;
+    }
+
+    void unblockPendingBrowser() {
+      unblockPendingBrowserLatch.countDown();
+    }
+
+    @Override
+    public void close() throws Exception {
+      close(/* waitForConnection= */ true);
+    }
+
+    private void close(boolean waitForConnection) throws Exception {
+      unblockPendingBrowserLatch.countDown();
+      try {
+        if (waitForConnection) {
+          browser2ConnectedLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS);
+        }
+        pendingBrowserHandler.postAndSync(browser2::disconnect);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        pendingBrowserHandler.post(browser2::disconnect);
+      } finally {
+        pendingBrowserThread.quitSafely();
+      }
+    }
+  }
+
+  private static class RecordingLibrarySessionCallback extends RecordingLegacySessionCallback {
+
+    private final boolean failRecentLibraryRoot;
+
+    RecordingLibrarySessionCallback() {
+      this(/* failRecentLibraryRoot= */ false);
+    }
+
+    RecordingLibrarySessionCallback(boolean failRecentLibraryRoot) {
+      this.failRecentLibraryRoot = failRecentLibraryRoot;
+    }
+
+    @Override
+    public ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> onGetLibraryRoot(
+        MediaLibrarySession session, ControllerInfo browser, @Nullable LibraryParams params) {
+      if (failRecentLibraryRoot && params != null && params.isRecent) {
+        return immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED));
+      }
+      return super.onGetLibraryRoot(session, browser, params);
+    }
+
+    @Override
+    public ListenableFuture<LibraryResult<androidx.media3.common.MediaItem>> onGetItem(
+        MediaLibrarySession session, ControllerInfo browser, String mediaId) {
+      return immediateFuture(
+          LibraryResult.ofItem(MockMediaLibraryService.ROOT_ITEM, /* params= */ null));
+    }
   }
 }

@@ -100,11 +100,13 @@ public class MediaBrowserCompatProviderService extends Service {
     @Override
     public void connect(String browserId, boolean waitForConnection) throws RemoteException {
       MediaBrowserCompat browser = mediaBrowserCompatMap.get(browserId);
+      TestBrowserConnectionCallback callback = connectionCallbackMap.get(browserId);
+      if (waitForConnection) {
+        callback.connectionLatch = new CountDownLatch(1);
+      }
       browser.connect();
 
       if (waitForConnection) {
-        TestBrowserConnectionCallback callback = connectionCallbackMap.get(browserId);
-
         boolean connected = false;
         try {
           connected = callback.connectionLatch.await(SERVICE_CONNECTION_TIMEOUT_MS, MILLISECONDS);
@@ -190,7 +192,7 @@ public class MediaBrowserCompatProviderService extends Service {
   }
 
   private class TestBrowserConnectionCallback extends ConnectionCallback {
-    private CountDownLatch connectionLatch = new CountDownLatch(1);
+    private volatile CountDownLatch connectionLatch = new CountDownLatch(1);
 
     @Override
     public void onConnected() {

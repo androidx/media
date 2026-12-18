@@ -1789,8 +1789,14 @@ public class MediaSession {
      * Called when a controller is disconnected.
      *
      * <p>Interoperability: For legacy controllers, this is called when the controller doesn't send
-     * any command for a while. It's because there were no explicit disconnection in legacy
-     * controller APIs.
+     * any command for a while, because there is no explicit disconnection in legacy controller
+     * APIs. For legacy {@code android.support.v4.media.MediaBrowserCompat} browsers connected to a
+     * {@link MediaSessionService}, {@link #onConnect} is called once per browser while this method
+     * is called at most once per client process (per client package below API 28), when the last
+     * browser of that process disconnects, with the {@link ControllerInfo} of the first connection.
+     * It is not called for a process that also connected a platform {@link
+     * android.media.browse.MediaBrowser}, or whose {@code MediaBrowserCompat} disconnected before
+     * its connection completed.
      *
      * @param session The session for this event.
      * @param controller The {@linkplain ControllerInfo controller} information.

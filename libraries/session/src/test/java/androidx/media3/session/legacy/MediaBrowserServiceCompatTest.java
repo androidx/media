@@ -16,6 +16,7 @@
 package androidx.media3.session.legacy;
 
 import static androidx.media3.session.legacy.MediaBrowserProtocol.CLIENT_MSG_REGISTER_CALLBACK_MESSENGER;
+import static androidx.media3.session.legacy.MediaBrowserProtocol.CLIENT_MSG_UNREGISTER_CALLBACK_MESSENGER;
 import static androidx.media3.session.legacy.MediaBrowserProtocol.DATA_PACKAGE_NAME;
 import static androidx.media3.session.legacy.MediaBrowserProtocol.EXTRA_CLIENT_VERSION;
 import static com.google.common.truth.Truth.assertThat;
@@ -25,12 +26,14 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.DeadObjectException;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
 import android.os.RemoteException;
 import androidx.media3.session.legacy.MediaBrowserServiceCompat.BrowserRoot;
+import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.util.ArrayList;
 import java.util.List;
@@ -71,6 +74,37 @@ public class MediaBrowserServiceCompatTest {
     assertThat(clientBinder.linkedDeathRecipients).isEmpty();
     assertThat(service.connections).isEmpty();
     assertThat(service.pendingConnections).isEmpty();
+  }
+
+  @Test
+  public void onDestroy_followedByBinderDied_doesNotNotifyConnectionRemoved() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+    IBinder.DeathRecipient deathRecipient = clientBinder.linkedDeathRecipients.get(0);
+
+    service.onDestroy();
+    deathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(service.removedConnections).isEmpty();
+  }
+
+  @Test
+  public void onDestroy_backgroundThreadThenBinderDiedBeforeIdle_doesNotNotifyConnectionRemoved()
+      throws Exception {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+    IBinder.DeathRecipient deathRecipient = clientBinder.linkedDeathRecipients.get(0);
+
+    runOnBackgroundThread(service::onDestroy);
+    deathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(service.removedConnections).isEmpty();
+    assertThat(clientBinder.linkedDeathRecipients).isEmpty();
+    assertThat(service.connections).isEmpty();
   }
 
   @Test
@@ -142,7 +176,117 @@ public class MediaBrowserServiceCompatTest {
   }
 
   @Test
-  public void registerCallbacks_linkToDeathThrows_removesConnection() {
+  public void unregisterCallbacks_singleConnection_notifiesConnectionRemoved() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+
+    sendUnregisterMessage(service, clientBinder);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(clientBinder.linkedDeathRecipients).isEmpty();
+    assertThat(service.connections).isEmpty();
+    assertThat(service.removedConnections).hasSize(1);
+    assertThat(service.removedConnections.get(0).getPackageName()).isEqualTo("com.example.browser");
+  }
+
+  @Test
+  public void unregisterCallbacks_multipleConnectionsSameUser_notifiesForEachConnection() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder firstClientBinder = new FakeBinder();
+    FakeBinder secondClientBinder = new FakeBinder();
+    registerClient(service, firstClientBinder);
+    registerClient(service, secondClientBinder);
+    sendUnregisterMessage(service, firstClientBinder);
+    shadowOf(Looper.getMainLooper()).idle();
+    int removedCountAfterFirstUnregister = service.removedConnections.size();
+    int connectionCountAfterFirstUnregister = service.connections.size();
+
+    sendUnregisterMessage(service, secondClientBinder);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(removedCountAfterFirstUnregister).isEqualTo(1);
+    assertThat(connectionCountAfterFirstUnregister).isEqualTo(1);
+    assertThat(firstClientBinder.linkedDeathRecipients).isEmpty();
+    assertThat(secondClientBinder.linkedDeathRecipients).isEmpty();
+    assertThat(service.connections).isEmpty();
+    assertThat(service.removedConnections).hasSize(2);
+    assertThat(service.removedConnections.get(0)).isEqualTo(service.removedConnections.get(1));
+  }
+
+  @Test
+  public void unregisterCallbacks_unknownOrAlreadyRemovedConnection_doesNotNotify() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+    sendUnregisterMessage(service, clientBinder);
+    shadowOf(Looper.getMainLooper()).idle();
+    int removedCountAfterFirstUnregister = service.removedConnections.size();
+
+    sendUnregisterMessage(service, clientBinder);
+    sendUnregisterMessage(service, new FakeBinder());
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(removedCountAfterFirstUnregister).isEqualTo(1);
+    assertThat(service.removedConnections).hasSize(1);
+  }
+
+  @Test
+  public void binderDied_singleConnection_notifiesConnectionRemoved() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+    IBinder.DeathRecipient deathRecipient = clientBinder.linkedDeathRecipients.get(0);
+
+    deathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(service.connections).isEmpty();
+    assertThat(service.removedConnections).hasSize(1);
+    assertThat(service.removedConnections.get(0).getPackageName()).isEqualTo("com.example.browser");
+  }
+
+  @Test
+  public void binderDied_multipleConnectionsSameUser_notifiesForEachConnection() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder firstClientBinder = new FakeBinder();
+    FakeBinder secondClientBinder = new FakeBinder();
+    registerClient(service, firstClientBinder);
+    registerClient(service, secondClientBinder);
+    IBinder.DeathRecipient firstDeathRecipient = firstClientBinder.linkedDeathRecipients.get(0);
+    IBinder.DeathRecipient secondDeathRecipient = secondClientBinder.linkedDeathRecipients.get(0);
+    firstDeathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+    int removedCountAfterFirstDeath = service.removedConnections.size();
+    int connectionCountAfterFirstDeath = service.connections.size();
+
+    secondDeathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(removedCountAfterFirstDeath).isEqualTo(1);
+    assertThat(connectionCountAfterFirstDeath).isEqualTo(1);
+    assertThat(service.connections).isEmpty();
+    assertThat(service.removedConnections).hasSize(2);
+    assertThat(service.removedConnections.get(0)).isEqualTo(service.removedConnections.get(1));
+  }
+
+  @Test
+  public void binderDied_afterUnregisterCallbacks_notifiesOnce() {
+    TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
+    FakeBinder clientBinder = new FakeBinder();
+    registerClient(service, clientBinder);
+    IBinder.DeathRecipient deathRecipient = clientBinder.linkedDeathRecipients.get(0);
+    sendUnregisterMessage(service, clientBinder);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    deathRecipient.binderDied();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(service.removedConnections).hasSize(1);
+  }
+
+  @Test
+  public void registerCallbacks_linkToDeathThrows_removesConnectionAndNotifies() {
     TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
     FakeBinder deadClientBinder = new FakeBinder(/* throwOnLinkToDeath= */ true);
 
@@ -150,10 +294,12 @@ public class MediaBrowserServiceCompatTest {
     shadowOf(Looper.getMainLooper()).idle();
 
     assertThat(service.connections).isEmpty();
+    assertThat(service.removedConnections).hasSize(1);
+    assertThat(service.removedConnections.get(0).getPackageName()).isEqualTo("com.example.browser");
   }
 
   @Test
-  public void registerCallbacks_secondClientLinkToDeathThrows_keepsFirstConnection() {
+  public void registerCallbacks_secondClientLinkToDeathThrows_notifiesAndKeepsFirstConnection() {
     TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
     FakeBinder firstClientBinder = new FakeBinder();
     registerClient(service, firstClientBinder);
@@ -164,10 +310,11 @@ public class MediaBrowserServiceCompatTest {
 
     assertThat(service.connections).hasSize(1);
     assertThat(firstClientBinder.linkedDeathRecipients).hasSize(1);
+    assertThat(service.removedConnections).hasSize(1);
   }
 
   @Test
-  public void registerCallbacks_sameBinderRegisteredAgain_unlinksPreviousDeathRecipient() {
+  public void registerCallbacks_sameBinderRegisteredAgain_unlinksPreviousAndDoesNotNotify() {
     TestMediaBrowserServiceCompat service = new TestMediaBrowserServiceCompat();
     FakeBinder clientBinder = new FakeBinder();
     registerClient(service, clientBinder);
@@ -177,6 +324,7 @@ public class MediaBrowserServiceCompatTest {
 
     assertThat(service.connections).hasSize(1);
     assertThat(clientBinder.linkedDeathRecipients).hasSize(1);
+    assertThat(service.removedConnections).isEmpty();
   }
 
   private static void registerClient(TestMediaBrowserServiceCompat service, FakeBinder binder) {
@@ -200,6 +348,14 @@ public class MediaBrowserServiceCompatTest {
       TestMediaBrowserServiceCompat service, FakeBinder binder) {
     Handler handler = service.handler;
     handler.sendMessage(createRegisterMessage(binder));
+  }
+
+  private static void sendUnregisterMessage(
+      TestMediaBrowserServiceCompat service, FakeBinder binder) {
+    Message msg = Message.obtain(/* h= */ null, CLIENT_MSG_UNREGISTER_CALLBACK_MESSENGER);
+    msg.replyTo = new Messenger(binder);
+    Handler handler = service.handler;
+    handler.sendMessage(msg);
   }
 
   private static void runOnBackgroundThread(Runnable runnable) throws InterruptedException {
@@ -247,6 +403,7 @@ public class MediaBrowserServiceCompatTest {
   }
 
   private static final class TestMediaBrowserServiceCompat extends MediaBrowserServiceCompat {
+    final List<RemoteUserInfo> removedConnections = new ArrayList<>();
     int onGetRootCallCount;
     boolean destroyFromBackgroundThreadInOnGetRoot;
 
@@ -268,6 +425,11 @@ public class MediaBrowserServiceCompatTest {
     public void onLoadChildren(
         @Nullable String parentId, Result<List<MediaBrowserCompat.MediaItem>> result) {
       result.sendResult(/* result= */ null);
+    }
+
+    @Override
+    public void onConnectionRemoved(RemoteUserInfo browserInfo) {
+      removedConnections.add(browserInfo);
     }
   }
 }

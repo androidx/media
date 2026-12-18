@@ -250,11 +250,16 @@ public abstract class MediaBrowserServiceCompat extends Service {
       if (released) {
         return null;
       }
+      int clientPid =
+          Build.VERSION.SDK_INT >= 28
+              ? checkNotNull(serviceFwk).getCurrentBrowserInfo().getPid()
+              : UNKNOWN_PID;
+      return onGetRoot(clientPackageName, clientPid, clientUid, rootHints);
+    }
+
+    private @Nullable BrowserRoot onGetRoot(
+        String clientPackageName, int clientPid, int clientUid, @Nullable Bundle rootHints) {
       Bundle rootExtras = null;
-      int clientPid = UNKNOWN_PID;
-      if (Build.VERSION.SDK_INT >= 28) {
-        clientPid = checkNotNull(serviceFwk).getCurrentBrowserInfo().getPid();
-      }
       if (rootHints != null && rootHints.getInt(EXTRA_CLIENT_VERSION, 0) != 0) {
         rootHints.remove(EXTRA_CLIENT_VERSION);
         messenger = new Messenger(handler);
@@ -635,7 +640,10 @@ public abstract class MediaBrowserServiceCompat extends Service {
           new Runnable() {
             @Override
             public void run() {
-              connections.remove(checkNotNull(callbacks).asBinder());
+              ConnectionRecord old = connections.remove(checkNotNull(callbacks).asBinder());
+              if (old != null) {
+                notifyConnectionRemovedOnHandler(old.browserInfo);
+              }
             }
           });
     }
@@ -874,6 +882,8 @@ public abstract class MediaBrowserServiceCompat extends Service {
               ConnectionRecord old = connections.remove(b);
               if (old != null) {
                 b.unlinkToDeath(old, 0);
+                // Not reported as removed: the same browser re-registers, and a missed removal can
+                // only keep a controller for longer.
               }
 
               ConnectionRecord connection = null;
@@ -908,6 +918,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
               } catch (RemoteException e) {
                 Log.w(TAG, "IBinder is already dead.");
                 connections.remove(b);
+                notifyConnectionRemovedOnHandler(connection.browserInfo);
               }
             }
           });
@@ -923,6 +934,7 @@ public abstract class MediaBrowserServiceCompat extends Service {
               ConnectionRecord old = connections.remove(b);
               if (old != null) {
                 b.unlinkToDeath(old, 0);
+                notifyConnectionRemovedOnHandler(old.browserInfo);
               }
             }
           });
@@ -1124,6 +1136,22 @@ public abstract class MediaBrowserServiceCompat extends Service {
     return released;
   }
 
+  /**
+   * Invokes {@link MediaBrowserServiceImplBase#onGetRoot} directly for unit tests in {@code
+   * androidx.media3.session}.
+   *
+   * <p>The framework {@link MediaBrowserService} binder returned by {@link #onBind} cannot be
+   * driven directly in Robolectric without going through framework IPC internals (which also
+   * populate {@link MediaBrowserService#getCurrentBrowserInfo()} on API 28+). All {@link
+   * MediaBrowserServiceImpl} implementations extend {@link MediaBrowserServiceImplBase}.
+   */
+  @VisibleForTesting
+  public @Nullable BrowserRoot onGetRootForTesting(
+      String clientPackageName, int clientPid, int clientUid, @Nullable Bundle rootHints) {
+    return ((MediaBrowserServiceImplBase) checkNotNull(impl))
+        .onGetRoot(clientPackageName, clientPid, clientUid, rootHints);
+  }
+
   @MainThread
   private void releaseOnHandler() {
     handler.release();
@@ -1227,6 +1255,33 @@ public abstract class MediaBrowserServiceCompat extends Service {
    * @param id The id to unsubscribe.
    */
   public void onUnsubscribe(@Nullable String id) {}
+
+  /**
+   * Called on the main thread each time a compat messenger connection has been removed, because the
+   * browser unregistered its callback messenger, its binder was already dead during registration
+   * ({@link IBinder#linkToDeath} failed), or its binder died later.
+   *
+   * <p>This is called once per removed connection. If several browsers with an equal {@link
+   * RemoteUserInfo} are connected (for example multiple browsers of the same process), it is called
+   * once for each of them, and other connections with an equal {@link RemoteUserInfo} may still be
+   * active when it is called.
+   *
+   * <p>This only tracks connections that registered a callback messenger. It is never called for a
+   * platform {@link android.media.browse.MediaBrowser}, nor for a browser that was accepted in
+   * {@link #onGetRoot} but went away before registering its callback messenger. It is not called
+   * after {@link #onDestroy()}.
+   *
+   * @param browserInfo The {@link RemoteUserInfo} of the removed connection.
+   */
+  @MainThread
+  public void onConnectionRemoved(RemoteUserInfo browserInfo) {}
+
+  private void notifyConnectionRemovedOnHandler(RemoteUserInfo browserInfo) {
+    if (released) {
+      return;
+    }
+    onConnectionRemoved(browserInfo);
+  }
 
   /**
    * Called to get information about a specific media item.
