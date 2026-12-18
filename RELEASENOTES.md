@@ -565,6 +565,8 @@
         Use
         `VideoFrameProcessor.INPUT_TYPE_SURFACE_AUTOMATIC_FRAME_REGISTRATION`
         instead.
+    *   Remove `FakeExoMediaDrm()`. Use `FakeExoMediaDrm.Builder` instead.
+    *   Remove `FakeExoMediaDrm(int)`. Use `FakeExoMediaDrm.Builder` instead.
     *   Remove `HttpDataSourceTestEnv.getNonexistentUrl()`. Use
         `HttpDataSourceTestEnv.getNotFoundResources()` instead.
     *   Remove `LoadControl.getBackBufferDurationUs()`. Use

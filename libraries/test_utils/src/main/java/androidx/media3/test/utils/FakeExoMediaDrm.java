@@ -215,28 +215,6 @@ public final class FakeExoMediaDrm implements ExoMediaDrm {
   private int referenceCount;
   private @Nullable OnEventListener onEventListener;
 
-  /**
-   * @deprecated Use {@link Builder} instead.
-   */
-  @Deprecated
-  @SuppressWarnings("deprecation") // Using deprecated constructor to reduce duplication.
-  public FakeExoMediaDrm() {
-    this(/* maxConcurrentSessions= */ Integer.MAX_VALUE);
-  }
-
-  /**
-   * @deprecated Use {@link Builder} instead.
-   */
-  @Deprecated
-  public FakeExoMediaDrm(int maxConcurrentSessions) {
-    this(
-        /* enforceValidKeyResponses= */ true,
-        /* provisionsRequired= */ 0,
-        /* throwNotProvisionedExceptionFromGetKeyRequest= */ false,
-        /* throwNoSuchMethodErrorForProvisioningAndResourceBusy= */ false,
-        maxConcurrentSessions);
-  }
-
   private FakeExoMediaDrm(
       boolean enforceValidKeyResponses,
       int provisionsRequired,
