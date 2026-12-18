@@ -515,6 +515,9 @@
         `androidx.media3.exoplayer.ExoPlayer.Builder` instead.
     *   Remove `androidx.media3.session.BitmapLoader`. Use
         `androidx.media3.common.util.BitmapLoader` instead.
+    *   Remove `AudioCapabilities.isPassthroughPlaybackSupported(Format)`. Use
+        `AudioCapabilities.isPassthroughPlaybackSupported(Format,
+        AudioAttributes)` instead.
     *   Remove `AudioCapabilitiesReceiver(Context, Listener)`. Use
         `AudioCapabilitiesReceiver(Context, Listener, AudioAttributes,
         AudioDeviceInfo)` instead.

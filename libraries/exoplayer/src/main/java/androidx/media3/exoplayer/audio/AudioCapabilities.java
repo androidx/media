@@ -343,14 +343,6 @@ public final class AudioCapabilities {
     return spatializerChannelMasks;
   }
 
-  /**
-   * @deprecated Use {@link #isPassthroughPlaybackSupported(Format, AudioAttributes)} instead.
-   */
-  @Deprecated
-  public boolean isPassthroughPlaybackSupported(Format format) {
-    return isPassthroughPlaybackSupported(format, AudioAttributes.DEFAULT);
-  }
-
   /** Returns whether the device can do passthrough playback for {@code format}. */
   public boolean isPassthroughPlaybackSupported(Format format, AudioAttributes audioAttributes) {
     return getEncodingAndChannelConfigForPassthrough(format, audioAttributes) != null;
